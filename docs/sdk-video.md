@@ -279,8 +279,8 @@ libretro libraries. On Linux the [desktop host](../apps/retroflux/src/launcher/h
 automatically uses [native Wayland composition](architecture.md#hardware-transfer-and-effects)
 for eligible GL Core and Vulkan sessions. Here “native” describes the display
 path, not the core ABI. Desktop GLES uses readback. The [SDL2 handheld](handheld.md#choose-a-renderer)
-shares GLES textures with a GLES presenter and uses readback with a Vulkan
-presenter. Neither needs a second SDK player. Lab can compare an
+switches to shared GLES textures or the negotiated Vulkan device according
+to the core request. Neither needs a second SDK player. Lab can compare an
 export against a software build without running either display path.
 
 ## Mapping the export onto real frontends

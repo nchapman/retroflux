@@ -141,11 +141,10 @@ advance battery RAM just to animate the return.
 - **`retroflux-handheld`** runs on [Linux handhelds](handheld.md), directly or
   as a LessUI Tool. The Brick and RG40XX V use SDL2 for the event loop,
   joystick events and window creation. With Vulkan the host can also
-  present without an SDL window via `VK_KHR_display`. The frontend's
-  `display` feature adds wgpu composition without desktop worker integration
-  or winit. Hardware cores use a separate EGL context. The GLES presenter
-  leases shared textures; the Vulkan presenter takes RGBA publications
-  from pbuffer readback. Both retain the last image for redraws. The [Mini host](miyoo-mini.md) uses SDL 1.2
+  present without an SDL window via `VK_KHR_display`. The library and software games
+  use the preferred available API. The [session driver](../apps/retroflux-handheld/src/drivers.rs)
+  switches to shared GLES textures or the negotiated Vulkan device for a
+  hardware core. Both retain the last image for redraws. The [Mini host](miyoo-mini.md) uses SDL 1.2
   keyboard events, a software surface and an audio callback with the same
   libretro worker. The `handheld` and `miyoo` features keep both SDL versions
   out of ordinary workspace builds.
@@ -388,7 +387,7 @@ strides and Mesa row inversion when available. Only one of the driver and the
 host reverses rows for bottom-left sources.
 
 On Linux the [GLES worker](../crates/retroflux-libretro/src/loader/hardware/gles.rs)
-uses a pbuffer. Desktop, Lab and handheld Vulkan read the active rectangle as RGBA bytes
+uses a pbuffer. Desktop and Lab read the active rectangle as RGBA bytes
 and convert it to native XRGB8888. Handheld GLES instead shares four texture
 slots with the window. A frame lease pins a slot until the last user lets go;
 producer and consumer finish GPU work before handoff. A paused handheld save

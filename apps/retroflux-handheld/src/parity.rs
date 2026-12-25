@@ -276,6 +276,22 @@ fn check_video<P: Presentation>(screen: &mut P, read: impl Fn(&mut [u8])) {
         .unwrap();
     draw(screen, &mut frames, &mut pixels);
     assert_eq!(pixels[pixel(512, 0)], 255);
+
+    // A timeline invalidation must actually swap black, without crediting
+    // the cleared image as another game frame.
+    sender.invalidate();
+    let mut swapped = false;
+    assert!(
+        !screen
+            .draw_latest((WIDTH, HEIGHT), &mut frames, || {
+                swapped = true;
+                read(&mut pixels);
+            })
+            .unwrap()
+    );
+    assert!(swapped);
+    assert_eq!(&pixels[pixel(512, 0)..][..4], &[0, 0, 0, 255]);
+    assert!(frames.timing().is_none());
 }
 
 fn wgpu_pixels(ui: &mut Ui, frame: &Frame<()>) -> Vec<u8> {

@@ -5,15 +5,14 @@
 use ash::khr;
 use retroflux_core::Geometry;
 use retroflux_frontend::playback::Game;
-use retroflux_frontend::{AppResult, Application, Presentation, WgpuDisplay};
-use retroflux_libretro::HardwareApi;
+use retroflux_frontend::{AppResult, Application, Draw, Presentation, WgpuDisplay};
 use retroflux_ui::{Frame, Ui};
 use retroflux_video::{FrameReceiver, Presenter, Scale, SoftwareVideo};
 use wgpu::hal::api::Vulkan;
 
 use crate::{Device, renderer::Panel};
 
-mod direct;
+pub(crate) mod direct;
 mod surface;
 mod swapchain;
 
@@ -26,10 +25,16 @@ pub struct Screen {
     showing_video: bool,
 }
 
+fn instance_flags() -> wgpu::InstanceFlags {
+    // PanVK on Mali-G31 reports zero conformance. Let hardware reach
+    // the actual surface/presentation probe; choose still rejects software.
+    wgpu::InstanceFlags::default() | wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER
+}
+
 fn instance() -> AppResult<wgpu::Instance> {
     let desc = wgpu::hal::InstanceDescriptor {
         name: "Retroflux",
-        flags: wgpu::InstanceFlags::default(),
+        flags: instance_flags(),
         memory_budget_thresholds: Default::default(),
         backend_options: Default::default(),
         telemetry: None,
@@ -77,7 +82,7 @@ fn choose<A, T>(
         }
         match try_present(adapter) {
             Ok(screen) => {
-                eprintln!("Retroflux: Vulkan on {name} ({kind:?}), first library present returned");
+                eprintln!("Retroflux: Vulkan on {name} ({kind:?})");
                 return Ok(screen);
             }
             Err(error) => reasons.push(format!("{name}: {error}")),
@@ -87,6 +92,34 @@ fn choose<A, T>(
         return Err("no compatible Vulkan adapters".into());
     }
     Err(reasons.join("; ").into())
+}
+
+/// Probe WSI before accepting a Vulkan request from a GLES library. The core
+/// will negotiate its own instance, device and swapchain on this target.
+pub fn probe_window(
+    device: Device,
+    fullscreen: bool,
+) -> AppResult<(Option<sdl2::video::Window>, Option<u32>)> {
+    let instance = instance()?;
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+    choose(
+        adapters.into_iter().map(|adapter| {
+            let info = adapter.get_info();
+            (info.name, info.device_type, adapter)
+        }),
+        |adapter| {
+            let probe = |direct| {
+                let mut surface = Surface::new(&adapter, device, fullscreen, direct)?;
+                surface.format()?;
+                let rate = surface.refresh();
+                Ok((surface.window.take(), rate))
+            };
+            match probe(false) {
+                Err(_) if fullscreen => probe(true),
+                result => result,
+            }
+        },
+    )
 }
 
 pub fn open(device: Device, fullscreen: bool, app: &mut Application<Game>) -> AppResult<Screen> {
@@ -116,10 +149,14 @@ pub fn open(device: Device, fullscreen: bool, app: &mut Application<Game>) -> Ap
                 // Compile the optional effect too, before a core is opened.
                 screen.set_scanlines(true)?;
                 screen.set_scanlines(false)?;
-                let mut swapped = false;
-                let draw = app.draw(&mut screen, size, || swapped = true)?;
-                if draw.retry || !swapped {
-                    return Err("no first library presentation".into());
+                // A rejected hardware request can return to software during load.
+                // Never draw a game before the worker has selected its presenter.
+                if !app.playing() {
+                    let mut swapped = false;
+                    let draw = app.draw(&mut screen, size, || swapped = true)?;
+                    if draw.retry || !swapped {
+                        return Err("no first library presentation".into());
+                    }
                 }
                 eprintln!(
                     "Retroflux: {} {}x{}",
@@ -151,11 +188,6 @@ impl Panel for Screen {
     fn window_id(&self) -> Option<u32> {
         self.chain.surface.window.as_ref().map(|window| window.id())
     }
-
-    fn hardware_api(&self) -> Result<HardwareApi, String> {
-        eprintln!("Retroflux: GLES core frames use pbuffer readback for Vulkan presentation");
-        Ok(HardwareApi::OffscreenGles)
-    }
 }
 
 impl Screen {
@@ -165,8 +197,45 @@ impl Screen {
         (device, queue, self.chain.texture.clone())
     }
 
+    /// Report any missed swap since the host last checked, even if another
+    /// draw in the same update succeeded.
+    pub fn take_retry(&mut self) -> bool {
+        self.chain.take_retry()
+    }
+
     pub fn showing_video(&self) -> bool {
         self.showing_video
+    }
+
+    fn composite<'a, M>(
+        &mut self,
+        size: (u32, u32),
+        ui: &mut Ui,
+        frame: &Frame<M>,
+        background: impl FnOnce() -> Option<(&'a mut SoftwareVideo, Geometry)>,
+        before_present: impl FnOnce(),
+    ) -> AppResult<bool> {
+        let mut video = false;
+        let shown = self.chain.present(
+            || {
+                let background = background();
+                video = background.is_some();
+                let mut composed = false;
+                self.display
+                    .draw_ui(size, ui, frame, background, || composed = true)?;
+                Ok(composed)
+            },
+            before_present,
+        )?;
+        if shown {
+            self.showing_video = video;
+        }
+        Ok(shown)
+    }
+
+    // Keep the native window alive while dropping its old swapchain and surface.
+    pub fn into_window(mut self) -> Option<sdl2::video::Window> {
+        self.chain.surface.window.take()
     }
 }
 
@@ -192,12 +261,55 @@ impl Presentation for Screen {
         frames: &mut FrameReceiver,
         before_present: impl FnOnce(),
     ) -> AppResult<bool> {
-        if !self.display.draw_latest(size, frames, || {})? {
-            return Ok(false);
+        let mut video = false;
+        let shown = self.chain.present(
+            || {
+                // An invalidation composes black but isn't a video publication.
+                let mut composed = false;
+                video = self.display.draw_latest(size, frames, || composed = true)?;
+                Ok(composed)
+            },
+            before_present,
+        )?;
+        if shown {
+            self.showing_video = video;
         }
-        let shown = self.chain.present(before_present)?;
-        self.showing_video |= shown;
-        Ok(shown)
+        Ok(shown && video)
+    }
+
+    fn draw_overlay<M>(
+        &mut self,
+        size: (u32, u32),
+        ui: &mut Ui,
+        frame: &Frame<M>,
+        frames: &mut FrameReceiver,
+        before_present: impl FnOnce(),
+    ) -> AppResult<Draw> {
+        let shown = self.composite(size, ui, frame, || frames.latest(), before_present)?;
+        Ok(Draw {
+            retry: !shown,
+            presented: if shown && self.showing_video {
+                frames.timing()
+            } else {
+                None
+            },
+        })
+    }
+
+    fn draw_transition<M>(
+        &mut self,
+        size: (u32, u32),
+        ui: &mut Ui,
+        frame: &Frame<M>,
+        frames: &mut FrameReceiver,
+        direction: retroflux_ui::clean::Direction,
+        before_present: impl FnOnce(),
+    ) -> AppResult<Draw> {
+        let mut draw = self.draw_overlay(size, ui, frame, frames, before_present)?;
+        if direction != retroflux_ui::clean::Direction::Launch {
+            draw.presented = None;
+        }
+        Ok(draw)
     }
 
     fn draw_ui<M>(
@@ -208,13 +320,7 @@ impl Presentation for Screen {
         background: Option<(&mut SoftwareVideo, Geometry)>,
         before_present: impl FnOnce(),
     ) -> AppResult<bool> {
-        let video = background.is_some();
-        self.display.draw_ui(size, ui, frame, background, || {})?;
-        if !self.chain.present(before_present)? {
-            return Ok(true);
-        }
-        self.showing_video = video;
-        Ok(false)
+        Ok(!self.composite(size, ui, frame, || background, before_present)?)
     }
 }
 
@@ -222,6 +328,13 @@ impl Presentation for Screen {
 mod tests {
     use super::*;
     use wgpu::DeviceType::{Cpu, IntegratedGpu as Gpu, Other};
+
+    #[test]
+    fn enumerate_panvk_even_without_conformance() {
+        assert!(
+            instance_flags().contains(wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER)
+        );
+    }
 
     #[test]
     fn never_try_software_even_if_misclassified() {

@@ -21,7 +21,7 @@ pub(super) struct Swapchain {
     graphics: vk::Queue,
     acquired: vk::Semaphore,
     last: Option<wgpu::SubmissionIndex>,
-    rebuild: bool,
+    recovery: Recovery,
     images: Vec<(vk::Image, vk::Semaphore)>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -37,22 +37,77 @@ impl Drop for Swapchain {
     }
 }
 
-fn acquisition(
-    result: Result<(u32, bool), vk::Result>,
-    rebuild: &mut bool,
-) -> Result<Option<u32>, vk::Result> {
-    match result {
-        Ok((index, suboptimal)) => {
-            *rebuild = suboptimal;
-            Ok(Some(index))
-        }
-        Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Ok(None),
-        Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-            *rebuild = true;
-            Ok(None)
-        }
-        Err(error) => Err(error),
+#[derive(Default)]
+struct Recovery {
+    rebuild: bool,
+    suboptimal: bool,
+    retry: bool,
+}
+
+impl Recovery {
+    fn take_retry(&mut self) -> bool {
+        std::mem::take(&mut self.retry)
     }
+
+    fn missed(&mut self) -> AppResult<bool> {
+        self.retry = true;
+        Ok(false)
+    }
+
+    fn presented(
+        &mut self,
+        acquired_suboptimal: bool,
+        result: Result<bool, vk::Result>,
+        notify: impl FnOnce(),
+    ) -> AppResult<bool> {
+        match result {
+            Ok(suboptimal) => {
+                // Some WSI implementations report SUBOPTIMAL indefinitely.
+                // Rearm only after an entirely optimal acquire/present pair.
+                let suboptimal = acquired_suboptimal || suboptimal;
+                self.rebuild = suboptimal && !self.suboptimal;
+                self.suboptimal = suboptimal;
+                notify();
+                Ok(true)
+            }
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                self.rebuild = true;
+                self.missed()
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+fn acquire(
+    rebuild: &mut bool,
+    mut attempt: impl FnMut(bool) -> AppResult<(u32, bool)>,
+) -> AppResult<Option<(u32, bool)>> {
+    // A changing surface can invalidate even a brand new chain. Retry
+    // once here, then leave the next rebuild to the host's next redraw.
+    for _ in 0..2 {
+        match attempt(std::mem::take(rebuild)) {
+            Ok(image) => return Ok(Some(image)),
+            Err(error) => match error.downcast_ref::<vk::Result>() {
+                Some(&vk::Result::TIMEOUT | &vk::Result::NOT_READY) => return Ok(None),
+                Some(&vk::Result::ERROR_OUT_OF_DATE_KHR) => *rebuild = true,
+                _ => return Err(error),
+            },
+        }
+    }
+    Ok(None)
+}
+
+fn submit_acquired<T>(
+    draw: impl FnOnce() -> AppResult<bool>,
+    submit: impl FnOnce() -> AppResult<T>,
+    drain: impl FnOnce(),
+) -> AppResult<Option<T>> {
+    let result = draw().and_then(|ready| ready.then(submit).transpose());
+    if !matches!(result, Ok(Some(_))) {
+        drain();
+    }
+    result
 }
 
 fn image_count(caps: vk::SurfaceCapabilitiesKHR, extent: vk::Extent2D) -> AppResult<u32> {
@@ -76,6 +131,8 @@ fn image_count(caps: vk::SurfaceCapabilitiesKHR, extent: vk::Extent2D) -> AppRes
 impl Swapchain {
     pub fn new(surface: Surface, video: &Presenter, texture: wgpu::Texture) -> AppResult<Self> {
         let (device, queue, _) = video.gpu_context();
+        // An uncaptured error can invalidate the composition itself. Don't
+        // present stale pixels or retry it as a transient WSI miss.
         let error = Arc::new(OnceLock::new());
         let errors = error.clone();
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
@@ -117,7 +174,7 @@ impl Swapchain {
             graphics,
             acquired,
             last: None,
-            rebuild: false,
+            recovery: Recovery::default(),
             images: Vec::new(),
             device,
             queue,
@@ -192,11 +249,18 @@ impl Swapchain {
                 self.images.push((image, finished));
             }
         }
-        self.rebuild = false;
         Ok(())
     }
 
-    pub fn present(&mut self, before: impl FnOnce()) -> AppResult<bool> {
+    pub fn take_retry(&mut self) -> bool {
+        self.recovery.take_retry()
+    }
+
+    pub fn present(
+        &mut self,
+        draw: impl FnOnce() -> AppResult<bool>,
+        notify: impl FnOnce(),
+    ) -> AppResult<bool> {
         if let Some(message) = self.error.get() {
             return Err(message.clone().into());
         }
@@ -208,60 +272,116 @@ impl Swapchain {
                 timeout: Some(std::time::Duration::from_millis(50)),
             }) {
                 Ok(_) => self.last = None,
-                Err(wgpu::PollError::Timeout) => return Ok(false),
+                Err(wgpu::PollError::Timeout) => return self.recovery.missed(),
                 Err(error) => return Err(error.into()),
             }
         }
-        if self.rebuild {
-            self.configure()?;
-        }
-        // SAFETY: No pending wait or signal on this acquire semaphore.
-        let result = unsafe {
-            self.loader.acquire_next_image(
-                self.handle,
-                50_000_000,
-                self.acquired,
-                vk::Fence::null(),
-            )
+        let mut rebuild = self.recovery.rebuild;
+        let image = acquire(&mut rebuild, |configure| {
+            if configure {
+                self.configure()?;
+            }
+            // SAFETY: No pending wait or signal on this acquire semaphore.
+            Ok(unsafe {
+                self.loader.acquire_next_image(
+                    self.handle,
+                    50_000_000,
+                    self.acquired,
+                    vk::Fence::null(),
+                )?
+            })
+        });
+        self.recovery.rebuild = rebuild;
+        let Some((index, suboptimal)) = image? else {
+            return self.recovery.missed();
         };
-        let Some(index) = acquisition(result, &mut self.rebuild)? else {
+
+        // No release-images extension: retire the chain if the acquired
+        // image never makes it to present, including on composition errors.
+        self.recovery.rebuild = true;
+        let (image, finished) = self.images[index as usize];
+        let submission = submit_acquired(
+            draw,
+            || self.submit(image, finished),
+            || self.drain_acquire(),
+        )?;
+        let Some(submission) = submission else {
             return Ok(false);
         };
-        let (image, finished) = self.images[index as usize];
+        self.last = Some(submission);
+        let info = vk::PresentInfoKHR::default()
+            .wait_semaphores(std::slice::from_ref(&finished))
+            .swapchains(std::slice::from_ref(&self.handle))
+            .image_indices(std::slice::from_ref(&index));
+        // SAFETY: The same queue just submitted the copy, transition and
+        // matching signal. No concurrent submissions or queue ownership changes.
+        let result = unsafe { self.loader.queue_present(self.graphics, &info) };
+        self.recovery.presented(suboptimal, result, notify)
+    }
+
+    fn submit(
+        &self,
+        image: vk::Image,
+        finished: vk::Semaphore,
+    ) -> AppResult<wgpu::SubmissionIndex> {
         let commands = self.copy(image)?;
+        if let Some(message) = self.error.get() {
+            return Err(message.clone().into());
+        }
         // SAFETY: The event thread exclusively submits on the private queue.
         // The signal belongs to this acquired image and remains live until idle.
         let hal = unsafe { self.queue.as_hal::<Vulkan>() }.ok_or("missing Vulkan queue")?;
         hal.add_wait_semaphore(self.acquired, None, vk::PipelineStageFlags::TRANSFER);
         hal.add_signal_semaphore(finished, None);
         drop(hal);
-        self.last = self.queue.submit(commands);
-        if self.last.is_none() {
+        if let Some(submission) = self.queue.submit(commands) {
+            Ok(submission)
+        } else {
             // SAFETY: Cancel a signal not consumed by a failed submission
             // before Drop releases the image's semaphore.
             if let Some(hal) = unsafe { self.queue.as_hal::<Vulkan>() } {
                 hal.remove_wait_semaphore(self.acquired);
                 hal.remove_signal_semaphore(finished);
             }
-            return Err("Vulkan copy submission failed".into());
+            Err("Vulkan copy submission failed".into())
         }
-        let info = vk::PresentInfoKHR::default()
-            .wait_semaphores(std::slice::from_ref(&finished))
-            .swapchains(std::slice::from_ref(&self.handle))
-            .image_indices(std::slice::from_ref(&index));
-        before();
-        // SAFETY: The same queue just submitted the copy, transition and
-        // matching signal. No concurrent submissions or queue ownership changes.
-        match unsafe { self.loader.queue_present(self.graphics, &info) } {
-            Ok(suboptimal) => {
-                self.rebuild |= suboptimal;
-                Ok(true)
+    }
+
+    fn drain_acquire(&self) {
+        // Device idle alone does not cover a pending WSI acquire signal.
+        // Even when wgpu consumed its pending-wait list, a None result means
+        // no submission started. Consume that binary signal exactly once.
+        let stages = [vk::PipelineStageFlags::TRANSFER];
+        let wait = vk::SubmitInfo::default()
+            .wait_semaphores(std::slice::from_ref(&self.acquired))
+            .wait_dst_stage_mask(&stages);
+        // SAFETY: The event thread owns the queue. Only an unsubmitted
+        // acquisition reaches here; the fence covers the wait-only submit.
+        unsafe {
+            let result = self
+                .raw
+                .create_fence(&Default::default(), None)
+                .and_then(|fence| {
+                    let result = self
+                        .raw
+                        .queue_submit(self.graphics, &[wait], fence)
+                        .and_then(|()| {
+                            // A stalled drain can't be retried with the same semaphore.
+                            // Fail closed rather than hanging the event thread forever.
+                            self.raw.wait_for_fences(&[fence], true, 5_000_000_000)
+                        });
+                    if result.is_ok() || result == Err(vk::Result::ERROR_DEVICE_LOST) {
+                        self.raw.destroy_fence(fence, None);
+                    }
+                    result
+                });
+            if let Err(error) = result {
+                eprintln!("Cannot drain Vulkan acquisition: {error}");
+                if error != vk::Result::ERROR_DEVICE_LOST {
+                    // As in release_images, never destroy live sync objects.
+                    std::process::abort();
+                }
             }
-            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-                self.rebuild = true;
-                Ok(false)
-            }
-            Err(error) => Err(error.into()),
         }
     }
 
@@ -351,20 +471,99 @@ mod tests {
     use super::*;
 
     #[test]
-    fn busy_and_stale_surfaces_do_not_end_playback() {
+    fn drain_each_abandoned_acquisition_but_not_submitted_work() {
+        let mut drains = 0;
+        for draw in [Ok(false), Err("draw failed".into())] {
+            let _ = submit_acquired::<()>(|| draw, || panic!(), || drains += 1);
+        }
+        for error in ["record failed", "submit failed"] {
+            let result = submit_acquired::<()>(|| Ok(true), || Err(error.into()), || drains += 1);
+            assert_eq!(result.unwrap_err().to_string(), error);
+        }
+        assert_eq!(drains, 4);
+        assert_eq!(
+            submit_acquired(|| Ok(true), || Ok(42), || panic!()).unwrap(),
+            Some(42)
+        );
+    }
+
+    #[test]
+    fn retry_only_one_stale_acquisition_and_defer_busy_surfaces() {
         for code in [
             vk::Result::TIMEOUT,
             vk::Result::NOT_READY,
             vk::Result::ERROR_OUT_OF_DATE_KHR,
         ] {
             let mut rebuild = false;
-            assert_eq!(acquisition(Err(code), &mut rebuild).unwrap(), None);
-            assert_eq!(rebuild, code == vk::Result::ERROR_OUT_OF_DATE_KHR);
+            let mut attempts = Vec::new();
+            let image = acquire(&mut rebuild, |configure| {
+                attempts.push(configure);
+                Err(code.into())
+            })
+            .unwrap();
+            assert_eq!(image, None);
+            if code == vk::Result::ERROR_OUT_OF_DATE_KHR {
+                assert_eq!(attempts, [false, true]);
+                assert!(rebuild);
+            } else {
+                assert_eq!(attempts, [false]);
+                assert!(!rebuild);
+            }
         }
-        assert!(acquisition(Err(vk::Result::ERROR_DEVICE_LOST), &mut false).is_err());
-        let mut rebuild = false;
-        assert_eq!(acquisition(Ok((2, true)), &mut rebuild).unwrap(), Some(2));
-        assert!(rebuild);
+        assert!(acquire(&mut false, |_| Err(vk::Result::ERROR_DEVICE_LOST.into())).is_err());
+        let image = acquire(&mut false, |configure| {
+            if configure {
+                Ok((2, true))
+            } else {
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR.into())
+            }
+        })
+        .unwrap();
+        assert_eq!(image, Some((2, true)));
+    }
+
+    #[test]
+    fn a_later_success_does_not_consume_the_hosts_retry() {
+        let mut recovery = Recovery::default();
+        assert!(!recovery.take_retry());
+        recovery
+            .presented(false, Err(vk::Result::ERROR_OUT_OF_DATE_KHR), || panic!())
+            .unwrap();
+        recovery.presented(false, Ok(false), || {}).unwrap();
+        assert!(recovery.take_retry());
+        assert!(!recovery.take_retry());
+    }
+
+    #[test]
+    fn rebuild_once_per_suboptimal_run_and_notify_only_success() {
+        let mut recovery = Recovery::default();
+        let mut calls = 0;
+        for (acquired, presented, rebuild) in [
+            (true, false, true),
+            (true, false, false),
+            (false, true, false),
+            (false, false, false),
+            (false, true, true),
+        ] {
+            assert!(
+                recovery
+                    .presented(acquired, Ok(presented), || calls += 1)
+                    .unwrap()
+            );
+            assert_eq!(std::mem::take(&mut recovery.rebuild), rebuild);
+        }
+        assert!(
+            !recovery
+                .presented(false, Err(vk::Result::ERROR_OUT_OF_DATE_KHR), || calls += 1)
+                .unwrap()
+        );
+        assert!(recovery.rebuild);
+        assert!(
+            recovery
+                .presented(false, Err(vk::Result::ERROR_DEVICE_LOST), || calls += 1)
+                .is_err()
+        );
+        assert_eq!(calls, 5);
     }
 
     #[test]

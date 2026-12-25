@@ -57,16 +57,25 @@ loader or ICD, change graphics settings or identify firmware. Set
 | unset, `auto` or `vulkan` | Hardware Vulkan, then GLES |
 | `gles` | GLES, then hardware Vulkan if GLES setup fails |
 
-These are preferences, not requirements. Look for the selected GPU and
-surface or the fallback reason on stderr. Renderer selection is independent
-of audio, card layout and **core** graphics. A GLES core can run with either
-presenter. Prefer `gles` to keep its frames on the GPU through shared
-textures. Vulkan currently reads GLES frames back before upload. Software
-cores publish their usual pixels. Neither path requests a Vulkan core.
+These are preferences, not requirements. The library and software games
+use the first working presenter. A core can query that preference and
+request a different API. The [session driver](../apps/retroflux-handheld/src/drivers.rs)
+follows the [RetroArch switching policy](clean-room.md#handheld-driver-selection-and-frame-lifetime):
+
+- GLES requests use shared EGL textures even if the library used Vulkan.
+- Vulkan requests use the negotiated device for game frames and overlays,
+  even if the library used GLES. Neither path reads back frames for display.
+- A rejected request lets the core try another API or provide pixels.
+  After unload the worker joins before the library driver is restored.
+
+Look for `Retroflux library:` and `Retroflux session:` on stderr. A launcher
+can set the variable for a particular platform without changing the core
+or requiring a firmware-specific build.
 
 [Vulkan startup](../apps/retroflux-handheld/src/vulkan.rs) skips CPU and
-known software drivers. It checks the SDL window, then (only for fullscreen
-launches) an upright, exact-size `VK_KHR_display` mode and plane. The
+known software drivers. Hardware that reports no Vulkan conformance version
+still gets a capability check. The host tries an SDL window first, then
+(fullscreen only) an upright, exact-size `VK_KHR_display` mode and plane. The
 compositor needs an opaque RGBA8 or BGRA8 unorm FIFO swapchain with copy
 support on its own graphics queue. It submits the actual library UI and
 checks the present result **before** committing to that renderer. Failed
@@ -75,7 +84,7 @@ display error ends the run rather than relaunching the core.
 
 | Environment | Evidence |
 | --- | --- |
-| Linux Wayland, Intel Lunar Lake, Mesa 26.3.3 | SDL Vulkan library and 180 Pulse publications, pause, unfiltered preview, load and library redraw. Not physical scanout verification. |
+| Linux Wayland, Intel Lunar Lake, Mesa 26.3.3 | 180 Pulse game presentations per probe, both switch directions, pause, unfiltered preview, load and library restore. Not physical scanout verification. |
 | Stock RG40XX V | [Earlier probe](https://github.com/nchapman/retroflux/issues/32) found only CPU Lavapipe. Expect GLES; not tested on device here. |
 | Stock Brick | Earlier GE8300 device creation was headless. Presentation and EGL pbuffer compatibility unverified. |
 | H700 with [BaseOS](https://github.com/pvaibhav/BaseOS/blob/9ec61bc4e829acc2b619063d4eb0bc12c6fd8de5/docs/13-vulkan.md) | PanVK fbdev display is a target, not a verified result. No DRM acquisition extension required. |
@@ -131,10 +140,12 @@ rounding allowed), checks
 video orientation, scanlines and notifications, then runs 180 Pulse publications
 with a temporary library, pause, save preview and load. It opens the default
 audio device and may play a quiet tone. Check the audio counters: muted fallback
-is not proof of audio output. The SDL2 host uses wgpu but not winit.
+is not proof of audio output. SDL owns the window even when the Vulkan worker presents.
 `handheld:vulkan` checks the GPU image copied to the swapchain against
 the same orientation, scanline, overlay and retained-frame assertions.
-It also runs the Pulse probe. The GLES renderer blends
+It also stages isolated GLES-only, Vulkan-only, dual-API and software Pulse
+builds, verifies both switch directions, tests fallback without an ICD and
+requires the original library renderer after unload. The GLES renderer blends
 in display-encoded space, so translucent pixels and text edges can differ from
 a desktop surface that uses linear blending with sRGB conversion.
 
@@ -251,7 +262,7 @@ on the Brick. Test first with disposable data.
   `Libretro/save`. These are separate from LessUI's
   emulator directories. The frontend also persists Save RAM and RTC when
   exposed by the core. Verify saves and state support with a test copy first.
-- On SDL2, hardware cores must request GLES, not desktop GL or Vulkan. The
+- On SDL2, hardware cores can request GLES or Vulkan, not desktop GL. The GLES
   baseline is ES 2.0. The worker also accepts ES 3.0–3.2 when the driver can
   create the requested context. The driver must support EGL 1.4, a pbuffer
   and, for combined depth/stencil requests, `GL_OES_packed_depth_stencil`
@@ -259,13 +270,13 @@ on the Brick. Test first with disposable data.
   rectangle to a shared texture on the GPU.
   Both contexts wait for GPU completion before handing off or recycling the
   texture. This shared path never reads back game frames for display.
-- On GLES, the SDL2 package's Pulse export uses shared textures. Without EGL
-  sharing the host logs a warning and uses standard Libretro video negotiation
-  so software-capable cores such as Pulse can still run. The windowed
-  `--probe` requires shared frames through pause on GLES and retained
-  video on Vulkan. Headless `--smoke` checks software uploads. Both verify that the saved preview contains the unfiltered
-  game image, without scanlines or menus. Capturing the retained texture on
-  the worker for a manual save isn't a per-frame display transfer.
+- The SDL2 package's Pulse export offers both APIs and a pixel fallback.
+  `--probe` requires native Vulkan or shared GLES through pause.
+  `--probe-software` requires pixels on the selected library presenter.
+  Headless `--smoke` checks software uploads. All three verify that the
+  saved preview contains the unfiltered game image, without scanlines or
+  menus. Reading the retained texture for a manual save isn't a per-frame
+  display transfer.
 - `mise run handheld:test` builds the GLES Pulse export and the repository's
   diagnostic core. It checks
   GLES negotiation, callback resolution, depth/stencil, controller setup,

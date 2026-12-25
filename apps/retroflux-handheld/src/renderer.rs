@@ -1,13 +1,11 @@
 use retroflux_frontend::playback::Game;
 use retroflux_frontend::{AppResult, Application, Presentation};
-use retroflux_libretro::HardwareApi;
 
 use crate::{Device, display, vulkan};
 
 pub trait Panel: Presentation {
     fn refresh_millihertz(&self) -> Option<u32>;
     fn window_id(&self) -> Option<u32>;
-    fn hardware_api(&self) -> Result<HardwareApi, String>;
 }
 
 pub enum Renderer {

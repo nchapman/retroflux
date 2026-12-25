@@ -80,6 +80,8 @@ pub(super) struct Environment {
     pub(super) native: Option<super::NativeWindow>,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub(super) request_window: Option<super::native::RequestWindow>,
+    #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+    pub(super) request_gles: Option<super::RequestGles>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) api: super::HardwareApi,
     // The API and window share group are fixed for this environment. A core
@@ -116,6 +118,8 @@ impl Environment {
             native: None,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             request_window: None,
+            #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+            request_gles: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             api: super::HardwareApi::Auto,
             #[cfg(all(target_os = "linux", feature = "gles"))]
@@ -237,6 +241,15 @@ impl Environment {
                 });
                 Some((tag, true))
             }
+            #[cfg(feature = "gpu")]
+            HardwareApi::Handheld { prefer_vulkan } => Some((
+                if prefer_vulkan {
+                    RETRO_HW_CONTEXT_VULKAN
+                } else {
+                    RETRO_HW_CONTEXT_OPENGLES2
+                },
+                true,
+            )),
             HardwareApi::SharedGles(_) | HardwareApi::OffscreenGles => {
                 let (tag, flexible) = gles::preference(self.api);
                 // The accepted worker still proves support even if the driver
@@ -249,6 +262,27 @@ impl Environment {
             }
             _ => None,
         };
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
+    fn handheld_driver(&mut self, kind: u32) -> Option<super::HardwareApi> {
+        use super::HardwareApi;
+        match kind {
+            RETRO_HW_CONTEXT_VULKAN => {
+                self.request_native_window();
+                self.native.as_ref()?.handheld_surface()?;
+                Some(HardwareApi::Vulkan)
+            }
+            RETRO_HW_CONTEXT_OPENGLES2
+            | RETRO_HW_CONTEXT_OPENGLES3
+            | RETRO_HW_CONTEXT_OPENGLES_VERSION => {
+                let output = self.request_gles.as_mut()?()
+                    .inspect_err(|error| eprintln!("GLES sharing unavailable: {error}"))
+                    .ok()?;
+                Some(HardwareApi::SharedGles(output))
+            }
+            _ => None,
+        }
     }
 
     /// The caller guarantees the public header's pointer contract for this command.
@@ -319,11 +353,33 @@ impl Environment {
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 RETRO_ENVIRONMENT_SET_HW_RENDER if self.loading && self.hardware.is_none() => {
+                    let api = self.api;
                     #[cfg(all(target_os = "linux", feature = "gpu"))]
-                    self.request_native_window();
+                    let api = {
+                        #[cfg(feature = "gles")]
+                        if matches!(api, super::HardwareApi::Handheld { .. }) {
+                            // Output slots may be uninitialized. Read only the core's inputs.
+                            let req = data.cast::<retro_hw_render_callback>();
+                            if req.is_null() || (*req).context_reset.is_none() {
+                                return false;
+                            }
+                            let Some(driver) = self.handheld_driver((*req).context_type) else {
+                                return false;
+                            };
+                            driver
+                        } else {
+                            self.request_native_window();
+                            api
+                        }
+                        #[cfg(not(feature = "gles"))]
+                        {
+                            self.request_native_window();
+                            api
+                        }
+                    };
                     let accepted = super::hardware::negotiate(
                         &mut self.hardware,
-                        self.api,
+                        api,
                         data,
                         #[cfg(all(target_os = "linux", feature = "gpu"))]
                         &mut self.native,
@@ -892,6 +948,29 @@ mod tests {
         assert_eq!(throttle(&mut env), (RETRO_THROTTLE_NONE, 50.0));
         env.pacing = Pacing::Unblocked;
         assert_eq!(throttle(&mut env), (RETRO_THROTTLE_UNBLOCKED, 0.0));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gles", feature = "gpu"))]
+    #[test]
+    fn handheld_preference_allows_a_different_core_driver_without_opening_one() {
+        use super::super::HardwareApi;
+        let mut env = environment();
+        env.api = HardwareApi::Handheld {
+            prefer_vulkan: true,
+        };
+        let mut tag = RETRO_HW_CONTEXT_NONE;
+        // SAFETY: One writable API tag; querying must not allocate a device.
+        let flexible = unsafe {
+            env.command(
+                None,
+                true,
+                RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER,
+                (&raw mut tag).cast(),
+            )
+        };
+        assert_eq!(tag, RETRO_HW_CONTEXT_VULKAN);
+        assert!(flexible);
+        assert!(env.hardware.is_none());
     }
 
     #[cfg(all(target_os = "linux", feature = "gles"))]

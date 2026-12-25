@@ -10,7 +10,7 @@ const OPAQUE: vk::DisplayPlaneAlphaFlagsKHR = vk::DisplayPlaneAlphaFlagsKHR::OPA
 /// # Safety
 /// `gpu` must belong to the live `instance` loaded through `entry` with
 /// VK_KHR_display enabled. Destroy the returned surface before the instance.
-pub(super) unsafe fn create(
+pub(crate) unsafe fn create(
     entry: &ash::Entry,
     instance: &ash::Instance,
     gpu: vk::PhysicalDevice,

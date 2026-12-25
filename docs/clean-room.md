@@ -328,9 +328,10 @@ thread. wgpu 31 doesn't import an arbitrary SDL or display-plane surface.
 The [swapchain](../apps/retroflux-handheld/src/vulkan/swapchain.rs) copies
 the composed image on the same queue. Each copy waits on acquisition before
 signaling that image's present semaphore. Bounded polling retires the
-previous copy before recycling the acquire semaphore. The libretro worker remains independent:
-for GLES readback on drivers without a surfaceless platform, try the default
-EGL display (compare [RetroArch's EGL fallback](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/egl_common.c#L476-L522)).
+previous copy before recycling the acquire semaphore. Offscreen GLES
+hosts can still [try the default EGL display](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/egl_common.c#L476-L522)
+when surfaceless EGL is unavailable. Handheld gameplay uses the matching
+native API instead.
 
 ### Handheld driver selection and frame lifetime
 
@@ -370,8 +371,8 @@ swapchain recovery logic.
 
 **Vulkan discovery and recovery.** RetroArch [enumerates Vulkan devices
 and selects by index](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/common/vulkan_common.c#L1080-L1161).
-That is not a hardware-only policy. Retroflux should still reject CPU
-renderers, but [wgpu 31 can hide hardware before selection](https://github.com/gfx-rs/wgpu/blob/c1581b33f57e9fa48a2fa9dcaa2f7d367abd4951/wgpu-hal/src/vulkan/adapter.rs#L2571-L2589):
+That is not a hardware-only policy. Retroflux rejects CPU renderers,
+but [wgpu 31 can hide hardware before selection](https://github.com/gfx-rs/wgpu/blob/c1581b33f57e9fa48a2fa9dcaa2f7d367abd4951/wgpu-hal/src/vulkan/adapter.rs#L2571-L2589):
 the [PanVK revision used by BaseOS](https://github.com/pvaibhav/BaseOS/blob/9ec61bc4e829acc2b619063d4eb0bc12c6fd8de5/drivers/vulkan/SOURCES)
 [reports zero conformance on Mali-G31](https://github.com/OursCodeur/mali-panvk/blob/436f09104872d06b3d68775c4284e1ffae9af5b4/src/panfrost/vulkan/panvk_vX_physical_device.c#L799-L818).
 Diagnose enumeration separately from surface or first-present failure.
@@ -383,16 +384,18 @@ An acquired image abandoned before submission still has a pending signal:
 [consume it with a queue wait](https://github.com/libretro/RetroArch/blob/909983abd88a0d316ed058a681557ae237c92b68/gfx/common/vulkan_common.c#L4889-L4951).
 Device idle alone doesn't wait for an unconsumed acquire signal.
 
-**Retroflux target, not current behavior:** keep the preferred presenter for
-software games. For GLES use the existing shared textures; for Vulkan use the
-[negotiated device path](architecture.md#hardware-transfer-and-effects) once it supports
-handheld surfaces. Restore the library preference after the worker joins.
-Do not replay a successful hardware negotiation or a game step to change
-presenters. Our [SDL host](../apps/retroflux-handheld/src/host.rs) currently
-selects once before launch: [Vulkan requests offscreen GLES](../apps/retroflux-handheld/src/vulkan.rs)
-and reads frames back. Our event loop also needs an explicit retry on a
-missed present: unchanged repeats need not wake it. Wait for a drawable
-before selecting the newest publication and count it only on success.
+**Retroflux implementation.** The [SDL host](../apps/retroflux-handheld/src/host.rs)
+keeps the library presenter for software games. A hardware request goes to
+the [event thread](../apps/retroflux-handheld/src/drivers.rs) during loading.
+It supplies a GLES share group or retires the old swapchain before lending
+the window to the [negotiated Vulkan device](architecture.md#hardware-transfer-and-effects).
+Only the event thread calls SDL window APIs. A direct display plane is chosen on the
+worker with the candidate physical device. Neither route replays a game
+step or successful device negotiation. On exit the host cancels outstanding
+requests before joining the worker and releases its window afterward.
+The [Vulkan library presenter](../apps/retroflux-handheld/src/vulkan.rs)
+acquires before selecting a publication, retries missed swaps and reports
+only successful presents.
 
 ### Direct presentation on Linux
 

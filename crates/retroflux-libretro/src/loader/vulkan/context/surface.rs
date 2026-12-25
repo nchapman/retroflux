@@ -1,4 +1,4 @@
-//! Wayland WSI. As in RetroArch 1.22.2 (69a4f0e, vulkan_common.c), create
+//! Native WSI. As in RetroArch 1.22.2 (69a4f0e, vulkan_common.c), create
 //! the surface before device negotiation and require one shared queue.
 use ash::{Entry, Instance, khr, vk};
 
@@ -12,7 +12,11 @@ pub(super) struct Surface {
 }
 
 impl Surface {
-    pub fn new(entry: &Entry, instance: &Instance, window: &NativeWindow) -> Result<Self, String> {
+    pub fn wayland(
+        entry: &Entry,
+        instance: &Instance,
+        window: &NativeWindow,
+    ) -> Result<Self, String> {
         let (display, surface) = window.handles()?;
         if display.is_null() || surface.is_null() {
             return Err("missing Wayland display or surface".into());
@@ -21,16 +25,26 @@ impl Surface {
             .display(display.cast())
             .surface(surface.cast());
         let wayland = khr::wayland_surface::Instance::new(entry, instance);
-        let loader = khr::surface::Instance::new(entry, instance);
-        let window = window.clone();
         // SAFETY: Both instance extensions were enabled at creation. The
         // retained window keeps the Wayland objects live through destruction.
         let handle = unsafe { wayland.create_wayland_surface(&info, None) }
             .map_err(|e| format!("creating Vulkan Wayland surface: {e}"))?;
+        Self::adopt(entry, instance, window, handle)
+    }
+
+    pub fn adopt(
+        entry: &Entry,
+        instance: &Instance,
+        window: &NativeWindow,
+        handle: vk::SurfaceKHR,
+    ) -> Result<Self, String> {
+        if handle == vk::SurfaceKHR::null() {
+            return Err("null Vulkan surface".into());
+        }
         Ok(Self {
-            loader,
+            loader: khr::surface::Instance::new(entry, instance),
             handle,
-            _window: window,
+            _window: window.clone(),
         })
     }
 

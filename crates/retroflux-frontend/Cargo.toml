@@ -12,7 +12,7 @@ device-audio = ["playback", "retroflux-audio/device", "theme-sounds"]
 gles = ["device-audio", "retroflux-libretro/gles", "retroflux-video/gles"]
 theme-sounds = ["dep:cpal"]
 gpu = ["display", "retroflux-libretro?/gpu"]
-# The SDL presenter needs composition, not the desktop Wayland worker.
+# Composition alone does not require native libretro presentation.
 display = ["dep:wgpu", "retroflux-ui/gpu", "retroflux-ui/software", "retroflux-video/gpu"]
 
 [dependencies]

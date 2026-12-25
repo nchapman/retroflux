@@ -152,19 +152,13 @@ run = [
 ]
 
 [tasks."handheld:vulkan"]
-depends = ["pulse:stage-gles"]
-description = "Verify hardware Vulkan handheld presentation, video pixels and Pulse (Linux)"
+description = "Verify hardware Vulkan presentation, driver switching and fallback with Pulse (Linux)"
 run = """
 set -eu
 exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
 flock -w 120 9
 cargo test --locked --release -p retroflux-handheld --features parity vulkan_composes_and_presents_retained_video -- --ignored --nocapture
-log=$(mktemp)
-trap 'rm -f "$log"' EXIT
-cargo run --locked --release -p retroflux-handheld --features handheld -- --probe 2>"$log" || { cat "$log" >&2; exit 1; }
-cat "$log" >&2
-grep -q '^Retroflux: Vulkan on ' "$log" || { echo "Expected Vulkan, not fallback" >&2; exit 1; }
-grep -q '^Pulse GLES ' "$log" || { echo "Expected the packaged GLES core" >&2; exit 1; }
+sh tools/handheld-vulkan.sh
 """
 
 [tasks."handheld:check"]

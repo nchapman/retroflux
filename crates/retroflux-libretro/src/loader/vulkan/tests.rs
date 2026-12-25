@@ -734,3 +734,123 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
         device.free_memory(memory, None);
     }
 }
+
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+#[test]
+fn handheld_negotiates_host_extensions_skips_cpu_and_never_retries_offscreen() {
+    use crate::HandheldSurface;
+    use ash::{khr, vk::Handle};
+    use std::ffi::{CStr, CString};
+
+    struct Display;
+    // SAFETY: No native resources; reject creation before any surface is returned.
+    unsafe impl HandheldSurface for Display {
+        fn extensions(&self) -> Vec<CString> {
+            vec![khr::surface::NAME.into(), khr::display::NAME.into()]
+        }
+        fn size(&self) -> (u32, u32) {
+            (640, 480)
+        }
+        unsafe fn create(
+            &self,
+            _: &Entry,
+            _: &Instance,
+            gpu: vk::PhysicalDevice,
+        ) -> Result<vk::SurfaceKHR, String> {
+            assert_eq!(gpu.as_raw(), 2);
+            Err("no display plane".into())
+        }
+    }
+
+    unsafe extern "system" fn create(
+        info: *const vk::InstanceCreateInfo<'_>,
+        _: *const vk::AllocationCallbacks<'_>,
+        instance: *mut vk::Instance,
+    ) -> vk::Result {
+        // SAFETY: The loader lends a live creation descriptor and output slot.
+        unsafe {
+            if (*info).enabled_extension_count != 2
+                || Display.extensions().iter().enumerate().any(|(i, name)| {
+                    CStr::from_ptr(*(*info).pp_enabled_extension_names.add(i)) != name.as_c_str()
+                })
+            {
+                return vk::Result::ERROR_EXTENSION_NOT_PRESENT;
+            }
+            instance.write(vk::Instance::from_raw(1));
+        }
+        vk::Result::SUCCESS
+    }
+    unsafe extern "system" fn enumerate(
+        _: vk::Instance,
+        count: *mut u32,
+        devices: *mut vk::PhysicalDevice,
+    ) -> vk::Result {
+        // SAFETY: Ash requests the count first, then allocates two slots.
+        unsafe {
+            count.write(2);
+            if !devices.is_null() {
+                devices.write(vk::PhysicalDevice::from_raw(1));
+                devices.add(1).write(vk::PhysicalDevice::from_raw(2));
+            }
+        }
+        vk::Result::SUCCESS
+    }
+    unsafe extern "system" fn properties(
+        gpu: vk::PhysicalDevice,
+        out: *mut vk::PhysicalDeviceProperties,
+    ) {
+        let properties =
+            vk::PhysicalDeviceProperties::default().device_type(if gpu.as_raw() == 1 {
+                vk::PhysicalDeviceType::CPU
+            } else {
+                vk::PhysicalDeviceType::INTEGRATED_GPU
+            });
+        // SAFETY: Ash provides writable storage for one physical device.
+        unsafe { out.write(properties) };
+    }
+    unsafe extern "system" fn release(_: vk::Instance, _: *const vk::AllocationCallbacks<'_>) {}
+    unsafe extern "system" fn lookup(
+        _: vk::Instance,
+        name: *const c_char,
+    ) -> vk::PFN_vkVoidFunction {
+        // SAFETY: Ash supplies Vulkan names; erase only matching Vulkan ABIs.
+        unsafe {
+            match CStr::from_ptr(name).to_bytes() {
+                b"vkCreateInstance" => {
+                    std::mem::transmute::<vk::PFN_vkCreateInstance, vk::PFN_vkVoidFunction>(create)
+                }
+                b"vkEnumeratePhysicalDevices" => std::mem::transmute::<
+                    vk::PFN_vkEnumeratePhysicalDevices,
+                    vk::PFN_vkVoidFunction,
+                >(enumerate),
+                b"vkGetPhysicalDeviceProperties" => std::mem::transmute::<
+                    vk::PFN_vkGetPhysicalDeviceProperties,
+                    vk::PFN_vkVoidFunction,
+                >(properties),
+                b"vkDestroyInstance" => std::mem::transmute::<
+                    vk::PFN_vkDestroyInstance,
+                    vk::PFN_vkVoidFunction,
+                >(release),
+                _ => None,
+            }
+        }
+    }
+    // SAFETY: Static stubs cover the entire path up to failed surface creation.
+    static STUB: LazyLock<Entry> = LazyLock::new(|| unsafe {
+        Entry::from_static_fn(ash::StaticFn {
+            get_instance_proc_addr: lookup,
+        })
+    });
+    let window = crate::NativeWindow::handheld(Arc::new(Display));
+    assert_eq!(window.drawable_size(), Some((640, 480)));
+    assert!(window.handles().is_err());
+    let mut backend = Vulkan {
+        entry: &STUB,
+        output: RefCell::default(),
+        window: Some(window),
+        active: None,
+    };
+    let error = backend.prepare(Negotiation::default()).unwrap_err();
+    assert!(error.contains("no display plane"), "{error}");
+    assert!(backend.presents_natively());
+}

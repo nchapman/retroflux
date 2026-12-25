@@ -227,11 +227,6 @@ impl crate::renderer::Panel for Screen {
     fn window_id(&self) -> Option<u32> {
         Some(self.window.id())
     }
-
-    fn hardware_api(&self) -> Result<retroflux_libretro::HardwareApi, String> {
-        self.output()
-            .map(retroflux_libretro::HardwareApi::SharedGles)
-    }
 }
 
 impl Presentation for Screen {
@@ -257,6 +252,14 @@ impl Presentation for Screen {
         before_present: impl FnOnce(),
     ) -> AppResult<bool> {
         let Some((video, geometry)) = frames.latest() else {
+            // Keep the library until the first publication. An empty selection
+            // after a frame, however, retires the previous timeline.
+            if !self.first_frame {
+                self.frame.clear();
+                self.begin();
+                self.present(false, before_present)?;
+                self.first_frame = true;
+            }
             return Ok(false);
         };
         self.begin();

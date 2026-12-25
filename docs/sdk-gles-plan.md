@@ -4,7 +4,7 @@
 describes the implemented API and [release gates](sdk-video.md#implementation-and-release-gates).
 The [Linux EGL worker](../crates/retroflux-libretro/src/loader/hardware/gles.rs)
 hosts both direct SDK renderers and imported libretro cores. Desktop and Lab
-use readback; SDL2 handhelds share textures on GLES and use readback on Vulkan.
+use readback; SDL2 handhelds switch to shared GLES textures even from a Vulkan library.
 The items below are design goals, not a claim
 that every device or frontend has been tested.
 

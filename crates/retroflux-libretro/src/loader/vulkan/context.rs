@@ -71,7 +71,10 @@ impl Context {
     }
 
     pub fn new(entry: &Entry, hooks: Negotiation) -> Result<Self, String> {
-        Self::with_instance(entry, hooks, InstanceOwner::new(entry, hooks, false)?)
+        let owner = InstanceOwner::new(entry, hooks, &[])?;
+        let devices = owner.devices()?;
+        let queue = owner.select_queue(&devices)?;
+        Self::with_queue(entry, hooks, owner, &devices, queue)
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -80,9 +83,51 @@ impl Context {
         hooks: Negotiation,
         window: &super::super::native::NativeWindow,
     ) -> Result<Self, String> {
-        let mut owner = InstanceOwner::new(entry, hooks, true)?;
-        owner.surface = Some(surface::Surface::new(entry, &owner.instance, window)?);
-        Self::with_instance(entry, hooks, owner)
+        let extensions = window.vulkan_extensions()?;
+        let names = extensions
+            .iter()
+            .map(|name| name.as_c_str())
+            .collect::<Vec<_>>();
+        let mut owner = InstanceOwner::new(entry, hooks, &names)?;
+        let devices = owner.devices()?;
+        if let Some(host) = window.handheld_surface() {
+            // KHR_display planes belong to a physical device. Try hardware
+            // candidates before negotiating once with the resulting surface.
+            let mut error =
+                "no non-CPU Vulkan physical device for handheld presentation".to_string();
+            for &gpu in &devices {
+                // SAFETY: Enumerated from this live instance.
+                let properties = unsafe { owner.instance.get_physical_device_properties(gpu) };
+                if properties.device_type == vk::PhysicalDeviceType::CPU {
+                    continue;
+                }
+                // SAFETY: This instance enabled the host's extensions and
+                // enumerated this physical device. It outlives the surface.
+                let candidate =
+                    unsafe { host.create(entry, &owner.instance, gpu) }.and_then(|handle| {
+                        owner.surface = Some(surface::Surface::adopt(
+                            entry,
+                            &owner.instance,
+                            window,
+                            handle,
+                        )?);
+                        owner.select_queue(&[gpu])
+                    });
+                match candidate {
+                    // Also constrain the v2 null-candidate retry: never adopt
+                    // a CPU device or a different GPU's display plane.
+                    Ok(queue) => return Self::with_queue(entry, hooks, owner, &[gpu], queue),
+                    Err(reason) => {
+                        owner.surface = None;
+                        error = format!("handheld Vulkan surface: {reason}");
+                    }
+                }
+            }
+            return Err(error);
+        }
+        owner.surface = Some(surface::Surface::wayland(entry, &owner.instance, window)?);
+        let queue = owner.select_queue(&devices)?;
+        Self::with_queue(entry, hooks, owner, &devices, queue)
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -90,16 +135,14 @@ impl Context {
         self.owner.surface_handle()
     }
 
-    fn with_instance(
+    fn with_queue(
         entry: &Entry,
         hooks: Negotiation,
         mut owner: InstanceOwner,
+        devices: &[vk::PhysicalDevice],
+        (gpu, family): (vk::PhysicalDevice, u32),
     ) -> Result<Self, String> {
         let instance = &owner.instance;
-        // SAFETY: Physical devices and queue families belong to this instance.
-        let devices = unsafe { instance.enumerate_physical_devices() }
-            .map_err(|e| format!("enumerating Vulkan devices: {e}"))?;
-        let (gpu, family) = owner.select_queue(&devices)?;
         let surface = owner.surface_handle();
         let request = DeviceRequest {
             instance: instance.clone(),
@@ -143,7 +186,7 @@ impl Context {
                     .unwrap_or_else(|e| e.into_inner())
                     .validate(&raw, _candidate)?;
                 if !surface.supports(raw.gpu, raw.family)? {
-                    return Err("core Vulkan queue cannot present to the Wayland surface".into());
+                    return Err("core Vulkan queue cannot present to the surface".into());
                 }
             }
             return Ok(context);
@@ -176,6 +219,12 @@ fn usable(properties: &vk::QueueFamilyProperties) -> bool {
 }
 
 impl InstanceOwner {
+    fn devices(&self) -> Result<Vec<vk::PhysicalDevice>, String> {
+        // SAFETY: The instance is live through device negotiation.
+        unsafe { self.instance.enumerate_physical_devices() }
+            .map_err(|e| format!("enumerating Vulkan devices: {e}"))
+    }
+
     fn surface_handle(&self) -> vk::SurfaceKHR {
         #[cfg(all(target_os = "linux", feature = "gpu"))]
         if let Some(surface) = &self.surface {
@@ -222,12 +271,15 @@ impl InstanceOwner {
             }
         }
         if self.surface_handle() != vk::SurfaceKHR::null() {
-            return Err("no Vulkan graphics and compute queue with Wayland presentation and VK_KHR_swapchain".into());
+            return Err(
+                "no Vulkan graphics and compute queue with presentation and VK_KHR_swapchain"
+                    .into(),
+            );
         }
         Err("no Vulkan graphics and compute queue".into())
     }
 
-    fn new(entry: &Entry, hooks: Negotiation, native: bool) -> Result<Self, String> {
+    fn new(entry: &Entry, hooks: Negotiation, extensions: &[&CStr]) -> Result<Self, String> {
         // SAFETY: A negotiated callback returns a borrowed description valid
         // through device creation. Legacy cores may omit it or return NULL.
         let app = hooks
@@ -260,7 +312,7 @@ impl InstanceOwner {
         };
         let request = InstanceRequest {
             entry,
-            native,
+            extensions,
             created: Mutex::new(vk::Instance::null()),
         };
         if let Some(create) = hooks.create_instance {
@@ -285,14 +337,14 @@ impl InstanceOwner {
                 #[cfg(all(target_os = "linux", feature = "gpu"))]
                 surface: None,
             };
-            if native
+            if !extensions.is_empty()
                 && owner.instance.handle()
                     != request
                         .created
                         .into_inner()
                         .unwrap_or_else(|e| e.into_inner())
             {
-                return Err("core bypassed Vulkan Wayland instance negotiation".into());
+                return Err("core bypassed native Vulkan instance negotiation".into());
             }
             return Ok(owner);
         }
@@ -416,7 +468,7 @@ unsafe fn extend_names(
 
 struct InstanceRequest<'a> {
     entry: &'a Entry,
-    native: bool,
+    extensions: &'a [&'a CStr],
     created: Mutex<vk::Instance>,
 }
 
@@ -427,11 +479,11 @@ impl InstanceRequest<'_> {
     ) -> Result<Instance, vk::Result> {
         // SAFETY: The caller lends all instance options through creation.
         unsafe {
-            if self.native {
+            if !self.extensions.is_empty() {
                 let names = extend_names(
                     info.pp_enabled_extension_names,
                     info.enabled_extension_count,
-                    &[ash::khr::surface::NAME, ash::khr::wayland_surface::NAME],
+                    self.extensions,
                 )?;
                 return self
                     .entry

@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::drivers::{self, Pending, Screens};
 use crate::input::Controls;
-use crate::renderer::{self, Panel, Renderer};
+use crate::renderer::Renderer;
 use crate::{Device, Storage};
-use retroflux_frontend::Application;
 use retroflux_handheld::{Mapping, Session};
 use retroflux_libretro::HardwareApi;
 
@@ -20,7 +20,7 @@ use retroflux_libretro::HardwareApi;
 pub struct Wakes(Arc<AtomicBool>);
 
 impl Wakes {
-    pub fn sender(&self, events: &sdl2::EventSubsystem) -> impl Fn() + Send + 'static {
+    pub fn sender(&self, events: &sdl2::EventSubsystem) -> impl Fn() + Send + Sync + 'static {
         let sender = events.event_sender();
         let queued = self.0.clone();
         move || {
@@ -83,6 +83,15 @@ fn open(device: Device, joysticks: &sdl2::JoystickSubsystem, index: u32) -> Opti
     }
 }
 
+pub fn open_core(core: SelectedCore) -> Result<retroflux_libretro::LibretroCore, String> {
+    core.open_with(|path| {
+        #[allow(unsafe_code)]
+        // SAFETY: Only the trusted installation or an explicit --trusted-core
+        // can supply the path. The host joins each worker before reloading.
+        unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }.map_err(|e| e.to_string())
+    })
+}
+
 pub fn start(
     storage: &Storage,
     launch: retroflux_frontend::Launch,
@@ -94,13 +103,7 @@ pub fn start(
         launch,
         &storage.saves,
         move || {
-            let mut core = core.open_with(|path| {
-                #[allow(unsafe_code)]
-                // SAFETY: Only the trusted installation or an explicit --trusted-core
-                // can supply the path. The host joins each worker before reloading.
-                unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }
-                    .map_err(|e| e.to_string())
-            })?;
+            let mut core = open_core(core)?;
             core.set_hardware_api(api);
             Ok(core)
         },
@@ -121,68 +124,73 @@ pub fn run(
         .map(|(path, types)| Mapping::new(&path, &types, &storage.roms))
         .transpose()?;
     let mut app = storage.application(mapping.iter().flat_map(Mapping::extensions))?;
-    let mut screen = renderer::open(device, fullscreen, &mut app)?;
-    match &mut screen {
-        Renderer::Gles(screen) => play(
-            &sdl,
-            &storage,
-            fullscreen,
-            ready,
-            mapping,
-            app,
-            screen.as_mut(),
-        ),
-        Renderer::Vulkan(screen) => play(
-            &sdl,
-            &storage,
-            fullscreen,
-            ready,
-            mapping,
-            app,
-            screen.as_mut(),
-        ),
-    }
-}
-
-// Keep the selected panel alive until the last worker has joined.
-fn play(
-    sdl: &sdl2::Sdl,
-    storage: &Storage,
-    require_controller: bool,
-    ready: Option<PathBuf>,
-    mapping: Option<Mapping>,
-    app: Application<Game>,
-    screen: &mut impl Panel,
-) -> AppResult<()> {
-    let device = storage.device;
+    let mut screens = Screens::open(device, fullscreen, &mut app)?;
     let events = sdl.event()?;
     let mut pump = sdl.event_pump()?;
     let joysticks = sdl.joystick()?;
     let mut stick = (0..joysticks.num_joysticks()?).find_map(|i| open(device, &joysticks, i));
-    if require_controller && stick.is_none() {
+    if fullscreen && stick.is_none() {
         return Err(format!("Missing {device:?} controller").into());
     }
-    let api = screen.hardware_api().unwrap_or_else(|error| {
-        eprintln!("GLES sharing unavailable; using the standard Libretro video path: {error}");
-        HardwareApi::Auto
-    });
+    let prefer_vulkan = screens.preferred_vulkan;
+    let (started, queued) = std::sync::mpsc::channel();
     let wakes = Wakes::default();
     let mut controls = Controls::new(device);
     let mut host = Session::new(app, device.size(), ready, |launch| {
-        let core = retroflux_handheld::select_core(storage, &launch, mapping.as_ref())?;
-        start(storage, launch, core, api, wakes.sender(&events))
+        let core = retroflux_handheld::select_core(&storage, &launch, mapping.as_ref())?;
+        let (game, display) =
+            drivers::start(&storage, launch, core, prefer_vulkan, wakes.sender(&events))?;
+        started.send(display).map_err(|_| "display closed")?;
+        Ok(game)
     });
-    let mut refresh_millihertz = screen.refresh_millihertz();
+    // Cancel pending requests before Game's join on every exit, including
+    // propagation of a draw error. The actual windows outlive both.
+    let launches = queued;
+    let mut pending: Option<Pending> = None;
+    let mut refresh_millihertz = screens.refresh();
     host.app.set_display_refresh_millihertz(refresh_millihertz);
     'main: loop {
-        let timeout = host.update(screen)?;
+        if let Some(launch) = &mut pending {
+            host.advance(&mut launch.display);
+        } else {
+            match screens.panel.as_mut().expect("library presenter") {
+                Renderer::Gles(p) => host.advance(p.as_mut()),
+                Renderer::Vulkan(p) => host.advance(p.as_mut()),
+            }
+        }
+        let previous_window = screens.window_id();
+        if pending.is_some() && !host.app.playing() {
+            pending = None;
+            screens.restore(&mut host.app)?;
+        }
+        if let Ok(launch) = launches.try_recv() {
+            pending = Some(launch);
+        }
+        let ready = match &mut pending {
+            Some(launch) => screens.service(launch, &mut host.app)?,
+            None => true,
+        };
+        if screens.window_id() != previous_window {
+            controls = Controls::new(device);
+            host.focused = true;
+            host.reset();
+            host.dirty = true;
+            refresh_millihertz = screens.refresh();
+            host.app.set_display_refresh_millihertz(refresh_millihertz);
+        }
+        let timeout = if ready {
+            host.render_with(|app, _, before| screens.draw(pending.as_mut(), app, before))?
+        } else {
+            // Also service requests when an SDL notice couldn't be queued.
+            16
+        };
         let first = pump.wait_event_timeout(timeout);
         let mut check_display = false;
         for event in first.into_iter().chain(pump.poll_iter()).take(128) {
             let id = stick.as_ref().map(Joystick::instance_id);
             match event {
                 // Failed startup windows can leave focus or close events queued.
-                SdlEvent::Window { window_id, .. } if Some(window_id) != screen.window_id() => {
+                SdlEvent::Window { window_id, .. } if Some(window_id) != screens.window_id() => {
                     continue;
                 }
                 SdlEvent::Quit { .. }
@@ -233,13 +241,15 @@ fn play(
             }
         }
         if check_display {
-            let rate = screen.refresh_millihertz();
+            let rate = screens.refresh();
             if rate != refresh_millihertz {
                 refresh_millihertz = rate;
                 host.app.set_display_refresh_millihertz(rate);
             }
         }
     }
+    drop(launches);
+    drop(pending);
     host.app.close()?;
     Ok(())
 }

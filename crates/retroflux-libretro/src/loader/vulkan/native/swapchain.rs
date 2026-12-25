@@ -51,7 +51,7 @@ fn choose_format(formats: &[vk::SurfaceFormatKHR]) -> Result<vk::SurfaceFormatKH
                     vk::Format::B8G8R8A8_UNORM | vk::Format::R8G8B8A8_UNORM
                 )
         })
-        .ok_or_else(|| "Wayland Vulkan surface lacks a nonlinear UNORM color target".into())
+        .ok_or_else(|| "Vulkan surface lacks a nonlinear UNORM color target".into())
 }
 
 impl Swapchain {
@@ -121,7 +121,7 @@ impl Swapchain {
         // SAFETY: No previous chain remains on this dedicated surface. All
         // capabilities above were queried for the selected physical device.
         let handle = unsafe { loader.create_swapchain(&info, None) }
-            .map_err(|e| format!("creating Wayland swapchain: {e}"))?;
+            .map_err(|e| format!("creating Vulkan swapchain: {e}"))?;
         let mut chain = Self {
             device: ctx.device.clone(),
             loader,
@@ -134,7 +134,7 @@ impl Swapchain {
         };
         chain
             .create_targets(format.format)
-            .map_err(|e| format!("creating Wayland swapchain targets: {e}"))?;
+            .map_err(|e| format!("creating Vulkan swapchain targets: {e}"))?;
         Ok(chain)
     }
 

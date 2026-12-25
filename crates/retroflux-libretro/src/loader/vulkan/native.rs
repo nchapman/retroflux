@@ -51,6 +51,7 @@ pub(super) struct Presenter {
     slots: Vec<Slot>,
     chain: Option<Swapchain>,
     outdated: bool,
+    missed: bool,
 }
 
 impl Drop for Presenter {
@@ -84,6 +85,7 @@ impl Presenter {
             normalize: Pipeline::normalize(&ctx.device)?,
             slots: Vec::with_capacity(SLOT_COUNT),
             outdated: false,
+            missed: false,
         };
         for _ in 0..SLOT_COUNT {
             let commands = Readback::new(ctx)?;
@@ -92,7 +94,7 @@ impl Presenter {
                 ctx.device
                     .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
             }
-            .map_err(|e| format!("creating Wayland acquire semaphore: {e}"))?;
+            .map_err(|e| format!("creating Vulkan acquire semaphore: {e}"))?;
             output.slots.push(Slot {
                 scene: Scene::default(),
                 upload: None,
@@ -166,7 +168,10 @@ impl Presenter {
             )
         } {
             Ok((index, suboptimal)) => {
-                self.outdated = suboptimal;
+                // Fixed panels may remain suboptimal indefinitely. Like RetroArch
+                // 909983a vulkan_common.c:8102–8121, wait for an actual size
+                // change or OUT_OF_DATE rather than rebuilding every frame.
+                self.outdated = suboptimal && self.window.handheld_surface().is_none();
                 Ok(Some(index))
             }
             Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Ok(None),
@@ -189,6 +194,16 @@ impl Presenter {
     pub fn invalidate_frame(&mut self) {
         // Submission slots retain their own scene references until retirement.
         self.scene.invalidate_frame();
+        self.missed = false;
+    }
+
+    /// A repeat normally needs no new swap. If the last draw missed the
+    /// panel, retry the retained image, never the core's commands or waits.
+    pub fn repeat(&mut self, ctx: &Context) -> Result<(), &'static str> {
+        if self.missed {
+            self.redraw(ctx)?;
+        }
+        self.retire_next()
     }
 
     pub fn redraw(&mut self, ctx: &Context) -> Result<(), &'static str> {
@@ -196,6 +211,11 @@ impl Presenter {
             // A resize may invalidate the image between acquire and present.
             // Retry a one-shot UI change once, without consuming core work.
             self.render(ctx, REDRAW, Frame::default(), None)?;
+        }
+        if self.missed
+            && let Some(host) = self.window.handheld_surface()
+        {
+            host.request_redraw();
         }
         Ok(())
     }
@@ -248,6 +268,7 @@ impl Presenter {
                 return Err(error);
             }
         };
+        self.missed = self.window.handheld_surface().is_some();
         if image.is_none() && fresh.is_none() {
             return Ok(false);
         }
@@ -366,8 +387,9 @@ impl Presenter {
         });
         match result {
             Ok(suboptimal) => {
+                self.missed = false;
                 self.window.presented(call);
-                self.outdated |= suboptimal;
+                self.outdated |= suboptimal && self.window.handheld_surface().is_none();
                 Ok(false)
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {

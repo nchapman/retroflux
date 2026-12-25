@@ -1,4 +1,4 @@
-//! Same-device Wayland presentation. Only immutable UI snapshots cross to the
+//! Same-device presentation. Only immutable UI snapshots cross to the
 //! owner thread; core images stay on its device even while the menu is open.
 use std::sync::{Arc, Mutex};
 
@@ -11,9 +11,29 @@ use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 #[derive(Default)]
 struct State {
     active: Option<bool>,
+    hardware: bool,
     pending: Option<(Scale, NativeComposition)>,
     draws: usize,
+    game_draws: usize,
     has_frame: bool,
+    invalidated: bool,
+}
+
+impl State {
+    fn record(&mut self, draws: usize, stepped: bool, cleared: bool) -> bool {
+        self.draws += draws;
+        if stepped {
+            self.game_draws += draws;
+        }
+        // A missed swap must leave the clear eligible for a retry. A menu
+        // redraw alone doesn't clear the panel when the overlay is dismissed.
+        if draws > 0 && (cleared || stepped) {
+            self.invalidated = false;
+        }
+        let first = stepped && draws > 0 && !self.has_frame;
+        self.has_frame |= first;
+        first
+    }
 }
 
 #[derive(Clone, Default)]
@@ -45,23 +65,33 @@ impl Changes {
                 .compose_native(video.scale, composition, false)
                 .map_err(|e| e.to_string())?;
         }
-        self.0.lock().unwrap().active = Some(active);
+        let mut state = self.0.lock().unwrap();
+        state.hardware = session.uses_hardware();
+        state.active = Some(active);
         Ok(())
     }
 
     pub(super) fn redraw(&self, session: &mut LibretroSession) -> Result<(), String> {
         let pending = self.0.lock().unwrap().pending.take();
         if let Some((scale, composition)) = pending {
+            let cleared = composition.overlay.is_none();
             session
                 .compose_native(scale, composition, true)
                 .map_err(|e| e.to_string())?;
-            self.record(session, false);
+            if let Some(activity) = session.take_native_presentation() {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .record(activity.draws, false, cleared);
+            }
         }
         Ok(())
     }
 
     pub(super) fn invalidate(&self) {
-        self.0.lock().unwrap().has_frame = false;
+        let mut state = self.0.lock().unwrap();
+        state.has_frame = false;
+        state.invalidated = true;
     }
 
     /// Wake the library on the first drawable game frame, not on every swap.
@@ -69,11 +99,10 @@ impl Changes {
         let Some(activity) = session.take_native_presentation() else {
             return false;
         };
-        let mut state = self.0.lock().unwrap();
-        state.draws += activity.draws;
-        let first = stepped && activity.draws > 0 && !state.has_frame;
-        state.has_frame |= first;
-        first
+        self.0
+            .lock()
+            .unwrap()
+            .record(activity.draws, stepped, false)
     }
 }
 
@@ -81,7 +110,7 @@ fn scanlines() -> Arc<[String]> {
     Arc::from([include_str!("../../../../../examples/shaders/scanlines.wgsl").to_owned()])
 }
 
-/// One desktop launch. Pair with `Resources::with_native` before starting the
+/// One native-capable launch. Pair with `Resources::with_native` before starting the
 /// worker. Submit changes with `Game::redraw_native` after drawing the screen.
 pub struct NativeDisplay {
     pub(crate) changes: Changes,
@@ -113,6 +142,21 @@ impl NativeDisplay {
     /// None during negotiation; false releases the window to the normal sink.
     pub fn active(&self) -> Option<bool> {
         self.changes.0.lock().unwrap().active
+    }
+
+    /// A software fallback must not keep a panel opened for a rejected request.
+    pub fn uses_hardware(&self) -> bool {
+        self.changes.0.lock().unwrap().hardware
+    }
+
+    /// Successful core-step presentations, excluding redraws and menu swaps.
+    pub fn game_draws(&self) -> usize {
+        self.changes.0.lock().unwrap().game_draws
+    }
+
+    pub fn redraws(&self) -> usize {
+        let state = self.changes.0.lock().unwrap();
+        state.draws - state.game_draws
     }
 
     pub fn draws(&self) -> usize {
@@ -174,7 +218,11 @@ impl Presentation for NativeDisplay {
         _: &mut FrameReceiver,
         _: impl FnOnce(),
     ) -> AppResult<bool> {
-        if size.0 != 0 && size.1 != 0 && self.direct_frame() {
+        let ready = {
+            let state = self.changes.0.lock().unwrap();
+            state.has_frame || state.invalidated
+        };
+        if size.0 != 0 && size.1 != 0 && ready {
             self.submit(None);
         }
         Ok(false)
@@ -255,6 +303,30 @@ mod tests {
         display.changes.0.lock().unwrap().has_frame = true;
         display.draw_latest((2, 2), &mut frames, || {}).unwrap();
         assert!(display.composition.overlay.is_none());
+    }
+
+    #[test]
+    fn reset_requests_a_clear_without_reporting_a_game_frame() {
+        let mut display = NativeDisplay::new(vec![]);
+        display.changes.0.lock().unwrap().pending = None;
+        display.changes.invalidate();
+        let (_, mut frames) = retroflux_video::frame_channel();
+        assert!(
+            !display
+                .draw_latest((2, 2), &mut frames, || panic!())
+                .unwrap()
+        );
+        assert!(!display.direct_frame());
+        let mut state = display.changes.0.lock().unwrap();
+        assert!(state.pending.take().unwrap().1.overlay.is_none());
+        assert!(!state.record(0, false, true));
+        assert!(state.invalidated);
+        assert!(!state.record(1, false, true));
+        drop(state);
+        assert_eq!(display.redraws(), 1);
+        assert_eq!(display.game_draws(), 0);
+        display.draw_latest((2, 2), &mut frames, || {}).unwrap();
+        assert!(display.changes.0.lock().unwrap().pending.is_none());
     }
 
     #[test]
