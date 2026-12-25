@@ -379,3 +379,35 @@ fn older_sdk_snapshot_restores_machine_but_resumes_newer_ram_and_rtc() {
     run("restore older machine", &["--load-state", "1"], "1 4 6");
     run("restart after restore", &[], "0 6 9");
 }
+
+#[test]
+fn exported_step_error_fails_without_saving_but_shutdown_commits() {
+    let guest = support::build_cdylib("retroflux-libretro-export", Some("save_guest"));
+    // With persistence disabled, no final RAM read can mask a mistaken clean stop.
+    for (content, flags, code) in [
+        ("fail", OPT_OUT, 1),
+        ("fail", HEADLESS, 1),
+        ("shutdown", HEADLESS, 0),
+    ] {
+        let game = Game::new();
+        fs::write(game.dir.0.join(game.content), content).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
+            .current_dir(&game.dir.0)
+            .args(["run", "--core"])
+            .arg(&guest)
+            .args([game.content, "--save-dir", "saves", "--frames", "2"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{content}: {output:?}");
+        if code == 0 {
+            let [path]: [_; 1] = game.files().try_into().unwrap();
+            assert_eq!(fs::read(path).unwrap(), [2]);
+        } else {
+            assert!(game.files().is_empty());
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("save guest step error"), "{stderr}");
+            assert!(stderr.contains("exported emulator step failed"), "{stderr}");
+        }
+    }
+}

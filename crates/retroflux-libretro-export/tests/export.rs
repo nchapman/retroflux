@@ -460,15 +460,17 @@ fn panic_shutdown_error_wrong_format_and_invalid_calls_stop_once() {
             retro_deinit();
         }
         let log = LOG.take();
-        assert_eq!(
-            log.commands,
-            [
-                sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME,
-                sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
-                sys::RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
-                sys::RETRO_ENVIRONMENT_SHUTDOWN
-            ]
-        );
+        let mut expected = vec![
+            sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME,
+            sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
+            sys::RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
+        ];
+        if matches!(mode, 4..=6) {
+            // This frontend rejects private commands; shutdown must still follow.
+            expected.push(sys::RETROFLUX_ENVIRONMENT_STEP_FAILED);
+        }
+        expected.push(sys::RETRO_ENVIRONMENT_SHUTDOWN);
+        assert_eq!(log.commands, expected, "mode {mode}");
         assert!(log.motors.is_empty());
         assert_eq!(log.polls, usize::from(mode != 7));
         assert!(log.pixels.is_empty() && log.samples.is_empty());

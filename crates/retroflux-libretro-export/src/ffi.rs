@@ -801,8 +801,11 @@ impl<E: Emulator> Export<E> {
                 Ok(Step::Shutdown) => state.callbacks.shutdown(),
                 Err(error) => {
                     self.failed.store(true, Relaxed);
+                    state.callbacks.step_failed();
                     if let Some(hw) = &state.hardware {
                         eprintln!("video: {:?} frame failed: {error}", hw.api);
+                    } else {
+                        eprintln!("emulator step failed: {error}");
                     }
                 }
             }

@@ -24,6 +24,7 @@ struct Route<'call, 'services> {
     host: Option<&'call mut Host<'services>>,
     running: bool,
     failure: Option<&'static str>,
+    step_failed: bool,
 }
 
 struct ClearRoute;
@@ -74,6 +75,7 @@ pub(super) fn invoke<T>(
         host,
         running,
         failure: None,
+        step_failed: false,
     };
     ACTIVE.set((&raw mut route).cast());
     let guard = ClearRoute;
@@ -89,6 +91,7 @@ pub(super) fn invoke<T>(
     check_thread()?;
     match route.failure {
         Some(reason) => Err(CoreError::Callback(reason)),
+        None if route.step_failed => Err(CoreError::Callback("exported emulator step failed")),
         None => Ok(result),
     }
 }
@@ -130,8 +133,17 @@ fn dispatch<T: Copy>(fallback: T, action: impl FnOnce(&mut Route<'_, '_>) -> Res
 
 pub(super) unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
     dispatch(false, |r| {
-        // SAFETY: open requires a valid argument for the command, used synchronously.
-        let accepted = unsafe { r.env.command(r.host.as_deref_mut(), r.running, cmd, data) };
+        let accepted = if cmd == RETROFLUX_ENVIRONMENT_STEP_FAILED {
+            // Keep routing motor stops and SHUTDOWN until retro_run returns.
+            if !r.running || !data.is_null() {
+                return Ok(false);
+            }
+            r.step_failed = true;
+            true
+        } else {
+            // SAFETY: open requires a valid argument for the command, used synchronously.
+            unsafe { r.env.command(r.host.as_deref_mut(), r.running, cmd, data) }
+        };
         if let Some(report) = &mut r.env.report {
             report.command(cmd, accepted);
         }

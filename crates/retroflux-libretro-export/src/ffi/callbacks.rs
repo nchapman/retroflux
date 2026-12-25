@@ -223,6 +223,15 @@ impl Callbacks {
         self.active_motors.get_mut().clear();
     }
 
+    pub fn step_failed(&self) {
+        if let Some(env) = self.environment {
+            // RetroArch 69a4f0e runloop.c treats SHUTDOWN as a stop without
+            // an error status. Always send it even if this extension is refused.
+            // SAFETY: The marker takes no payload and runs inside retro_run.
+            unsafe { env(sys::RETROFLUX_ENVIRONMENT_STEP_FAILED, ptr::null_mut()) };
+        }
+    }
+
     pub fn shutdown(&mut self) {
         self.stop_rumble(None);
         if let Some(env) = self.environment.take() {
