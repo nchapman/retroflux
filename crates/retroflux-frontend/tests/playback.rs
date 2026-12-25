@@ -353,6 +353,46 @@ fn losing_focus_releases_momentary_fast_forward_even_without_a_key_up() {
 }
 
 #[test]
+fn checkpoint_conflict_is_visible_and_a_rejected_load_never_publishes_battery() {
+    use retroflux_runtime::{SaveFile, StateSlots};
+    use std::fs;
+
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("conflict.pulse");
+    fs::write(&rom, [3]).unwrap();
+    let ram = SaveFile::open(&dir.0, "Pulse", &[3][..], 1)
+        .unwrap()
+        .path()
+        .to_owned();
+    let slots =
+        StateSlots::new(&dir.0, "Pulse", env!("CARGO_PKG_VERSION"), Some(&[3][..])).unwrap();
+    slots.save(0, &[255]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    )
+    .unwrap();
+    game.set_active(true);
+    next(&mut game, &wakes);
+    fs::write(&ram, [99]).unwrap();
+    game.set_active(false);
+    let pause = next(&mut game, &wakes);
+    assert_eq!(pause.indicator, Some("Paused"));
+    assert!(pause.message.contains("RAM save failed"));
+    assert_eq!(fs::read(&ram).unwrap(), [99]);
+    // Remove the conflict. A normal exit would now publish the core's RAM.
+    fs::remove_file(&ram).unwrap();
+    game.screen().unwrap().control.command(Command::Load);
+    game.finish().unwrap_err();
+    assert!(!ram.exists());
+    assert!(!slots.path(255).exists());
+}
+
+#[test]
 fn failed_teardown_preserves_the_last_pause_checkpoint() {
     const CHILD: &str = "RETROFLUX_TEARDOWN_FIXTURE";
     if std::env::var_os(CHILD).is_none() {

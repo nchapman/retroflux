@@ -515,6 +515,19 @@ fn failed_unpresented_and_direct_starts_do_not_record_the_selected_game() {
 }
 
 #[test]
+fn shutdown_reports_display_and_finish_errors_and_consumes_backend_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = library_app(temp.path());
+    app.input(Event::Button(Button::A, false)).unwrap();
+    let _video = start_game(&mut app);
+    app.game().unwrap().control.finish_error = Some("save failed".into());
+    let error = app.shutdown(Err("display lost".into())).unwrap_err();
+    assert_eq!(error.to_string(), "display lost; closing game: save failed");
+    assert!(!app.playing());
+    app.shutdown(Ok(())).unwrap();
+}
+
+#[test]
 fn backend_failure_after_first_frame_keeps_the_launch_but_not_playtime() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());

@@ -53,10 +53,17 @@ Retroflux is running.
 
 The [registry](../crates/retroflux-library/src/systems/data.rs) covers the
 195 systems in the pinned Unix definitions. It separates IDs, full names,
-theme directories and extensions. Desktop browsing accepts those extensions
-case-insensitively, not necessarily playable by your core. An unregistered
-system keeps its literal directory name and uses the host's explicit format
-list. Loose files under the ROM root don't belong to a system and are ignored.
+theme directories and extensions. All launchers accept those extensions
+case-insensitively. An unregistered system keeps its literal directory name
+and uses the [shared format list](../crates/retroflux-frontend/src/environment/catalog.rs),
+including bundled formats and any explicitly authorized extra extensions.
+Loose files under the ROM root don't belong to a system and are ignored.
+
+A visible game need not have a compatible core installed. **Browse-only**
+uses the same catalog but opens details instead of requesting playback.
+Discovery never takes core paths, mappings or format declarations from ROMs.
+Preferences such as UI size stay with the launcher's data directory, even
+when several installations browse the same ROMs.
 See [Android](android.md), [Linux handhelds](handheld.md) and [Miyoo Mini](miyoo-mini.md)
 for their narrower playback formats and storage locations.
 
@@ -315,7 +322,9 @@ restored memory. Use Fresh to recover. Headless `run` never auto-resumes.
 
 **Previously launched a disc directly?** Launch that same image to use its
 existing saves and resume point. A playlist is a different launch target.
-To see individual images alongside their playlists without editing the library:
+When disc switching isn't known to be available, the launcher keeps the
+images visible beside the playlist. Desktop normally groups matching sibling
+images. To show them for one invocation without editing the library:
 
 ```sh
 mise run ui -- "$HOME/Retroflux" --show-discs

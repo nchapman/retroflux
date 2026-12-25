@@ -10,7 +10,7 @@ use retroflux_libretro::LibretroCore;
 impl SelectedCore {
     /// The host authorizes the load on the worker. Check the actual core
     /// before passing it any content.
-    pub fn open_with(
+    pub(crate) fn open_with(
         self,
         load: impl FnOnce(&Path) -> Result<LibretroCore, String>,
     ) -> Result<LibretroCore, String> {

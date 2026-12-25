@@ -1,5 +1,7 @@
 //! Libretro playback for event-driven hosts. No window or OS
 //! handles cross this boundary; the host provides storage and a wake callback.
+mod plan;
+pub use plan::LaunchPlan;
 mod worker;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use worker::native::NativeDisplay;
@@ -160,18 +162,9 @@ pub struct Game {
 }
 
 impl Game {
-    /// Open a host-authorized core on its playback thread. Loading and
-    /// playback errors are returned by `Backend::finish`.
-    #[cfg(feature = "device-audio")]
-    pub fn start_libretro(
-        launch: Launch,
-        resources: impl Into<Resources>,
-        open: impl FnOnce() -> Result<LibretroCore, String> + Send + 'static,
-        wake: impl Fn() + Send + 'static,
-    ) -> Result<Self, String> {
-        Self::start_libretro_with_audio(launch, resources, open, wake, worker::open_sound)
-    }
-
+    /// Low-level entry for independently provisioned test fixtures. Interactive
+    /// hosts use `Resolver::plan` to bind the core and storage to the request.
+    /// Playback errors are returned by `Backend::finish`.
     /// Open audio on the worker. Menu pauses retain healthy streams; loss
     /// of focus and shutdown release them. Returning `None` continues muted
     /// until the next resume.
@@ -302,6 +295,9 @@ impl Game {
 }
 
 impl Backend for Game {
+    fn set_active(&mut self, active: bool) {
+        Game::set_active(self, active);
+    }
     type Control = PlaybackControl;
     fn screen(&mut self) -> Option<&mut GameScreen<PlaybackControl>> {
         Some(&mut self.screen)

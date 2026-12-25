@@ -3,8 +3,11 @@
 use std::path::PathBuf;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
-use retroflux_frontend::environment::Root;
-use retroflux_frontend::menu::{EXTENSIONS, Menu, ThemeSettings};
+use retroflux_frontend::environment::{
+    Root,
+    catalog::{DiscSwitching, Mode, Policy},
+};
+use retroflux_frontend::menu::{Menu, ThemeSettings};
 
 mod host;
 use retroflux_frontend::emulators::Resolver;
@@ -72,18 +75,23 @@ fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<Resolver>)> {
         });
     if let Some(path) = args.get_one::<PathBuf>("root") {
         let root = Root::open(path)?;
-        let library = root.library(args.get_flag("show-discs"))?;
-        let resolver = if args.get_flag("browse-only") {
-            None
+        let mode = if args.get_flag("browse-only") {
+            Mode::BrowseOnly
         } else {
-            Some(resolver(&root)?)
+            Mode::RequestLaunch
         };
-        let mut menu = Menu::with_storage(
-            library,
-            root.path().to_owned(),
-            resolver.is_some(),
-            EXTENSIONS,
+        let policy = Policy::new(
+            mode,
+            DiscSwitching::Available,
+            args.get_flag("show-discs"),
+            [],
         );
+        let library = root.library(&policy)?;
+        let resolver = match mode {
+            Mode::BrowseOnly => None,
+            Mode::RequestLaunch => Some(resolver(&root)?),
+        };
+        let mut menu = Menu::catalog(library, root.path().to_owned(), &policy);
         #[cfg(target_os = "linux")]
         menu.set_battery_reader(linux_power::battery);
         match root.theme_dirs() {

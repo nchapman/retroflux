@@ -34,6 +34,7 @@ pub(super) fn enabled(scenario: &str) -> bool {
     matches!(
         scenario,
         "observe"
+            | "observe-unnegotiated"
             | "observe-memory"
             | "observe-path"
             | "observe-reject"
@@ -85,7 +86,10 @@ impl Core {
             "define key=diagnostic_mode choices=first|second accepted={accepted}"
         ));
         if self.scenario.starts_with("state-")
-            || matches!(self.scenario.as_str(), "observe" | "observe-reject")
+            || matches!(
+                self.scenario.as_str(),
+                "observe" | "observe-unnegotiated" | "observe-reject"
+            )
         {
             let accepted = self.request(SET_SUPPORT_NO_GAME, &mut true);
             trace(&format!("no_game requested=true accepted={accepted}"));
@@ -168,7 +172,9 @@ impl Core {
         let loaded = (self.scenario.starts_with("state-") && mode == "none")
             || matches!(
                 (self.scenario.as_str(), mode),
-                ("observe", "none") | ("observe-memory", "memory") | ("observe-path", "path")
+                ("observe" | "observe-unnegotiated", "none")
+                    | ("observe-memory", "memory")
+                    | ("observe-path", "path")
             );
         if loaded {
             self.observation.rgb565 = self.request(SET_PIXEL_FORMAT, &mut 2u32);
@@ -244,7 +250,10 @@ impl Core {
 
         let (mut width, mut height) = (2, 2);
         let mut duplicate = false;
-        if self.frame == 1 {
+        if self.frame == 1 && self.scenario == "observe-unnegotiated" {
+            // Same callback sequence as observe, but omit the capability query.
+            duplicate = self.observation.previous_frame;
+        } else if self.frame == 1 {
             let mut supported = false;
             let accepted = self.request(GET_CAN_DUPE, &mut supported);
             trace(&format!(

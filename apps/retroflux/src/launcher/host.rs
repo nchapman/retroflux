@@ -1,9 +1,11 @@
 use std::error::Error;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+#[cfg(target_os = "linux")]
+use std::time::Duration;
+use std::time::Instant;
 
 use retroflux_frontend::WgpuDisplay;
-use retroflux_frontend::{Application, Event, Platform, menu::Menu};
+use retroflux_frontend::{Activity, Application, Event, Platform, WakeSources, menu::Menu};
 use retroflux_input::{Button, Gamepads, Pad};
 use retroflux_video::{Presenter, Scale};
 use winit::application::ApplicationHandler;
@@ -15,7 +17,7 @@ use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use super::Resolver;
-use retroflux_frontend::playback::{Game, Resources};
+use retroflux_frontend::playback::Game;
 #[cfg(target_os = "linux")]
 use retroflux_frontend::playback::{GpuContext, NativeDisplay};
 use retroflux_libretro::LibretroCore;
@@ -35,7 +37,10 @@ pub fn run(menu: Menu, resolver: Option<Resolver>, fullscreen: bool) -> Result<(
         launcher: None,
         error: None,
     };
-    events.run_app(&mut app)?;
+    let result = loop_result(
+        events.run_app(&mut app).map_err(Box::<dyn Error>::from),
+        app.error,
+    );
     if let Some(host) = &mut app.launcher {
         // A queued surface request can no longer be serviced. Disconnect the
         // reply before joining a worker that may still be inside core startup.
@@ -43,13 +48,24 @@ pub fn run(menu: Menu, resolver: Option<Resolver>, fullscreen: bool) -> Result<(
         {
             host.native = None;
         }
-        host.frontend.close()?;
+        return host.frontend.shutdown(result);
     }
-    app.error.map_or(Ok(()), Err)
+    result
+}
+
+fn loop_result(
+    result: Result<(), Box<dyn Error>>,
+    stored: Option<Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    match (result, stored) {
+        (Err(event), Some(launcher)) => Err(format!("{event}; launcher: {launcher}").into()),
+        (Ok(()), Some(launcher)) => Err(launcher),
+        (result, None) => result,
+    }
 }
 
 fn input_active(focused: bool, occluded: bool) -> bool {
-    focused && !occluded
+    Activity::window(focused, !occluded).interactive()
 }
 
 struct App {
@@ -219,10 +235,9 @@ impl Launcher {
         if let Some(launch) = self.frontend.input(event)
             && let Some(resolver) = &self.resolver
         {
-            let result = resolver.resolve(&launch.game).and_then(|selected| {
-                let resources = Resources::from(&selected);
+            let result = resolver.plan(launch).and_then(|plan| {
                 #[cfg(target_os = "linux")]
-                let (resources, handoff) = if matches!(
+                let (plan, handoff) = if matches!(
                     self.window.display_handle().map(|h| h.as_raw()),
                     Ok(RawDisplayHandle::Wayland(_))
                 ) {
@@ -232,7 +247,7 @@ impl Launcher {
                     let display = NativeDisplay::new(Vec::new());
                     let fallback = send.clone();
                     let proxy = self.proxy.clone();
-                    let resources = resources.with_native(&display).with_gpu_fallback(move || {
+                    let plan = plan.with_native(&display).with_gpu_fallback(move || {
                         let (reply, gpu) = mpsc::channel();
                         fallback
                             .send(Request::Gpu(reply))
@@ -245,7 +260,7 @@ impl Launcher {
                             .map_err(|e| format!("Waiting for the display GPU: {e}"))?
                     });
                     self.native = Some(NativeLaunch { request, display });
-                    (resources, Some((send, self.proxy.clone())))
+                    (plan, Some((send, self.proxy.clone())))
                 } else {
                     let context = self
                         .presenter
@@ -253,42 +268,38 @@ impl Launcher {
                         .expect("library presenter")
                         .video()
                         .gpu_context();
-                    (resources.with_gpu(context), None)
+                    (plan.with_gpu_fallback(move || Ok(context)), None)
                 };
                 let proxy = self.proxy.clone();
                 let pending = self.pending.clone();
-                Game::start_libretro(
-                    launch,
-                    resources,
-                    move || {
-                        selected.open_with(|core| {
+                plan.start(
+                    move |core| {
+                        #[allow(unsafe_code)]
+                        // SAFETY: UI playback explicitly trusts the installation and
+                        // library Cores directories. Application joins before relaunch.
+                        let core = unsafe { LibretroCore::open_reusable(core) }
+                            .map_err(|e| e.to_string())?;
+                        #[cfg(target_os = "linux")]
+                        let mut core = core;
+                        #[cfg(target_os = "linux")]
+                        if let Some((request, proxy)) = handoff {
                             #[allow(unsafe_code)]
-                            // SAFETY: UI playback explicitly trusts the installation and
-                            // library Cores directories. Application joins before relaunch.
-                            let core = unsafe { LibretroCore::open_reusable(core) }
-                                .map_err(|e| e.to_string())?;
-                            #[cfg(target_os = "linux")]
-                            let mut core = core;
-                            #[cfg(target_os = "linux")]
-                            if let Some((request, proxy)) = handoff {
-                                #[allow(unsafe_code)]
-                                // SAFETY: notice() drops the only presenter before replying.
-                                // draw() waits for fallback or teardown before recreating it.
-                                unsafe {
-                                    core.request_native_window(move || {
-                                        let (reply, window) = mpsc::channel();
-                                        request.send(Request::Window(reply)).ok()?;
-                                        proxy.send_event(()).ok()?;
-                                        retroflux_libretro::NativeWindow::new(
-                                            window.recv().ok()?,
-                                            Scale::Fit,
-                                        )
-                                        .ok()
-                                    });
-                                }
+                            // SAFETY: notice() drops the only presenter before replying.
+                            // draw() waits for fallback or teardown before recreating it.
+                            unsafe {
+                                core.request_native_window(move || {
+                                    let (reply, window) = mpsc::channel();
+                                    request.send(Request::Window(reply)).ok()?;
+                                    proxy.send_event(()).ok()?;
+                                    retroflux_libretro::NativeWindow::new(
+                                        window.recv().ok()?,
+                                        Scale::Fit,
+                                    )
+                                    .ok()
+                                });
                             }
-                            Ok(core)
-                        })
+                        }
+                        Ok(core)
                     },
                     move || {
                         if pending.try_queue_notice() {
@@ -302,8 +313,8 @@ impl Launcher {
                 self.native = None;
             }
             self.frontend.start(result);
-            if let Some(game) = self.frontend.game() {
-                game.set_active(input_active(self.window.has_focus(), self.occluded));
+            if self.frontend.playing() {
+                self.active(self.window.has_focus());
                 self.window.set_title("Retroflux");
                 self.cursor = None;
             }
@@ -388,14 +399,14 @@ impl Launcher {
         Ok(())
     }
 
-    fn active(&mut self, active: bool) {
-        if !active {
+    fn active(&mut self, focused: bool) {
+        let activity = Activity::window(focused, !self.occluded);
+        if !activity.interactive() {
             self.keys = Pad::default();
             self.cursor = None;
-            self.frontend.reset_input();
         }
-        if let Some(game) = self.frontend.game() {
-            game.set_active(active);
+        if self.frontend.set_activity(activity) {
+            self.refresh();
         }
     }
 
@@ -540,7 +551,7 @@ impl ApplicationHandler<()> for App {
                 }
             }
             WindowEvent::Focused(focused) if app.frontend.playing() => {
-                app.active(input_active(focused, app.occluded));
+                app.active(focused);
             }
             WindowEvent::KeyboardInput {
                 event,
@@ -564,7 +575,7 @@ impl ApplicationHandler<()> for App {
             WindowEvent::Resized(_) => app.refresh(),
             WindowEvent::Occluded(hidden) => {
                 app.occluded = hidden;
-                app.active(input_active(app.window.has_focus(), hidden));
+                app.active(app.window.has_focus());
                 if !hidden {
                     app.refresh();
                 }
@@ -617,7 +628,12 @@ impl ApplicationHandler<()> for App {
                 app.frontend.set_display_refresh_millihertz(rate);
             }
         }
-        let active = input_active(app.window.has_focus(), app.occluded);
+        let activity = Activity::window(app.window.has_focus(), !app.occluded);
+        let active = activity.interactive();
+        let sources = WakeSources {
+            poll_pad: app.pads.is_some(),
+            retry_draw: false,
+        };
         if let Some(game) = app.frontend.game() {
             let now = Instant::now();
             if active {
@@ -636,9 +652,7 @@ impl ApplicationHandler<()> for App {
                     app.window.request_redraw();
                 }
             }
-            let poll = (active && app.pads.is_some())
-                .then(|| now + Duration::from_nanos(1_000_000_000 / 60));
-            let deadline = app.frontend.deadline().into_iter().chain(poll).min();
+            let deadline = app.frontend.next_wake(now, activity, sources);
             let (flow, redraw) = retroflux_window::redraw_policy(deadline, now);
             if redraw {
                 app.window.request_redraw();
@@ -646,7 +660,7 @@ impl ApplicationHandler<()> for App {
             events.set_control_flow(flow);
             return;
         }
-        let resumed = app.frontend.set_menu_active(active);
+        let resumed = app.frontend.set_activity(activity);
         if app.frontend.update() || resumed {
             app.refresh();
         }
@@ -656,22 +670,22 @@ impl ApplicationHandler<()> for App {
             if let Some(event) = app.frontend.poll(now, pad) {
                 app.input(event);
             }
-            let poll = now + Duration::from_nanos(1_000_000_000 / 60);
-            let wake = app.frontend.deadline().map_or(poll, |due| due.min(poll));
-            events.set_control_flow(ControlFlow::WaitUntil(wake));
-        } else {
-            events.set_control_flow(
-                app.frontend
-                    .deadline()
-                    .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
-            );
         }
+        let wake = app.frontend.next_wake(Instant::now(), activity, sources);
+        events.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_loop_failure_preserves_the_handler_diagnostic() {
+        let err =
+            loop_result(Err("event loop failed".into()), Some("surface lost".into())).unwrap_err();
+        assert_eq!(err.to_string(), "event loop failed; launcher: surface lost");
+    }
 
     #[test]
     fn keyboard_and_controller_input_require_focus_and_visibility() {

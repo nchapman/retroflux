@@ -1,5 +1,7 @@
 //! One library → game → library lifecycle. The host supplies the selected
 //! playback backend, physical size and OS events, never screen layouts.
+mod activity;
+pub use activity::{Activity, WakeSources};
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +21,7 @@ use crate::{AppResult, Control, Draw, GameScreen, Platform};
 pub trait Backend {
     type Control: Control;
     fn screen(&mut self) -> Option<&mut GameScreen<Self::Control>>;
+    fn set_active(&mut self, _active: bool) {}
     fn finish(self) -> Result<(), String>;
 }
 
@@ -106,6 +109,16 @@ impl<B: Backend> Application<B> {
             }
         }
         self.invalidate();
+    }
+
+    /// Call after disconnecting pending host requests, even on an event-loop error.
+    /// Keep the first error primary without silently losing a save failure.
+    pub fn shutdown(&mut self, result: AppResult<()>) -> AppResult<()> {
+        match (result, self.close()) {
+            (Err(host), Err(game)) => Err(format!("{host}; closing game: {game}").into()),
+            (Ok(()), Err(game)) => Err(game.into()),
+            (result, Ok(())) => result,
+        }
     }
 
     pub fn close(&mut self) -> Result<(), String> {

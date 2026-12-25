@@ -32,13 +32,12 @@ fn exported_pulse_samples_the_published_column_across_relaunch() {
             .unwrap();
         // Both launches must start at column zero, not the automatic resume.
         launch.fresh = true;
-        let core = Resolver::package(exe.parent().unwrap().parent().unwrap(), &storage.saves)
-            .resolve(&launch.game)
+        let plan = Resolver::package(exe.parent().unwrap().parent().unwrap(), &storage.saves)
+            .plan(launch)
             .unwrap();
         let wakes = host::Wakes::default();
         let game = host::start(
-            launch,
-            core,
+            plan,
             retroflux_libretro::HardwareApi::SharedGles(output),
             wakes.sender(&events),
         )
@@ -212,10 +211,9 @@ fn exercise() {
             })
             .unwrap();
         let wakes = host::Wakes::default();
-        let core = retroflux_handheld::select_core(&storage, &launch, Some(&mapping)).unwrap();
+        let plan = retroflux_handheld::launch_plan(&storage, launch, Some(&mapping)).unwrap();
         app.start(Ok(host::start(
-            launch,
-            core,
+            plan,
             retroflux_libretro::HardwareApi::SharedGles(output),
             wakes.sender(&events),
         )

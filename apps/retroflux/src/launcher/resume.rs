@@ -10,7 +10,7 @@ use std::{env, fs, process};
 
 use retroflux_frontend::emulators::Resolver;
 use retroflux_frontend::environment::Root;
-use retroflux_frontend::playback::Game;
+
 use retroflux_frontend::{Backend, Launch, Platform};
 use retroflux_libretro::LibretroCore;
 use retroflux_runtime::StateSlots;
@@ -148,24 +148,18 @@ fn worker(phase: &str) -> crate::AppResult<()> {
         system.into(),
     );
     let resolver = Resolver::new(&root, root.path().join("bundled"))?;
-    let resolved = resolver.resolve(&game)?;
-    let resources = retroflux_frontend::playback::Resources::from(&resolved);
     let launch = Launch {
         game,
         platform: Platform::Desktop,
         fresh: matches!(phase, "fresh" | "cancel-fresh"),
     };
     let (wake, wakes) = mpsc::channel();
-    let mut player = Game::start_libretro_with_audio(
-        launch,
-        resources,
-        move || {
-            resolved.open_with(|core| {
-                #[allow(unsafe_code)]
-                // SAFETY: Each child opens only the synchronous in-tree save guest
-                // installed by the parent in its temporary library.
-                unsafe { LibretroCore::open_reusable(core) }.map_err(|e| e.to_string())
-            })
+    let mut player = resolver.plan(launch)?.start_with_audio(
+        move |core| {
+            #[allow(unsafe_code)]
+            // SAFETY: Each child opens only the synchronous in-tree save guest
+            // installed by the parent in its temporary library.
+            unsafe { LibretroCore::open_reusable(core) }.map_err(|e| e.to_string())
         },
         move || wake.send(()).unwrap(),
         |_, _| None,

@@ -1,6 +1,7 @@
 //! Application layout under storage locations supplied by the host.
 #[cfg(feature = "playback")]
 pub mod card;
+pub mod catalog;
 #[cfg(feature = "playback")]
 pub mod managed;
 
@@ -9,8 +10,6 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-
-use retroflux_library::ListingOptions;
 
 use crate::{AppResult, Library};
 
@@ -81,7 +80,7 @@ impl Root {
         Ok((default, collection))
     }
 
-    pub fn library(&self, show_discs: bool) -> AppResult<Library> {
+    pub fn library(&self, policy: &catalog::Policy<'_>) -> AppResult<Library> {
         let root = self.child("ROMs")?;
         if !directory_exists(&root)? {
             return Err(format!("Missing ROMs directory: {}", root.display()).into());
@@ -89,10 +88,7 @@ impl Root {
         let data = self.directory("ES-DE")?;
         Ok(Library {
             root,
-            options: ListingOptions {
-                show_discs,
-                data_dir: Some(data),
-            },
+            options: policy.listing(Some(data)),
         })
     }
 }

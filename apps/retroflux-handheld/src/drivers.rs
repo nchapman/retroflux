@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 
 use ash::{khr, vk, vk::Handle};
-use retroflux_frontend::emulators::SelectedCore;
-use retroflux_frontend::playback::{Game, NativeDisplay, Resources};
-use retroflux_frontend::{AppResult, Application, Draw, Launch, Presentation};
+
+use retroflux_frontend::playback::{Game, LaunchPlan, NativeDisplay};
+use retroflux_frontend::{AppResult, Application, Draw, Presentation};
 use retroflux_libretro::{GlesOutput, HandheldSurface};
 use sdl2::video::Window;
 
@@ -96,8 +96,7 @@ pub struct Pending {
 }
 
 pub fn start(
-    launch: Launch,
-    core: SelectedCore,
+    plan: LaunchPlan,
     prefer_vulkan: bool,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> Result<(Game, Pending), String> {
@@ -108,11 +107,9 @@ pub fn start(
         wake: Box::new(wake),
     });
     let worker = client.clone();
-    let game = Game::start_libretro(
-        launch,
-        Resources::from(&core).with_native(&display),
-        move || {
-            let mut core = host::open_core(core)?;
+    let game = plan.with_native(&display).start(
+        move |path| {
+            let mut core = host::open_core(path)?;
             let share = client.clone();
             core.request_handheld_drivers(
                 prefer_vulkan,

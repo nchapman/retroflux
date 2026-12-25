@@ -128,18 +128,13 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     // Drop the application (and join the audio worker) before SDL on all paths.
     let mut host = Session::new(storage.application([])?, size, None, |launch| {
         let sender = notify.clone();
-        let core = retroflux_handheld::select_core(&storage, &launch, None)?;
-        Game::start_libretro_with_audio(
-            launch,
-            retroflux_frontend::playback::Resources::from(&core),
-            move || {
-                core.open_with(|path| {
-                    #[allow(unsafe_code)]
-                    // SAFETY: The trusted installation supplies only reusable cores.
-                    // This host joins each worker before reloading.
-                    unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }
-                        .map_err(|e| e.to_string())
-                })
+        retroflux_handheld::launch_plan(&storage, launch, None)?.start_with_audio(
+            move |path| {
+                #[allow(unsafe_code)]
+                // SAFETY: The trusted installation supplies only reusable cores.
+                // This host joins each worker before reloading.
+                unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }
+                    .map_err(|e| e.to_string())
             },
             move || {
                 let _ = sender.try_send(());
@@ -151,9 +146,7 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
         return smoke::exercise(&mut host, &mut screen, &wakes, device);
     }
     let result = play(&mut host, &mut screen, &wakes, device, mode);
-    let closed = host.app.close();
-    result?;
-    closed?;
+    host.app.shutdown(result)?;
     screen.video.finish(profile || mode == Mode::Bench)?;
     if mode == Mode::Bench {
         eprintln!("Miyoo benchmark complete");

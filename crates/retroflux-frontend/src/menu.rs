@@ -19,13 +19,9 @@ use retroflux_ui::clean::{
 };
 use retroflux_ui::{ListState, Navigation};
 
-// Desktop browses all registered system extensions, plus these formats for
-// custom folders. This is not a claim that a core supports a given file.
-pub const EXTENSIONS: &[&str] = &[
-    "*", "gb", "gbc", "gba", "nes", "fds", "sfc", "smc", "n64", "v64", "z64", "md", "gen", "sms",
-    "gg", "pce", "ws", "wsc", "ngp", "ngc", "neo", "cue", "gdi", "chd", "iso", "pbp", "m3u", "zip",
-    "7z", "pulse",
-];
+#[cfg(test)]
+use crate::environment::catalog::EXTENSIONS;
+use crate::environment::catalog::{DiscSwitching, Mode, Policy};
 
 const SYSTEMS: [(&str, &str); 10] = [
     ("gb", "Game Boy"),
@@ -192,7 +188,15 @@ impl Menu {
 
     pub fn new(library: Option<Library>, play: bool) -> Self {
         match library {
-            Some(library) => Self::with_storage(library, ".".into(), play, EXTENSIONS),
+            Some(library) => {
+                let mode = if play {
+                    Mode::RequestLaunch
+                } else {
+                    Mode::BrowseOnly
+                };
+                let policy = Policy::new(mode, DiscSwitching::Unconfirmed, false, []);
+                Self::catalog(library, ".".into(), &policy)
+            }
             None => Self {
                 play,
                 ..Self::default()
@@ -200,9 +204,22 @@ impl Menu {
         }
     }
 
+    /// Browsing never probes a core. Launch requests still require resolution
+    /// and authorization by the host before the game can run.
+    pub fn catalog(mut library: Library, storage: PathBuf, policy: &Policy<'_>) -> Self {
+        // Embedders can supply a Library directly, including a visibility override.
+        library.options.show_discs |= policy.show_discs;
+        Self::with_storage(
+            library,
+            storage,
+            policy.mode == Mode::RequestLaunch,
+            &policy.extensions,
+        )
+    }
+
     /// Store navigation history and UI size in `storage/.retroflux`.
     /// Pass an existing directory outside the ROM library.
-    pub fn with_storage(
+    pub(crate) fn with_storage(
         library: Library,
         storage: PathBuf,
         play: bool,

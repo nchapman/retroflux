@@ -1,13 +1,16 @@
 //! Launch, storage and application lifecycle shared by the SDL2 and SDL 1.2 hosts.
 pub use retroflux_frontend::emulators::Mapping;
-use retroflux_frontend::emulators::{Resolver, SelectedCore};
+use retroflux_frontend::emulators::Resolver;
+use retroflux_frontend::playback::LaunchPlan;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub use retroflux_frontend::environment::card::{Profile, Storage};
 use retroflux_frontend::playback::{Game, log_launch};
-use retroflux_frontend::{AppResult, Application, Draw, Event, Launch, Presentation};
+use retroflux_frontend::{
+    Activity, AppResult, Application, Draw, Event, Launch, Presentation, WakeSources,
+};
 use retroflux_input::{Button, Pad};
 
 #[path = "../../linux_power.rs"]
@@ -30,14 +33,13 @@ pub fn lessui<D: Profile>(device: D) -> AppResult<Storage<D>> {
     )
 }
 
-pub fn select_core<D>(
+pub fn launch_plan<D>(
     storage: &Storage<D>,
-    launch: &Launch,
+    launch: Launch,
     extra: Option<&Mapping>,
-) -> Result<SelectedCore, String> {
+) -> Result<LaunchPlan, String> {
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-    Resolver::beside_executable(&executable, &storage.roms, &storage.saves, extra)
-        .resolve(&launch.game)
+    Resolver::beside_executable(&executable, &storage.roms, &storage.saves, extra).plan(launch)
 }
 
 fn draw(
@@ -149,13 +151,11 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
 
     /// Process worker teardown before the host restores the library driver.
     pub fn advance(&mut self, screen: &mut impl Presentation) {
-        if let Some(game) = self.app.game() {
-            game.set_active(self.focused);
-            if game.finished() {
-                self.app.finished(Some(screen));
-                self.dirty = true;
-            }
+        if self.app.game().is_some_and(|game| game.finished()) {
+            self.app.finished(Some(screen));
+            self.dirty = true;
         }
+        self.dirty |= self.app.set_activity(Activity::window(self.focused, true));
         let now = Instant::now();
         if self.focused
             && self
@@ -165,7 +165,6 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         {
             self.sample();
         }
-        self.dirty |= self.app.set_menu_active(self.focused);
         self.dirty |= self.app.update();
     }
 
@@ -177,7 +176,9 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         &mut self,
         render: impl FnOnce(&mut Application<Game>, (u32, u32), &mut dyn FnMut()) -> AppResult<Draw>,
     ) -> AppResult<u32> {
-        if self.dirty || self.app.deadline().is_some_and(|due| due <= Instant::now()) {
+        if self.dirty
+            || self.focused && self.app.deadline().is_some_and(|due| due <= Instant::now())
+        {
             self.dirty = draw(&mut self.ready, |before| {
                 render(&mut self.app, self.size, before)
             })?;
@@ -186,20 +187,19 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
     }
 
     pub fn timeout(&mut self) -> u32 {
-        let repeat = self.app.game().and_then(|game| game.repeat_deadline());
-        // Bound even an idle wait so a failed SDL push or worker panic cannot
-        // strand the host. Round up to avoid spinning near a repeat deadline.
+        let now = Instant::now();
+        // Even an idle wait is bounded in case a worker or SDL wake fails.
         let delay = self
             .app
-            .deadline()
-            .into_iter()
-            .chain(repeat)
-            .chain(
-                self.dirty
-                    .then(|| Instant::now() + Duration::from_millis(16)),
+            .next_wake(
+                now,
+                Activity::window(self.focused, true),
+                WakeSources {
+                    poll_pad: false,
+                    retry_draw: self.dirty,
+                },
             )
-            .min()
-            .map(|due| due.saturating_duration_since(Instant::now()))
+            .map(|due| due.saturating_duration_since(now))
             .unwrap_or(Duration::MAX);
         delay.as_micros().div_ceil(1000).clamp(1, 1000) as u32
     }

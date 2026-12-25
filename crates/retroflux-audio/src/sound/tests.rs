@@ -60,6 +60,35 @@ const MODE: AvInfo = AvInfo {
 };
 
 #[test]
+fn playback_rate_limits_do_not_restrict_the_source_clock() {
+    for hz in [4_000, 7_999, 8_000, 192_000, 192_001, 384_000] {
+        let mode = AvInfo {
+            sample_rate_hz: f64::from(hz),
+            ..MODE
+        };
+        assert!(PlaybackClock::default().configure(mode));
+        let supported = matches!(hz, 8_000 | 192_000);
+        assert_eq!(
+            Output::simulated(mode.sample_rate_hz, 48_000, 32).is_ok(),
+            supported
+        );
+        assert_eq!(Output::simulated(48_000.0, hz, 32).is_ok(), supported);
+
+        let rate = Cell::new(MODE.sample_rate_hz);
+        let mut clock = PlaybackClock::default();
+        assert!(clock.configure(MODE));
+        let mut modes = Modes {
+            rate: &rate,
+            clock: &mut clock,
+        };
+        assert_eq!(modes.configure(mode), supported);
+        let expected = if supported { mode } else { MODE };
+        assert_eq!(clock.current(), Some(expected));
+        assert_eq!(rate.get(), expected.sample_rate_hz);
+    }
+}
+
+#[test]
 fn video_only_intervals_do_not_disable_later_audio() {
     let silent = AvInfo {
         sample_rate_hz: 0.0,

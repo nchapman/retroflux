@@ -426,6 +426,7 @@ fn run(
                     log_launch("audio retained");
                 }
                 let now = Instant::now();
+                menu.saves.schedule(now);
                 started = Some(Interval {
                     start: now,
                     player: player.stats(),
@@ -466,6 +467,13 @@ fn run(
                 if published && first_frame {
                     log_launch("first frame published");
                     first_frame = false;
+                }
+                if tick.stepped && player.state() != State::Finished {
+                    announce |= menu.saves.after_step(
+                        Instant::now,
+                        session,
+                        &mut player.host(&mut Discard, input),
+                    )?;
                 }
                 let announce_now = announce && tick.stepped;
                 if announce_now {

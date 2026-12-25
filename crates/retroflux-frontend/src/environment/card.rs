@@ -1,6 +1,6 @@
 //! Application layout on a removable card. The host supplies the mount
 //! points and its device-specific preferences location.
-use super::{Root, directory_exists, managed};
+use super::{Root, catalog::Policy, directory_exists, managed};
 use crate::{AppResult, Application, Library, menu::Menu, playback::Game};
 use std::path::{Path, PathBuf};
 
@@ -60,13 +60,13 @@ impl<D: Profile> Storage<D> {
     }
 
     pub fn library(&self) -> Library {
+        self.catalog(&managed::policy([]))
+    }
+
+    fn catalog(&self, policy: &Policy<'_>) -> Library {
         Library {
             root: self.roms.clone(),
-            options: retroflux_library::ListingOptions {
-                // Handhelds cannot switch discs during playback.
-                show_discs: true,
-                data_dir: Some(self.metadata.clone()),
-            },
+            options: policy.listing(Some(self.metadata.clone())),
         }
     }
 
@@ -83,11 +83,12 @@ impl<D: Profile> Storage<D> {
         }
         std::fs::create_dir_all(&self.data)?;
         std::fs::create_dir_all(&self.saves)?;
+        let policy = managed::policy(extra);
         Ok(managed::menu(
-            self.library(),
+            self.catalog(&policy),
             self.data.clone(),
             &self.data.join("Theme"),
-            extra,
+            &policy,
             &[],
         ))
     }
@@ -96,7 +97,6 @@ impl<D: Profile> Storage<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emulators::bundled_extensions;
     use std::time::{Duration, Instant};
 
     #[derive(Clone, Copy)]
@@ -194,44 +194,102 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn handheld_library_accepts_profile_and_explicit_external_formats() -> AppResult<()> {
-        use crate::menu::Message;
+    fn settle(menu: &mut Menu) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while menu.loading() {
+            assert!(Instant::now() < end);
+            menu.update();
+            std::thread::yield_now();
+        }
+    }
 
+    #[test]
+    fn catalog_and_preferences_follow_their_respective_roots() -> AppResult<()> {
+        use crate::environment::catalog::{DiscSwitching, Mode};
+        use crate::menu::Message;
+        let root = tempfile::tempdir()?;
+        let private = tempfile::tempdir()?;
+        let data = tempfile::tempdir()?;
+        let saves = tempfile::tempdir()?;
+        let split = Storage::split(TestDevice, root.path(), data.path(), saves.path())?;
+        let system = split.roms.join("pulse");
+        std::fs::create_dir_all(&system)?;
+        for file in [
+            "Pulse.pulse",
+            "First.chd",
+            "Second.chd",
+            "Disk.FDS",
+            "Ignored.fake",
+        ] {
+            std::fs::write(system.join(file), [])?;
+        }
+        std::fs::write(system.join("Set.m3u"), "First.chd\nSecond.chd\n")?;
+        std::fs::write(split.roms.join("retroflux.toml"), "[invalid")?;
+        std::fs::write(system.join("custom.info"), "supported_extensions = fake")?;
+        let desktop = Root::open(root.path())?;
+        let policy = Policy::new(Mode::RequestLaunch, DiscSwitching::Available, true, []);
+        let open_card = || split.menu([]);
+        let open_private = || {
+            Ok(managed::library_menu(
+                split.roms.clone(),
+                private.path().into(),
+            ))
+        };
+        let open_desktop = || {
+            Ok(Menu::catalog(
+                desktop.library(&policy)?,
+                desktop.path().into(),
+                &policy,
+            ))
+        };
+        let layouts: [(&dyn Fn() -> AppResult<Menu>, u16); 3] = [
+            (&open_card, 110),
+            (&open_private, 115),
+            (&open_desktop, 120),
+        ];
+        for (open, percent) in layouts {
+            let mut menu = open()?;
+            settle(&mut menu);
+            assert_eq!(menu.percent(), 100);
+            let names: Vec<_> = (0..)
+                .map_while(|i| menu.apply(Message::Browse(i)).map(|game| game.name))
+                .collect();
+            assert_eq!(names, ["Disk", "First", "Pulse", "Second", "Set"]);
+            menu.apply(Message::Zoom(percent));
+            settle(&mut menu);
+        }
+        for (open, percent) in layouts {
+            let mut menu = open()?;
+            settle(&mut menu);
+            assert_eq!(menu.percent(), percent);
+        }
+        assert!(!split.roms.join(".retroflux").exists());
+        assert!(!split.saves.join(".retroflux").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn registered_formats_and_explicit_extras_do_not_override_system_rules() -> AppResult<()> {
+        use crate::menu::Message;
         let root = tempfile::tempdir()?;
         let storage = Storage::card(TestDevice, root.path())?;
-        let system = storage.roms.join("fixtures");
-        std::fs::create_dir_all(&system)?;
-        let candidates = [
-            "gb", "gbc", "pulse", "gba", "nes", "sfc", "smc", "gdi", "zip",
-        ];
-        for ext in candidates {
-            std::fs::write(system.join(format!("{ext}.{ext}")), [])?;
+        for file in ["psx/Game.CBN", "psx/Ignored.extra", "fixtures/Custom.extra"] {
+            let path = storage.roms.join(file);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(path, [])?;
         }
-        let mut menu = storage.menu(["gdi"])?;
-        let end = Instant::now() + Duration::from_secs(5);
-        let wait = |menu: &mut Menu| {
-            while menu.loading() {
-                assert!(Instant::now() < end);
-                menu.update();
-                std::thread::yield_now();
-            }
-        };
-        wait(&mut menu);
-        assert!(menu.playable(), "the first system opens directly");
-        let names: Vec<_> = (0..)
-            .map_while(|i| menu.apply(Message::Browse(i)).map(|game| game.name))
-            .collect();
-        for ext in candidates {
-            assert_eq!(
-                names.iter().any(|name| name == ext),
-                ext == "gdi" || bundled_extensions().contains(&ext),
-                "{ext}"
-            );
-        }
-        for ext in ["gb", "gbc", "pulse", "nes", "gba", "sfc", "smc"] {
-            assert!(bundled_extensions().contains(&ext), "{ext}");
-        }
+        let mut menu = storage.menu([])?;
+        settle(&mut menu);
+        assert_eq!(menu.apply(Message::Browse(0)).unwrap().name, "Game");
+        let mut menu = storage.menu(["extra"])?;
+        settle(&mut menu);
+        menu.apply(Message::SystemTab(0));
+        settle(&mut menu);
+        assert_eq!(menu.apply(Message::Browse(0)).unwrap().name, "Custom");
+        menu.apply(Message::SystemTab(1));
+        settle(&mut menu);
+        assert_eq!(menu.apply(Message::Browse(0)).unwrap().name, "Game");
+        assert!(menu.apply(Message::Browse(1)).is_none());
         Ok(())
     }
 }

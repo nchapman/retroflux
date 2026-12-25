@@ -8,7 +8,7 @@ use retroflux_core::SaveState;
 use retroflux_input::LiveInput;
 use retroflux_libretro::{CoreError, FastForwardOverride, LibretroSession, Pacing};
 use retroflux_player::{Player, State};
-use retroflux_runtime::{AutosaveError, StateSlots};
+use retroflux_runtime::StateSlots;
 
 use super::Discard;
 use super::saves::Saves;
@@ -114,17 +114,8 @@ impl Actions {
         if player.stats().steps == 0 {
             return Ok(());
         }
-        match self
-            .saves
+        self.saves
             .checkpoint(session, &mut player.host(&mut Discard, input))
-        {
-            Ok(()) => (),
-            Err(AutosaveError::Capture(e)) => return Err(format!("Reading save: {e}")),
-            Err(AutosaveError::Publish(e)) => {
-                eprintln!("{}: save failed, will retry: {e}", session.core_name())
-            }
-        }
-        Ok(())
     }
 
     pub fn execute(

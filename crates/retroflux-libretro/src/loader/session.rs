@@ -1064,6 +1064,48 @@ mod tests {
     }
 
     #[test]
+    fn audio_prediction_uses_device_time_not_rounded_occupancy() {
+        let mut queue = AudioBuffer {
+            queued: 799,
+            capacity: 6000,
+            rate_hz: 48000,
+            running: true,
+        };
+        assert_eq!(audio_status(Some(queue), 60.), (true, 13, true));
+        queue.queued = 800;
+        assert_eq!(audio_status(Some(queue), 60.), (true, 13, false));
+        assert_eq!(audio_status(Some(queue), 59.94), (true, 13, true));
+        queue.queued = 801;
+        assert_eq!(audio_status(Some(queue), 59.94), (true, 13, false));
+        queue.queued = 1500;
+        assert_eq!(audio_status(Some(queue), 30.), (true, 25, true));
+        queue.running = false;
+        queue.queued = 0;
+        assert_eq!(audio_status(Some(queue), 30.), (true, 0, false));
+    }
+
+    #[test]
+    fn hostless_teardown_processes_no_audio_frames_without_failing_the_route() {
+        let mut env = Environment::new(
+            Directories {
+                system: ".".into(),
+                save: ".".into(),
+            },
+            Default::default(),
+        )
+        .unwrap();
+        let pairs = [[1i16, -1]; 513];
+        let counts = invoke(&mut env, None, false, || {
+            [0, 1, 513].map(|frames| {
+                // SAFETY: The interleaved stereo array covers every requested prefix.
+                unsafe { callbacks::audio_batch(pairs.as_ptr().cast(), frames) }
+            })
+        })
+        .unwrap();
+        assert_eq!(counts, [0, 0, 0]);
+    }
+
+    #[test]
     fn memory_snapshot_copies_read_only_storage() {
         static DATA: [u8; 4] = [0, 1, 128, 255];
         let mut bytes = Vec::new();

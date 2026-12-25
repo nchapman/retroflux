@@ -36,25 +36,36 @@ same decisions with equivalent facts from different host layouts.
 
 ### 2. Launch, storage and lifecycle
 
-- [ ] **B1 Launch plan.** Replace host-specific assembly in desktop
+- [x] **B1 Launch plan.** Replace host-specific assembly in desktop
   `launcher/host.rs`, handheld `host.rs` / `drivers.rs` / `miyoo/main.rs` and
   Android `activity.rs` with one launch plan carrying selected core, save,
   firmware, core-save and option identity, and fresh/resume intent. Hosts
   authorize opening native code and supply surface and wake hooks. Keep existing
   on-disk layouts; test missing BIOS, M3U saves and cancellation.
-- [ ] **B2 Storage and browsing** (P15, P17). Unify extension filters and
+  [LaunchPlan](../crates/retroflux-frontend/src/playback/plan.rs) binds
+  intent and layout before the worker opens content. Compare RetroArch
+  [runloop.c:4286–4305](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L4286-L4305):
+  Retroflux keeps playlist identity and does not require firmware for all cores.
+  The layout matrix and desktop resume tests cover both fresh and resumed games.
+- [x] **B2 Storage and browsing** (P15, P17). Unify extension filters and
   disc visibility in `environment` and `menu`. Model browse-only separately
   from launch availability. Test equivalent catalogs and preference round trips
   with split card roots, private app data and a trusted desktop root. Never read
   executable mappings from untrusted ROMs.
-- [ ] **B3 Activity and shutdown** (P2, P17). Feed focus, visibility, surface
+- [x] **B3 Activity and shutdown** (P2, P17). Feed focus, visibility, surface
   readiness and OS lifecycle facts to one transition table in `Application`.
   Keep native handle cancellation before joining. Preserve pause vs suspend
   audio behavior. Test minimize/restore, surface loss, pause, quit, failed
   finish, playtime credit and error precedence. Add interval checkpoints.
-- [ ] **B4 Scheduling.** Consolidate pad polling, menu redraw and inactive
+- [x] **B4 Scheduling.** Consolidate pad polling, menu redraw and inactive
   deadlines. Hosts translate deadlines to OS waits and report refresh; keep
   SDL 1.2 polling limitations. Test fractional cadence and inactive wakeups.
+  [Activity and scheduling](../crates/retroflux-frontend/src/application/activity.rs)
+  test all 16 focus, visibility, resume and surface combinations and deadline
+  precedence. Unlike [RetroArch's optional pause on focus loss](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L6540-L6574),
+  suspension is independent of a user's pause. Application shutdown tests
+  cover simultaneous host and save errors; native request cancellation remains
+  the host's responsibility before joining.
 
 ### 3. Interaction and presentation
 
@@ -111,10 +122,11 @@ same decisions with equivalent facts from different host layouts.
 - [x] **P1 Android pressure.** Preserve fractional L2/R2 through mapping and
   recording, independent of digital presses. Test 0.3/0.7 and digital fallback
   (`input/input_driver.c:920–960`). Check SDL sources too.
-- [ ] **P2 Save durability.** Schedule changed SRAM and RTC checkpoints during
+- [x] **P2 Save durability.** Schedule changed SRAM and RTC checkpoints during
   uninterrupted play (`save.c:220–253`). Snapshot on the core thread; bound
   pending writes, order them against pause/exit, surface failures and test
   interrupted sessions without sleeping. Do not overwrite saves on failed restore.
+  [Checkpoint tests and ordering](frontend-checkpoints.md).
 - [x] **P3 Selection.** Filter automatic candidates by system and known format
   before choosing a library (`core_info.c:2210–2236`). Preserve explicit choices,
   trust roots and save identity. Never retry after core initialization fails.
@@ -138,8 +150,8 @@ same decisions with equivalent facts from different host layouts.
   active ports and physical delivery. Keep polling base IDs.
 - [ ] **P9 Rewind.** Evaluate bounded interactive rewind separately from seek;
   test memory limits, audio reset, save consistency and unsupported cores.
-- [ ] **P10 Software repeats.** Compare unnegotiated null frames after first
-  video against RetroArch with a diagnostic core before relaxing strict handling.
+- [x] **P10 Software repeats.** Compare unnegotiated null frames after first
+  video against RetroArch with a diagnostic core before relaxing strict handling. [Paired results](frontend-repeats.md) support keeping strict negotiation.
 
 ### Core and platform compatibility
 
@@ -152,9 +164,9 @@ same decisions with equivalent facts from different host layouts.
 - [ ] **P13 Vulkan.** Exercise repeated swapchain invalidation, frame retention
   and device-loss teardown. Keep retries bounded; investigate stalled idle waits
   without freeing in-flight resources (`gfx/common/vulkan_common.c:1875–1888`).
-- [ ] **P14 Audio.** Probe rates outside 8–192 kHz, underrun prediction vs
+- [x] **P14 Audio.** Probe rates outside 8–192 kHz, underrun prediction vs
   RetroArch's 25% threshold (`runloop.c:7247–7286`) and hostless batch returns.
-  Keep current bounds until quality, cost and a real incompatibility are measured.
+  Keep current bounds until quality, cost and a real incompatibility are measured. See [audio probes](frontend-audio.md).
 - [ ] **P15 Library UX.** Explain missing cores/firmware before launch, show
   compatible choices and persist game/system preferences. Evaluate optional
   trusted `.info` metadata, explicit archive member selection and ZIP64 directory

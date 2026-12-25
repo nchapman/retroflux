@@ -19,6 +19,7 @@ pub struct SaveFile {
     // The restore image may come from the previous generation while the
     // primary remains empty until the first successful publication.
     original: Option<Vec<u8>>,
+    staged: Option<Vec<u8>>,
     empty: bool,
     previous: Previous,
     size: usize,
@@ -92,6 +93,7 @@ impl SaveFile {
             path,
             _lock: lock,
             original,
+            staged: None,
             empty,
             previous,
             size,
@@ -177,6 +179,22 @@ impl SaveFile {
         Ok(bytes)
     }
 
+    /// Copy one region on the core thread before handing off this locked file.
+    /// Supersedes any prior staged image, even if the new read fails.
+    pub fn stage<E>(&mut self, read: impl FnOnce(&mut [u8]) -> Result<(), E>) -> Result<(), E> {
+        self.staged = None;
+        self.staged = Some(self.snapshot(read)?);
+        Ok(())
+    }
+
+    /// Consume the staged image, retaining the lock and comparison baseline.
+    pub fn publish_staged(&mut self) -> io::Result<()> {
+        if let Some(bytes) = self.staged.take() {
+            self.publish(bytes)?;
+        }
+        Ok(())
+    }
+
     /// Checkpoint one region between steps without releasing its lock. The
     /// caller must stop on error: a core read may have failed, or publication
     /// may have reached rename but failed to sync the directory.
@@ -184,8 +202,8 @@ impl SaveFile {
         &mut self,
         read: impl FnOnce(&mut [u8]) -> Result<(), E>,
     ) -> Result<(), AutosaveError<E>> {
-        let bytes = self.snapshot(read).map_err(AutosaveError::Capture)?;
-        self.publish(bytes).map_err(AutosaveError::Publish)
+        self.stage(read).map_err(AutosaveError::Capture)?;
+        self.publish_staged().map_err(AutosaveError::Publish)
     }
 
     fn publish(&mut self, bytes: Vec<u8>) -> io::Result<()> {
