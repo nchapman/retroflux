@@ -11,6 +11,25 @@ fail() {
     echo "Refusing to stage $dest: $1" >&2
     exit 1
 }
+# macOS install uses -T for metadata tags, not for a file destination.
+# All existing destinations are checked as regular files before installation.
+case $(uname -s) in
+    Darwin)
+        links() { /usr/bin/stat -f %l "$1"; }
+        stage() (
+            # Publish by rename. Never open a destination through a symlink.
+            tmp=$(mktemp -d "$dest/.stage.XXXXXX")
+            trap 'rm -rf "$tmp"' EXIT
+            /usr/bin/install -m 755 "$1" "$tmp/core"
+            [ ! -L "$2" ] && [ ! -d "$2" ] || fail "invalid destination: $2"
+            /bin/mv -fh "$tmp/core" "$2"
+        )
+        ;;
+    *)
+        links() { stat -c %h "$1"; }
+        stage() { install -T -m 755 "$1" "$2"; }
+        ;;
+esac
 [ -f "$source" ] && [ ! -L "$source" ] || fail "missing or symlinked Pulse: $source"
 [ ! -L "$dest" ] || fail 'symlinked directory'
 mkdir -p "$dest"
@@ -31,13 +50,13 @@ for file in "$dest"/* "$dest"/.[!.]* "$dest"/..?*; do
     [ ! -L "$file" ] || fail "symlinked destination: $file"
     [ -e "$file" ] || continue
     [ -f "$file" ] || fail "unexpected directory or special file: $file"
-    [ "$(stat -c %h "$file")" = 1 ] || fail "hard-linked destination: $file"
+    [ "$(links "$file")" = 1 ] || fail "hard-linked destination: $file"
     for name in "$pulse" "$@"; do
         [ "$file" != "$dest/$name" ] || continue 2
     done
     fail "unexpected file: $file; set aside the output directory and retry"
 done
-install -T -m 755 "$source" "$dest/$pulse"
+stage "$source" "$dest/$pulse"
 for name in "$@"; do
-    install -T -m 755 "$RETROFLUX_HANDHELD_CORES/$name" "$dest/$name"
+    stage "$RETROFLUX_HANDHELD_CORES/$name" "$dest/$name"
 done
