@@ -570,7 +570,7 @@ extern "C" fn retro_run() {
                     byte.set(byte.get().wrapping_add(1));
                 }
             });
-            core.frame += 1;
+            core.frame = core.frame.wrapping_add(1);
             let bad_step = core.scenario == "save-bad-step" && core.frame == 2;
             video(pixels.as_ptr().cast(), 2, 2, if bad_step { 2 } else { 6 });
             if matches!(

@@ -1,5 +1,6 @@
-//! Shared launch policy. A location determines which IDs may be opened and
-//! how to locate them, never how to rank them.
+//! The frontend searches the trusted library before the bundle, ranking
+//! automatic candidates within each source. An explicit ID restricts the
+//! search across sources. Layouts specify naming and authorization only.
 
 use std::collections::BTreeMap;
 use std::env::consts::DLL_SUFFIX;

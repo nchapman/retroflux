@@ -63,6 +63,43 @@ fn window_image(
     }
 }
 
+fn acquire_image(
+    renderer: &Renderer,
+    config: &mut wgpu::SurfaceConfiguration,
+    size: (u32, u32),
+    work: Rebuild,
+    configure: impl FnOnce(&wgpu::SurfaceConfiguration),
+    acquire: impl FnOnce() -> CurrentSurfaceTexture,
+) -> std::result::Result<(wgpu::SurfaceTexture, bool), (Failure, String)> {
+    if work == Rebuild::None && (config.width, config.height) == size {
+        return window_image(acquire());
+    }
+    renderer
+        .check_size(size)
+        .map_err(|e| (Failure::Fatal, e.to_string()))?;
+    let mut next = config.clone();
+    (next.width, next.height) = size;
+    let device = &renderer.device;
+    // Unlike acquisition, configure reports even a lost surface through
+    // device error scopes, without a reliable retry classification.
+    let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    configure(&next);
+    // Pop every scope in reverse order even if the first one caught an error.
+    if let Some(error) = pollster::block_on(validation.pop())
+        .or(pollster::block_on(internal.pop()))
+        .or(pollster::block_on(allocation.pop()))
+    {
+        return Err((
+            Failure::Fatal,
+            format!("GPU surface configuration failed: {error}"),
+        ));
+    }
+    *config = next;
+    window_image(acquire())
+}
+
 impl Window {
     fn replace(&mut self) -> Result<()> {
         let source = self
@@ -98,14 +135,14 @@ impl Window {
                         .map_err(|e| (Failure::Fatal, e.to_string()))?;
                 }
                 let surface = self.surface.as_ref().expect("live GPU window");
-                if work != Rebuild::None || (self.config.width, self.config.height) != size {
-                    renderer
-                        .check_size(size)
-                        .map_err(|e| (Failure::Fatal, e.to_string()))?;
-                    (self.config.width, self.config.height) = size;
-                    surface.configure(&renderer.device, &self.config);
-                }
-                window_image(surface.get_current_texture())
+                acquire_image(
+                    renderer,
+                    &mut self.config,
+                    size,
+                    work,
+                    |config| surface.configure(&renderer.device, config),
+                    || surface.get_current_texture(),
+                )
             },
             |error| error.0,
         );

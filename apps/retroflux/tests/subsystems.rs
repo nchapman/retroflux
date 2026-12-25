@@ -15,6 +15,7 @@ const NORMAL: &str = "save-subsystem";
 
 struct Game {
     dir: support::TestDir,
+    frames: u32,
 }
 
 impl Game {
@@ -23,7 +24,7 @@ impl Game {
         fs::write(dir.0.join("left.cart"), b"A").unwrap();
         fs::write(dir.0.join("right.rom"), b"B").unwrap();
         fs::write(dir.0.join("native.zip"), b"not an archive").unwrap();
-        Self { dir }
+        Self { dir, frames: 1 }
     }
 
     fn run(
@@ -40,7 +41,7 @@ impl Game {
         cmd.current_dir(root)
             .args(["run", "--headless", "--core"])
             .arg(&*CORE)
-            .args(["--frames", "1", "--subsystem", ident]);
+            .args(["--frames", &self.frames.to_string(), "--subsystem", ident]);
         for path in slots {
             cmd.args(["--component", path]);
         }
@@ -62,6 +63,22 @@ impl Game {
             .filter(|p| p.extension().is_some_and(|e| e == "sav"))
             .collect()
     }
+}
+
+#[test]
+fn subsystem_restores_states_beyond_the_observation_script() {
+    let mut game = Game::new();
+    game.frames = 5;
+    let (saved, _) = game.run(NORMAL, "link", SLOTS, &["--save-state", "1"], 0);
+    assert!(
+        saved.contains("serialize size=4 accepted=true frame=5"),
+        "{saved}"
+    );
+    let (loaded, _) = game.run(NORMAL, "link", SLOTS, &["--load-state", "1"], 0);
+    assert!(
+        loaded.contains("restore size=4 accepted=true frame=5"),
+        "{loaded}"
+    );
 }
 
 #[test]

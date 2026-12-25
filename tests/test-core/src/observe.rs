@@ -412,7 +412,8 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
         {
             // SAFETY: The frontend lends size initialized bytes. State has alignment 1.
             let frame = u32::from_le_bytes(unsafe { data.cast::<State>().read() });
-            if frame <= 3 {
+            // Only the scripted observations end after three frames.
+            if core.scenario == "save-subsystem" || frame <= 3 {
                 core.frame = frame;
                 match core.scenario.as_str() {
                     "state-context-early-rollback" => {
