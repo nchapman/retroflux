@@ -7,7 +7,7 @@ pub mod profile;
 
 use machine::{HEIGHT, Machine, WIDTH};
 use retroflux_sdk::{
-    AvInfo, Content, Control, CoreError, CoreInfo, Device, Emulator, FrameContext, Geometry,
+    AvInfo, Button, Content, Control, CoreError, CoreInfo, Emulator, FrameContext, Geometry,
     Pixels, Step, StereoSample,
 };
 
@@ -15,11 +15,7 @@ const FPS: usize = 60;
 const SAMPLE_RATE: usize = 48_000;
 
 /// Joypad B reverses the bar.
-pub const REVERSE: Control = Control {
-    device: Device::Joypad,
-    index: 0,
-    id: 0,
-};
+pub const REVERSE: Control = Button::B.control();
 
 /// No-content fixture; replace the machine before claiming system support.
 pub struct Core(Machine);

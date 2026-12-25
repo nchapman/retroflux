@@ -15,7 +15,7 @@ mod gles;
 mod vk;
 
 use retroflux_sdk::{
-    AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, FrameContext,
+    AvInfo, Button, Content, Control, CoreError, CoreInfo, CoreOption, Emulator, FrameContext,
     Geometry, Output, PixelFormat, Pixels, Renderers, Step, StereoSample, Video,
 };
 
@@ -25,11 +25,7 @@ const FPS: usize = 60;
 const SAMPLE_RATE: usize = 48_000;
 
 /// Hold this control to move left and invert the tone.
-pub const REVERSE: Control = Control {
-    device: Device::Joypad,
-    index: 0,
-    id: 0,
-};
+pub const REVERSE: Control = Button::B.control();
 
 // Only the picture crosses the renderer boundary, never the machine itself.
 struct Bar {

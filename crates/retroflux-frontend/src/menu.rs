@@ -687,7 +687,6 @@ impl Menu {
         if let Some(picker) = &mut self.picker {
             match message {
                 Message::Back | Message::Zoom(_) => (),
-                _ if self.sizes.is_some() => return None,
                 Message::AppTab(index) if picker.at_root() => {
                     picker.select_tab(index);
                     return None;
@@ -746,11 +745,7 @@ impl Menu {
             }
         }
         match message {
-            Message::Settings => {
-                if self.sizes.is_none() {
-                    self.open_settings();
-                }
-            }
+            Message::Settings => self.open_settings(),
             Message::AppTab(_)
             | Message::AppDefault
             | Message::AppOption(_)
@@ -767,7 +762,7 @@ impl Menu {
             | Message::Organize
             | Message::Arrange(_) => (),
             Message::Actions => {
-                if self.sizes.is_none() && (self.game_selected() || self.stock_demo()) {
+                if self.game_selected() || self.stock_demo() {
                     self.actions = Some(ListState::default());
                 }
             }
@@ -775,7 +770,7 @@ impl Menu {
             Message::Details if self.stock_demo() => self.open_demo(self.demo_index()),
             Message::PlayDetails | Message::Demo(_) => (),
             Message::Details | Message::StartFresh => {
-                if self.sizes.is_none() && self.game_selected() {
+                if self.game_selected() {
                     let browser = self.browser.as_mut()?;
                     return browser
                         .open(browser.index(), self.play && message == Message::StartFresh);
@@ -788,7 +783,7 @@ impl Menu {
             Message::SystemTab(index) => {
                 if self.stock_demo() {
                     self.select_demo(index);
-                } else if self.sizes.is_none() && self.theme.is_none() {
+                } else if self.theme.is_none() {
                     self.browser_view
                         .switch_system(self.browser.as_mut()?, index);
                 }
@@ -799,11 +794,7 @@ impl Menu {
             Message::ToggleFavorite if self.stock_demo() => {
                 self.favorite_demo(self.demo_tab(), self.demo_index())
             }
-            Message::ToggleFavorite => {
-                if self.sizes.is_none() {
-                    self.browser.as_mut()?.toggle_favorite();
-                }
-            }
+            Message::ToggleFavorite => self.browser.as_mut()?.toggle_favorite(),
             Message::Sizes => {
                 let percent = self.percent();
                 self.sizes = Some((ListState::new(usize::from((percent - 75) / 5)), percent));

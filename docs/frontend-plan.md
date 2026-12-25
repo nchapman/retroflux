@@ -1,6 +1,9 @@
 # Frontend consolidation and RetroArch parity
 
-Completed checklist, starting at Retroflux `37bda10`. One frontend owns product
+Completed checklist, from Retroflux `37bda10` through `676dd32`. For current
+ownership rules, see [architecture](architecture.md#where-application-behavior-belongs).
+
+One frontend owns product
 behavior; hosts supply resources, capabilities, events and platform operations.
 This is a source audit against [RetroArch 1.22.2](https://github.com/libretro/RetroArch/tree/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576), not a claim of paired runtime parity.
 See [provenance](clean-room.md) and [intentional differences](retroarch-differences.md).

@@ -40,6 +40,9 @@ Run `mise run sdk:graphics` on macOS or Linux with matching devices.
    `frame.present(Pixels::Rgb565(&rows))` and send stereo frames with
    `frame.write_audio(&samples)?`. `Xrgb1555` also takes `u16` words;
    `Xrgb8888` takes `u32`. Dimensions and pitch come from the array type.
+   A mismatch with the negotiated output fails the session step. Use the
+   format-specific slice methods (such as `present_rgb565`) to handle the
+   error at the call site.
 4. Implement `reset` to restore machine state with the same content. Test with
    a bounded number of frames. Run `mise exec -- cargo test -p <package>` once
    to update the lockfile after adding a package, then `mise run check`.
