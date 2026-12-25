@@ -55,7 +55,10 @@ It is our ownership rule, not an inference that the ABI forbids retries.
   The target now remembers loss across transfer attempts. No fallback read,
   rebind, core destroy callback or explicit target-name deletion follows;
   the platform context still gets released. The shared check covers desktop
-  and GLES readback, GLES copy and the GL mailbox preflight. It does not
+  and GLES readback, GLES copy, GL mailbox preflight and [external-memory
+  interop](../crates/retroflux-libretro/src/loader/hardware/interop.rs).
+  [Injected errors](../crates/retroflux-libretro/src/loader/hardware/interop/tests.rs)
+  exercise loss during import, wait, copy and signal. This does not
   detect every possible reset, poll robustness extensions, or recover a
   Wayland compositor or an in-flight interop operation.
 - **Cache only on a proven video restart.** `cache_context` is a hint, not

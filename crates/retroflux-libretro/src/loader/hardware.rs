@@ -20,7 +20,7 @@ use macos::Current;
 
 #[cfg(all(target_os = "linux", feature = "gles"))]
 pub(crate) mod gles;
-#[cfg(all(target_os = "linux", feature = "gpu"))]
+#[cfg(any(test, all(target_os = "linux", feature = "gpu")))]
 mod interop;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod native;
@@ -327,8 +327,7 @@ impl Hardware {
             Self::Gl(gl) => gl
                 .target
                 .as_ref()
-                .filter(|t| !t.lost.get())
-                .and(gl.request.context_destroy),
+                .and_then(|t| t.destroy_callback(gl.request.context_destroy)),
             Self::Vulkan { request, ready, .. } => {
                 ready.then_some(request.context_destroy).flatten()
             }
@@ -747,9 +746,13 @@ impl Target {
         }
     }
 
+    fn destroy_callback(&self, callback: retro_hw_context_reset_t) -> retro_hw_context_reset_t {
+        callback.filter(|_| !self.lost.get())
+    }
+
     // Loss can be reported only once. Never retry a fallback transfer or
     // delete names on a context already known to be lost.
-    fn no_error(&self) -> Result<bool, &'static str> {
+    fn error_code(&self) -> Result<u32, &'static str> {
         if self.lost.get() {
             return Err("GL context lost");
         }
@@ -759,7 +762,11 @@ impl Target {
             self.lost.set(true);
             return Err("GL context lost");
         }
-        Ok(error == glow::NO_ERROR)
+        Ok(error)
+    }
+
+    fn no_error(&self) -> Result<bool, &'static str> {
+        Ok(self.error_code()? == glow::NO_ERROR)
     }
 
     fn clear_errors(&self) -> Result<(), &'static str> {
