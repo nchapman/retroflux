@@ -54,6 +54,9 @@ pub fn log_launch(stage: &'static str) {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub type GpuContext = (wgpu::Device, wgpu::Queue, wgpu::TextureFormat);
+
 /// Host resources for one library launch. Managed installs keep core-owned files
 /// separate; desktop libraries retain their existing BIOS and Saves layout.
 pub struct Resources {
@@ -62,7 +65,7 @@ pub struct Resources {
     core_save: PathBuf,
     library: Option<PathBuf>,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
-    gpu: Option<(wgpu::Device, wgpu::Queue, wgpu::TextureFormat)>,
+    gpu: Option<Box<dyn FnOnce() -> Result<GpuContext, String> + Send>>,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     require_gpu: bool,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -112,20 +115,26 @@ impl From<crate::emulators::desktop::Resolved> for Resources {
 
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 impl Resources {
-    pub fn with_gpu(mut self, context: (wgpu::Device, wgpu::Queue, wgpu::TextureFormat)) -> Self {
-        self.gpu = Some(context);
+    pub fn with_gpu(self, context: GpuContext) -> Self {
+        self.with_gpu_fallback(move || Ok(context))
+    }
+
+    /// Request the offscreen bridge only after native surface negotiation.
+    /// The host must cancel any outstanding request before joining the game.
+    pub fn with_gpu_fallback(
+        mut self,
+        request: impl FnOnce() -> Result<GpuContext, String> + Send + 'static,
+    ) -> Self {
+        self.gpu = Some(Box::new(request));
         self.require_gpu = false;
         self
     }
 
     /// Require GPU transfer instead of falling back to CPU readback.
-    pub fn require_gpu(
-        mut self,
-        context: (wgpu::Device, wgpu::Queue, wgpu::TextureFormat),
-    ) -> Self {
-        self.gpu = Some(context);
-        self.require_gpu = true;
-        self
+    pub fn require_gpu(self, context: GpuContext) -> Self {
+        let mut resources = self.with_gpu(context);
+        resources.require_gpu = true;
+        resources
     }
 
     /// Pair a session requesting a dedicated Wayland surface with its UI.

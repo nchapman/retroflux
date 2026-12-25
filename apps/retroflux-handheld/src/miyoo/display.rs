@@ -76,6 +76,7 @@ impl Presentation for Screen {
         before: impl FnOnce(),
     ) -> AppResult<retroflux_frontend::Draw> {
         let Some((video, geometry, timing)) = frames.latest_timed() else {
+            self.draw_ui(size, ui, frame, None, before)?;
             return Ok(Default::default());
         };
         self.present(

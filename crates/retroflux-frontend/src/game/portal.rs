@@ -17,7 +17,9 @@ impl<C: Control> super::GameScreen<C> {
             self.portal.interrupt(&mut self.control);
         }
         if self.portal.waiting() && !presenter.direct_frame() && self.frames.latest().is_none() {
-            return self.present(presenter, size, before_present, now);
+            // Keep the library (including a seeded native cover) until the
+            // first frame can be composited, even if it arrives mid-draw.
+            return Ok(super::Draw::default());
         }
         let Some((effect, direction, elapsed)) =
             self.portal.tick(&mut self.control, now, self.cadence)
@@ -32,16 +34,14 @@ impl<C: Control> super::GameScreen<C> {
         let overlay = effect
             .overlay(direction, elapsed, library)
             .expect("active handoff");
-        if direction == Direction::Launch {
-            presenter.draw_overlay(size, ui, &overlay, &mut self.frames, before_present)
-        } else {
-            let retry =
-                presenter.draw_ui(size, ui, &overlay, self.frames.latest(), before_present)?;
-            Ok(super::Draw {
-                retry,
-                presented: None,
-            })
-        }
+        presenter.draw_transition(
+            size,
+            ui,
+            &overlay,
+            &mut self.frames,
+            direction,
+            before_present,
+        )
     }
 }
 

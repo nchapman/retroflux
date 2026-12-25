@@ -163,6 +163,12 @@ fn compiled_pulse_linux_gles() {
 #[test]
 #[ignore = "requires desktop EGL and Wayland; run mise run hardware:check"]
 fn ordinary_playback() {
+    isolated("ordinary_playback", "GL offscreen fallback", || {
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let core = dir.path().join("bench.so");
+        build_fixture(&core, 64, 48);
+        play(core, HardwareApi::GlCore, Mode::Fallback, vec![], 30, false);
+    });
     isolated("ordinary_playback", "GL paused menu", || {
         let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let core = dir.path().join("bench.so");

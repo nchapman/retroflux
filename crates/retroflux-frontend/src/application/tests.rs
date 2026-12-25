@@ -425,7 +425,10 @@ fn pause_background_does_not_count_as_the_first_game_presentation() {
     let resumed = app.draw(&mut surface, size, || {}).unwrap();
     assert_eq!(resumed.presented.unwrap().sampled, sampled);
     assert!(matches!(app.session, LibrarySession::Playing(_)));
-    assert_eq!(surface.video_draws, 2, "waiting and resumed, never paused");
+    assert_eq!(
+        surface.video_draws, 1,
+        "only resumed, never waiting or paused"
+    );
 }
 
 #[test]
@@ -569,6 +572,31 @@ fn failed_scanlines_are_cleared_once_without_losing_scale_on_surface_reset() {
         app.game().unwrap().control.actions,
         [Command::EffectUnavailable]
     );
+}
+
+#[test]
+fn a_notice_replaces_retired_video_without_reporting_a_presentation() {
+    let (mut app, mut video) = running_game();
+    let mut surface = Surface::default();
+    publish(&mut video);
+    let size = (640, 480);
+    assert!(
+        app.draw(&mut surface, size, || {})
+            .unwrap()
+            .presented
+            .is_some()
+    );
+    video.invalidate();
+    app.game().unwrap().control.status = Some(Status {
+        message: "Reset".into(),
+        ..Default::default()
+    });
+    let mut swapped = false;
+    let draw = app.draw(&mut surface, size, || swapped = true).unwrap();
+    assert!(swapped);
+    assert!(draw.presented.is_none());
+    assert_eq!(surface.draws, 1);
+    assert!(!surface.last_menu_interactive);
 }
 
 #[test]

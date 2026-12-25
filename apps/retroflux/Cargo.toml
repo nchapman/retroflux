@@ -24,6 +24,7 @@ name = "hardware_macos"
 harness = false
 
 [dev-dependencies]
+retroflux-libretro = { workspace = true, features = ["test-composition"] }
 retroflux-library.workspace = true
 blake3.workspace = true
 retroflux-audio.workspace = true

@@ -61,6 +61,8 @@ pub struct NativeWindow {
     scale: Rc<Cell<Scale>>,
     composition: Rc<RefCell<NativeComposition>>,
     feedback: Rc<Cell<NativePresentation>>,
+    #[cfg(feature = "test-composition")]
+    pub(super) gl_probe: Option<Rc<std::sync::mpsc::Receiver<std::sync::mpsc::Sender<Capture>>>>,
     // Wayland forbids requesting zero geometry. Inject just the reported
     // size in tests, keeping real WSI surfaces, devices and submissions.
     #[cfg(test)]
@@ -87,11 +89,22 @@ impl NativeWindow {
             scale: Rc::new(Cell::new(scale)),
             composition: Rc::default(),
             feedback: Rc::default(),
+            #[cfg(feature = "test-composition")]
+            gl_probe: None,
             #[cfg(test)]
             suspended: Rc::default(),
         };
         target.handles()?;
         Ok(target)
+    }
+
+    /// Request individual composed GL backbuffers, independent of save previews.
+    #[cfg(feature = "test-composition")]
+    pub fn probe_gl(
+        &mut self,
+        requests: std::sync::mpsc::Receiver<std::sync::mpsc::Sender<Capture>>,
+    ) {
+        self.gl_probe = Some(Rc::new(requests));
     }
 
     pub(super) fn composition(&self) -> NativeComposition {

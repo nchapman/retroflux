@@ -72,17 +72,18 @@ impl Playback {
                 .map_err(|e| e.to_string())
                 .and_then(|mut menu| {
                     #[cfg(all(target_os = "linux", feature = "gpu"))]
+                    if !session.presents_natively()
+                        && (session.uses_hardware() || resources.require_gpu)
+                        && let Some(request) = resources.gpu
+                    {
+                        session
+                            .connect_gpu(request()?, resources.require_gpu)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    #[cfg(all(target_os = "linux", feature = "gpu"))]
                     if let Some(display) = &worker.controls.native {
                         display.connect(&mut session, video)?;
                         (worker.wake)();
-                    }
-                    #[cfg(all(target_os = "linux", feature = "gpu"))]
-                    if !session.presents_natively()
-                        && let Some(context) = resources.gpu
-                    {
-                        session
-                            .connect_gpu(context, resources.require_gpu)
-                            .map_err(|e| e.to_string())?;
                     }
                     let name = session.core_name().to_owned();
                     if let Some(mode) = player.mode() {

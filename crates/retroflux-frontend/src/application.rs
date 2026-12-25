@@ -239,6 +239,29 @@ impl<B: Backend> Application<B> {
         }
     }
 
+    /// Seed the compositor before lending the window to the session thread.
+    /// Waiting for the first presentation would flash an uncovered game frame.
+    #[cfg(all(target_os = "linux", feature = "gpu", feature = "playback"))]
+    pub fn prepare_native_launch(
+        &mut self,
+        display: &mut crate::playback::NativeDisplay,
+        size: (u32, u32),
+    ) {
+        if !matches!(self.session, LibrarySession::AwaitingFrame)
+            || self.menu.transition() == retroflux_ui::clean::Transition::Instant
+        {
+            return;
+        }
+        if self.size != size {
+            self.size = size;
+            self.invalidate();
+        }
+        self.layout();
+        if let Some(frame) = &self.frame {
+            display.cover(size, &mut self.ui, frame);
+        }
+    }
+
     pub fn draw(
         &mut self,
         presenter: &mut impl Presentation,
@@ -275,7 +298,7 @@ impl<B: Backend> Application<B> {
                 });
                 (&mut self.ui, &*frame)
             })?;
-            if !screen.portal.busy() {
+            if !screen.portal.busy() && !screen.portal.waiting() {
                 self.frame = None;
             }
             if matches!(self.session, LibrarySession::AwaitingFrame)

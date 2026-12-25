@@ -44,7 +44,11 @@ pub trait Presentation {
         before_present: impl FnOnce(),
     ) -> AppResult<crate::Draw> {
         let Some((video, geometry, timing)) = frames.latest_timed() else {
-            return Ok(crate::Draw::default());
+            let retry = self.draw_ui(size, ui, frame, None, before_present)?;
+            return Ok(crate::Draw {
+                retry,
+                presented: None,
+            });
         };
         let mut presented = None;
         let retry = self.draw_ui(size, ui, frame, Some((video, geometry)), || {
@@ -52,6 +56,28 @@ pub trait Presentation {
             before_present()
         })?;
         Ok(crate::Draw { retry, presented })
+    }
+
+    /// Launch selects a fresh publication. Quit redraws a frozen frame
+    /// without reporting another gameplay presentation.
+    fn draw_transition<M>(
+        &mut self,
+        size: (u32, u32),
+        ui: &mut Ui,
+        frame: &Frame<M>,
+        frames: &mut FrameReceiver,
+        direction: retroflux_ui::clean::Direction,
+        before_present: impl FnOnce(),
+    ) -> AppResult<crate::Draw> {
+        if direction == retroflux_ui::clean::Direction::Launch {
+            self.draw_overlay(size, ui, frame, frames, before_present)
+        } else {
+            let retry = self.draw_ui(size, ui, frame, frames.latest(), before_present)?;
+            Ok(crate::Draw {
+                retry,
+                presented: None,
+            })
+        }
     }
 
     /// Composite the UI over black or a video frame. Return whether

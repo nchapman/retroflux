@@ -170,6 +170,12 @@ impl LibretroSession {
         Some(self.env.native.as_ref()?.take_feedback())
     }
 
+    /// A software core needs no offscreen presentation device.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub fn uses_hardware(&self) -> bool {
+        self.env.hardware.is_some()
+    }
+
     /// Attach the presentation device after window creation, before stepping.
     /// A required transfer fails rather than silently benchmarking readback.
     #[cfg(all(target_os = "linux", feature = "gpu"))]

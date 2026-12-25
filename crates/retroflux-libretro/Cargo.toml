@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+# Only the desktop integration harness reads composed GL backbuffers.
+test-composition = []
 gl = ["retroflux-graphics/gl"]
 vulkan = ["retroflux-graphics/vulkan"]
 gles = ["retroflux-graphics/gles", "dep:retroflux-video", "retroflux-video/gles"]

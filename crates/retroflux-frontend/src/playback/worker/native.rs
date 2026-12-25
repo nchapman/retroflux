@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use crate::{AppResult, Draw, Presentation};
 use retroflux_core::Geometry;
 use retroflux_libretro::{LibretroSession, NativeComposition, NativeOverlay};
-use retroflux_ui::{Frame, SoftwareRenderer, Ui};
+use retroflux_ui::{Frame, SoftwareRenderer, Ui, clean::Transition};
 use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 
 #[derive(Default)]
@@ -89,6 +89,7 @@ pub struct NativeDisplay {
     base: Arc<[String]>,
     composition: NativeComposition,
     renderer: SoftwareRenderer,
+    skip_transition: bool,
 }
 
 impl NativeDisplay {
@@ -105,6 +106,7 @@ impl NativeDisplay {
             base: composition.effects.clone(),
             composition,
             renderer: SoftwareRenderer::default(),
+            skip_transition: false,
         }
     }
 
@@ -117,6 +119,19 @@ impl NativeDisplay {
         self.changes.0.lock().unwrap().draws
     }
 
+    pub(crate) fn cover<M>(&mut self, size: (u32, u32), ui: &mut Ui, frame: &Frame<M>) {
+        if self.skip_transition {
+            return;
+        }
+        if let Err(error) = self.draw_ui(size, ui, frame, None, || {}) {
+            // A valid GPU library can exceed the software compositor's
+            // artwork budget. Never fail gameplay for an optional animation.
+            eprintln!("Skipping native transition: {error}");
+            self.skip_transition = true;
+            self.submit(None);
+        }
+    }
+
     fn submit(&mut self, overlay: Option<NativeOverlay>) {
         self.composition.overlay = overlay.map(Arc::new);
         self.changes.publish(self.scale, self.composition.clone());
@@ -124,6 +139,14 @@ impl NativeDisplay {
 }
 
 impl Presentation for NativeDisplay {
+    fn game_transition(&self, preferred: Transition) -> Transition {
+        if self.skip_transition {
+            Transition::Instant
+        } else {
+            preferred
+        }
+    }
+
     fn direct_frame(&self) -> bool {
         self.changes.0.lock().unwrap().has_frame
     }
@@ -151,10 +174,23 @@ impl Presentation for NativeDisplay {
         _: &mut FrameReceiver,
         _: impl FnOnce(),
     ) -> AppResult<bool> {
-        if size.0 != 0 && size.1 != 0 {
+        if size.0 != 0 && size.1 != 0 && self.direct_frame() {
             self.submit(None);
         }
         Ok(false)
+    }
+
+    fn draw_transition<M>(
+        &mut self,
+        size: (u32, u32),
+        ui: &mut Ui,
+        frame: &Frame<M>,
+        _: &mut FrameReceiver,
+        _: retroflux_ui::clean::Direction,
+        _: impl FnOnce(),
+    ) -> AppResult<Draw> {
+        self.cover(size, ui, frame);
+        Ok(Draw::default())
     }
 
     fn draw_overlay<M>(
@@ -182,5 +218,70 @@ impl Presentation for NativeDisplay {
             self.submit(Some(NativeOverlay::new((0, 0, size.0, size.1), rgba)?));
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use retroflux_ui::{Viewport, column, image};
+
+    #[test]
+    fn first_swap_is_covered_until_gameplay_is_ready() {
+        let mut ui = crate::ui::new();
+        let mut display = NativeDisplay::new(vec![]);
+        let frame = ui.layout(
+            Viewport::new(2, 2, 2., 1.).unwrap(),
+            image::<()>(2, 2, vec![255; 16].into()),
+        );
+        display.cover((2, 2), &mut ui, &frame);
+        // The window can receive redraw requests before the first core step.
+        let (_, mut frames) = retroflux_video::frame_channel();
+        display.draw_latest((2, 2), &mut frames, || {}).unwrap();
+        let covered = || {
+            display
+                .changes
+                .0
+                .lock()
+                .unwrap()
+                .pending
+                .as_ref()
+                .unwrap()
+                .1
+                .overlay
+                .is_some()
+        };
+        assert!(covered());
+        display.changes.0.lock().unwrap().has_frame = true;
+        display.draw_latest((2, 2), &mut frames, || {}).unwrap();
+        assert!(display.composition.overlay.is_none());
+    }
+
+    #[test]
+    fn excessive_artwork_skips_only_the_transition() {
+        let mut ui = crate::ui::new();
+        let mut display = NativeDisplay::new(vec![]);
+        let frame = ui.layout(
+            Viewport::new(1, 9, 9., 1.).unwrap(),
+            column((0..9).map(|_| {
+                image::<()>(512, 512, vec![255; 512 * 512 * 4].into())
+                    .width(1.)
+                    .height(1.)
+            })),
+        );
+        display.cover((1, 9), &mut ui, &frame);
+        assert_eq!(
+            display.game_transition(Transition::Reveal),
+            Transition::Instant
+        );
+        assert!(display.composition.overlay.is_none());
+        let toast = ui.layout(
+            Viewport::new(1, 1, 1., 1.).unwrap(),
+            image::<()>(1, 1, vec![255; 4].into()),
+        );
+        display
+            .draw_ui((1, 1), &mut ui, &toast, None, || {})
+            .unwrap();
+        assert!(display.composition.overlay.is_some());
     }
 }

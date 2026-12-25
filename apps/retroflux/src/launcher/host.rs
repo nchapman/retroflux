@@ -15,9 +15,9 @@ use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use super::Resolver;
-#[cfg(target_os = "linux")]
-use retroflux_frontend::playback::NativeDisplay;
 use retroflux_frontend::playback::{Game, Resources};
+#[cfg(target_os = "linux")]
+use retroflux_frontend::playback::{GpuContext, NativeDisplay};
 use retroflux_libretro::LibretroCore;
 use retroflux_window::{KeyAction, PendingFrame};
 #[cfg(target_os = "linux")]
@@ -58,8 +58,14 @@ struct App {
 }
 
 #[cfg(target_os = "linux")]
+enum Request {
+    Window(mpsc::Sender<Arc<Window>>),
+    Gpu(mpsc::Sender<Result<GpuContext, String>>),
+}
+
+#[cfg(target_os = "linux")]
 struct NativeLaunch {
-    request: mpsc::Receiver<mpsc::Sender<Arc<Window>>>,
+    request: mpsc::Receiver<Request>,
     display: NativeDisplay,
 }
 
@@ -206,7 +212,20 @@ impl Launcher {
                     // Only a hardware request needs the window during negotiation.
                     let (send, request) = mpsc::channel();
                     let display = NativeDisplay::new(Vec::new());
-                    let resources = resources.with_native(&display);
+                    let fallback = send.clone();
+                    let proxy = self.proxy.clone();
+                    let resources = resources.with_native(&display).with_gpu_fallback(move || {
+                        let (reply, gpu) = mpsc::channel();
+                        fallback
+                            .send(Request::Gpu(reply))
+                            .map_err(|e| e.to_string())?;
+                        proxy.send_event(()).map_err(|e| e.to_string())?;
+                        // A dedicated wake (not a coalesced frame notice) serves
+                        // each synchronous request. Closing the host drops the
+                        // receiver before join; also bound a stalled handoff.
+                        gpu.recv_timeout(Duration::from_secs(30))
+                            .map_err(|e| format!("Waiting for the display GPU: {e}"))?
+                    });
                     self.native = Some(NativeLaunch { request, display });
                     (resources, Some((send, self.proxy.clone())))
                 } else {
@@ -239,7 +258,7 @@ impl Launcher {
                             unsafe {
                                 core.request_native_window(move || {
                                     let (reply, window) = mpsc::channel();
-                                    request.send(reply).ok()?;
+                                    request.send(Request::Window(reply)).ok()?;
                                     proxy.send_event(()).ok()?;
                                     retroflux_libretro::NativeWindow::new(
                                         window.recv().ok()?,
@@ -275,11 +294,26 @@ impl Launcher {
     fn notice(&mut self) {
         self.pending.notice_received();
         #[cfg(target_os = "linux")]
-        if let Some(launch) = &self.native
-            && let Ok(reply) = launch.request.try_recv()
+        if let Some(launch) = &mut self.native
+            && let Ok(request) = launch.request.try_recv()
         {
-            self.presenter = None;
-            let _ = reply.send(self.window.clone());
+            match request {
+                Request::Window(reply) => {
+                    self.frontend.prepare_native_launch(
+                        &mut launch.display,
+                        self.window.inner_size().into(),
+                    );
+                    self.presenter = None;
+                    let _ = reply.send(self.window.clone());
+                }
+                Request::Gpu(reply) => {
+                    let _ = reply.send(
+                        Self::presenter(&mut self.presenter, &self.window)
+                            .map(|p| p.video().gpu_context())
+                            .map_err(|e| e.to_string()),
+                    );
+                }
+            }
         }
         if let Some(game) = self.frontend.game() {
             if game.finished() {
@@ -293,6 +327,19 @@ impl Launcher {
             }
             self.refresh();
         }
+    }
+
+    fn presenter<'a>(
+        slot: &'a mut Option<WgpuDisplay>,
+        window: &Arc<Window>,
+    ) -> crate::AppResult<&'a mut WgpuDisplay> {
+        Ok(match slot {
+            Some(presenter) => presenter,
+            None => slot.insert(WgpuDisplay::new(Presenter::new(
+                window.clone(),
+                Scale::Fit,
+            )?)),
+        })
     }
 
     fn draw(&mut self) -> crate::AppResult<()> {
@@ -311,13 +358,7 @@ impl Launcher {
                 Some(false) => self.native = None,
             }
         }
-        let presenter = match self.presenter.as_mut() {
-            Some(presenter) => presenter,
-            None => self.presenter.insert(WgpuDisplay::new(Presenter::new(
-                self.window.clone(),
-                Scale::Fit,
-            )?)),
-        };
+        let presenter = Self::presenter(&mut self.presenter, &self.window)?;
         let draw = self
             .frontend
             .draw(presenter, size, || self.window.pre_present_notify())?;

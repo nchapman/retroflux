@@ -80,6 +80,8 @@ pub enum Mode {
     #[cfg(target_os = "linux")]
     Gpu,
     #[cfg(target_os = "linux")]
+    Fallback,
+    #[cfg(target_os = "linux")]
     Native,
 }
 
@@ -132,6 +134,24 @@ fn reject_software_wrong_api_and_partial_transfer() {
     ] {
         assert_eq!(verified_frames(&bad, false, false), None);
     }
+}
+
+#[cfg(target_os = "linux")]
+type GlProbe = mpsc::Sender<mpsc::Sender<(u32, u32, Vec<u8>)>>;
+
+#[cfg(target_os = "linux")]
+fn check_composition((width, height, rgba): (u32, u32, Vec<u8>), size: (u32, u32)) {
+    assert_eq!((width, height), size);
+    let pixels = rgba.as_chunks::<4>().0;
+    // The middle of the right edge is transparent in Clean's pause shade.
+    // Our 4:3 fixture fills this surface. Without the last pass it's blue.
+    let sample = (height / 2 * width + width * 95 / 100) as usize;
+    assert_eq!(pixels[sample][..3], [0; 3], "missing black viewport pass");
+    let mint = pixels.iter().filter(|p| p[..3] == [105, 238, 209]).count();
+    assert!(
+        mint > 100,
+        "missing Clean pause highlight: {mint} mint pixels"
+    );
 }
 
 struct Host {
@@ -217,7 +237,14 @@ impl Host {
     }
 
     #[cfg(target_os = "linux")]
-    fn native(&mut self, game: &mut Game, mut display: NativeDisplay, minimum: usize, pause: bool) {
+    fn native(
+        &mut self,
+        game: &mut Game,
+        mut display: NativeDisplay,
+        minimum: usize,
+        pause: bool,
+        probe: GlProbe,
+    ) {
         use retroflux_frontend::{Command, pause::Key};
         while display.active().is_none() {
             self.poll(game);
@@ -245,14 +272,27 @@ impl Host {
             self.wait_status(game, true);
             game.screen().unwrap().control.command(Command::Save);
             self.wait_status(game, true);
-            let before = display.draws();
-            game.screen()
-                .unwrap()
-                .draw(&mut display, size, || {})
-                .unwrap();
-            game.redraw_native();
-            while display.draws() == before {
-                self.poll(game);
+            for resize in [false, true] {
+                let size = if resize {
+                    self.window
+                        .request_inner_size(winit::dpi::LogicalSize::new(800, 600))
+                        .expect("synchronous Wayland resize")
+                        .into()
+                } else {
+                    size
+                };
+                let before = display.draws();
+                game.screen()
+                    .unwrap()
+                    .draw(&mut display, size, || {})
+                    .unwrap();
+                let (reply, image) = mpsc::channel();
+                probe.send(reply).unwrap();
+                game.redraw_native();
+                while display.draws() == before {
+                    self.poll(game);
+                }
+                check_composition(image.try_recv().unwrap(), size);
             }
             let control = &mut game.screen().unwrap().control;
             control.command(Command::Slot(true));
@@ -289,6 +329,8 @@ pub fn play(
     let mut host = Host::new(wakes);
     #[cfg(target_os = "linux")]
     let dedicated = (mode == Mode::Native).then(|| host.window.clone());
+    #[cfg(target_os = "linux")]
+    let (probe, requests) = mpsc::channel();
     let start = |resources: Resources| {
         let mut game = Game::start_libretro_with_audio(
             launch,
@@ -307,8 +349,21 @@ pub fn play(
                     // the window stays dedicated through worker teardown.
                     unsafe {
                         core.request_native_window(move || {
-                            Some(retroflux_libretro::NativeWindow::new(window, Scale::Fit).unwrap())
+                            let mut target =
+                                retroflux_libretro::NativeWindow::new(window, Scale::Fit).unwrap();
+                            if pause {
+                                target.probe_gl(requests);
+                            }
+                            Some(target)
                         })
+                    };
+                }
+                #[cfg(target_os = "linux")]
+                if mode == Mode::Fallback {
+                    #[allow(unsafe_code)]
+                    // SAFETY: Refuse the window to force offscreen negotiation.
+                    unsafe {
+                        core.request_native_window(|| None)
                     };
                 }
                 Ok(core)
@@ -330,7 +385,26 @@ pub fn play(
         Mode::Native => {
             let display = NativeDisplay::new(effects);
             let mut game = start(resources.with_native(&display));
-            host.native(&mut game, display, minimum, pause);
+            host.native(&mut game, display, minimum, pause, probe);
+            game
+        }
+        #[cfg(target_os = "linux")]
+        Mode::Fallback => {
+            let display = NativeDisplay::new(Vec::new());
+            let (send, receive) = mpsc::channel();
+            let mut game = start(resources.with_native(&display).with_gpu_fallback(move || {
+                let (reply, context) = mpsc::channel();
+                send.send(reply).unwrap();
+                context
+                    .recv_timeout(Duration::from_secs(10))
+                    .map_err(|e| e.to_string())
+            }));
+            let reply = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+            let video = Presenter::new(host.window.clone(), Scale::Fit).unwrap();
+            reply.send(video.gpu_context()).unwrap();
+            presenter = WgpuDisplay::new(video);
+            host.wgpu(&mut game, &mut presenter, minimum);
+            assert_eq!(display.active(), Some(false));
             game
         }
         _ => {
