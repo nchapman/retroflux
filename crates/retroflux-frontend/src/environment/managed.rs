@@ -213,25 +213,40 @@ mod tests {
         assert!(app.set_menu_active(true));
     }
 
+    // Exercise a symlinked parent like macOS /var even when TMPDIR is canonical.
+    fn storage_paths(temp: &tempfile::TempDir) -> (PathBuf, PathBuf) {
+        let expected = temp.path().canonicalize().unwrap().join("storage/ROMs");
+        let parent = temp.path();
+        #[cfg(unix)]
+        let parent = {
+            let alias = parent.join("alias");
+            std::os::unix::fs::symlink(".", &alias).unwrap();
+            alias
+        };
+        (parent.join("storage"), expected)
+    }
+
     #[test]
     fn external_library_keeps_an_existing_demo() {
         let storage = tempfile::tempdir().unwrap();
-        let external = tempfile::tempdir().unwrap();
-        let root = library_root(storage.path(), Some(external.path())).unwrap();
-        assert_eq!(root, external.path().join("ROMs"));
+        let temp = tempfile::tempdir().unwrap();
+        let (external, expected) = storage_paths(&temp);
+        let root = library_root(storage.path(), Some(&external)).unwrap();
+        assert_eq!(root, expected);
         let demo = root.join("pulse/Pulse.pulse");
         std::fs::write(&demo, [42]).unwrap();
-        library_root(storage.path(), Some(external.path())).unwrap();
+        library_root(storage.path(), Some(&external)).unwrap();
         assert_eq!(std::fs::read(demo).unwrap(), [42]);
         assert!(!storage.path().join("ROMs").exists());
     }
 
     #[test]
     fn unavailable_external_library_falls_back_to_internal_storage() {
-        let storage = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let (storage, expected) = storage_paths(&temp);
         let unavailable = tempfile::NamedTempFile::new().unwrap();
-        let root = library_root(storage.path(), Some(unavailable.path())).unwrap();
-        assert_eq!(root, storage.path().join("ROMs"));
+        let root = library_root(&storage, Some(unavailable.path())).unwrap();
+        assert_eq!(root, expected);
         assert_eq!(std::fs::read(root.join("pulse/Pulse.pulse")).unwrap(), [0]);
     }
 }
