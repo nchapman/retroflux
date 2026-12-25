@@ -57,6 +57,86 @@ fn only_read_the_known_negotiation_prefix() {
     }
 }
 
+#[test]
+fn no_gpu_releases_core_resources_before_the_negotiated_instance() {
+    use std::ffi::CStr;
+    use std::sync::Mutex;
+    use vk::Handle;
+
+    static EVENTS: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn instance(
+        _: vk::PFN_vkGetInstanceProcAddr,
+        _: *const vk::ApplicationInfo<'_>,
+        _: InstanceWrapper,
+        _: *mut c_void,
+    ) -> vk::Instance {
+        EVENTS.lock().unwrap().push("create");
+        vk::Instance::from_raw(1)
+    }
+    unsafe extern "C" fn cleanup() {
+        EVENTS.lock().unwrap().push("cleanup");
+    }
+    unsafe extern "system" fn enumerate(
+        _: vk::Instance,
+        count: *mut u32,
+        _: *mut vk::PhysicalDevice,
+    ) -> vk::Result {
+        // SAFETY: Vulkan supplies a writable count for both enumeration calls.
+        unsafe { count.write(0) };
+        vk::Result::SUCCESS
+    }
+    unsafe extern "system" fn release(_: vk::Instance, _: *const vk::AllocationCallbacks<'_>) {
+        EVENTS.lock().unwrap().push("release");
+    }
+    unsafe extern "system" fn lookup(
+        handle: vk::Instance,
+        name: *const c_char,
+    ) -> vk::PFN_vkVoidFunction {
+        if handle == vk::Instance::null() {
+            return None;
+        }
+        // SAFETY: Ash asks for NUL-terminated names. Erase only the matching
+        // Vulkan function types; no synthetic handle ever reaches a driver.
+        unsafe {
+            match CStr::from_ptr(name).to_bytes() {
+                b"vkEnumeratePhysicalDevices" => std::mem::transmute::<
+                    vk::PFN_vkEnumeratePhysicalDevices,
+                    vk::PFN_vkVoidFunction,
+                >(enumerate),
+                b"vkDestroyInstance" => std::mem::transmute::<
+                    vk::PFN_vkDestroyInstance,
+                    vk::PFN_vkVoidFunction,
+                >(release),
+                _ => None,
+            }
+        }
+    }
+
+    // SAFETY: The core supplies the instance; the only Vulkan calls before
+    // selection fails are the static enumeration and destruction functions.
+    let entry = unsafe {
+        Entry::from_static_fn(ash::StaticFn {
+            get_instance_proc_addr: lookup,
+        })
+    };
+    let hooks = Negotiation {
+        base: NegotiationV1 {
+            version: 2,
+            application: Some(application),
+            destroy_device: Some(cleanup),
+            ..Default::default()
+        },
+        create_instance: Some(instance),
+        ..Default::default()
+    };
+    let error = Context::new(&entry, hooks)
+        .err()
+        .expect("no physical devices");
+    assert!(error.contains("no Vulkan graphics and compute queue"));
+    assert_eq!(*EVENTS.lock().unwrap(), ["create", "cleanup", "release"]);
+}
+
 // A small, opt-in Vulkan producer. Never load an external core or content.
 static CALLS: AtomicU32 = AtomicU32::new(0);
 

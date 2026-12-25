@@ -266,20 +266,32 @@ pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+    use retroflux_core::Geometry;
+    use retroflux_ui::{Frame, Ui};
+    use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
+
+    #[derive(Clone, Copy)]
+    struct TestDevice;
+    impl Profile for TestDevice {
+        fn data_directory(self) -> &'static str {
+            "data"
+        }
+        fn platform(self) -> retroflux_frontend::Platform {
+            retroflux_frontend::Platform::TrimuiBrick
+        }
+    }
+
+    fn discover(app: &mut Application<Game>, ext: &str) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !app.playable() {
+            assert!(Instant::now() < end, "missing .{ext}");
+            app.update();
+            std::thread::yield_now();
+        }
+    }
 
     #[test]
     fn handheld_library_accepts_profile_and_explicit_external_formats() -> AppResult<()> {
-        #[derive(Clone, Copy)]
-        struct TestDevice;
-        impl Profile for TestDevice {
-            fn data_directory(self) -> &'static str {
-                "data"
-            }
-            fn platform(self) -> retroflux_frontend::Platform {
-                retroflux_frontend::Platform::TrimuiBrick
-            }
-        }
-
         for ext in [
             "gb",
             "gbc",
@@ -299,13 +311,125 @@ mod tests {
             std::fs::create_dir(&storage.roms)?;
             std::fs::write(storage.roms.join(format!("Only.{ext}")), [])?;
             let mut app = storage.application(["gdi"])?;
-            let end = Instant::now() + Duration::from_secs(5);
-            while !app.playable() {
-                assert!(Instant::now() < end, "missing .{ext}");
-                app.update();
-                std::thread::yield_now();
-            }
+            discover(&mut app, ext);
         }
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct Surface {
+        library: usize,
+        video: usize,
+        paused: usize,
+    }
+
+    impl Presentation for Surface {
+        fn clear_frame(&mut self) {}
+        fn set_scale(&mut self, _: Scale) {}
+        fn set_scanlines(&mut self, _: bool) -> AppResult<()> {
+            Ok(())
+        }
+        fn set_notification(&mut self, _: Option<&str>) {}
+        fn draw_latest(
+            &mut self,
+            _: (u32, u32),
+            frames: &mut FrameReceiver,
+            present: impl FnOnce(),
+        ) -> AppResult<bool> {
+            let Some((video, _)) = frames.latest() else {
+                return Ok(false);
+            };
+            let Some((w, h, pixels)) = video.take_upload()? else {
+                return Ok(false);
+            };
+            assert_eq!((w, h, pixels.len()), (16, 8, 16 * 8 * 4));
+            self.video += 1;
+            present();
+            Ok(true)
+        }
+        fn draw_ui<M>(
+            &mut self,
+            _: (u32, u32),
+            _: &mut Ui,
+            _: &Frame<M>,
+            background: Option<(&mut SoftwareVideo, Geometry)>,
+            present: impl FnOnce(),
+        ) -> AppResult<bool> {
+            if let Some((_, geometry)) = background {
+                assert_eq!((geometry.width, geometry.height), (16, 8));
+                self.paused += 1;
+            } else {
+                self.library += 1;
+            }
+            present();
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn session_launches_pulse_and_round_trips_the_paused_frame() -> AppResult<()> {
+        let root = tempfile::tempdir()?;
+        let storage = Storage::local(TestDevice, root.path())?;
+        let mut app = storage.application([])?;
+        discover(&mut app, "pulse");
+        let (wake, wakes) = std::sync::mpsc::channel();
+        let mut session = Session::new(app, (1024, 768), None, |launch| {
+            let wake = wake.clone();
+            Game::start_with_audio(
+                launch,
+                &storage.saves,
+                move || wake.send(()).unwrap(),
+                |_, _| None,
+            )
+        });
+        let mut surface = Surface::default();
+        assert!((1..=1000).contains(&session.update(&mut surface)?));
+        assert_eq!(surface.library, 1);
+        assert!(!session.dirty);
+        assert!(session.handle(Action::LibrarySize));
+        assert!(!session.app.playable());
+        assert!(session.handle(Action::Menu));
+        assert!(session.app.playable());
+
+        let mut pad = Pad::default();
+        pad.buttons[Button::A as usize] = true;
+        assert!(session.handle(Action::Pad(pad)));
+        session.focused = false;
+        session.reset();
+        session.update(&mut surface)?;
+        assert!(!session.app.game().unwrap().running());
+        session.focused = true;
+        session.update(&mut surface)?;
+        let game = session.app.game().unwrap();
+        assert!(game.running());
+        let end = Instant::now() + Duration::from_secs(5);
+        assert_eq!(
+            verify_state(game, end, || unreachable!())
+                .unwrap_err()
+                .to_string(),
+            "Pause failed"
+        );
+
+        // Like the host, redraw on the worker wake after frame publication.
+        let next_wake = || {
+            // The caller reports which phase timed out at the shared deadline.
+            let _ = wakes.recv_timeout(end.saturating_duration_since(Instant::now()));
+        };
+        while surface.video == 0 {
+            assert!(Instant::now() < end, "no Pulse frame presented");
+            next_wake();
+            session.dirty = true;
+            session.update(&mut surface)?;
+        }
+        assert!(session.handle(Action::Menu));
+        session.update(&mut surface)?;
+        assert_eq!(surface.paused, 1);
+        let game = session.app.game().unwrap();
+        assert!(!game.running());
+        verify_state(game, end, next_wake)?;
+        session.app.close()?;
+        assert!(!session.handle(Action::Menu));
+        assert!(!session.handle(Action::Quit));
         Ok(())
     }
 
