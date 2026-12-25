@@ -336,8 +336,10 @@ Desktop readback temporarily overrides core pixel packing, including Apple byte
 strides and Mesa row inversion when available. Only one of the driver and the
 host reverses rows for bottom-left sources.
 
-The Linux [Vulkan backend](../crates/retroflux-libretro/src/loader/vulkan.rs)
-supports v1/v2 device negotiation and render interface v5. The core and
+The [Vulkan backend](../crates/retroflux-libretro/src/loader/vulkan.rs)
+supports v1/v2 device negotiation and render interface v5 on Linux and macOS.
+On macOS the host negotiates portability extensions for MoltenVK and uses
+the synchronous readback path, not Linux external FDs or Wayland surfaces. The core and
 display have separate logical devices. The frontend owns the negotiated
 instance and device; the interface and worker handle stay stable through
 cleanup. A queue lock serializes core and frontend submits. GPU output rotates
@@ -349,8 +351,8 @@ wait fails, the backend checks for device loss or queue completion before
 returning an error. If even the fallback queue wait and fence status cannot
 establish safe retirement, the process aborts rather than freeing live GPU
 resources. Only supported 8-bit color views on the same queue family are
-accepted. Legacy device dispatch adds advertised FD extensions during creation
-if a v1 core omits the requested names.
+accepted. Legacy device dispatch adds requested Linux FD extensions or the mandatory
+Vulkan portability subset during creation if a v1 core omits those names.
 
 Hardware negotiation enables repeats on capable sinks, since Flycast sends
 null frames without asking `GET_CAN_DUPE` first. Headless hosts and unsupported

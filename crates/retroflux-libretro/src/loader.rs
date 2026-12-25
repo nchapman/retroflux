@@ -32,13 +32,7 @@ mod perf;
 mod report;
 mod rumble;
 mod session;
-// On macOS only for the offscreen SDK host. We do not lend devices to libretro
-// cores there.
-#[cfg(any(target_os = "linux", all(target_os = "macos", feature = "vulkan")))]
-#[cfg_attr(
-    target_os = "macos",
-    allow(dead_code, reason = "hosting libretro cores needs more of it")
-)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod vulkan;
 
 pub use disc::DiscStatus;
@@ -61,7 +55,7 @@ struct Libraries {
 
 static LIBRARIES: LazyLock<Mutex<Libraries>> = LazyLock::new(Mutex::default);
 
-/// Automatic selection prefers desktop GL and also accepts Vulkan on Linux.
+/// Automatic selection prefers desktop GL and also accepts Vulkan on Linux and macOS.
 /// Explicit selections restrict hardware negotiation, not software rendering.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HardwareApi {
@@ -74,7 +68,7 @@ pub enum HardwareApi {
     Gles2(GlesOutput),
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl HardwareApi {
     fn allows_vulkan(self) -> bool {
         matches!(self, Self::Auto | Self::Vulkan)

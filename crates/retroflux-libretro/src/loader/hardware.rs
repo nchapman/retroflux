@@ -9,7 +9,6 @@ use glow::HasContext;
 use khronos_egl as egl;
 use retroflux_libretro_sys::*;
 
-#[cfg(target_os = "linux")]
 use super::vulkan::Vulkan;
 use super::{HardwareApi, callbacks};
 #[cfg(target_os = "macos")]
@@ -44,7 +43,6 @@ static EGL: LazyLock<Result<Egl, String>> = LazyLock::new(|| {
 
 pub(super) enum Hardware {
     Gl(Box<Gl>),
-    #[cfg(target_os = "linux")]
     Vulkan {
         backend: Box<Vulkan>,
         request: retro_hw_render_callback,
@@ -132,7 +130,6 @@ pub(super) unsafe fn negotiate(
             let gl = Gl::create(request);
             gl.map(|gl| Hardware::Gl(Box::new(gl)))
         }
-        #[cfg(target_os = "linux")]
         RETRO_HW_CONTEXT_VULKAN if api.allows_vulkan() => Vulkan::new().map(|v| Hardware::Vulkan {
             backend: Box::new(v),
             request,
@@ -214,7 +211,6 @@ impl Drop for Gl {
 }
 
 impl Hardware {
-    #[cfg(target_os = "linux")]
     pub(super) unsafe fn interface(&self, data: *mut c_void) -> bool {
         match self {
             Self::Vulkan {
@@ -281,7 +277,6 @@ impl Hardware {
     pub(super) fn bind(&self) -> Result<Option<Current>, CoreError> {
         match self {
             Self::Gl(gl) => gl.bind().map(Some),
-            #[cfg(target_os = "linux")]
             Self::Vulkan { .. } => Ok(None),
         }
     }
@@ -295,7 +290,6 @@ impl Hardware {
                     .target
                     .as_ref()
                     .is_none_or(|t| width <= t.width && height <= t.height),
-                #[cfg(target_os = "linux")]
                 Self::Vulkan { .. } => true,
             }
     }
@@ -304,11 +298,10 @@ impl Hardware {
         &mut self,
         width: u32,
         height: u32,
-        #[cfg(target_os = "linux")] negotiation: super::vulkan::Negotiation,
+        negotiation: super::vulkan::Negotiation,
     ) -> Result<unsafe extern "C" fn(), CoreError> {
         match self {
             Self::Gl(gl) => gl.prepare(width, height),
-            #[cfg(target_os = "linux")]
             Self::Vulkan {
                 backend,
                 request,
@@ -332,7 +325,6 @@ impl Hardware {
     pub(super) fn destroy_callback(&self) -> retro_hw_context_reset_t {
         match self {
             Self::Gl(gl) => gl.target.as_ref().and(gl.request.context_destroy),
-            #[cfg(target_os = "linux")]
             Self::Vulkan { request, ready, .. } => {
                 ready.then_some(request.context_destroy).flatten()
             }
@@ -345,7 +337,6 @@ impl Hardware {
                 .target
                 .as_ref()
                 .map_or(0, |t| t.framebuffer.0.get() as usize),
-            #[cfg(target_os = "linux")]
             _ => 0,
         }
     }
@@ -353,12 +344,10 @@ impl Hardware {
     pub(super) fn proc_address(&self, symbol: &CStr) -> retro_proc_address_t {
         match self {
             Self::Gl(gl) => gl.proc_address(symbol),
-            #[cfg(target_os = "linux")]
             _ => None,
         }
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) fn repeat(&self) -> Result<(), &'static str> {
         if let Self::Vulkan {
             backend,
@@ -396,7 +385,6 @@ impl Hardware {
                 target.read(width, height, pixels, flip)?;
                 flip && !target.pack_invert
             }
-            #[cfg(target_os = "linux")]
             Self::Vulkan {
                 backend,
                 request,
@@ -405,7 +393,6 @@ impl Hardware {
                 backend.read(width, height, pixels)?;
                 request.bottom_left_origin
             }
-            #[cfg(target_os = "linux")]
             _ => return Err("hardware frame before reset"),
         };
         if flip {

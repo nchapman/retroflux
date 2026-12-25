@@ -29,6 +29,12 @@ in six fresh desktop sessions: GL Core and Vulkan with `auto`, `gpu` and
 requires native presentation; both `auto` and `gpu` require zero readbacks.
 `cpu` requires 30 readbacks. Window draws are asynchronous.
 
+On macOS with MoltenVK, `mise run sdk:graphics:macos-vulkan` loads a
+Vulkan-only Pulse export in a fresh desktop session with a shader and the
+game menu enabled. Automatic negotiation must deliver the Vulkan interface,
+30 readbacks and a live window. Software fallback does not pass. This test
+does not exercise menu interactions or claim GPU sharing.
+
 ## GL benchmark
 
 On Linux, from the checkout:

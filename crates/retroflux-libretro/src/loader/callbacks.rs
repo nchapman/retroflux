@@ -169,7 +169,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             return Ok(());
         };
         if data.is_null() {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             if let Some(hw) = &r.env.hardware {
                 hw.repeat()?;
             }

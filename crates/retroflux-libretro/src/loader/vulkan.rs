@@ -1,5 +1,5 @@
-//! Vulkan devices for libretro cores on Linux, and for offscreen SDK hosts
-//! there and on macOS. The context and interface outlive the core's
+//! Vulkan devices for libretro cores and offscreen SDK hosts on Linux and
+//! macOS. The context and interface outlive the core's
 //! reset/destroy pair. Offscreen transfer and direct WSI share core synchronization.
 
 use std::cell::RefCell;
@@ -32,8 +32,25 @@ use readback::Readback;
 
 // Keep the loader mapped alongside native cores, including between sessions.
 static ENTRY: LazyLock<Result<Entry, String>> = LazyLock::new(|| {
-    // SAFETY: ash loads the system Vulkan loader, or MoltenVK in its place.
-    unsafe { Entry::load() }.map_err(|e| format!("loading Vulkan: {e}"))
+    // SAFETY: Load the platform Vulkan ABI and retain it for the process.
+    let entry = unsafe { Entry::load() };
+    #[cfg(target_os = "macos")]
+    let entry = entry.or_else(|loader_error| {
+        // MoltenVK also exports the loader ABI directly. Homebrew's prefix on
+        // Apple Silicon is not in the default dynamic library search path.
+        #[cfg(target_arch = "aarch64")]
+        const BREW: &str = "/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib";
+        #[cfg(not(target_arch = "aarch64"))]
+        const BREW: &str = "/usr/local/opt/molten-vk/lib/libMoltenVK.dylib";
+        for name in ["libvulkan.1.dylib", "libMoltenVK.dylib", BREW] {
+            // SAFETY: Use the same Vulkan ABI and lifetime as the default loader.
+            if let Ok(entry) = unsafe { Entry::load_from(name) } {
+                return Ok(entry);
+            }
+        }
+        Err(loader_error)
+    });
+    entry.map_err(|e| format!("loading Vulkan: {e}"))
 });
 
 pub(super) struct Vulkan {

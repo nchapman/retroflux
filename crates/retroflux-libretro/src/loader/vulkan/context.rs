@@ -9,7 +9,7 @@ use ash::{Device, Entry, Instance, vk};
 
 use super::abi::{DestroyDevice, DeviceContext, Negotiation};
 
-#[cfg(all(target_os = "linux", feature = "gpu"))]
+#[cfg(any(target_os = "macos", feature = "gpu"))]
 mod legacy;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod surface;
@@ -44,11 +44,10 @@ impl InstanceOwner {
 impl Drop for InstanceOwner {
     fn drop(&mut self) {
         self.cleanup();
+        #[cfg(any(target_os = "macos", feature = "gpu"))]
+        legacy::unregister(self.instance.handle());
         #[cfg(all(target_os = "linux", feature = "gpu"))]
-        {
-            legacy::unregister(self.instance.handle());
-            drop(self.surface.take());
-        }
+        drop(self.surface.take());
         // SAFETY: Owned device (if any) has already been released.
         unsafe { self.instance.destroy_instance(None) };
     }
@@ -347,13 +346,14 @@ fn negotiate_device(
     } else if let Some(create) = hooks.base.create_device {
         let mut out = DeviceContext::default();
         // v1 has no device wrapper. Supply the same advertised extensions
-        // explicitly, otherwise legacy cores create CPU-only devices.
+        // explicitly, including the mandatory portability subset on MoltenVK.
         let names = request
             .extensions(gpu)
+            .ok()?
             .iter()
             .map(|name| name.as_ptr())
             .collect::<Vec<_>>();
-        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        #[cfg(any(target_os = "macos", feature = "gpu"))]
         let proc = if !names.is_empty() && legacy::register(request, gpu) {
             legacy::lookup as vk::PFN_vkGetInstanceProcAddr
         } else {
@@ -514,6 +514,7 @@ unsafe extern "C" fn create_device(
         .map_or(vk::Device::null(), |device| device.handle())
 }
 
+#[cfg(target_os = "linux")]
 fn sharing_extensions(
     instance: &Instance,
     gpu: vk::PhysicalDevice,
@@ -549,12 +550,29 @@ struct DeviceRequest {
 }
 
 impl DeviceRequest {
-    fn extensions(&self, gpu: vk::PhysicalDevice) -> &'static [&'static CStr] {
-        #[cfg(all(target_os = "linux", feature = "gpu"))]
-        if self.native.is_some() {
-            return &[ash::khr::swapchain::NAME];
+    fn extensions(&self, gpu: vk::PhysicalDevice) -> Result<&'static [&'static CStr], vk::Result> {
+        #[cfg(target_os = "macos")]
+        {
+            // Vulkan requires enabling the portability subset whenever offered.
+            // SAFETY: The physical device belongs to this instance.
+            let offered = unsafe { self.instance.enumerate_device_extension_properties(gpu)? };
+            const NAME: &CStr = ash::khr::portability_subset::NAME;
+            if offered
+                .iter()
+                .any(|e| e.extension_name_as_c_str() == Ok(NAME))
+            {
+                return Ok(&[NAME]);
+            }
+            Ok(&[])
         }
-        sharing_extensions(&self.instance, gpu)
+        #[cfg(target_os = "linux")]
+        {
+            #[cfg(feature = "gpu")]
+            if self.native.is_some() {
+                return Ok(&[ash::khr::swapchain::NAME]);
+            }
+            Ok(sharing_extensions(&self.instance, gpu))
+        }
     }
 
     unsafe fn make_device(
@@ -562,52 +580,32 @@ impl DeviceRequest {
         gpu: vk::PhysicalDevice,
         info: &vk::DeviceCreateInfo<'_>,
     ) -> Result<Device, vk::Result> {
-        #[cfg(all(target_os = "linux", feature = "gpu"))]
         // SAFETY: The caller lends all names, queue infos and feature chains through creation.
         unsafe {
-            let required = self.extensions(gpu);
-            if !required.is_empty() {
-                let names = extend_names(
-                    info.pp_enabled_extension_names,
-                    info.enabled_extension_count,
-                    required,
-                )?;
-                let extended = (*info).enabled_extension_names(&names);
-                let device = self.instance.create_device(gpu, &extended, None);
-                if let Some(created) = &self.native {
-                    // Never retry without the mandatory swapchain extension.
-                    let device = device?;
-                    *created.lock().unwrap_or_else(|e| e.into_inner()) =
-                        surface::CreatedDevice::record(gpu, &device, info);
-                    return Ok(device);
-                }
-                if device.is_ok() {
-                    return device;
-                }
+            let required = self.extensions(gpu)?;
+            if required.is_empty() {
+                return self.instance.create_device(gpu, info, None);
             }
-        }
-        // Vulkan requires enabling this on every device that offers it.
-        #[cfg(target_os = "macos")]
-        // SAFETY: The device belongs to this instance and the caller lends all
-        // names through creation.
-        unsafe {
-            const NAME: &CStr = ash::khr::portability_subset::NAME;
-            let offered = self.instance.enumerate_device_extension_properties(gpu)?;
-            if offered
-                .iter()
-                .any(|e| e.extension_name_as_c_str() == Ok(NAME))
-            {
-                let names = extend_names(
-                    info.pp_enabled_extension_names,
-                    info.enabled_extension_count,
-                    &[NAME],
-                )?;
-                let info = (*info).enabled_extension_names(&names);
-                return self.instance.create_device(gpu, &info, None);
+            let names = extend_names(
+                info.pp_enabled_extension_names,
+                info.enabled_extension_count,
+                required,
+            )?;
+            let extended = (*info).enabled_extension_names(&names);
+            let device = self.instance.create_device(gpu, &extended, None);
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            if let Some(created) = &self.native {
+                let device = device?;
+                *created.lock().unwrap_or_else(|e| e.into_inner()) =
+                    surface::CreatedDevice::record(gpu, &device, info);
+                return Ok(device);
+            } else if device.is_err() {
+                // Only Linux offscreen FD sharing is optional. Never retry
+                // without a required swapchain or portability extension.
+                return self.instance.create_device(gpu, info, None);
             }
+            device
         }
-        // SAFETY: Original unmodified device request, also used for CPU fallback.
-        unsafe { self.instance.create_device(gpu, info, None) }
     }
 }
 

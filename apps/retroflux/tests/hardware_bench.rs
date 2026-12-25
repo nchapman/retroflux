@@ -106,6 +106,51 @@ fn pulse_rejects_wrong_api_and_transfer_fallbacks() {
     assert!(!pulse_path(summary, gl, "glcore", "auto"));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires MoltenVK and Vulkan-only Pulse; run mise run sdk:graphics:macos-vulkan"]
+fn compiled_pulse_macos_vulkan() {
+    let player = Path::new(env!("CARGO_BIN_EXE_retroflux"));
+    let core = player.with_file_name("libretroflux_pulse_libretro.dylib");
+    let shader =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shaders/scanlines.wgsl");
+    let work = tempfile::tempdir().unwrap();
+    // A Vulkan-only export must work with the ordinary GL-preferring auto
+    // policy. Its software fallback would still produce plausible pictures.
+    // macOS has no system timeout(1). Bound a wedged driver and let the
+    // child inherit both output pipes so the report stays available.
+    let output = Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], timeout=30).returncode)",
+        ])
+        .arg(player)
+        .current_dir(work.path())
+        .env("HOME", work.path())
+        .args(["run", "--core"])
+        .arg(core)
+        .args(["--game-menu", "--shader"])
+        .arg(shader)
+        .args([
+            "--no-save-ram",
+            "--compatibility-report",
+            "--mute",
+            "--no-gamepads",
+            "--frames",
+            "30",
+        ])
+        .output()
+        .unwrap();
+    let summary = String::from_utf8_lossy(&output.stdout);
+    let report = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && pulse_path(&summary, &report, "vulkan", "cpu"),
+        "Pulse macOS auto ({}): {summary}{report}",
+        output.status
+    );
+}
+
 #[test]
 #[ignore = "requires Linux Wayland and the trusted Pulse export; run mise run sdk:graphics"]
 fn compiled_pulse_desktop() {

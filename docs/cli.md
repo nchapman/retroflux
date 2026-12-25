@@ -211,10 +211,13 @@ the core's `Audio` total.
 ## Video output
 
 Normal playback negotiates the core API and frame transfer automatically.
-Use `run --hw-render glcore` on macOS or Linux to restrict hardware cores
-to OpenGL Core without disabling software rendering. macOS supports Core
-through 4.1 and always reads frames back to the CPU. Linux also supports
-`--hw-render vulkan`. On Linux, `--video-transfer cpu` forces windowed
+On macOS and Linux, `run --hw-render glcore` or `--hw-render vulkan` restricts
+the hardware API without disabling software rendering. Neither flag is
+required for a Vulkan-only core. On macOS, OpenGL Core goes up to 4.1 and
+Vulkan requires a Vulkan loader with a driver, or MoltenVK directly
+(`brew install molten-vk`). Both APIs use CPU readback for presentation.
+
+On Linux, `--video-transfer cpu` forces windowed
 readback; `--video-transfer gpu` requires shared hardware frames and fails if
 unavailable. Use `--compatibility-report` to check the actual transfer counts.
 See [requirements](compatibility.md#flycast-on-linux) and the

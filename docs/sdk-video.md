@@ -230,9 +230,9 @@ adapter and `retroflux-video`, then call
 before stepping. Use `true` in tests to require GPU transfer for hardware
 cores. A declined
 lease can be read back in automatic mode; this is not a switch to software
-rendering. macOS uses readback, and Vulkan there needs a driver library such as
-MoltenVK that the dynamic loader can find. Hosting C cores that draw with
-Vulkan stays unsupported on macOS. The [window example](../crates/retroflux-window/examples/custom_player.rs)
+rendering. On macOS both native SDK sessions and imported libretro cores can
+render with Vulkan through [MoltenVK](cli.md#video-output). The host reads
+the finished image back for presentation. The [window example](../crates/retroflux-window/examples/custom_player.rs)
 keeps the same controls, timing, overlay and display loop.
 
 ## Mapping the export onto real frontends
@@ -305,10 +305,9 @@ Use the [pinned Vulkan ABI and independent probes](clean-room.md#linux-hardware-
   discarded Vulkan resizes and [all six compiled desktop paths](hardware-bench.md#presentation-gate).
   Use a trusted build and matching devices. A missing device is not a pass.
 - On macOS, `mise run sdk:graphics` covers GL Core. With MoltenVK, also run
-  `DYLD_LIBRARY_PATH=/path/to/moltenvk cargo test --release --locked -p
-  retroflux-pulse-libretro --features vulkan --test graphics
-  native_vulkan_matches_software_on_macos -- --ignored`. It compares the native
-  device with software, not the compiled export.
+  `mise run sdk:graphics:macos-vulkan`. It repeats the comparison with a
+  Vulkan-only export, exercises device negotiation and runs the
+  [windowed frontend](hardware-bench.md#presentation-gate) in automatic mode.
 - Keep the independent [GL](../tools/hardware-bench.c) and [Vulkan](../tools/vulkan-bench.c)
   C fixtures and [presentation gate](hardware-bench.md#presentation-gate).
   Pulse's full-height column alone cannot detect a vertical flip. Use the

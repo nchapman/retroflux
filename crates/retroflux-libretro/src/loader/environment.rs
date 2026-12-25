@@ -82,7 +82,7 @@ pub(super) struct Environment {
     pub(super) request_window: Option<super::native::RequestWindow>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) api: super::HardwareApi,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) negotiation: super::vulkan::Negotiation,
     pub(super) loading: bool,
 }
@@ -114,7 +114,7 @@ impl Environment {
             request_window: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             api: super::HardwareApi::Auto,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             negotiation: Default::default(),
             loading: false,
             input: InputInfo::default(),
@@ -223,7 +223,7 @@ impl Environment {
                     });
                     return self.api == super::HardwareApi::Auto;
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT
                     if !data.is_null() =>
                 {
@@ -237,7 +237,7 @@ impl Environment {
                     kind.add(1).write(version);
                     return true;
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE
                     if self.loading && !data.is_null() =>
                 {
@@ -254,7 +254,7 @@ impl Environment {
                     }
                     return false;
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE if !data.is_null() => {
                     return self.hardware.as_ref().is_some_and(|hw| hw.interface(data));
                 }
