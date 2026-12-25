@@ -22,6 +22,11 @@ jobs:
           version: '2026.10.11'
           cache: false
 
+      - name: Check workspace boundaries
+        run: |
+          python3 -B tools/test_check_frontend.py
+          python3 -B tools/check_frontend.py
+
       - name: Install coverage tools for the project toolchain
         run: |
           mise exec -- rustup component add llvm-tools-preview

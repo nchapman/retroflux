@@ -46,6 +46,20 @@ class FrontendBoundaries(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, f"{name} must not depend on retroflux-handheld"):
                     check([package(directory, name, *deps)])
 
+    def test_adapter_boundaries(self):
+        for name, forbidden in [
+            ("retroflux-runtime", "retroflux-libretro"),
+            ("retroflux-runtime", "winit"),
+            ("retroflux-sdk", "retroflux-libretro-sys"),
+            ("retroflux-libretro-export", "retroflux-libretro"),
+            ("retroflux-libretro-export", "retroflux-runtime"),
+        ]:
+            with self.subTest(name=name, forbidden=forbidden):
+                with self.assertRaisesRegex(SystemExit, f"{name} must not depend on {forbidden}"):
+                    check([package("crates", name, dependency(forbidden, optional=True))])
+        for name in ("retroflux-libretro", "retroflux-libretro-export"):
+            check([package("crates", name, dependency("retroflux-libretro-sys"))])
+
     def test_new_apps_require_explicit_classification(self):
         app = package("apps", "new-host", dependency("retroflux-frontend"))
         with self.assertRaisesRegex(SystemExit, "new-host: classify new app"):

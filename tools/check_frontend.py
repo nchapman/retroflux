@@ -7,6 +7,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HOSTS = {"retroflux", "retroflux-android", "retroflux-handheld"}
 FRONTEND = "retroflux-frontend"
+LOADER = "retroflux-libretro"
+EXPORTER = "retroflux-libretro-export"
+RUNTIME = "retroflux-runtime"
+PLATFORM = {
+    "cpal", "sdl2", "winit", "android-activity", "wgpu", "glow", "ash",
+    "retroflux-window", "retroflux-graphics", "retroflux-gpu",
+}
 
 
 def check(packages):
@@ -27,10 +34,29 @@ def check(packages):
         forbidden = deps & HOSTS
         if name not in HOSTS and manifest.is_relative_to(ROOT / "crates"):
             forbidden |= deps & {FRONTEND}
+        if name not in {LOADER, EXPORTER}:
+            forbidden |= deps & {"retroflux-libretro-sys"}
+        if name == RUNTIME:
+            forbidden |= deps & (PLATFORM | {LOADER, EXPORTER})
+        if name == EXPORTER:
+            forbidden |= deps & {LOADER, RUNTIME}
         for dependency in sorted(forbidden):
             violations.append(f"{name} must not depend on {dependency}")
     if violations:
         raise SystemExit("\n".join(violations))
+
+
+def check_features(package, features, forbidden):
+    # Resolve one consumer at a time: workspace feature unification would
+    # otherwise pull desktop-only backends into unrelated configurations.
+    tree = subprocess.check_output([
+        "cargo", "tree", "--locked", "--target", "aarch64-unknown-linux-gnu",
+        "--no-default-features", "-p", package, "--features", features,
+        "--edges", "normal", "--prefix", "none", "--format", "{p}",
+    ], cwd=ROOT, text=True)
+    unexpected = forbidden & {line.split()[0] for line in tree.splitlines() if line.strip()}
+    if unexpected:
+        raise SystemExit(f"{package}/{features} unexpectedly enables {sorted(unexpected)}")
 
 
 if __name__ == "__main__":
@@ -38,3 +64,5 @@ if __name__ == "__main__":
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version=1"], cwd=ROOT
     )
     check(json.loads(metadata)["packages"])
+    check_features(FRONTEND, "gles", {"cpal", "winit"})
+    check_features("retroflux-handheld", "handheld", {"winit"})
