@@ -168,9 +168,14 @@ The offscreen [Linux GL path](architecture.md) requires EGL 1.5 with
 Linux and macOS support libretro Vulkan with a graphics/compute queue.
 On macOS, [MoltenVK](cli.md#video-output) runs the core's GPU work on Metal;
 the frontend reads the finished frames back into its ordinary display path.
-The desktop host offers neither GLES nor compatibility profiles. The separate
-[handheld host](handheld.md#trusted-libretro-core) can offer GLES 2. Desktop automatic selection
-prefers GL Core. For Linux [GPU transfer](architecture.md#hardware-transfer-and-effects)
+Linux desktop and Lab also accept GLES 2.0, 3.0, 3.1 and 3.2 with
+surfaceless Mesa EGL and a GLES pbuffer. These frames use CPU readback,
+not the Wayland or external-FD fast paths. Desktop GL compatibility
+profiles and GLES on macOS aren't supported. The
+[handheld host](handheld.md#trusted-libretro-core) requires a working
+share group for GLES. Automatic selection on Linux prefers desktop GL Core,
+then Vulkan, then the highest verified GLES tag.
+For Linux [GPU transfer](architecture.md#hardware-transfer-and-effects)
 the display must use Vulkan 1.1+ with external memory and semaphore FD
 extensions on the same device and driver as the core. GL also requires the
 corresponding EXT memory object and semaphore extensions, including FD import,

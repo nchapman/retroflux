@@ -27,7 +27,7 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-signal](signal.md) | Emulator-side level integration |
 | [retroflux-dsp](dsp.md) | Fixed-point audio arithmetic, Q16 low-pass filtering and bounded stereo staging |
 | [retroflux-sdk](../crates/retroflux-sdk/src/lib.rs) | Safe `Emulator` API and `NativeSession` |
-| [retroflux-graphics](../crates/retroflux-graphics/src/lib.rs) | Optional GL Core and Vulkan context and frame bindings for [direct renderers](sdk-video.md) |
+| [retroflux-graphics](../crates/retroflux-graphics/src/lib.rs) | Optional GL Core, GLES and Vulkan context and frame bindings for [direct renderers](sdk-video.md) |
 | [retroflux-libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | SDK-to-C bridge and `export_core!` macro, independent of the loader |
 | [retroflux-test-host](../crates/retroflux-test-host/src/lib.rs) | Bounded native SDK harness with scripted input and capture |
 | [retroflux-video](../crates/retroflux-video/src/lib.rs) | Capture, software conversion, latest-frame exchange and optional GPU presentation |
@@ -155,7 +155,7 @@ loads. It polls once per frame and lends the machine a `FrameContext` for
 input, video, stereo audio and AV changes. Native and exported cores
 can opt into options, battery RAM, RTC, snapshots and system/video RAM views.
 For [hardware video](sdk-video.md) the host owns the graphics device and
-a renderer instance per generation. A core records direct GL Core or Vulkan
+a renderer instance per generation. A core records direct GL Core, GLES or Vulkan
 commands; the SDK manages selection and frame publication, not drawing.
 The offscreen provider reuses the loader's device code without loading a C core.
 Storage sizes are fixed for a load. The exporter exposes stable battery and
@@ -335,6 +335,14 @@ reset. Larger maxima require a new session. Context destruction precedes unload.
 Desktop readback temporarily overrides core pixel packing, including Apple byte
 strides and Mesa row inversion when available. Only one of the driver and the
 host reverses rows for bottom-left sources.
+
+On Linux the [GLES worker](../crates/retroflux-libretro/src/loader/hardware/gles.rs)
+uses a pbuffer. Desktop and Lab read the active rectangle as RGBA bytes
+and convert it to native XRGB8888. The handheld instead shares four texture
+slots with the window. A frame lease pins a slot until the last user lets go;
+producer and consumer finish GPU work before handoff. A paused native save
+reads the retained texture, not the composited window. See the
+[GLES contract and upstream references](sdk-gles-plan.md).
 
 The [Vulkan backend](../crates/retroflux-libretro/src/loader/vulkan.rs)
 supports v1/v2 device negotiation and render interface v5 on Linux and macOS.
@@ -673,7 +681,10 @@ Standalone playback has one [window loop](../apps/retroflux/src/windowed.rs)
 and one [GameScreen](../crates/retroflux-frontend/src/game.rs). During
 `SET_HW_RENDER` on Linux the session can request a dedicated window before
 device creation. If Wayland is available the session thread presents on
-the core device. Software cores never request a surface during load.
+the core device. If headless GL is unavailable, a hardware preference query
+can request the window early to probe Wayland GL. The probe releases its
+temporary surface, and negotiation reuses the window. Cores that never
+query or request hardware still load without a surface.
 The launcher already owns a renderer and doesn't lend its surface.
 If Wayland GL setup fails, or frontend-owned Vulkan setup fails before
 reset, use offscreen rendering. Never replay a core's device negotiation

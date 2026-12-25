@@ -170,6 +170,7 @@ impl<E: Emulator> NativeSession<E> {
         files: &[(&str, &[u8])],
         load: impl FnOnce(&[(&str, &str)], Firmware<'_>) -> Result<E, CoreError>,
     ) -> Result<Self, CoreError> {
+        E::VIDEO.validate()?;
         crate::options::validate_definitions::<E>()?;
         let options = crate::options::resolve::<E>(choices)?;
         let firmware = Firmware::validate(E::FIRMWARE, E::FIRMWARE_BLAKE3, files)?;

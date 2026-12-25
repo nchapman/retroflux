@@ -20,6 +20,8 @@ pub struct OffscreenVideo<S> {
     pending: Option<(u32, u32)>,
     pixels: Vec<u8>,
     readbacks: u64,
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    captures: u64,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     display: Option<(retroflux_gpu::Output, bool)>,
 }
@@ -47,6 +49,17 @@ pub(super) trait Device {
         &mut self,
         extent: (u32, u32),
     ) -> Result<Option<retroflux_gpu::Frame>, GraphicsError>;
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    fn shared_gles(
+        &mut self,
+        _: (u32, u32),
+    ) -> Result<Option<retroflux_video::GlesFrame>, GraphicsError> {
+        Ok(None)
+    }
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    fn capture_gles(&self, _: &retroflux_video::GlesFrame) -> Result<Vec<u8>, GraphicsError> {
+        Err("not a GLES device".into())
+    }
     fn discard(&mut self) {}
 }
 
@@ -66,6 +79,8 @@ impl<S> OffscreenVideo<S> {
             pending: None,
             pixels: Vec::new(),
             readbacks: 0,
+            #[cfg(all(target_os = "linux", feature = "gles"))]
+            captures: 0,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             display: None,
         }
@@ -95,6 +110,29 @@ impl<S> OffscreenVideo<S> {
     /// None before attaching, or when the session uses software pixels.
     pub fn backend(&self) -> Option<Api> {
         self.active.as_ref().map(|a| a.api)
+    }
+
+    /// Read a completed texture on the worker, independently of display
+    /// readbacks. Returns top-down RGBA suitable for an unfiltered preview.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    pub fn capture_gles(
+        &mut self,
+        frame: &retroflux_video::GlesFrame,
+    ) -> Result<Vec<u8>, GraphicsError> {
+        let pixels = self
+            .active
+            .as_ref()
+            .ok_or("no active GLES device")?
+            .device
+            .capture_gles(frame)?;
+        self.captures += 1;
+        Ok(pixels)
+    }
+
+    /// Successful explicit shared-texture reads, separate from display traffic.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    pub fn gles_captures(&self) -> u64 {
+        self.captures
     }
 
     pub fn readbacks(&self) -> u64 {
@@ -176,12 +214,17 @@ impl<S: VideoSink> Graphics for OffscreenVideo<S> {
             }
             self.active = None;
         }
+        video.validate()?;
         let mut errors = Vec::new();
         for api in video.apis() {
             let result = match (api, self.preference) {
                 #[cfg(feature = "gl")]
                 (Api::Gl(req), HardwareApi::Auto | HardwareApi::GlCore) => {
                     super::hardware::offscreen::create(video, req, extent)
+                }
+                #[cfg(all(target_os = "linux", feature = "gles"))]
+                (Api::Gles(req), preference) => {
+                    super::hardware::offscreen::create_gles(video, req, extent, preference)
                 }
                 #[cfg(feature = "vulkan")]
                 (Api::Vulkan(req), HardwareApi::Auto | HardwareApi::Vulkan) => {
@@ -263,6 +306,21 @@ impl<S: VideoSink> Graphics for OffscreenVideo<S> {
     fn finish(&mut self) -> Result<(), GraphicsError> {
         let (width, height) = self.pending.take().ok_or("no pending offscreen frame")?;
         let active = self.active.as_mut().expect("rendered on active device");
+        #[cfg(all(target_os = "linux", feature = "gles"))]
+        if matches!(
+            self.preference,
+            HardwareApi::Gles2(_) | HardwareApi::SharedGles(_)
+        ) {
+            let frame = active
+                .device
+                .shared_gles((width, height))?
+                .ok_or("missing shared GLES frame")?;
+            return self
+                .inner
+                .submit_external(&frame)
+                .then_some(())
+                .ok_or_else(|| "sink rejected shared GLES texture".into());
+        }
         #[cfg(all(target_os = "linux", feature = "gpu"))]
         if let Some((_, required)) = &self.display {
             match active.device.transfer((width, height)) {

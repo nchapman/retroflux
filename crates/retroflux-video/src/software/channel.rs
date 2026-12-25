@@ -168,6 +168,16 @@ impl FramePublisher {
         Some(((width, height, self.latest.pixels.rgba()?), self.geometry?))
     }
 
+    /// Pin the completed texture and its published geometry for worker-side capture.
+    /// As with [`Self::snapshot`], don't pair a pending image with old geometry.
+    #[cfg(feature = "gles")]
+    pub fn snapshot_gles(&self) -> Option<(GlesFrame, Geometry)> {
+        if self.dirty {
+            return None;
+        }
+        Some((self.latest.gles_frame()?.clone(), self.geometry?))
+    }
+
     /// Count submissions and accepted repeats, including coalesced callbacks.
     pub fn presentations(&self) -> usize {
         self.latest.presentations()

@@ -1,6 +1,10 @@
 //! `mise run sdk:graphics` builds this checkout's trusted Pulse cdylib first.
 #![cfg(all(
-    any(feature = "gl", feature = "vulkan"),
+    any(
+        feature = "gl",
+        feature = "vulkan",
+        all(feature = "gles", target_os = "linux")
+    ),
     any(target_os = "macos", target_os = "linux")
 ))]
 #![allow(unsafe_code)]
@@ -9,7 +13,7 @@ use retroflux_audio::AudioRecorder;
 use retroflux_core::{PixelFormat, VideoFrame};
 use retroflux_libretro::{HardwareApi, OffscreenVideo};
 use retroflux_pulse::{Pulse, REVERSE};
-use retroflux_sdk::{Api, Content};
+use retroflux_sdk::{Api, Content, Graphics};
 use retroflux_test_host::TestHost;
 use retroflux_video::FrameRecorder;
 
@@ -39,7 +43,8 @@ fn colors(frame: VideoFrame<'_>) -> Vec<u32> {
     colors
 }
 
-fn compare(api: HardwareApi) {
+fn compare(api: HardwareApi, expected_api: Api) {
+    eprintln!("Pulse parity: {api:?}, expecting {expected_api:?}");
     use retroflux_core::{Host, SaveRam, SaveState, Session, Step};
     use retroflux_input::ScriptedInput;
     use retroflux_libretro::{Directories, LibretroCore};
@@ -91,6 +96,7 @@ fn compare(api: HardwareApi) {
     }
     let mut exported = core.start(host!(), None, directories).unwrap();
     let mut snapshot = Vec::new();
+    let mut generation = None;
     for index in 0..20 {
         if index == 4 {
             snapshot = software.capture_state().unwrap();
@@ -112,15 +118,19 @@ fn compare(api: HardwareApi) {
         }
         software.run_frames(1).unwrap();
         native.run_frames(1).unwrap();
-        assert!(
-            matches!(
-                (api, native.video.backend()),
-                (HardwareApi::GlCore, Some(Api::Gl(_)))
-                    | (HardwareApi::Vulkan, Some(Api::Vulkan(_)))
-            ),
-            "requested {api:?}, got {:?}",
-            native.video.backend()
-        );
+        assert_eq!(native.video.backend(), Some(expected_api));
+        // Guest reset and state restoration invalidate work, not the device.
+        native
+            .video
+            .work(&mut |current, _, _| {
+                if index == 0 {
+                    eprintln!("Pulse native {expected_api:?}: {current:?}");
+                    generation = Some(current);
+                }
+                assert_eq!(generation, Some(current));
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(exported.step(host!()).unwrap(), Step::Continue);
         assert_eq!(native.video.readbacks(), index + 1);
         assert_eq!(video.presentations(), index as usize + 1);
@@ -140,6 +150,9 @@ fn compare(api: HardwareApi) {
         exported.read_save_ram(host!(), &mut ram).unwrap();
         assert_eq!(software.save_ram().unwrap(), ram);
         assert_eq!(native.save_ram().unwrap(), ram);
+        let state = software.capture_state().unwrap();
+        assert_eq!(native.capture_state().unwrap(), state);
+        assert_eq!(exported.capture_state(host!()).unwrap(), state);
     }
     exported.close(host!()).unwrap();
 }
@@ -148,7 +161,33 @@ fn compare(api: HardwareApi) {
 #[ignore = "requires the matching Pulse library and hardware devices"]
 fn native_and_exported_match_software() {
     #[cfg(feature = "gl")]
-    compare(HardwareApi::GlCore);
+    compare(
+        HardwareApi::GlCore,
+        Api::Gl(retroflux_sdk::GlRequirements::core(3, 3)),
+    );
     #[cfg(feature = "vulkan")]
-    compare(HardwareApi::Vulkan);
+    compare(
+        HardwareApi::Vulkan,
+        Api::Vulkan(retroflux_sdk::VkRequirements::GRAPHICS_COMPUTE),
+    );
+    #[cfg(all(feature = "gles", target_os = "linux"))]
+    {
+        use retroflux_sdk::{GlesRequirements, GlesVersion};
+        // Independent of VIDEO: a missing registration must fail, not skip.
+        for version in [
+            #[cfg(feature = "gles32")]
+            GlesVersion::Es32,
+            #[cfg(feature = "gles31")]
+            GlesVersion::Es31,
+            #[cfg(feature = "gles30")]
+            GlesVersion::Es30,
+            #[cfg(not(any(feature = "gles30", feature = "gles31", feature = "gles32")))]
+            GlesVersion::Es20,
+        ] {
+            compare(
+                HardwareApi::Gles(version),
+                Api::Gles(GlesRequirements::new(version)),
+            );
+        }
+    }
 }

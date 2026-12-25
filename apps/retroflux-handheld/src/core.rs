@@ -9,11 +9,16 @@ use retroflux_native::{EXTENSIONS, Game};
 pub struct Core {
     path: PathBuf,
     extensions: Vec<String>,
-    output: GlesOutput,
+    output: Result<GlesOutput, String>,
 }
 
 impl Core {
-    pub fn new(path: &Path, types: &str, roms: &Path, output: GlesOutput) -> AppResult<Self> {
+    pub fn new(
+        path: &Path,
+        types: &str,
+        roms: &Path,
+        output: Result<GlesOutput, String>,
+    ) -> AppResult<Self> {
         let path = path.canonicalize()?;
         if !path.is_file() || path.starts_with(roms.canonicalize()?) {
             return Err("--trusted-core must name a library outside Roms".into());
@@ -43,13 +48,17 @@ impl Core {
             .unwrap_or_default()
             .to_ascii_lowercase();
         if EXTENSIONS.contains(&extension.as_str()) {
-            return Game::start(launch, saves, wake);
+            return match &self.output {
+                Ok(output) => Game::start_gles(launch, saves, wake, *output),
+                Err(_) => Game::start(launch, saves, wake),
+            };
         }
         if !self.extensions.contains(&extension) {
             return Err(format!("No core configured for .{extension}"));
         }
         let path = self.path.clone();
-        let output = self.output;
+        // Only an external launch needs the trusted core's share group.
+        let output = self.output.clone()?;
         Game::start_libretro(
             launch,
             saves,
@@ -68,7 +77,7 @@ impl Core {
                 {
                     return Err(format!("{} does not advertise .{extension}", info.name));
                 }
-                core.set_hardware_api(HardwareApi::Gles2(output));
+                core.set_hardware_api(HardwareApi::SharedGles(output));
                 Ok(core)
             },
             wake,
@@ -95,6 +104,17 @@ fn extensions(types: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_sharing_does_not_prevent_configuring_the_native_library() {
+        let temp = tempfile::tempdir().unwrap();
+        let roms = temp.path().join("roms");
+        std::fs::create_dir(&roms).unwrap();
+        let library = temp.path().join("core.so");
+        std::fs::write(&library, []).unwrap();
+        let core = super::Core::new(&library, "diag", &roms, Err("no EGL".into())).unwrap();
+        assert_eq!(core.extensions().collect::<Vec<_>>(), ["diag"]);
+    }
+
     #[test]
     fn explicit_mapping_cannot_replace_native_cores_or_match_arbitrary_files() {
         assert_eq!(extensions("GDI,cdi").unwrap(), ["gdi", "cdi"]);

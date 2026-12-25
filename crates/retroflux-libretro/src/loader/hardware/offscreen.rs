@@ -1,21 +1,72 @@
 use std::any::Any;
+
+#[cfg(feature = "gl")]
+use glow::HasContext;
+#[cfg(feature = "gl")]
+use retroflux_core::graphics::GlRequirements;
+use retroflux_core::graphics::{
+    Api, Backend, Driver, Generation, GraphicsError, RendererWork, Video,
+};
+#[cfg(feature = "gl")]
+use retroflux_graphics::gl::GlContext;
+#[cfg(all(target_os = "linux", feature = "gles"))]
+use retroflux_graphics::gles::GlesContext;
+#[cfg(feature = "gl")]
+use retroflux_libretro_sys::{RETRO_HW_CONTEXT_OPENGL_CORE, retro_hw_render_callback};
+#[cfg(feature = "gl")]
 use std::ffi::CString;
 
-use glow::HasContext;
-use retroflux_core::graphics::{
-    Api, Driver, Generation, GlRequirements, GraphicsError, RendererWork, Video,
-};
-use retroflux_graphics::gl::GlContext;
-use retroflux_libretro_sys::{RETRO_HW_CONTEXT_OPENGL_CORE, retro_hw_render_callback};
-
-use super::{Gl, Hardware};
+#[cfg(feature = "gl")]
+use super::Gl;
+use super::Hardware;
 use crate::loader::offscreen::Device;
 
-struct Desktop {
+struct GlDevice<B: Backend> {
     hardware: Hardware,
-    driver: Option<Driver<GlContext>>,
+    driver: Option<Driver<B>>,
 }
 
+trait DrawContext: Backend {
+    fn target(&mut self, fbo: u32);
+}
+
+#[cfg(feature = "gl")]
+impl DrawContext for GlContext {
+    fn target(&mut self, fbo: u32) {
+        self.set_framebuffer(fbo);
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "gles"))]
+impl DrawContext for GlesContext {
+    fn target(&mut self, fbo: u32) {
+        self.set_framebuffer(fbo);
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "gles"))]
+pub(in crate::loader) fn create_gles(
+    video: Video,
+    req: retroflux_core::graphics::GlesRequirements,
+    extent: (u32, u32),
+    preference: super::HardwareApi,
+) -> Result<(Box<dyn Device>, Generation), GraphicsError> {
+    let (gl, context) = super::gles::create(preference, req.version, super::gles::descriptor(req))?;
+    let mut hardware = Hardware::Gl(Box::new(gl));
+    let _current = hardware.bind()?;
+    resize(&mut hardware, extent)?;
+    let driver = Driver::create(video, context, Api::Gles(req))?;
+    let generation = driver.generation();
+    Ok((
+        Box::new(GlDevice {
+            hardware,
+            driver: Some(driver),
+        }),
+        generation,
+    ))
+}
+
+#[cfg(feature = "gl")]
 pub(in crate::loader) fn create(
     video: Video,
     req: GlRequirements,
@@ -55,7 +106,7 @@ pub(in crate::loader) fn create(
     let driver = Driver::create(video, context, Api::Gl(req))?;
     let generation = driver.generation();
     Ok((
-        Box::new(Desktop {
+        Box::new(GlDevice {
             hardware,
             driver: Some(driver),
         }),
@@ -84,7 +135,7 @@ fn resize(hardware: &mut Hardware, (width, height): (u32, u32)) -> Result<(), Gr
     Ok(())
 }
 
-impl Device for Desktop {
+impl<B: DrawContext> Device for GlDevice<B> {
     fn prepare(&mut self, extent: (u32, u32)) -> Result<Generation, GraphicsError> {
         let _current = self.hardware.bind()?;
         resize(&mut self.hardware, extent)?;
@@ -108,7 +159,7 @@ impl Device for Desktop {
         let driver = self.driver.as_mut().unwrap();
         driver
             .context_mut()
-            .set_framebuffer(self.hardware.framebuffer() as u32);
+            .target(self.hardware.framebuffer() as u32);
         driver.render(picture, extent, invalidated)
     }
 
@@ -126,6 +177,20 @@ impl Device for Desktop {
         Ok(self.hardware.render(width, height)?)
     }
 
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    fn shared_gles(
+        &mut self,
+        (width, height): (u32, u32),
+    ) -> Result<Option<retroflux_video::GlesFrame>, GraphicsError> {
+        let _current = self.hardware.bind()?;
+        Ok(self.hardware.gles_frame(width, height)?)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    fn capture_gles(&self, frame: &retroflux_video::GlesFrame) -> Result<Vec<u8>, GraphicsError> {
+        Ok(self.hardware.capture_gles(frame)?)
+    }
+
     fn read(
         &mut self,
         (width, height): (u32, u32),
@@ -137,7 +202,7 @@ impl Device for Desktop {
     }
 }
 
-impl Drop for Desktop {
+impl<B: Backend> Drop for GlDevice<B> {
     fn drop(&mut self) {
         if let Ok(_current) = self.hardware.bind() {
             self.driver.take().unwrap().destroy();
@@ -145,7 +210,7 @@ impl Drop for Desktop {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gl"))]
 mod tests {
     use super::*;
     use crate::OffscreenVideo;

@@ -19,7 +19,7 @@ and inverts the tone. A one-byte `.pulse` file can specify a starting column
 (0–15); no content starts at zero. The [tests](cores/pulse/tests/headless.rs)
 check pixels, samples, polling, reset and invalid content, not just frame counts.
 
-**Need hardware rendering?** Register direct GL Core or Vulkan renderers
+**Need hardware rendering?** Register direct GL Core, GLES or Vulkan renderers
 alongside the machine. Use `frame.render` for display, and optionally
 `frame.with_renderer` for GPU work the guest needs before presentation.
 See [hardware video](docs/sdk-video.md) for Pulse's

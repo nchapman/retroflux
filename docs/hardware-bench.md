@@ -29,6 +29,20 @@ in six fresh desktop sessions: GL Core and Vulkan with `auto`, `gpu` and
 requires native presentation; both `auto` and `gpu` require zero readbacks.
 `cpu` requires 30 readbacks. Window draws are asynchronous.
 
+A separate GLES-only Pulse run uses automatic selection, the game menu
+and a scanline shader. It requires an actual GLES renderer, a live window
+and 30 readbacks. This is not a GPU-transfer gate. Use
+`mise run sdk:graphics:gles` to repeat the [GLES checks](sdk-video.md#opengl-es)
+without the external-FD tests.
+
+In a separate instrumented Wayland run on Intel Lunar Lake, the ES 2.0
+export ran on Mesa ES 3.2 with two scanline passes. The probe opened the
+menu with F1, resized from 1000×750 to 620×410, redrew paused, saved and
+resumed. At step one the decoded 16×8 preview and unfiltered snapshot
+both matched Pulse's green column on black. The session finished with 90
+steps and 90 display readbacks. This exercised the window handlers, not
+physical input. The automated 30-frame check doesn't drive the menu.
+
 On macOS with MoltenVK, `mise run sdk:graphics:macos-vulkan` loads a
 Vulkan-only Pulse export in a fresh desktop session with a shader and the
 game menu enabled. Automatic negotiation must deliver the Vulkan interface,

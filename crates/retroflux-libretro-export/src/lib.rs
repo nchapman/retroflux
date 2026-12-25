@@ -1,6 +1,6 @@
 //! Export a synchronous SDK emulator as a libretro core.
 //!
-//! Enable `gl` or `vulkan` to export the corresponding SDK renderers. The
+//! Enable `gl`, `gles` or `vulkan` to export the corresponding SDK renderers. The
 //! frontend must supply a current matching context during reset, frame and
 //! destroy, valid GL entry points or a complete Vulkan v5 interface, and
 //! retire all uses of a sync index before its wait returns. Invoke context

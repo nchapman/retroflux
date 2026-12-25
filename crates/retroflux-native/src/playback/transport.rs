@@ -1,16 +1,16 @@
 use std::sync::Arc;
 
 use retroflux_core::{Host, SaveState};
-use retroflux_frontend::preview::{Preview, SLOT_COUNT, Slot, capture};
+use retroflux_frontend::preview::{Preview, SLOT_COUNT, Slot};
 use retroflux_frontend::settings::Snapshot;
 use retroflux_frontend::{Command, Status};
 use retroflux_input::LiveInput;
-use retroflux_player::{Player, State};
+use retroflux_player::State;
 use retroflux_runtime::{AutosaveError, StateSlots};
 use retroflux_sdk::{CoreError, Emulator, NativeSession};
 
 use super::settings::Settings;
-use super::{Discard, Menu, Saves};
+use super::{Discard, Menu, PlaybackVideo, Player, Saves};
 
 pub(super) struct Actions {
     settings: Settings,
@@ -97,7 +97,7 @@ impl<E: Emulator> Menu<NativeSession<E>> for Actions {
         &mut self,
         action: Command,
         session: &mut NativeSession<E>,
-        player: &mut Player,
+        player: &mut Player<impl PlaybackVideo>,
         input: &mut LiveInput<()>,
     ) -> Result<Status, CoreError> {
         let paused = player.state() == State::Paused;
@@ -156,7 +156,7 @@ impl<E: Emulator> Menu<NativeSession<E>> for Actions {
             }
             Command::Save => {
                 let bytes = session.capture_state(&mut player.host(&mut Discard, input))?;
-                let result = match capture(player.video()) {
+                let result = match player.video_sink_mut().capture_preview() {
                     Some(image) => self.slots.save_with_preview(number, &bytes, &image),
                     None => self.slots.save(number, &bytes),
                 };

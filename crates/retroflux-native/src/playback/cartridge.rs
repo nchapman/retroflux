@@ -3,11 +3,10 @@ use std::path::{Path, PathBuf};
 
 use retroflux_audio::Sound;
 use retroflux_core::{AvInfo, Host, Rtc, SaveRam};
-use retroflux_player::Player;
 use retroflux_runtime::{AutosaveError, SaveFile};
 use retroflux_sdk::{Content, CoreError, Emulator, NativeSession};
 
-use super::Worker;
+use super::{PlaybackVideo, Player, Worker};
 
 pub struct Cartridge {
     kind: Kind,
@@ -74,7 +73,12 @@ macro_rules! register {
                 }
             }
 
-            pub(super) fn play(self, player: Player, worker: Worker<'_>, open: impl Fn(AvInfo, u8) -> Option<Sound>) -> Result<(), String> {
+            pub(super) fn play(
+                self,
+                player: Player<impl PlaybackVideo>,
+                worker: Worker<'_>,
+                open: impl Fn(AvInfo, u8) -> Option<Sound>,
+            ) -> Result<(), String> {
                 match self.kind {
                     $($(#[$attr])* Kind::$variant => super::play::<$core>(self, player, worker, open, $load),)+
                 }

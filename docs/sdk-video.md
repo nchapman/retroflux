@@ -1,14 +1,16 @@
 # Hardware video for Rust cores
 
-Render directly with **GL Core or Vulkan on macOS and Linux**.
+Render directly with **GL Core or Vulkan on macOS and Linux**, or
+**OpenGL ES 2.0–3.2 on Linux**.
 The host selects among the renderers you register. The base [SDK](../CORE_SDK.md)
 and [host contract](../crates/retroflux-core/src/graphics.rs) have no driver
 dependencies. Existing software cores don't need to change.
+See the [GLES design](sdk-gles-plan.md) for the wire format and upstream sources.
 
 **Share the lifecycle, not a drawing language.** The SDK arranges a usable
 device, calls the core's renderer and hands the result to the host. No SDK
-commands, shader language or per-draw translation. Targeting both APIs can
-mean writing two renderers. Neither backend nor software fallback is mandatory.
+commands, shader language or per-draw translation. Targeting multiple APIs can
+mean writing multiple renderers. Software fallback is optional.
 
 ## Start with Pulse
 
@@ -20,9 +22,9 @@ mise run sdk:graphics
 mise exec -- cargo run --release --locked -p retroflux-window --example custom_player --features sdk-graphics -- --smoke
 ```
 
-Enable `gl` or `vulkan` on `retroflux-graphics` in your core and on
+Enable `gl`, `gles` or `vulkan` on `retroflux-graphics` in your core and on
 `retroflux-libretro-export` in your wrapper. Follow the [Pulse manifest](../cores/pulse/Cargo.toml)
-for conditional registration. With both enabled the declaration is:
+for conditional registration. With GL Core and Vulkan enabled the declaration is:
 
 ```rust
 use retroflux_graphics::{gl::GlContext, vulkan::VkContext};
@@ -79,6 +81,41 @@ adapters scope the target to the owner thread and draw call. Raw driver
 calls are still unsafe: don't retain borrowed handles beyond their lifetime,
 delete host objects or bypass queue rules. The SDK can't validate arbitrary
 driver commands after the fact.
+
+### OpenGL ES
+
+Use [`GlesContext`](../crates/retroflux-graphics/src/gles.rs) instead of
+`GlContext`. A renderer's minimum is part of its declaration:
+
+```rust
+use retroflux_graphics::gles::{GlesContext, GlesFrame};
+use retroflux_sdk::{GlesRequirements, GlesVersion, GraphicsError, Renderer};
+
+impl Renderer<GlesContext, Picture> for Basic {
+    const REQUIREMENTS: GlesRequirements = GlesRequirements::new(GlesVersion::Es20);
+
+    fn create(context: &GlesContext) -> Result<Self, GraphicsError> {
+        Self::allocate(context.gl())
+    }
+
+    fn render(&mut self, frame: GlesFrame<'_>, picture: &Picture) -> Result<(), GraphicsError> {
+        self.draw(frame.gl(), frame.framebuffer(), frame.extent(), picture)
+    }
+}
+```
+
+`Basic`, `Picture`, `allocate` and `draw` belong to your core. Release owned
+objects in `destroy`. See [Pulse](../cores/pulse/src/gles.rs) for complete
+working code. Register with `.with::<GlesContext, Basic>()`. Add a higher
+tier first if you want it tried first. The six slots allow one GL Core,
+one Vulkan and one each of `Es20`, `Es30`, `Es31` and `Es32`. Repeating a
+minimum with different attachments isn't a separate tier. Stencil implies
+depth. The default origin is bottom left.
+
+A 3.2 device can run a 3.1 declaration. The declaration selects the renderer
+for both work and draw; inspect `context.gl().version()`, extensions and limits
+for optional acceleration. Don't assume ES 3 calls are available on ES 2.
+The borrowed draw target can change, including to framebuffer zero.
 
 ### Work before presentation
 
@@ -209,7 +246,7 @@ nor the core depends on the loader.
 
 The [offscreen adapter](../crates/retroflux-libretro/src/loader/offscreen.rs)
 lives alongside the existing device owners in `retroflux-libretro`. Enable the
-matching `gl` or `vulkan` feature. It needs no window, C callbacks or dynamic
+matching `gl`, `gles` or `vulkan` feature. It needs no window, C callbacks or dynamic
 core. Wrap a pixel consumer for the existing [streaming test host](../crates/retroflux-test-host/src/lib.rs):
 
 ```rust
@@ -253,6 +290,11 @@ hooks. Keep callback storage alive independently of a stack load request.
 - **GL Core:** acquire functions after reset and ask for the current framebuffer
   for each fresh frame. Respect its lifetime, depth, origin and active size.
   Never swap the frontend's window. On [reset without destroy](../crates/retroflux-libretro-sys/libretro.h#L7155-L7168), abandon stale names.
+- **GLES:** use the dedicated 2.0 and 3.0 tags or an explicit 3.1 or 3.2
+  version. The exporter checks the actual context at reset, then the current
+  framebuffer on each draw. A fixed desktop GL preference isn't GLES.
+  A clean refusal permits another candidate; an accepted request followed
+  by an insufficient context fails the session.
 - **Vulkan:** obtain the v5 interface at reset. Allocate export-owned output
   images and commands on the supplied device. Use the advertised sync-index
   mask and wait for safe reuse; don't assume three images. Keep image
@@ -267,7 +309,7 @@ hooks. Keep callback storage alive independently of a stack load request.
   core repeat. Before replacing a slot on a change of **core** extent, the
   exporter waits for the shared queue and keeps the old image until the
   new recording succeeds. Window resizing alone does not require this wait.
-- **Both:** integrate callbacks into the [exporter's owner and reentry
+- **All APIs:** integrate callbacks into the [exporter's owner and reentry
   checks](../crates/retroflux-libretro-export/src/ffi.rs). A reset callback
   cannot return a Rust error: latch it, issue a diagnostic and request shutdown
   at a legal boundary. Separate the graphics lifetime from the loaded machine
@@ -304,6 +346,14 @@ Use the [pinned Vulkan ABI and independent probes](clean-room.md#linux-hardware-
   Linux also checks [GPU delivery and snapshot capture](../crates/retroflux-window/tests/sdk_graphics.rs),
   discarded Vulkan resizes and [all six compiled desktop paths](hardware-bench.md#presentation-gate).
   Use a trusted build and matching devices. A missing device is not a pass.
+- On Linux Mesa/Wayland, `mise run sdk:graphics:gles` runs the
+  [GLES subset](../tools/sdk-gles.sh) of `sdk:graphics`. It builds separate
+  Pulse exports (`gles`, `gles30`, `gles31`, `gles32`), checks actual versions
+  and compares each to software in Lab. The work probes use RGBA4, a buffer
+  copy, a compute dispatch and an image copy respectively. A mixed build
+  checks selection on a newer context. Desktop GLES uses readback, not
+  external GPU transfer. [Handheld tests](handheld.md) cover texture sharing
+  and explicit preview capture.
 - On macOS, `mise run sdk:graphics` covers GL Core. With MoltenVK, also run
   `mise run sdk:graphics:macos-vulkan`. It repeats the comparison with a
   Vulkan-only export, exercises device negotiation and runs the
@@ -318,6 +368,31 @@ Use the [pinned Vulkan ABI and independent probes](clean-room.md#linux-hardware-
   per run with the export's `oracle` feature. Its isolated test profile logged
   menu and audio driver initialization errors. This checks negotiation and
   frame delivery, not pixel or audio equivalence in RetroArch.
+
+### External GLES observations
+
+On Linux Wayland (Intel Lunar Lake, Mesa 26.3.3), we built the
+[two RetroArch pins](sdk-gles-plan.md) with `--enable-wayland`,
+`--enable-opengles`, `--enable-opengles3`, `--enable-opengles3_1` and
+`--enable-opengles3_2`, without desktop GL, X11 or Vulkan. We ran separate
+Pulse exports with `oracle,gles` and `oracle,gles32`, no content and a
+30-frame frontend budget. The trace records the preferred tag and whether
+the frontend allows switching, then each request and refresh.
+
+| Revision | Driver and preferred tag | Switching on | Switching off |
+| --- | --- | --- | --- |
+| `69a4f0e` | `glcore` / GL Core | 30 hardware refreshes per export | 30 RGB565 frames each |
+| `69a4f0e` | `gl` / desktop GL | Accepted, crashed before reset | Crashed before first frame |
+| `68f4326` | `glcore` / GL Core | 30 hardware refreshes per export | 30 RGB565 frames each on rerun |
+| `68f4326` | `gl` / desktop GL | 30 hardware refreshes per export | 30 RGB565 frames each |
+
+Every successful hardware run reported an actual ES 3.2 context. With
+switching off neither export requested hardware. One initial `68f4326`
+`glcore` run delivered 26 software frames from the 3.2 export; the frontend
+frame budget isn't a guarantee of the number of core steps. The older `gl` driver
+also crashed during EGL startup with just the menu, no core loaded.
+These are negotiation and delivery observations, not pixel or audio
+comparisons. The ES 2 baseline comes from the Mesa-capped Retroflux gate.
 
 Before expanding the contract, measure a representative renderer on the
 same device with and without the SDK. Vary draw count, compare like output

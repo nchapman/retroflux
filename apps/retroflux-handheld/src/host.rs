@@ -99,18 +99,23 @@ pub fn run(
         return Err(format!("Missing {device:?} controller").into());
     }
     // Host drops before Screen on every exit, including failed draws.
+    let output = screen.output();
     let core = match trusted {
-        Some((path, types)) => Some(Core::new(&path, &types, &storage.roms, screen.output()?)?),
+        Some((path, types)) => Some(Core::new(&path, &types, &storage.roms, output.clone())?),
         None => None,
     };
+    if let Err(error) = &output {
+        eprintln!("GLES sharing unavailable; native games will use software video: {error}");
+    }
     let wakes = Wakes::default();
     let mut controls = Controls::new(device);
     let app = storage.application(core.iter().flat_map(Core::extensions))?;
     let mut host = Session::new(app, device.size(), ready, |launch| {
         let wake = wakes.sender(&events);
-        match &core {
-            Some(core) => core.start(launch, &storage.saves, wake),
-            None => Game::start(launch, &storage.saves, wake),
+        match (&core, &output) {
+            (Some(core), _) => core.start(launch, &storage.saves, wake),
+            (None, Ok(output)) => Game::start_gles(launch, &storage.saves, wake, *output),
+            (None, Err(_)) => Game::start(launch, &storage.saves, wake),
         }
     });
     'main: loop {

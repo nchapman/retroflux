@@ -6,13 +6,13 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use retroflux_core::graphics::{
-    Api, Generation, Graphics, GraphicsError, RendererWork, SessionId, Video,
+    Api, Generation, GlesVersion, Graphics, GraphicsError, RendererWork, SessionId, Video,
 };
 
 use super::{Callbacks, callbacks::VideoBridge};
 use crate::sys;
 
-#[cfg(feature = "gl")]
+#[cfg(any(feature = "gl", feature = "gles"))]
 mod gl;
 #[cfg(feature = "vulkan")]
 mod vulkan;
@@ -44,6 +44,11 @@ pub(super) struct Hardware {
 fn kind(api: Api) -> u32 {
     match api {
         Api::Gl(_) => sys::RETRO_HW_CONTEXT_OPENGL_CORE,
+        Api::Gles(req) => match req.version {
+            GlesVersion::Es20 => sys::RETRO_HW_CONTEXT_OPENGLES2,
+            GlesVersion::Es30 => sys::RETRO_HW_CONTEXT_OPENGLES3,
+            GlesVersion::Es31 | GlesVersion::Es32 => sys::RETRO_HW_CONTEXT_OPENGLES_VERSION,
+        },
         Api::Vulkan(_) => sys::RETRO_HW_CONTEXT_VULKAN,
     }
 }
@@ -54,6 +59,7 @@ fn supported(api: Api) -> bool {
     }
     match api {
         Api::Gl(_) => cfg!(feature = "gl"),
+        Api::Gles(_) => cfg!(feature = "gles"),
         Api::Vulkan(_) => cfg!(feature = "vulkan"),
     }
 }
@@ -81,6 +87,7 @@ impl Hardware {
                 ptr::from_mut(&mut preferred).cast(),
             )
         };
+        trace!("hardware preferred={preferred} flexible={flexible}");
         let mut candidates: Vec<_> = video
             .apis()
             .filter(|&api| {
@@ -95,34 +102,47 @@ impl Hardware {
             if failed.load(Relaxed) {
                 break;
             }
+            let context_type = kind(api);
+            let ((major, minor), depth, stencil, bottom_left_origin) = match api {
+                Api::Gl(req) => (
+                    (req.major, req.minor),
+                    req.depth,
+                    req.stencil,
+                    req.bottom_left,
+                ),
+                Api::Gles(req) => {
+                    let version = if context_type == sys::RETRO_HW_CONTEXT_OPENGLES_VERSION {
+                        req.version.numbers()
+                    } else {
+                        (0, 0)
+                    };
+                    (version, req.depth, req.stencil, req.bottom_left)
+                }
+                Api::Vulkan(_) => ((0, 0), false, false, false),
+            };
             let mut request = Box::new(sys::retro_hw_render_callback {
-                context_type: kind(api),
+                context_type,
                 context_reset: Some(reset),
                 context_destroy: Some(destroy),
                 get_current_framebuffer: None,
                 get_proc_address: None,
-                depth: false,
-                stencil: false,
-                bottom_left_origin: false,
-                version_major: 0,
-                version_minor: 0,
+                depth: depth || stencil,
+                stencil,
+                bottom_left_origin,
+                version_major: major.into(),
+                version_minor: minor.into(),
                 cache_context: false,
                 debug_context: false,
             });
-            if let Api::Gl(req) = api {
-                request.version_major = req.major.into();
-                request.version_minor = req.minor.into();
-                request.depth = req.depth || req.stencil;
-                request.stencil = req.stencil;
-                request.bottom_left_origin = req.bottom_left;
-            }
             // SAFETY: stable in/out descriptor, callbacks live through deinit.
-            if unsafe {
+            let accepted = unsafe {
                 env(
                     sys::RETRO_ENVIRONMENT_SET_HW_RENDER,
                     ptr::from_mut(&mut *request).cast(),
                 )
-            } {
+            };
+            trace!("hardware tag={context_type} version={major}.{minor} accepted={accepted}");
+            if accepted {
                 return Some(Self {
                     api,
                     session,
@@ -145,10 +165,16 @@ impl Hardware {
         }
         match self.api {
             #[cfg(feature = "gl")]
-            Api::Gl(req) => gl::create(_video, req, &self.request),
+            Api::Gl(req) => {
+                gl::create::<retroflux_graphics::gl::GlContext>(_video, req, &self.request)
+            }
+            #[cfg(feature = "gles")]
+            Api::Gles(req) => {
+                gl::create::<retroflux_graphics::gles::GlesContext>(_video, req, &self.request)
+            }
             #[cfg(feature = "vulkan")]
             Api::Vulkan(req) => vulkan::create(_video, req, _cb),
-            #[cfg(not(all(feature = "gl", feature = "vulkan")))]
+            #[cfg(not(all(feature = "gl", feature = "gles", feature = "vulkan")))]
             _ => Err("unsupported hardware context".into()),
         }
     }

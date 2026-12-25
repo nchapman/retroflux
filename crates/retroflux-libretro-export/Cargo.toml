@@ -16,6 +16,7 @@ crate-type = ["cdylib"]
 [features]
 oracle = []
 gl = ["dep:retroflux-graphics", "retroflux-graphics/gl"]
+gles = ["dep:retroflux-graphics", "retroflux-graphics/gles"]
 vulkan = ["dep:retroflux-graphics", "retroflux-graphics/vulkan", "retroflux-libretro-sys/vulkan"]
 
 [dependencies]

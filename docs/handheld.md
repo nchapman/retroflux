@@ -155,13 +155,19 @@ on the Brick. Test first with disposable data.
 - The shared playback loop supports one pad, audio, pause, reset and quit.
   External cores use their default options. Manual states, settings, disc
   changes and user fast-forward aren't supported in this mode.
-- Hardware cores must request GLES 2, not desktop GL, GLES 3 or Vulkan.
+- Hardware cores must request GLES, not desktop GL or Vulkan. The baseline
+  is ES 2.0. The worker also accepts ES 3.0–3.2 when the driver can create the
+  requested context and access the display textures.
   The driver must support EGL 1.4, a shared pbuffer context and, for combined
   depth/stencil requests, `GL_OES_packed_depth_stencil` on ES 2. The worker
   copies the active framebuffer rectangle to a shared texture on the GPU.
   Both contexts wait for GPU completion before handing off or recycling the
   texture. There is no CPU readback fallback for GLES hardware frames.
-- `mise run handheld:test` builds the repository's diagnostic core. It checks
+- Native Pulse uses the same shared textures without requiring an external
+  core. Its paused save preview reads the retained game image on the worker,
+  before scanlines or the menu. This explicit capture isn't a display transfer.
+- `mise run handheld:test` builds native Pulse, its GLES export and the
+  repository's diagnostic core. It checks
   GLES negotiation, callback resolution, depth/stencil, controller setup,
   orientation, repeated frames, the pause overlay, teardown and relaunch.
   Only tests read back the window to verify pixels. Neither those checks nor

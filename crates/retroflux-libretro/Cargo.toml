@@ -8,7 +8,7 @@ publish.workspace = true
 [features]
 gl = ["retroflux-graphics/gl"]
 vulkan = ["retroflux-graphics/vulkan"]
-gles = ["dep:retroflux-video", "retroflux-video/gles"]
+gles = ["retroflux-graphics/gles", "dep:retroflux-video", "retroflux-video/gles"]
 gpu = ["dep:retroflux-gpu", "dep:wgpu", "dep:naga", "dep:winit", "dep:retroflux-video"]
 
 [dependencies]

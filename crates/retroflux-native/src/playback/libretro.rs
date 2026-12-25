@@ -7,7 +7,8 @@ use retroflux_libretro::{
 use retroflux_video::FrameReceiver;
 
 use super::{
-    Action, Discard, LiveInput, Menu, Playback, Player, State, Status, log_mode, open_sound, run,
+    Action, Discard, LiveInput, Menu, Playback, PlaybackVideo, Player, State, Status, log_mode,
+    open_sound, run,
 };
 
 impl Playback {
@@ -113,7 +114,7 @@ impl Menu<LibretroSession> for LibretroMenu {
         &mut self,
         action: Action,
         session: &mut LibretroSession,
-        player: &mut Player,
+        player: &mut Player<impl PlaybackVideo>,
         input: &mut LiveInput<()>,
     ) -> Result<Status, CoreError> {
         if action == Action::Reset {

@@ -1,10 +1,15 @@
 //! Pulse: a deterministic test machine with a moving scan bar and a stereo tone.
 //! No external assets or wall clock. The default build only draws software
-//! pixels. Enable `gl`, `vulkan` or both to also offer direct GPU rendering.
+//! pixels. Enable `gl`, `vulkan` or `gles` to also offer direct GPU rendering.
+//! `gles` alone uses ES 2.0. Explicit `gles30`, `gles31`, `gles32` features
+//! instead offer the selected tiers, highest first.
 
 #[cfg(feature = "gl")]
 #[allow(unsafe_code)]
 mod gl;
+#[cfg(feature = "gles")]
+#[allow(unsafe_code)]
+mod gles;
 #[cfg(feature = "vulkan")]
 #[allow(unsafe_code)]
 mod vk;
@@ -48,12 +53,14 @@ const DISPLAY: Renderers<Bar> = {
     let display = display.with::<retroflux_graphics::gl::GlContext, gl::PulseGl>();
     #[cfg(feature = "vulkan")]
     let display = display.with::<retroflux_graphics::vulkan::VkContext, vk::PulseVk>();
+    #[cfg(feature = "gles")]
+    let display = gles::register(display);
     display.or_pixels(PixelFormat::Rgb565)
 };
 
 // Exercise synchronous GPU work independently of the final picture. Only a
 // discontinuity warrants stalling the CPU for the result.
-#[cfg(any(feature = "gl", feature = "vulkan"))]
+#[cfg(any(feature = "gl", feature = "vulkan", feature = "gles"))]
 fn probe(frame: &mut FrameContext<'_>, column: usize) -> Result<(), CoreError> {
     let word = 0x5055_4c00 | column as u32;
     let result = frame.with_renderer(&DISPLAY, |mut access| {
@@ -72,6 +79,9 @@ fn probe(frame: &mut FrameContext<'_>, column: usize) -> Result<(), CoreError> {
         {
             return renderer.probe(context, word).map(Some);
         }
+        #[cfg(feature = "gles")]
+        return gles::probe(&mut access, word).map(Some);
+        #[cfg(not(feature = "gles"))]
         Err("unknown Pulse renderer".into())
     })?;
     if let Some(actual) = result
@@ -170,7 +180,7 @@ impl Emulator for Pulse {
         };
         match frame.output() {
             Output::Hardware => {
-                #[cfg(any(feature = "gl", feature = "vulkan"))]
+                #[cfg(any(feature = "gl", feature = "vulkan", feature = "gles"))]
                 probe(frame, bar.column)?;
                 frame.render(&DISPLAY, &bar)?;
             }

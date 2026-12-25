@@ -53,7 +53,7 @@ description = "Check all repinned guests and replay explicitly authorized frozen
 run = "python3 -B -m tools.cpu_gate verify"
 
 [tasks."sdk:graphics"]
-description = "Compare software, direct and exported Pulse on GL Core (macOS/Linux Wayland) and Vulkan (Linux Wayland)"
+description = "Compare software, direct and exported Pulse on GL Core (macOS/Linux) and GLES and Vulkan (Linux Wayland)"
 run = '''
 set -eu
 case "$(uname -s)" in
@@ -70,7 +70,18 @@ if test "$(uname -s)" = Linux; then
     cargo test --release --locked -p retroflux-libretro --features vulkan --lib discarded_resize -- --ignored --nocapture
     WGPU_BACKEND=vulkan cargo test --release --locked -p retroflux-window --features sdk-graphics --test sdk_graphics -- --ignored --nocapture
     cargo test --release --locked -p retroflux --test hardware_bench compiled_pulse_desktop -- --ignored --exact --nocapture
+    sh tools/sdk-gles.sh
 fi
+'''
+
+[tasks."sdk:graphics:gles"]
+description = "Check native and exported GLES 2.0–3.2, Lab and windowed playback on Linux Mesa/Wayland"
+run = '''
+set -eu
+test "$(uname -s)" = Linux || { echo 'Requires Linux Mesa and Wayland' >&2; exit 1; }
+exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
+flock -w 120 9
+sh tools/sdk-gles.sh
 '''
 
 [tasks."sdk:graphics:macos-vulkan"]
@@ -111,6 +122,9 @@ run = [
     { task = "test" },
     "cargo test --locked -p retroflux-cpu --features record",
     "cargo test --locked -p retroflux-libretro-export --features oracle --test export",
+    "cargo test --locked -p retroflux-libretro-export --features gles --test gles",
+    "cargo test --locked -p retroflux-graphics --features gl,gles",
+    "cargo test --locked -p retroflux-pulse --features gles",
 ]
 
 [tasks."handheld:run"]
@@ -125,6 +139,7 @@ run = [
     "cargo clippy --locked -p retroflux-handheld --features parity --all-targets -- -D warnings",
     "cargo test --locked -p retroflux-ui --no-default-features --features gles",
     "cargo build --locked -p retroflux-test-core",
+    "cargo build --locked -p retroflux-pulse-libretro --features gles",
     "cargo test --locked -p retroflux-native --features libretro",
     "cargo test --locked -p retroflux-video --no-default-features --features gles",
     "cargo test --locked -p retroflux-handheld --features parity -- --include-ignored --test-threads=1",
@@ -314,7 +329,7 @@ set -eu
 test "$(uname -s)" = Linux || { echo 'hardware:check requires Linux Wayland' >&2; exit 1; }
 exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
 flock -w 120 9
-cargo test --locked --release -p retroflux-libretro --features gpu --lib native -- --ignored --nocapture --test-threads=1
+cargo test --locked --release -p retroflux-libretro --features gpu,gles --lib native -- --ignored --nocapture --test-threads=1
 cargo test --locked --release -p retroflux --bin retroflux paused_menu_redraw -- --ignored --nocapture
 cargo test --locked --release -p retroflux --test hardware_bench ordinary_playback -- --ignored --nocapture
 """

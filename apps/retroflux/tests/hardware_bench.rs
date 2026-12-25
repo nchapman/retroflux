@@ -106,16 +106,31 @@ fn pulse_rejects_wrong_api_and_transfer_fallbacks() {
     assert!(!pulse_path(summary, gl, "glcore", "auto"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires Linux Wayland and GLES-only Pulse; run mise run sdk:graphics:gles"]
+fn compiled_pulse_linux_gles() {
+    automatic_readback("gles");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires MoltenVK and Vulkan-only Pulse; run mise run sdk:graphics:macos-vulkan"]
 fn compiled_pulse_macos_vulkan() {
+    automatic_readback("vulkan");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn automatic_readback(api: &str) {
     let player = Path::new(env!("CARGO_BIN_EXE_retroflux"));
-    let core = player.with_file_name("libretroflux_pulse_libretro.dylib");
+    let core = player.with_file_name(format!(
+        "libretroflux_pulse_libretro{}",
+        std::env::consts::DLL_SUFFIX
+    ));
     let shader =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shaders/scanlines.wgsl");
     let work = tempfile::tempdir().unwrap();
-    // A Vulkan-only export must work with the ordinary GL-preferring auto
+    // A single-API export must work with the ordinary GL-preferring auto
     // policy. Its software fallback would still produce plausible pictures.
     // macOS has no system timeout(1). Bound a wedged driver and let the
     // child inherit both output pipes so the report stays available.
@@ -145,8 +160,10 @@ fn compiled_pulse_macos_vulkan() {
     let summary = String::from_utf8_lossy(&output.stdout);
     let report = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success() && pulse_path(&summary, &report, "vulkan", "cpu"),
-        "Pulse macOS auto ({}): {summary}{report}",
+        output.status.success()
+            && pulse_path(&summary, &report, api, "cpu")
+            && (api != "gles" || report.contains("Pulse GLES 2.0: actual")),
+        "Pulse {api} auto ({}): {summary}{report}",
         output.status
     );
 }

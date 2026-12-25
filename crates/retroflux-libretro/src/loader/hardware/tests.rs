@@ -7,6 +7,15 @@ pub(in crate::loader) fn suspended_wayland_frame(window: crate::NativeWindow) {
     let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
     request.context_reset = Some(reset);
     window.suspended.set(true);
+    #[cfg(feature = "gles")]
+    {
+        request.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
+        // Probing on a Wayland-only driver must leave the real surface available.
+        assert_eq!(
+            gles::without_headless_gl(request, Some(&window)),
+            RETRO_HW_CONTEXT_OPENGL_CORE
+        );
+    }
     let mut core = native::create(request, &window).unwrap();
     let _ = core.prepare(3, 2).unwrap();
     let _current = core.bind().unwrap();

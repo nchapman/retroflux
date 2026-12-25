@@ -20,7 +20,7 @@ nes = ["retroflux-native/nes"]
 nintendo = ["retroflux-native/nintendo"]
 # Keep ordinary workspace builds independent of the system SDL2 development package.
 miyoo = ["dep:cc", "dep:retroflux-audio", "retroflux-ui/software"]
-handheld = ["dep:sdl2", "dep:glow", "retroflux-native/device", "retroflux-ui/gles", "retroflux-native/libretro", "dep:retroflux-libretro"]
+handheld = ["dep:sdl2", "dep:glow", "retroflux-native/gles", "retroflux-ui/gles", "retroflux-native/libretro", "dep:retroflux-libretro"]
 parity = ["handheld", "retroflux-ui/gpu", "dep:wgpu", "dep:pollster"]
 
 [dependencies]
