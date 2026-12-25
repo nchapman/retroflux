@@ -164,9 +164,7 @@ impl Catalog {
                     }
                 }
             }
-            if !self.show_discs {
-                playlists::group(&mut siblings);
-            }
+            playlists::group(&mut siblings);
             games.append(&mut siblings);
         }
         sort_folders(&mut folders);

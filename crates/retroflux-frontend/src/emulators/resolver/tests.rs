@@ -488,7 +488,6 @@ fn gamelist_emulator_labels_do_not_choose_native_code() {
         root,
         ListingOptions {
             data_dir: Some(data),
-            ..Default::default()
         },
     );
     let systems = catalog.read_root(&["zip"]).unwrap();

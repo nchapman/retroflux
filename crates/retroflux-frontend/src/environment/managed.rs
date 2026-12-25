@@ -60,7 +60,7 @@ pub(super) fn library_menu(root: PathBuf, storage: PathBuf) -> Menu {
     let policy = policy([]);
     let library = Library {
         root,
-        options: policy.listing(None),
+        options: Default::default(),
     };
     let old = library.root.with_file_name("Library");
     let private = storage.join("Library");

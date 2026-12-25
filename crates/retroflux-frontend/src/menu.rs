@@ -213,9 +213,7 @@ impl Menu {
 
     /// Browsing never probes a core. Launch requests still require resolution
     /// and authorization by the host before the game can run.
-    pub fn catalog(mut library: Library, storage: PathBuf, policy: &Policy<'_>) -> Self {
-        // Embedders can supply a Library directly, including a visibility override.
-        library.options.show_discs |= policy.show_discs;
+    pub fn catalog(library: Library, storage: PathBuf, policy: &Policy<'_>) -> Self {
         Self::with_storage(
             library,
             storage,

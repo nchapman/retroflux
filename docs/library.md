@@ -340,16 +340,14 @@ restored memory. Use Fresh to recover. Headless `run` never auto-resumes.
 
 **Previously launched a disc directly?** Launch that same image to use its
 existing saves and resume point. A playlist is a different launch target.
-The launcher shows individual images alongside playlists by default because
-it doesn't yet know whether the selected core can switch discs. On desktop,
-you can group matching sibling images for one invocation:
+Every launcher lists a complete multi-disc set once, under its M3U. The
+playlist must name at least two distinct, visible sibling images by exact
+filename (CHD, CUE, ISO, PBP or GDI). Missing files or paths outside that
+folder prevent grouping. The launcher doesn't rename files or merge saves.
 
-```sh
-mise run ui -- "$HOME/Retroflux" --group-discs
-```
-
-Omit the flag to see the images again. `--show-discs` remains accepted for
-compatibility. Favorites and explicit lists still launch the exact file.
+An existing Favorite or [custom collection](#collections) still opens the
+exact image. To reach a grouped disc directly, add its path to a collection,
+for example `%ROMPATH%/psx/Game (Disc 1).chd`.
 
 **Previously launched a playlist?** Two games can have identical playlist
 text. Retroflux now keeps frontend saves for each M3U path in a separate

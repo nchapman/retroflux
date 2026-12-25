@@ -22,10 +22,7 @@ fn discovered_games_use_installed_defaults_and_only_trusted_overrides() {
         .unwrap();
     }
     let root = Root::open(&base).unwrap();
-    use retroflux_frontend::environment::catalog::{Mode, Policy};
-    let policy = Policy::new(Mode::RequestLaunch, []);
-    let library = root.library(&policy).unwrap();
-    assert!(library.options.show_discs);
+    let library = root.library().unwrap();
     let catalog = Catalog::new(library.root, library.options);
     let game = catalog.games(&["gb"]).next().unwrap().unwrap();
     assert_eq!(game.name, "My game");
@@ -69,20 +66,16 @@ fn settle(menu: &mut Menu) {
 }
 
 #[test]
-fn unconfirmed_disc_switching_keeps_direct_saves_accessible_unless_grouping_is_requested() {
+fn the_library_groups_complete_disc_sets_before_core_selection() {
     let dir = tempfile::tempdir().unwrap();
     let system = dir.path().join("ROMs/psx");
     fs::create_dir_all(&system).unwrap();
     fs::write(system.join("First.chd"), []).unwrap();
     fs::write(system.join("Second.chd"), []).unwrap();
     fs::write(system.join("Set.m3u"), "First.chd\nSecond.chd\n").unwrap();
-    let names = |flags: &[&str]| {
+    let names = || {
         let args = command()
-            .try_get_matches_from(
-                ["ui", dir.path().to_str().unwrap()]
-                    .into_iter()
-                    .chain(flags.iter().copied()),
-            )
+            .try_get_matches_from(["ui", dir.path().to_str().unwrap()])
             .unwrap();
         let (mut menu, _) = setup(&args).unwrap();
         settle(&mut menu);
@@ -90,9 +83,9 @@ fn unconfirmed_disc_switching_keeps_direct_saves_accessible_unless_grouping_is_r
             .map_while(|i| menu.apply(Message::Browse(i)).map(|game| game.name))
             .collect::<Vec<_>>()
     };
-    assert_eq!(names(&["--show-discs"]), ["First", "Second", "Set"]);
-    assert_eq!(names(&[]), ["First", "Second", "Set"]);
-    assert_eq!(names(&["--group-discs"]), ["Set"]);
+    assert_eq!(names(), ["Set"]);
+    fs::write(system.join("Set.m3u"), "First.chd\nMissing.chd\n").unwrap();
+    assert_eq!(names(), ["First", "Second", "Set"]);
 }
 
 #[test]

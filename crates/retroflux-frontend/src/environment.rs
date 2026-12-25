@@ -77,7 +77,6 @@ impl Root {
     pub fn menu(
         &self,
         resolver: Option<&crate::emulators::Resolver>,
-        group_discs: bool,
         theme: Option<&Path>,
         settings: Option<crate::menu::ThemeSettings>,
     ) -> AppResult<crate::menu::Menu> {
@@ -87,12 +86,8 @@ impl Root {
         } else {
             Mode::BrowseOnly
         };
-        let mut policy = Policy::new(mode, []);
-        if group_discs {
-            policy = policy.group_discs();
-        }
-        let mut menu =
-            crate::menu::Menu::catalog(self.library(&policy)?, self.path.clone(), &policy);
+        let policy = Policy::new(mode, []);
+        let mut menu = crate::menu::Menu::catalog(self.library()?, self.path.clone(), &policy);
         if let Some(resolver) = resolver {
             menu.set_resolver(resolver.clone());
         }
@@ -118,7 +113,7 @@ impl Root {
         Ok((default, collection))
     }
 
-    pub fn library(&self, policy: &catalog::Policy<'_>) -> AppResult<Library> {
+    pub fn library(&self) -> AppResult<Library> {
         let root = self.child("ROMs")?;
         if !directory_exists(&root)? {
             return Err(format!("Missing ROMs directory: {}", root.display()).into());
@@ -126,7 +121,9 @@ impl Root {
         let data = self.directory("ES-DE")?;
         Ok(Library {
             root,
-            options: policy.listing(Some(data)),
+            options: retroflux_library::ListingOptions {
+                data_dir: Some(data),
+            },
         })
     }
 }

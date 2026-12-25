@@ -1,6 +1,4 @@
 //! Catalog policy is independent of installed cores and executable trust.
-use retroflux_library::ListingOptions;
-use std::path::PathBuf;
 
 /// What confirming a game may do, not a prediction that a core exists.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -12,7 +10,6 @@ pub enum Mode {
 pub struct Policy<'a> {
     pub(crate) mode: Mode,
     pub(crate) extensions: Vec<&'a str>,
-    pub(crate) show_discs: bool,
 }
 
 impl<'a> Policy<'a> {
@@ -23,26 +20,7 @@ impl<'a> Policy<'a> {
         extensions.extend(extra);
         extensions.sort_unstable();
         extensions.dedup();
-        Self {
-            mode,
-            extensions,
-            // Don't hide a launch target when switching isn't known to work.
-            show_discs: true,
-        }
-    }
-
-    /// Only group when explicitly requested: core capabilities are not
-    /// known when browsing and direct images can have their own saves.
-    pub fn group_discs(mut self) -> Self {
-        self.show_discs = false;
-        self
-    }
-
-    pub(super) fn listing(&self, data_dir: Option<PathBuf>) -> ListingOptions {
-        ListingOptions {
-            data_dir,
-            show_discs: self.show_discs,
-        }
+        Self { mode, extensions }
     }
 }
 

@@ -37,11 +37,6 @@ pub fn command() -> Command {
         .about("Play from a trusted root using installed or bundled libretro cores, or try the demo without a root")
         .arg(Arg::new("fullscreen").long("fullscreen").action(ArgAction::SetTrue)
             .help("Start the launcher in borderless fullscreen"))
-        .arg(Arg::new("show-discs").long("show-discs").action(ArgAction::SetTrue).requires("root")
-            .help("Show individual disc images alongside playlists to access direct-disc saves"))
-        .arg(Arg::new("group-discs").long("group-discs").action(ArgAction::SetTrue).requires("root")
-            .conflicts_with("show-discs")
-            .help("Group matching sibling disc images under their playlists for this invocation"))
         .arg(Arg::new("theme").long("theme").value_name("DIR")
             .value_parser(value_parser!(PathBuf))
             .help("Load a trusted ES-DE theme directory containing capabilities.xml"))
@@ -80,12 +75,7 @@ fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<Resolver>)> {
         let resolver = (!args.get_flag("browse-only"))
             .then(|| resolver(&root))
             .transpose()?;
-        let menu = root.menu(
-            resolver.as_ref(),
-            args.get_flag("group-discs"),
-            theme,
-            settings,
-        )?;
+        let menu = root.menu(resolver.as_ref(), theme, settings)?;
         #[cfg(target_os = "linux")]
         let menu = {
             let mut menu = menu;

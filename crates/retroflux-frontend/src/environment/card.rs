@@ -1,6 +1,6 @@
 //! Application layout on a removable card. The host supplies the mount
 //! points and its device-specific preferences location.
-use super::{Root, catalog::Policy, directory_exists, managed};
+use super::{Root, directory_exists, managed};
 use crate::{AppResult, Application, Library, menu::Menu, playback::Game};
 use std::path::{Path, PathBuf};
 
@@ -60,13 +60,11 @@ impl<D: Profile> Storage<D> {
     }
 
     pub fn library(&self) -> Library {
-        self.catalog(&managed::policy([]))
-    }
-
-    fn catalog(&self, policy: &Policy<'_>) -> Library {
         Library {
             root: self.roms.clone(),
-            options: policy.listing(Some(self.metadata.clone())),
+            options: retroflux_library::ListingOptions {
+                data_dir: Some(self.metadata.clone()),
+            },
         }
     }
 
@@ -85,7 +83,7 @@ impl<D: Profile> Storage<D> {
         std::fs::create_dir_all(&self.saves)?;
         let policy = managed::policy(extra);
         Ok(managed::menu(
-            self.catalog(&policy),
+            self.library(),
             self.data.clone(),
             &self.data.join("Theme"),
             &policy,
@@ -205,7 +203,7 @@ mod tests {
 
     #[test]
     fn catalog_and_preferences_follow_their_respective_roots() -> AppResult<()> {
-        use crate::environment::catalog::Mode;
+        use crate::environment::catalog::{Mode, Policy};
         use crate::menu::Message;
         let root = tempfile::tempdir()?;
         let private = tempfile::tempdir()?;
@@ -237,7 +235,7 @@ mod tests {
         };
         let open_desktop = || {
             Ok(Menu::catalog(
-                desktop.library(&policy)?,
+                desktop.library()?,
                 desktop.path().into(),
                 &policy,
             ))
@@ -254,7 +252,7 @@ mod tests {
             let names: Vec<_> = (0..)
                 .map_while(|i| menu.apply(Message::Browse(i)).map(|game| game.name))
                 .collect();
-            assert_eq!(names, ["Disk", "First", "Pulse", "Second", "Set"]);
+            assert_eq!(names, ["Disk", "Pulse", "Set"]);
             menu.apply(Message::Zoom(percent));
             settle(&mut menu);
         }

@@ -88,8 +88,13 @@ fn ui_help_explains_the_library_root_and_playback_trust() {
 
 #[test]
 fn ui_takes_only_one_root_and_requires_roms_before_opening_a_window() {
-    for args in [["ui", "--show-discs"], ["ui", "--browse-only"]] {
-        let output = run(&args);
+    for flag in ["--group-discs", "--show-discs"] {
+        let output = run(&["ui", ".", flag]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(flag));
+    }
+    {
+        let output = run(&["ui", "--browse-only"]);
         assert_eq!(output.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&output.stderr).contains("ROOT"));
     }

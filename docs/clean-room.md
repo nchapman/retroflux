@@ -104,6 +104,11 @@ to 24 first-frame recent paths locally. Desktop launch policy comes only
 from trusted settings and installed defaults, not XML. The
 [libretro disk API](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h#L7389-L7407)
 notes that editing an M3U may change which image an index identifies.
+RetroArch 1.22.2's [manual scanner](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_manual_content_scan.c#L451-L468)
+removes entries named by an M3U from the generated library playlist. Its
+[file browser](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/menu/menu_displaylist.c#L287-L359)
+instead lists matching directory entries. We follow the library model on
+every host, without changing explicit favorite or collection targets.
 Retroflux [groups discs](../crates/retroflux-library/src/tests/)
 only against eligible siblings in the current directory and keeps the
 original playlist as the launch target. These are local browsing choices,

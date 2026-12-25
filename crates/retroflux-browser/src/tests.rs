@@ -147,23 +147,13 @@ fn selecting_without_layout_tracks_the_same_game_through_a_pending_favorite_save
 }
 
 #[test]
-fn show_discs_keeps_direct_launch_and_favorites_available_beside_the_playlist() {
+fn a_direct_disc_favorite_still_opens_the_image_after_adding_a_playlist() {
     let dir = tempfile::tempdir().unwrap();
     let system = dir.path().join("roms/Console (test)");
     std::fs::create_dir_all(&system).unwrap();
     std::fs::write(system.join("A.chd"), []).unwrap();
     std::fs::write(system.join("B.chd"), []).unwrap();
-    std::fs::write(system.join("Set.m3u"), "A.chd\nB.chd\n").unwrap();
-
-    let mut browser = Browser::new(
-        dir.path().join("roms"),
-        dir.path().to_owned(),
-        EXTENSIONS,
-        ListingOptions {
-            show_discs: true,
-            ..Default::default()
-        },
-    );
+    let mut browser = start(dir.path());
     wait_for_page(&mut browser);
     browser.open(0, false);
     wait_for_page(&mut browser);
@@ -172,8 +162,9 @@ fn show_discs_keeps_direct_launch_and_favorites_available_beside_the_playlist() 
     assert_eq!(browser.system_label(&disc), "Console (test)");
     browser.toggle_favorite();
     wait_for_page(&mut browser);
-    assert_eq!(browser.open(2, true).unwrap().path, system.join("Set.m3u"));
     drop(browser);
+
+    std::fs::write(system.join("Set.m3u"), "A.chd\nB.chd\n").unwrap();
 
     let mut browser = start(dir.path());
     wait_for_page(&mut browser);
@@ -433,7 +424,6 @@ fn es_de(base: &Path) -> Browser {
         EXTENSIONS,
         ListingOptions {
             data_dir: Some(base.join("custom-data")),
-            ..Default::default()
         },
     )
 }
@@ -521,7 +511,6 @@ fn imported_favorites_are_readable_with_unavailable_local_storage() {
         EXTENSIONS,
         ListingOptions {
             data_dir: Some(data.clone()),
-            ..Default::default()
         },
     );
     wait_for_page(&mut browser);

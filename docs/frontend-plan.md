@@ -47,8 +47,8 @@ same decisions with equivalent facts from different host layouts.
   [runloop.c:4286–4305](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L4286-L4305):
   Retroflux keeps playlist identity and does not require firmware for all cores.
   The layout matrix and desktop resume tests cover both fresh and resumed games.
-- [x] **B2 Storage and browsing** (P15, P17). Unify extension filters and
-  disc visibility in `environment` and `menu`. Model browse-only separately
+- [x] **B2 Storage and browsing** (P15, P17). Unify frontend extension filters
+  and group complete disc sets in library discovery. Model browse-only separately
   from launch availability. Test equivalent catalogs and preference round trips
   with split card roots, private app data and a trusted desktop root. Never read
   executable mappings from untrusted ROMs.
