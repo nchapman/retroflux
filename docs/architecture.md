@@ -356,8 +356,8 @@ creation (e.g. a missing library) have no callback report.
 
 When registered, buffer status and frame time run on the owner thread before
 each step. Headless runs use the supplied reference interval; realtime runs
-use it on the first frame, during fast-forward and after a frame-time
-reset. Otherwise they report elapsed microseconds. Buffer occupancy is the percentage
+use it on the first frame, during fast-forward, for manual steps and after a
+pause or frame-time reset. Otherwise they report elapsed microseconds. Buffer occupancy is the percentage
 of the device queue's capacity, not the latency target. Below one emulation
 period while draining, flag a likely underrun. Muted and headless runs signal
 an inactive device but still count submitted source samples. A zero sample
@@ -475,6 +475,8 @@ During `retro_load_game`, `GET_GAME_INFO_EXT` exposes the selected file's
 directory, stem, lowercase extension and buffer lifetime. A full-path core that
 advertises `game` may use an empty `.game` file to locate adjacent assets.
 This exception does not apply to in-memory loads or ZIP members.
+Retroflux does not extract 7z. It passes that container unchanged to a core
+that advertises 7z or blocks extraction; otherwise it asks the user to unpack it.
 A ZIP is passed unchanged if
 the core advertises ZIP support or sets `block_extract`. Otherwise exactly one
 file must match a listed extension, ignoring case. Memory cores get the decoded
@@ -624,9 +626,9 @@ for each operation and accepts 1 byte through 64 MiB. It supports ordinary
 incomplete states and negotiated variable lengths, but rejects single-session
 or unknown restrictions for disk persistence. A fresh core's capture size is
 not an exact restore length. The [public header](../crates/retroflux-libretro-sys/libretro.h#L10017)
-permits the size to decrease after load. Pass a shorter state at its actual
-length, without padding; require negotiated variable sizes to exceed the
-current capture size. The core must honor the length and validate the format. Cores needing initialization
+permits the size to decrease after load. Pass the bounded state at its actual
+length without padding or truncation, even if a new session reports a smaller
+capture size. The core must honor the length and validate the format. Cores needing initialization
 can decline an early restore; the host doesn't run hidden warm-up steps.
 States are not a promise of deterministic replay.
 
@@ -802,9 +804,10 @@ available frames, applies gain and clips to the output format. Mono gets the
 channel average; extra channels get silence. A short read zero-fills the rest
 and returns to priming. The callback never allocates, locks, logs or calls
 the core. CPAL automatic reroutes, denied priority boosts and device xruns
-leave playback active. Requests above half capacity and terminal stream errors
-disable the affected output. On exit we
-stop rather than wait for queued audio to drain.
+leave playback active. An isolated callback above half capacity can consume
+primed audio without raising the target. Two consecutive oversized callbacks
+or a terminal stream error disable the affected output. On exit we stop
+rather than wait for queued audio to drain.
 
 Before each step the [runtime controller](../crates/retroflux-runtime/src/drift.rs)
 estimates mean depth from the pre-step trough plus half a frame. A filtered PI
@@ -842,7 +845,8 @@ buttons per player. Focus loss clears held keys and pad samples; after refocus,
 pads are sampled again and keys require new presses. Each core poll freezes a
 snapshot keyed by port, device, index and ID. Repeated queries see the same
 values until the next poll. Analog sticks are independent of digital directions;
-analog button queries return full pressure for a held digital button. Cloning
+analog button queries preserve physical trigger travel even below the digital
+threshold, with full pressure for digital-only presses. Cloning
 `snapshot()` after each poll supplies the sequence for `ScriptedInput::push`.
 This is joypad emulation, not raw keyboard, mouse or text input to a core.
 

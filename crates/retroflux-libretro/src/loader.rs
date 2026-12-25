@@ -286,7 +286,7 @@ impl LibretroCore {
         self.api = api;
     }
 
-    /// Report the host's initial run-loop pacing, independent of frame-time callbacks.
+    /// Report initial pacing. Manual steps always use the frame-time reference.
     pub fn set_pacing(&mut self, pacing: Pacing) {
         self.pacing = pacing;
     }

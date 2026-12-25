@@ -34,6 +34,14 @@ extern "C" fn buffer_status(active: bool, occupancy: u32, likely: bool) {
 }
 
 impl Core {
+    pub(super) fn register_frame_time(&self) {
+        let mut timing = FrameTimeCallback {
+            callback: Some(frame_time),
+            reference: REFERENCE,
+        };
+        assert!(self.request(SET_FRAME_TIME_CALLBACK, &mut timing));
+    }
+
     pub(super) fn register_capabilities(&self) {
         let pads = [
             ControllerDescription {
@@ -90,14 +98,10 @@ impl Core {
         assert!(self.request(GET_AUDIO_VIDEO_ENABLE, &mut enabled));
         assert_eq!(enabled, 1 | 2); // Video and audio
 
-        let mut timing = FrameTimeCallback {
-            callback: Some(frame_time),
-            reference: REFERENCE,
-        };
+        self.register_frame_time();
         let mut audio = AudioBufferStatusCallback {
             callback: Some(buffer_status),
         };
-        assert!(self.request(SET_FRAME_TIME_CALLBACK, &mut timing));
         assert!(self.request(SET_AUDIO_BUFFER_STATUS_CALLBACK, &mut audio));
     }
 

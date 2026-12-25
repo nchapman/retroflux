@@ -282,6 +282,7 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
             "diff-channels" | "diff-null" | "diff-missing" => {
                 SAVE_RAM.with(|ram| ram[0].set(u8::from(!core.check_option(None))))
             }
+            "frame-clock" => core.register_frame_time(),
             "capabilities" | "four-pads" | "flycast-pad" | "descriptor-pads" => {
                 core.register_capabilities()
             }
@@ -473,6 +474,9 @@ extern "C" fn retro_run() {
             return;
         }
         trace("run");
+        if core.scenario == "frame-clock" {
+            return;
+        }
         if matches!(core.scenario.as_str(), "gl-core" | "gles2" | "gl-rejected") {
             return core.hardware_frame();
         }

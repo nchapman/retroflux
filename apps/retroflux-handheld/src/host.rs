@@ -24,6 +24,11 @@ pub struct Drawable {
 }
 
 impl Drawable {
+    fn input_active(&self, window: Option<u32>, keyboard_focus: Option<u32>) -> bool {
+        // Direct displays have no SDL window to receive keyboard focus.
+        !self.minimized && (window.is_none() || window == keyboard_focus)
+    }
+
     fn reset(&mut self) {
         // A new native session may already hold this flag.
         self.minimized = false;
@@ -179,6 +184,13 @@ pub fn run(
         started.send(display).map_err(|_| "display closed")?;
         Ok(game)
     });
+    let keyboard = sdl.keyboard();
+    let input_active = |screens: &Screens| {
+        screens
+            .drawable
+            .input_active(screens.window_id(), keyboard.focused_window_id())
+    };
+    host.focused = input_active(&screens);
     // Cancel pending requests before Game's join on every exit, including
     // propagation of a draw error. The actual windows outlive both.
     let launches = queued;
@@ -209,7 +221,7 @@ pub fn run(
         if screens.window_id() != previous_window {
             screens.drawable.reset();
             controls = Controls::new(device);
-            host.focused = true;
+            host.focused = input_active(&screens);
             host.reset();
             host.dirty = true;
             refresh_millihertz = screens.refresh();
@@ -250,20 +262,21 @@ pub fn run(
                             | WindowEvent::FocusGained
                             | WindowEvent::Restored
                     );
-                    match win_event {
-                        WindowEvent::FocusLost | WindowEvent::Minimized => {
-                            host.focused = false;
-                            controls = Controls::new(device);
-                            host.reset();
-                        }
-                        WindowEvent::FocusGained => host.focused = true,
-                        WindowEvent::Exposed
+                    let focused = match win_event {
+                        WindowEvent::FocusLost | WindowEvent::Minimized => false,
+                        // Restoring a window need not generate a focus event.
+                        WindowEvent::FocusGained
+                        | WindowEvent::Exposed
                         | WindowEvent::Restored
-                        | WindowEvent::Maximized
-                        | WindowEvent::SizeChanged(..)
-                        | WindowEvent::Resized(..) => (),
+                        | WindowEvent::Maximized => input_active(&screens),
+                        WindowEvent::SizeChanged(..) | WindowEvent::Resized(..) => host.focused,
                         _ => continue,
+                    };
+                    if host.focused && !focused {
+                        controls = Controls::new(device);
+                        host.reset();
                     }
+                    host.focused = focused;
                     host.dirty = true;
                 }
                 SdlEvent::JoyDeviceRemoved { which, .. } if Some(which) == id => {
@@ -302,6 +315,28 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_without_focus_event_uses_current_keyboard_focus() {
+        let mut drawable = Drawable::default();
+        let window = Some(7);
+        drawable.update(WindowEvent::Minimized);
+        drawable.update(WindowEvent::FocusGained);
+        assert!(!drawable.input_active(window, window));
+        drawable.update(WindowEvent::Restored);
+        assert!(!drawable.input_active(window, None));
+        assert!(drawable.input_active(window, window));
+    }
+
+    #[test]
+    fn driver_switch_does_not_inherit_the_previous_windows_focus() {
+        let mut drawable = Drawable::default();
+        drawable.update(WindowEvent::Minimized);
+        drawable.reset();
+        assert!(!drawable.input_active(Some(8), Some(7)));
+        assert!(drawable.input_active(Some(8), Some(8)));
+        assert!(drawable.input_active(None, None));
+    }
 
     #[test]
     fn minimized_suspends_host_and_worker_until_drawable_again() {

@@ -221,6 +221,37 @@ assertions do not cover every callback below.
   The [export](../crates/retroflux-libretro-export/tests/persistence.rs)
   writes just the state prefix and requires an exact SDK payload on restore.
 
+### Playback and input boundary checks
+
+Source comparison with [RetroArch 1.22.2 at 69a4f0e](https://github.com/libretro/RetroArch/tree/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576).
+The checks below use simulated input, clocks, audio and the repository's
+diagnostic core, not external games or a paired RetroArch run.
+
+- **Timing.** `runloop.c:7217–7243` discards timing history when locked.
+  The [frame-time contract](../crates/retroflux-libretro-sys/libretro.h#L1106-L1110)
+  calls for the reference interval while stepping. The [loader test](../crates/retroflux-libretro/src/loader/session.rs)
+  covers consecutive steps, resume and the return to wall time.
+- **States.** `runloop.c:7943–7947` supplies the payload length to the core.
+  The [variable-size quirk](../crates/retroflux-libretro-sys/libretro.h#L5300-L5305)
+  concerns changes within a session. [Fresh-session tests](../apps/retroflux/tests/states.rs)
+  cover both size directions and a core rejecting a larger payload.
+- **Input.** `input/input_driver.c:920–960` prefers axis travel with a
+  full-scale digital fallback. [Live input](../crates/retroflux-input/src/live.rs)
+  preserves trigger pressure through remapping and recording. Focus is host
+  policy (`runloop.c:6540–6541`, `gfx/drivers_context/sdl_gl_ctx.c:372–382`).
+  [Desktop](../apps/retroflux/src/launcher/host.rs) ignores inactive keyboard
+  events; [SDL](../apps/retroflux-handheld/src/host.rs) rechecks keyboard
+  focus on restore without requiring mouse focus on a handheld.
+- **Audio.** `audio/drivers/coreaudio.c:97–112` supplies silence on a
+  shortfall. Our [queue tests](../crates/retroflux-audio/src/queue.rs)
+  distinguish a transient request from a sustained period outside the
+  supported range. The two-request cutoff is Retroflux policy.
+- **Archives.** `libretro-common/file/file_path.c:296–303` recognizes 7z
+  and `tasks/task_content.c:820–864` selects a member when extraction is
+  permitted. Our [loader](../crates/retroflux-libretro/src/content.rs)
+  only extracts ZIP. Keep native archive handling and report unsupported
+  7z extraction rather than treating compressed bytes as a cartridge.
+
 ### macOS OpenGL Core
 
 RetroArch [Cocoa GL context selection](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers_context/cocoa_gl_ctx.m#L372-L417)

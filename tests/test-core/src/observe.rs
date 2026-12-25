@@ -54,6 +54,8 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "state-context-rtc-rollback"
             | "state-variable"
             | "state-shrink"
+            | "state-wide"
+            | "state-compact"
             | "state-single"
             | "state-reject"
             | "state-reject-restore"
@@ -327,7 +329,8 @@ extern "C" fn retro_serialize_size() -> usize {
         }
         let size = if core.scenario == "state-large" {
             64 * 1024 * 1024 + 1
-        } else if (core.scenario == "state-variable" && core.frame != 0)
+        } else if core.scenario == "state-wide"
+            || (core.scenario == "state-variable" && core.frame != 0)
             || (core.scenario == "state-shrink" && core.frame == 0 && core.observation.loaded)
         {
             8
@@ -378,17 +381,17 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
             return false;
         }
         let mut accepted = false;
-        let expected = if core.scenario == "state-variable" {
-            8
-        } else {
-            size_of::<State>()
+        let valid_size = match core.scenario.as_str() {
+            "state-variable" | "state-wide" => size == 8,
+            "state-compact" => size == 8 || size == size_of::<State>(),
+            _ => size == size_of::<State>(),
         };
         if !matches!(
             core.scenario.as_str(),
             "state-reject" | "state-reject-restore"
         ) && core.observation.loaded
             && !data.is_null()
-            && size == expected
+            && valid_size
         {
             // SAFETY: The frontend lends size initialized bytes. State has alignment 1.
             let frame = u32::from_le_bytes(unsafe { data.cast::<State>().read() });

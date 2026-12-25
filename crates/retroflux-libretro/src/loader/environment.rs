@@ -632,10 +632,6 @@ impl SerializationQuirks {
         Ok(())
     }
 
-    pub(super) fn variable_size(&self) -> bool {
-        self.0 & u64::from(RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE) != 0
-    }
-
     pub(super) fn unavailable(&self, reason: &'static str) -> CoreError {
         if self.0 & u64::from(RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE) != 0 {
             CoreError::SaveState("serialization failed; core possibly not ready (MUST_INITIALIZE)")
@@ -1167,7 +1163,10 @@ mod tests {
         let mut quirks = SerializationQuirks::default();
         let front = u64::from(RETRO_SERIALIZATION_QUIRK_FRONT_VARIABLE_SIZE);
         assert_eq!(quirks.negotiate(front), front);
-        assert!(!quirks.variable_size());
+        assert_eq!(
+            quirks.0 & u64::from(RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE),
+            0
+        );
         let flags = u64::from(
             RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE
                 | RETRO_SERIALIZATION_QUIRK_INCOMPLETE
@@ -1175,7 +1174,10 @@ mod tests {
                 | RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT,
         );
         assert_eq!(quirks.negotiate(flags), flags | front);
-        assert!(quirks.variable_size());
+        assert_ne!(
+            quirks.0 & u64::from(RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE),
+            0
+        );
         quirks.check_persistent().unwrap();
     }
 

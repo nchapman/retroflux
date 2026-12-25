@@ -48,6 +48,10 @@ pub fn run(menu: Menu, resolver: Option<Resolver>, fullscreen: bool) -> Result<(
     app.error.map_or(Ok(()), Err)
 }
 
+fn input_active(focused: bool, occluded: bool) -> bool {
+    focused && !occluded
+}
+
 struct App {
     proxy: EventLoopProxy<()>,
     menu: Option<Menu>,
@@ -298,7 +302,7 @@ impl Launcher {
             }
             self.frontend.start(result);
             if let Some(game) = self.frontend.game() {
-                game.set_active(self.window.has_focus() && !self.occluded);
+                game.set_active(input_active(self.window.has_focus(), self.occluded));
                 self.window.set_title("Retroflux");
                 self.cursor = None;
             }
@@ -534,41 +538,34 @@ impl ApplicationHandler<()> for App {
                     events.exit();
                 }
             }
-            event @ (WindowEvent::KeyboardInput { .. } | WindowEvent::Focused(_))
-                if app.frontend.playing() =>
-            {
-                match event {
-                    WindowEvent::Focused(focused) => app.active(focused && !app.occluded),
-                    WindowEvent::KeyboardInput {
-                        event,
+            WindowEvent::Focused(focused) if app.frontend.playing() => {
+                app.active(input_active(focused, app.occluded));
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } if input_active(app.window.has_focus(), app.occluded) => {
+                if app.frontend.playing() {
+                    app.game_key(retroflux_window::key_action(
+                        event.physical_key,
+                        event.state,
                         is_synthetic,
-                        ..
-                    } => {
-                        app.game_key(retroflux_window::key_action(
-                            event.physical_key,
-                            event.state,
-                            is_synthetic,
-                            event.repeat,
-                        ));
-                    }
-                    _ => (),
+                        event.repeat,
+                    ));
+                } else if !is_synthetic
+                    && event.state.is_pressed()
+                    && let PhysicalKey::Code(key) = event.physical_key
+                {
+                    app.key(key, event.repeat);
                 }
             }
             WindowEvent::Resized(_) => app.refresh(),
             WindowEvent::Occluded(hidden) => {
                 app.occluded = hidden;
-                app.active(!hidden && app.window.has_focus());
+                app.active(input_active(app.window.has_focus(), hidden));
                 if !hidden {
                     app.refresh();
-                }
-            }
-            WindowEvent::KeyboardInput {
-                event,
-                is_synthetic: false,
-                ..
-            } if event.state.is_pressed() => {
-                if let PhysicalKey::Code(key) = event.physical_key {
-                    app.key(key, event.repeat);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => app.cursor = Some(position.into()),
@@ -619,9 +616,9 @@ impl ApplicationHandler<()> for App {
                 app.frontend.set_display_refresh_millihertz(rate);
             }
         }
+        let active = input_active(app.window.has_focus(), app.occluded);
         if let Some(game) = app.frontend.game() {
             let now = Instant::now();
-            let active = app.window.has_focus() && !app.occluded;
             if active {
                 let mut pads = app
                     .pads
@@ -648,15 +645,11 @@ impl ApplicationHandler<()> for App {
             events.set_control_flow(flow);
             return;
         }
-        let resumed = app
-            .frontend
-            .set_menu_active(!app.occluded && app.window.has_focus());
+        let resumed = app.frontend.set_menu_active(active);
         if app.frontend.update() || resumed {
             app.refresh();
         }
-        if app.window.has_focus()
-            && let Some(pads) = &mut app.pads
-        {
+        if active && let Some(pads) = &mut app.pads {
             let now = Instant::now();
             let pad = pads.sample()[0];
             if let Some(event) = app.frontend.poll(now, pad) {
@@ -678,6 +671,14 @@ impl ApplicationHandler<()> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_and_controller_input_require_focus_and_visibility() {
+        assert!(!input_active(true, true));
+        assert!(!input_active(false, false));
+        assert!(!input_active(false, true));
+        assert!(input_active(true, false));
+    }
 
     #[test]
     fn page_keys_use_list_paging_even_on_horizontal_themes() {

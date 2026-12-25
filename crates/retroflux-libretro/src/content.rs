@@ -96,10 +96,14 @@ impl Content {
         if !metadata.is_file() || (metadata.len() == 0 && !marker) {
             return Err(io::Error::other("expected a nonempty regular file"));
         }
-        let extract = extension(&path).eq_ignore_ascii_case("zip")
-            && !info.block_extract
-            && !supports(info, "zip");
-        if extract {
+        let ext = extension(&path);
+        let native_archive = info.block_extract || supports(info, ext);
+        if ext.eq_ignore_ascii_case("7z") && !native_archive {
+            return Err(io::Error::other(
+                "Retroflux cannot extract .7z archives; unpack the game or select a core with native 7z support",
+            ));
+        }
+        if ext.eq_ignore_ascii_case("zip") && !native_archive {
             let mut archive = open_archive(File::open(&path)?)?;
             let (index, member) = select_member(&archive, |path| supports(info, extension(path)))?;
             let handling = overrides.handling(&member, info);
@@ -484,6 +488,31 @@ mod tests {
         let ext = content.extended();
         assert_eq!(ext.full_path, content.game_info().path);
         assert!(ext.data.is_null() && !ext.file_in_archive);
+    }
+
+    #[test]
+    fn seven_zip_requires_native_handling_instead_of_sending_archive_bytes_as_a_rom() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.0.join("game.7Z");
+        fs::write(&path, b"opaque").unwrap();
+        for need_fullpath in [false, true] {
+            let mut info = SystemInfo {
+                need_fullpath,
+                ..core()
+            };
+            assert!(
+                matches!(prepare(&path, &info), Err(CoreError::Content(e)) if e.contains("extract .7z"))
+            );
+            info.block_extract = true;
+            assert!(prepare(&path, &info).is_ok());
+            info.block_extract = false;
+            info.extensions.push("7z".into());
+            let content = prepare(&path, &info).unwrap();
+            assert_eq!(
+                content.data.as_deref(),
+                (!need_fullpath).then_some(b"opaque".as_slice())
+            );
+        }
     }
 
     #[test]

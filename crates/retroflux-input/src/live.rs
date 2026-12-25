@@ -14,6 +14,8 @@ pub use retroflux_core::Button;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pad {
     pub buttons: [bool; 16],
+    /// L2 and R2 travel (0..=32767), independent of the digital press threshold.
+    pub triggers: [i16; 2],
     pub sticks: [[i16; 2]; 2],
 }
 
@@ -176,10 +178,21 @@ impl<K: Eq + Hash> InputSource for LiveInput<K> {
                 let key = bindings.keys[i]
                     .as_ref()
                     .is_some_and(|k| self.keyboard.held.contains(k));
-                let pressed = bindings.buttons[i].is_some_and(|b| pad.buttons[b as usize]);
+                let source = bindings.buttons[i];
+                let pressed = source.is_some_and(|b| pad.buttons[b as usize]);
                 if key || pressed {
                     record(Device::Joypad, 0, i as u32, 1);
+                }
+                // Pressure follows the physical binding, even below the digital threshold.
+                let travel = match source {
+                    Some(Button::L2) => pad.triggers[0],
+                    Some(Button::R2) => pad.triggers[1],
+                    _ => 0,
+                };
+                if key || (pressed && travel <= 0) {
                     record(Device::Analog, 2, i as u32, i16::MAX);
+                } else if travel > 0 {
+                    record(Device::Analog, 2, i as u32, travel);
                 }
             }
             for (stick, axes) in pad.sticks.iter().enumerate() {
@@ -296,6 +309,54 @@ mod tests {
                 a * i16::MAX
             );
         }
+    }
+
+    #[test]
+    fn trigger_travel_follows_bindings_without_changing_digital_presses() {
+        let mut input = LiveInput::new(bindings());
+        input.bind_pad(0, Button::B, Some(Button::L2));
+        let mut pads = [Pad::default(); PLAYERS];
+        pads[0].triggers = [8192, 24575];
+        pads[0].buttons[Button::R2 as usize] = true;
+        input.set_pads(pads);
+        input.poll();
+        let analog = |button: Button| Control {
+            device: Device::Analog,
+            index: 2,
+            id: button as u32,
+        };
+        assert_eq!(input.state(0, analog(Button::B)), 8192);
+        assert_eq!(input.state(0, B), 0);
+        assert_eq!(input.state(0, analog(Button::L2)), 0);
+        assert_eq!(input.state(0, analog(Button::R2)), 24575);
+        assert_eq!(
+            input.state(
+                0,
+                Control {
+                    id: Button::R2 as u32,
+                    ..B
+                }
+            ),
+            1
+        );
+        assert_eq!(input.snapshot().len(), 3);
+        let mut replay = ScriptedInput::default();
+        replay.push(input.snapshot().clone());
+        input.key('z', true);
+        input.poll();
+        assert_eq!(input.state(0, analog(Button::B)), i16::MAX);
+        assert_eq!(input.state(0, B), 1);
+        input.key('z', false);
+        input.bind_pad(0, Button::B, None);
+        pads[0].triggers[1] = 0;
+        input.set_pads(pads);
+        input.poll();
+        assert_eq!(input.state(0, analog(Button::B)), 0);
+        assert_eq!(input.state(0, analog(Button::R2)), i16::MAX);
+        replay.poll();
+        assert_eq!(replay.state(0, analog(Button::B)), 8192);
+        assert_eq!(replay.state(0, B), 0);
+        assert_eq!(replay.state(0, analog(Button::R2)), 24575);
     }
 
     #[test]

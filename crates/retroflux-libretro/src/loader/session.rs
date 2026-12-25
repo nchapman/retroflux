@@ -371,8 +371,11 @@ impl LibretroSession {
         self.env.target_sample_rate = rate_hz;
     }
 
-    /// Report pause, single-step or resume without changing the frame-time clock.
+    /// Discard elapsed time on pause, even if no manual steps follow.
     pub fn set_pacing(&mut self, pacing: super::Pacing) {
+        if pacing == super::Pacing::FrameStepping {
+            self.reset_frame_time();
+        }
         self.env.pacing = pacing;
     }
 
@@ -807,13 +810,12 @@ impl LibretroSession {
             && let Some(time) = self.env.frame_time
             && let Some(cb) = time.callback
         {
-            let mut delta = time.reference;
-            if self.core.realtime && self.env.fast_forward_ratio.is_none() {
-                let now = std::time::Instant::now();
-                if let Some(previous) = self.env.last_frame.replace(now) {
-                    delta = i64::try_from((now - previous).as_micros()).unwrap_or(i64::MAX);
-                }
-            }
+            let delta = frame_interval(
+                &mut self.env,
+                self.core.realtime,
+                time.reference,
+                std::time::Instant::now,
+            );
             invoke(&mut self.env, Some(host), false, || {
                 // SAFETY: Current owner-thread callback, one scalar interval in microseconds.
                 unsafe { cb(delta) }
@@ -821,6 +823,23 @@ impl LibretroSession {
         }
         Ok(())
     }
+}
+
+fn frame_interval(
+    env: &mut Environment,
+    realtime: bool,
+    reference: i64,
+    now: impl FnOnce() -> std::time::Instant,
+) -> i64 {
+    if !realtime || env.pacing == super::Pacing::FrameStepping || env.fast_forward_ratio.is_some() {
+        env.last_frame = None;
+        return reference;
+    }
+    let now = now();
+    let Some(previous) = env.last_frame.replace(now) else {
+        return reference;
+    };
+    i64::try_from((now - previous).as_micros()).unwrap_or(i64::MAX)
 }
 
 fn audio_status(buffer: Option<AudioBuffer>, fps: f64) -> (bool, u32, bool) {
@@ -970,15 +989,9 @@ impl SaveState for LibretroSession {
     fn restore_state(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
         self.begin_operation()?;
         check_state_length(bytes.len())?;
-        let size = self.state_size(host, State::Active)?;
-        // The ABI allows capture size to decrease after load even without
-        // variable-size negotiation. An earlier session can therefore have
-        // saved fewer bytes than a fresh instance currently needs to write.
-        if !self.env.quirks.variable_size() && bytes.len() > size {
-            return Err(CoreError::SaveState(
-                "payload exceeds core state size without variable-size support",
-            ));
-        }
+        // Current capture size establishes support, not the size a core can
+        // read from another session. Pass the bounded payload unchanged.
+        self.state_size(host, State::Active)?;
         self.invalidate_video()?;
         let restored = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: Input remains readable for the call. Pass its actual length,
@@ -1007,6 +1020,31 @@ impl Drop for LibretroSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stepped_frames_and_first_resume_use_the_reference_interval() {
+        use crate::Pacing;
+        use std::time::{Duration, Instant};
+        let mut env = Environment::new(
+            Directories {
+                system: ".".into(),
+                save: ".".into(),
+            },
+            Default::default(),
+        )
+        .unwrap();
+        let start = Instant::now();
+        let mut tick = |mode, ms| {
+            env.pacing = mode;
+            frame_interval(&mut env, true, 16666, || start + Duration::from_millis(ms))
+        };
+        assert_eq!(tick(Pacing::Normal, 0), 16666);
+        assert_eq!(tick(Pacing::Normal, 15), 15000);
+        assert_eq!(tick(Pacing::FrameStepping, 1000), 16666);
+        assert_eq!(tick(Pacing::FrameStepping, 1500), 16666);
+        assert_eq!(tick(Pacing::Normal, 2000), 16666);
+        assert_eq!(tick(Pacing::Normal, 2017), 17000);
+    }
 
     #[test]
     fn buffering_distinguishes_muted_priming_and_less_than_one_frame() {
