@@ -73,14 +73,14 @@ check_package() {
 
     # Only a named input directory authorizes additional fixed core IDs.
     gb=retroflux_gb_libretro.so
-    pico=retroflux_pico_libretro.so
+    p8=retroflux_p8_libretro.so
     printf stale >"$out/Cores/$gb"
     stage
     test ! -e "$pak/Cores/$gb"
     export RETROFLUX_HANDHELD_CORES="$out/custom cores"
     mkdir -p "$RETROFLUX_HANDHELD_CORES"
     printf gb >"$RETROFLUX_HANDHELD_CORES/$gb"
-    printf pico >"$RETROFLUX_HANDHELD_CORES/$pico"
+    printf p8 >"$RETROFLUX_HANDHELD_CORES/$p8"
     printf other >"$RETROFLUX_HANDHELD_CORES/other_libretro.so"
     printf other >"$RETROFLUX_HANDHELD_CORES/$pulse"
     sh tools/handheld-cores.sh "$out"
@@ -88,7 +88,7 @@ check_package() {
     stage
     stage
     cmp "$RETROFLUX_HANDHELD_CORES/$gb" "$pak/Cores/$gb"
-    cmp "$RETROFLUX_HANDHELD_CORES/$pico" "$pak/Cores/$pico"
+    cmp "$RETROFLUX_HANDHELD_CORES/$p8" "$pak/Cores/$p8"
     cmp "$out/lib$pulse" "$pak/Cores/$pulse"
     test ! -e "$pak/Cores/other_libretro.so"
     unset RETROFLUX_HANDHELD_CORES
@@ -97,8 +97,8 @@ check_package() {
     reject_build 'no longer requested core'
     printf pulse | cmp - "$out/Cores/$pulse"
     printf gb | cmp - "$out/Cores/$gb"
-    printf pico | cmp - "$out/Cores/$pico"
-    rm "$pak/Cores/$gb" "$out/Cores/$gb" "$pak/Cores/$pico" "$out/Cores/$pico"
+    printf p8 | cmp - "$out/Cores/$p8"
+    rm "$pak/Cores/$gb" "$out/Cores/$gb" "$pak/Cores/$p8" "$out/Cores/$p8"
     for extra in unknown.so .hidden ..private; do
         printf keep >"$out/Cores/$extra"
         reject_build "$extra"

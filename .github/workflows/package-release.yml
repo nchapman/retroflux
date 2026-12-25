@@ -23,7 +23,12 @@ concurrency:
 
 env:
   RUSTUP_TOOLCHAIN: '1.99.0'
-  PRODUCT: ${{ github.event.repository.name }}
+  # Rehearsals rebuild the original package names on pre-rename tags.
+  # Publication still requires an exact repository/product match.
+  PRODUCT: >-
+    ${{ github.event.repository.name == 'retroflux-p8' &&
+        (inputs.tag == 'v0.1.0' || inputs.tag == 'v0.1.1') &&
+        'retroflux-pico' || github.event.repository.name }}
   TAG: ${{ inputs.tag }}
 
 defaults:

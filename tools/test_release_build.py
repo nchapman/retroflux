@@ -129,28 +129,28 @@ class ReleaseTests(unittest.TestCase):
         for name in ("NOTICE-FAKE-08", "NOTICE-Retroflux"):
             self.assertIn(name, files)
 
-    def test_pico_mit_release_includes_license_and_upstream_notices(self):
-        meta = dict(id="retroflux_pico", expected_name="retroflux-pico",
-                    display_name="PICO-8 (retroflux-pico)", systemname="PICO-8",
+    def test_p8_mit_release_includes_license_and_upstream_notices(self):
+        meta = dict(id="retroflux_p8", expected_name="retroflux-p8",
+                    display_name="PICO-8 (retroflux-p8)", systemname="PICO-8",
                     license="MIT", supports_no_game=False, savestate=True)
-        abi = [release.PICO, "0.1.2", "png", False]
-        info = release.render_info(meta, release.PICO, "0.1.2", "linux-x86_64", abi)
+        abi = [release.P8, "0.1.2", "png", False]
+        info = release.render_info(meta, release.P8, "0.1.2", "linux-x86_64", abi)
         self.assertIn(b'license = "MIT"', info)
         with self.assertRaisesRegex(ValueError, "license"):
             release.render_info(dict(meta, license="Unspecified (see notices)"),
-                                release.PICO, "0.1.2", "linux-x86_64", abi)
+                                release.P8, "0.1.2", "linux-x86_64", abi)
         self.write("Cargo.toml", '[workspace.package]\nversion="0.1.2"\nlicense="MIT"')
         self.write("libretro/core-info.toml", 'license = "MIT"')
         self.write("NOTICE-FAKE-08", "port")
         self.write("NOTICE-Retroflux", "sdk")
         with self.assertRaises((ValueError, FileNotFoundError)):
-            release.notices(self.src, release.PICO)
+            release.notices(self.src, release.P8)
         self.write("LICENSE", "MIT")
-        files = release.notices(self.src, release.PICO)
+        files = release.notices(self.src, release.P8)
         for name in ("LICENSE", "NOTICE-FAKE-08", "NOTICE-Retroflux"):
             self.assertIn(name, files)
 
-    def test_pico_rejects_incomplete_or_inconsistent_license_metadata(self):
+    def test_p8_rejects_incomplete_or_inconsistent_license_metadata(self):
         self.write("NOTICE-FAKE-08", "port")
         self.write("NOTICE-Retroflux", "sdk")
         self.write("LICENSE", "MIT")
@@ -163,8 +163,8 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(manifest=manifest, info=info):
                 self.write("Cargo.toml", manifest)
                 self.write("libretro/core-info.toml", info)
-                with self.assertRaisesRegex(ValueError, "Pico"):
-                    release.notices(self.src, release.PICO)
+                with self.assertRaisesRegex(ValueError, "P8"):
+                    release.notices(self.src, release.P8)
 
     def test_psx_playlists_follow_target_support_not_cross_build_host(self):
         meta = tomllib.loads(PSX)

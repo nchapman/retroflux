@@ -2,6 +2,25 @@ use super::*;
 use retroflux_library::System;
 
 #[test]
+fn p8_prefers_the_new_core_but_keeps_installed_pico_selections() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let legacy = install(root, "retroflux_pico");
+    let cart = game("pico8", "cart.p8.png");
+    let host = resolver(root).unwrap();
+    assert_eq!(host.resolve(&cart).unwrap().path(), legacy);
+    let p8 = install(root, "retroflux_p8");
+    assert_eq!(host.resolve(&cart).unwrap().path(), p8);
+    assert_eq!(
+        host.choices(&cart).unwrap(),
+        ["retroflux_p8", "retroflux_pico"]
+    );
+    host.choose(&cart, true, Some("retroflux_pico")).unwrap();
+    assert_eq!(host.resolve(&cart).unwrap().path(), legacy);
+    assert!(host.resolve(&game("pico8", "cart.p8")).is_err());
+}
+
+#[test]
 fn menu_selections_are_scoped_persistent_and_cannot_authorize_new_libraries() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

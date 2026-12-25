@@ -17,7 +17,7 @@ mkdir -p "$dest"
 set --
 if [ -n "${RETROFLUX_HANDHELD_CORES:-}" ]; then
     [ -d "$RETROFLUX_HANDHELD_CORES" ] || fail 'invalid RETROFLUX_HANDHELD_CORES directory'
-    for id in gb gba nes snes genesis psx pico; do
+    for id in gb gba nes snes genesis psx p8 pico; do
         name=retroflux_${id}_libretro.so
         file=$RETROFLUX_HANDHELD_CORES/$name
         [ ! -L "$file" ] || fail "symlinked core: $file"

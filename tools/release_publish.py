@@ -15,7 +15,7 @@ from package_core import NUMBER, TARGETS, digest, regular, sums
 def verify(folder, product, tag, revision):
     if (not re.fullmatch(rf"v{NUMBER}\.{NUMBER}\.{NUMBER}", tag)
             or not re.fullmatch(r"[0-9a-f]{40}", revision)
-            or not re.fullmatch(r"retroflux(?:-(?:gb|gba|nes|snes|genesis|psx|pico))?", product)):
+            or not re.fullmatch(r"retroflux(?:-(?:gb|gba|nes|snes|genesis|psx|p8|pico))?", product)):
         raise ValueError("invalid release identity")
     stem = f"{product}-{tag[1:]}"
     source = f"{stem}-source-vendored.tar.gz"

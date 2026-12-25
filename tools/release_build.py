@@ -21,12 +21,14 @@ from package_core import NUMBER, regular
 FRONTEND = "retroflux"
 GENESIS = "retroflux-genesis"
 ARMV7 = "armv7-unknown-linux-gnueabihf"
-PICO = "retroflux-pico"
+PICO = "retroflux-pico"  # Original release tags
+P8 = "retroflux-p8"
 PSX = "retroflux-psx"
 LICENSES = {
     **{f"retroflux-{port}": "GPL-2.0-only" for port in ("gb", "gba", "nes", "snes")},
     GENESIS: "Genesis Plus GX (non-commercial; see LICENSE-Genesis-Plus-GX.txt)",
     PICO: "MIT",
+    P8: "MIT",
     PSX: "GPL-2.0-or-later",
 }
 
@@ -107,7 +109,7 @@ def probe(core, product, src, work, env):
     rom = ""
     if product not in (FRONTEND, GENESIS, PSX):
         port = product.removeprefix("retroflux-")
-        rom = work / ("conformance.p8.png" if product == PICO else desktop.probe_name(port))
+        rom = work / ("conformance.p8.png" if product in (P8, PICO) else desktop.probe_name(port))
         if port == "gba":
             desktop.run(sys.executable, "tools/mkrom.py", "tests/probes/conformance.s", rom, cwd=src)
         else:
@@ -130,7 +132,7 @@ def render_info(meta, product, version, target, abi):
             or fullpath != (product == PSX) or meta["savestate"] is not True
             or meta["supports_no_game"] is not (product in (GENESIS, "retroflux-gba"))):
         raise ValueError("unexpected core capabilities")
-    if product == PICO and extensions != "png":
+    if product in (P8, PICO) and extensions != "png":
         raise ValueError("unexpected PICO-8 extensions")
     firmware = meta.get("firmware", [])
     if product == PSX:
@@ -304,7 +306,7 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None):
 
     common = notices(src, product)
     env = desktop.build_env(src)
-    if product == PICO:
+    if product in (P8, PICO):
         # Never embed a locally supplied reference font in public builds.
         env.pop("PICO_FONT", None)
     env.update(CARGO_HOME=str(work / "cargo"), CARGO_NET_OFFLINE="true",

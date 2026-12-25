@@ -36,8 +36,8 @@ pub fn fixture_system(folder: &str, extension: &str) -> Option<&'static str> {
 // of the GPL bundle.
 const CORES: &[(&str, &[&str], &[&str])] = &[
     ("retroflux_pulse", &["pulse"], &["pulse", "zip", "7z"]),
-    // Pico v0.1.1 advertises PNG cartridges, not plain .p8 source.
-    ("retroflux_pico", &["pico8"], &["png"]),
+    // P8 loads PNG cartridges, not plain .p8 source.
+    ("retroflux_p8", &["pico8"], &["png"]),
     ("retroflux_gb", &["gb", "gbc"], &["gb", "gbc", "zip", "7z"]),
     ("retroflux_gba", &["gba"], &["gba", "zip", "7z"]),
     ("retroflux_nes", &["nes", "famicom"], &["nes", "zip", "7z"]),
@@ -73,7 +73,7 @@ const CORES: &[(&str, &[&str], &[&str])] = &[
 
 /// A trusted override can select only known IDs in the application directory.
 pub fn is_bundled_id(id: &str) -> bool {
-    CORES.iter().any(|&(known, _, _)| known == id)
+    id == "retroflux_pico" || CORES.iter().any(|&(known, _, _)| known == id)
 }
 
 /// Return the core ID (without `_libretro` or a platform suffix).
@@ -115,8 +115,8 @@ mod tests {
     }
 
     #[test]
-    fn pico_uses_png_cartridges_only_in_the_pico8_system() {
-        assert_eq!(bundled_core("pico8", "PNG"), Some("retroflux_pico"));
+    fn p8_uses_png_cartridges_only_in_the_pico8_system() {
+        assert_eq!(bundled_core("pico8", "PNG"), Some("retroflux_p8"));
         assert_eq!(bundled_core("pico8", "p8"), None);
         assert_eq!(bundled_core("nes", "png"), None);
     }

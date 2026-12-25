@@ -17,9 +17,9 @@ import release_notices
 
 
 PRODUCTS = ("retroflux", "retroflux-nes", "retroflux-snes", "retroflux-gb",
-            "retroflux-gba", "retroflux-psx", "retroflux-genesis", "retroflux-pico")
+            "retroflux-gba", "retroflux-psx", "retroflux-genesis", "retroflux-p8", "retroflux-pico")
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
-GIT = re.compile(r"git\+https://github\.com/nchapman/(retroflux(?:-[a-z]+)?)\.git\?rev=([a-f0-9]{40})#\2")
+GIT = re.compile(r"git\+https://github\.com/nchapman/(retroflux(?:-[a-z][a-z0-9]*)?)\.git\?rev=([a-f0-9]{40})#\2")
 PRIVATE_SUFFIXES = {".sav", ".srm", ".state", ".rfr", ".rfm", ".rft", ".gb", ".gbc", ".gba", ".nes", ".sfc",
                     ".smc", ".chd", ".cue", ".iso", ".bin", ".rom", ".zip", ".pem", ".key"}
 HEADER = "crates/retroflux-libretro-sys/libretro.h"

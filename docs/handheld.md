@@ -233,7 +233,7 @@ RETROFLUX_HANDHELD_CORES=/path/to/mini-cores mise run miyoo:package
 ```
 
 Use `retroflux_<id>_libretro.so` with `gb`, `gba`, `nes`, `snes`, `genesis`,
-`pico` or `psx` for `<id>`. Only these filenames are copied from the supplied directory;
+`p8` (formerly `pico`) or `psx` for `<id>`. Only these filenames are copied from the supplied directory;
 Pulse always comes from this build. Use matching system folders such as
 `ROMs/nes`, `ROMs/gba`, `ROMs/snes`, `ROMs/megadrive`, `ROMs/pico8` and `ROMs/psx`.
 This naming convention doesn't guarantee performance or compatibility.

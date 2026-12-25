@@ -52,11 +52,11 @@ class ReleaseTests(unittest.TestCase):
                 publish(*self.args, *verify(*self.args))
         self.assertEqual(drafts, [notes])
 
-    def test_pico_standalone_asset_set(self):
+    def test_p8_standalone_asset_set(self):
         for path in self.folder.iterdir():
-            path.rename(path.with_name(path.name.replace('nes-0.2.0', 'pico-0.1.0')))
-        source, hashes = verify(self.folder, 'retroflux-pico', 'v0.1.0', self.sha)
-        self.assertEqual(source, 'retroflux-pico-0.1.0-source-vendored.tar.gz')
+            path.rename(path.with_name(path.name.replace('nes-0.2.0', 'p8-0.1.0')))
+        source, hashes = verify(self.folder, 'retroflux-p8', 'v0.1.0', self.sha)
+        self.assertEqual(source, 'retroflux-p8-0.1.0-source-vendored.tar.gz')
         self.assertEqual(len(hashes), 7)
 
     def test_complete_set_binds_each_build_to_one_commit(self):
