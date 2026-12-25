@@ -105,6 +105,7 @@ pub(super) struct Assets {
     frame: u64,
     bytes: usize,
     waiting: VecDeque<Request>,
+    deferred: bool,
     active: VecDeque<(Request, bool)>,
     worker: Option<Worker>,
 }
@@ -113,6 +114,7 @@ impl Assets {
     pub fn begin_frame(&mut self) {
         self.overflow.retain(|e| e.last_frame == self.frame);
         self.waiting.clear();
+        self.deferred = false;
         for (_, wanted) in &mut self.active {
             *wanted = false;
         }
@@ -169,7 +171,11 @@ impl Assets {
         }
         if let Some((_, wanted)) = self.active.iter_mut().find(|(r, _)| *r == request) {
             *wanted = true;
-        } else if self.waiting.len() < MAX_WAITING && !self.waiting.contains(&request) {
+        } else if self.waiting.contains(&request) {
+            return None;
+        } else if self.waiting.len() == MAX_WAITING {
+            self.deferred = true;
+        } else {
             self.waiting.push_back(request);
             self.dispatch();
         }
@@ -238,6 +244,16 @@ impl Assets {
                 break;
             }
             changed |= self.receive();
+        }
+        // Even an entirely negative batch can uncover later artwork. Refill
+        // from a fresh layout once drained, but only while we can remember
+        // the result (including images that exceed the visible byte budget).
+        if self.active.is_empty() && std::mem::take(&mut self.deferred) {
+            changed |= self.worker.is_some()
+                && (self.overflow.len() < MAX_ENTRIES
+                    || self.overflow.iter().any(|e| e.last_frame != self.frame))
+                && (self.cache.len() < MAX_ENTRIES
+                    || self.cache.iter().any(|e| e.last_frame != self.frame));
         }
         changed
     }

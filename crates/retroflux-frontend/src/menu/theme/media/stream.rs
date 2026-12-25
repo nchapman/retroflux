@@ -146,3 +146,35 @@ impl Job {
         self.output.send(Frame::Picture(image, next)).is_ok()
     }
 }
+
+#[test]
+fn full_worker_backs_off_until_it_accepts_a_new_selection() {
+    use super::{Playback, Raster, Track};
+    use std::time::Instant;
+    let now = Instant::now();
+    let (sender, jobs) = mpsc::sync_channel(1);
+    let worker = Worker(sender);
+    let spec = Spec {
+        source: Source::Animation {
+            path: "unused".into(),
+            speed: 1.,
+            direction: "normal".into(),
+        },
+        raster: Raster::new([1, 1], u32::MAX, false),
+        iterations: 1,
+    };
+    let _busy = worker.open(spec.clone()).unwrap();
+    let mut player = Playback::default();
+    player.video.worker = Some(worker);
+    player.video.track = Some(Track::new(spec, now));
+    for ms in [4, 8, 16, 32, 32] {
+        let due = player.deadline().unwrap();
+        assert!(!player.update(due));
+        assert_eq!(player.deadline(), Some(due + Duration::from_millis(ms)));
+    }
+    jobs.try_recv().unwrap();
+    let due = player.deadline().unwrap();
+    assert!(!player.update(due));
+    assert!(player.pending());
+    assert_eq!(player.deadline(), Some(due + Duration::from_millis(4)));
+}

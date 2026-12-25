@@ -20,6 +20,7 @@ fn diagnostics_escape_control_characters_from_folder_names_and_expanded_paths() 
     assert!(!line.chars().any(char::is_control));
 }
 
+#[derive(Clone)]
 pub(super) struct Scene {
     pub layers: Vec<Element>,
     pub sounds: Vec<Element>,
@@ -98,6 +99,14 @@ struct Batch {
 }
 
 type Cached = (Key, Option<Arc<Scene>>);
+
+type Replies = (f32, u64, Vec<(Key, Reply)>);
+
+enum Reply {
+    Compiled(Option<Arc<Scene>>),
+    Counts(Option<Counts>),
+}
+
 // Keep enough distinct system cards to cover a 30-item carousel plus its guards.
 const CAPACITY: usize = 40;
 
@@ -109,7 +118,7 @@ pub(super) struct Scenes {
     revision: u64,
     probe_media: bool,
     requests: mpsc::SyncSender<Batch>,
-    replies: mpsc::Receiver<(f32, u64, Vec<Cached>)>,
+    replies: mpsc::Receiver<Replies>,
     pub pending: bool,
     failed: bool,
 }
@@ -150,43 +159,37 @@ impl Scenes {
                         .into_iter()
                         .map(|key| {
                             let mut settings = settings.clone();
-                            let mut counts = None;
-                            let mut counted = false;
                             if survey.as_ref().is_some_and(|(active, ..)| *active == key)
                                 && let Some((_, request, needs_counts)) = survey.take()
                             {
-                                counted = needs_counts;
-                                let media = if key.systems { &[][..] } else { &kinds };
-                                // Cache failures until refresh too: retrying each frame
-                                // would busy-loop on a broken gamelist.
-                                match request.run(media, needs_counts) {
-                                    Ok(summary) => {
-                                        counts = summary.counts;
-                                        if !media.is_empty() {
-                                            settings.available_media = Some(summary.media);
-                                        }
-                                    }
-                                    Err(error) => eprintln!(
-                                        "{}",
-                                        diagnostic(
-                                            &key.name,
-                                            &format!("library survey failed: {}", error.kind())
-                                        )
-                                    ),
+                                // Counts bind to the already compiled variant. Do not
+                                // probe media again or rebuild the scene with defaults.
+                                let media = if needs_counts { &[][..] } else { &kinds };
+                                let summary = request
+                                    .run(media, needs_counts)
+                                    .inspect_err(|error| {
+                                        eprintln!(
+                                            "{}",
+                                            diagnostic(
+                                                &key.name,
+                                                &format!("library survey failed: {}", error.kind())
+                                            )
+                                        );
+                                    })
+                                    .ok();
+                                if needs_counts {
+                                    return (key, Reply::Counts(summary.and_then(|s| s.counts)));
                                 }
+                                settings.available_media = summary.map(|s| s.media);
                             }
                             let scene = match compile(&mut theme, &key, &settings, aspect) {
-                                Ok(scene) => scene.map(|mut scene| {
-                                    scene.counts = counts;
-                                    scene.needs_counts &= !counted;
-                                    Arc::new(scene)
-                                }),
+                                Ok(scene) => scene.map(Arc::new),
                                 Err(error) => {
                                     eprintln!("{}", diagnostic(&key.name, &error.to_string()));
                                     None
                                 }
                             };
-                            (key, scene)
+                            (key, Reply::Compiled(scene))
                         })
                         .collect();
                     if tx.send((aspect, revision, batch)).is_err() {
@@ -215,9 +218,23 @@ impl Scenes {
         match self.replies.try_recv() {
             Ok((aspect, revision, scenes)) => {
                 if aspect == self.aspect && revision == self.revision {
-                    for entry in scenes {
-                        self.cache.retain(|(key, _)| *key != entry.0);
-                        self.cache.push_front(entry);
+                    for (key, reply) in scenes {
+                        match reply {
+                            Reply::Compiled(scene) => {
+                                self.cache.retain(|(k, _)| *k != key);
+                                self.cache.push_front((key, scene));
+                            }
+                            Reply::Counts(counts) => {
+                                if let Some((_, Some(scene))) =
+                                    self.cache.iter_mut().find(|(k, _)| *k == key)
+                                {
+                                    let scene = Arc::make_mut(scene);
+                                    scene.counts = counts;
+                                    // Cache failures until refresh too, avoiding a busy loop.
+                                    scene.needs_counts = false;
+                                }
+                            }
+                        }
                     }
                     self.cache.truncate(CAPACITY);
                 }
@@ -291,4 +308,64 @@ impl Scenes {
             self.failed = !self.pending;
         }
     }
+}
+
+#[test]
+fn counts_pass_preserves_the_first_media_survey() {
+    use std::fs;
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    fs::write(
+        base.join("capabilities.xml"),
+        r#"<themeCapabilities>
+        <variant name="art"><override><trigger>noMedia</trigger><mediaType>cover</mediaType>
+        <useVariant>plain</useVariant></override></variant><variant name="plain"/>
+        </themeCapabilities>"#,
+    )
+    .unwrap();
+    fs::write(
+        base.join("theme.xml"),
+        r#"<theme>
+        <variant name="art"><view name="gamelist"><textlist name="games"/></view></variant>
+        <variant name="plain"><view name="gamelist"><textlist name="games"/>
+        <gamelistinfo name="info"/></view></variant></theme>"#,
+    )
+    .unwrap();
+    let root = base.join("roms");
+    fs::create_dir_all(root.join("gb")).unwrap();
+    fs::write(root.join("gb/A.gb"), []).unwrap();
+    let mut browser =
+        retroflux_browser::Browser::new(root, base.into(), &["gb"], Default::default());
+    let limit = Instant::now() + Duration::from_secs(5);
+    let wait = |browser: &mut retroflux_browser::Browser| {
+        while !browser.update() {
+            assert!(Instant::now() < limit);
+            std::thread::yield_now();
+        }
+    };
+    wait(&mut browser);
+    browser.open(0, false);
+    wait(&mut browser);
+    let page = Page::library(&browser).unwrap();
+    let key = page.key(0);
+    let mut scenes = Scenes::new(Theme::open(base).unwrap(), Settings::default()).unwrap();
+    let mut load = || {
+        scenes.begin(1., 0);
+        let scene = scenes.get(&key);
+        scenes.submit(&page, &key, scene.as_deref());
+        while !scenes.update() {
+            assert!(Instant::now() < limit);
+            std::thread::yield_now();
+        }
+        scenes.get(&key).unwrap()
+    };
+    assert!(load().needs_counts);
+    // Changing the probe result without refreshing exposes a second media walk.
+    let art = base.join("ES-DE/downloaded_media/gb/covers");
+    fs::create_dir_all(&art).unwrap();
+    fs::write(art.join("A.png"), []).unwrap();
+    let scene = load();
+    assert_eq!(scene.counts.unwrap().games, 1);
+    assert!(scene.layers.iter().any(|e| e.kind == "gamelistinfo"));
 }

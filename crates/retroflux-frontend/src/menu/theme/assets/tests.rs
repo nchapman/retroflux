@@ -377,3 +377,28 @@ fn theme_webp_expands_opaque_pixels_and_resizes() {
     assert_eq!((bitmap.width, bitmap.height), (4, 2));
     assert_eq!(&bitmap.pixels[..8], &[1, 2, 3, 255, 1, 2, 3, 255]);
 }
+
+#[test]
+fn static_grid_revisits_deferred_art_after_negative_results_and_settles() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("selected.png");
+    fs::write(&path, png()).unwrap();
+    for misses in [PIPELINE + MAX_WAITING, 3 * MAX_ENTRIES] {
+        let mut assets = Assets::default();
+        let mut visible = false;
+        for frame in 0..4 {
+            assets.begin_frame();
+            for n in 0..misses {
+                assets.lookup(request(&root.path().join(n.to_string())));
+            }
+            visible = assets.lookup(request(&path)).is_some();
+            assert!(assets.waiting.len() <= MAX_WAITING);
+            if !finish(&mut assets) {
+                break;
+            }
+            assert!(frame < 3, "over-budget grid kept redrawing");
+        }
+        assert_eq!(visible, misses < MAX_ENTRIES);
+        assert!(!assets.pending());
+    }
+}

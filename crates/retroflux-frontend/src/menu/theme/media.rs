@@ -73,6 +73,7 @@ struct Track {
     start: Option<Instant>,
     due: Option<Instant>,
     elapsed: Duration,
+    retry: Duration,
     picture: Option<Picture>,
     ended: bool,
 }
@@ -138,13 +139,7 @@ impl Playback {
             if let Some(track) = &mut lane.track
                 && track.wake(not_before).is_some_and(|due| now >= due)
             {
-                track.advance(&mut lane.worker, now, cadence);
-                if track.due.is_some_and(|due| due <= now) {
-                    // Poll only a late decoder, without invalidating the display list.
-                    track.due = Some(now + Duration::from_millis(4));
-                } else {
-                    changed = true;
-                }
+                changed |= track.advance(&mut lane.worker, now, cadence);
             }
         }
         changed
@@ -217,7 +212,7 @@ impl Playback {
         }
         let track = lane.track.as_mut().unwrap();
         if track.session.is_none() && track.due.is_some_and(|due| now >= due) {
-            track.advance(&mut lane.worker, now, self.cadence);
+            track.open(&mut lane.worker, now);
         }
         let Some(picture) = &track.picture else {
             return if track.ended && e.string("onIterationsDone") != Some("image") {
@@ -249,6 +244,14 @@ impl Playback {
 }
 
 impl Track {
+    const INITIAL_RETRY: Duration = Duration::from_millis(4);
+
+    // Back off only missed polls, never a decoder's presentation timestamps.
+    fn defer(&mut self, now: Instant) {
+        self.due = Some(now + self.retry);
+        self.retry = (self.retry * 2).min(Duration::from_millis(32));
+    }
+
     fn wake(&self, not_before: Option<Instant>) -> Option<Instant> {
         let due = self.due?;
         Some(if self.start.is_some() {
@@ -264,37 +267,50 @@ impl Track {
             due: Some(due),
             start: None,
             elapsed: Duration::ZERO,
+            retry: Self::INITIAL_RETRY,
             picture: None,
             session: None,
             ended: false,
         }
     }
 
-    fn advance(&mut self, worker: &mut Option<Worker>, now: Instant, cadence: Cadence) {
-        if self.session.is_none() {
-            if worker.is_none() {
-                *worker = Worker::start();
-            }
-            let Some(owner) = worker else {
-                self.due = None;
-                return;
-            };
-            match owner.open(self.spec.clone()) {
-                Ok(session) => self.session = Some(session),
-                Err(mpsc::TrySendError::Full(_)) => (), // previous selection retiring
-                Err(mpsc::TrySendError::Disconnected(_)) => {
-                    *worker = None;
-                    self.due = None;
-                }
-            }
-            return;
+    fn open(&mut self, worker: &mut Option<Worker>, now: Instant) {
+        if worker.is_none() {
+            *worker = Worker::start();
         }
-        let session = self.session.as_ref().unwrap();
+        let Some(owner) = worker else {
+            self.due = None;
+            return;
+        };
+        match owner.open(self.spec.clone()) {
+            Ok(session) => {
+                self.session = Some(session);
+                self.retry = Self::INITIAL_RETRY;
+            }
+            Err(mpsc::TrySendError::Full(_)) => self.defer(now),
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                *worker = None;
+                self.due = None;
+            }
+        }
+    }
+
+    fn advance(&mut self, worker: &mut Option<Worker>, now: Instant, cadence: Cadence) -> bool {
+        if self.session.is_none() {
+            self.open(worker, now);
+        }
+        let Some(session) = &self.session else {
+            return self.due.is_none();
+        };
         let frame = match session.frames.try_recv() {
             Ok(frame) => frame,
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Empty) => {
+                self.defer(now);
+                return false;
+            }
             Err(mpsc::TryRecvError::Disconnected) => Frame::Failed,
         };
+        self.retry = Self::INITIAL_RETRY;
         self.due = None;
         match frame {
             Frame::Picture(picture, next) => {
@@ -325,6 +341,7 @@ impl Track {
         if self.due.is_none() {
             self.session = None;
         }
+        true
     }
 }
 

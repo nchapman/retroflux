@@ -103,7 +103,9 @@ fn fast_animation_skips_sub_frame_samples_at_the_display_rate() {
         cadence: Cadence::from_millihertz(Some(120_000)),
         ..Default::default()
     };
-    display(&mut player, &fast, Instant::now());
+    let now = Instant::now();
+    display(&mut player, &fast, now);
+    assert_eq!(player.deadline(), Some(now));
     let start = advance(&mut player);
     assert_eq!(
         player.deadline(),
@@ -161,4 +163,48 @@ fn stale_work_cannot_replace_a_new_animation_and_finite_playback_goes_idle() {
     display(&mut player, &good, failed);
     player.stop();
     assert!(!player.pending() && player.deadline().is_none());
+}
+
+#[test]
+fn stalled_decoder_backs_off_and_resets_after_a_picture() {
+    let now = Instant::now();
+    let mut player = Playback::default();
+    let spec = Spec {
+        source: Source::Animation {
+            path: "unused".into(),
+            speed: 1.,
+            direction: "normal".into(),
+        },
+        raster: Raster::new([1, 1], u32::MAX, false),
+        iterations: 1,
+    };
+    let mut track = Track::new(spec, now);
+    let (tx, frames) = mpsc::sync_channel(1);
+    let (request, _rx) = mpsc::sync_channel(1);
+    track.session = Some(Session { request, frames });
+    player.video.track = Some(track);
+    let mut wakes = 0;
+    while let Some(at) = player
+        .deadline()
+        .filter(|at| *at < now + Duration::from_secs(1))
+    {
+        assert!(!player.update(at));
+        let delay = player.deadline().unwrap() - at;
+        assert!((4..=32).contains(&delay.as_millis()));
+        wakes += 1;
+    }
+    assert_eq!(wakes, 34, "wakes in one stalled second");
+    let at = player.deadline().unwrap();
+    let picture = Picture {
+        width: 1,
+        height: 1,
+        pixels: [0; 4].into(),
+    };
+    tx.send(Frame::Picture(picture, Some(Duration::from_millis(50))))
+        .unwrap();
+    assert!(player.update(at));
+    let next = at + Duration::from_millis(50);
+    assert_eq!(player.deadline(), Some(next));
+    assert!(!player.update(next));
+    assert_eq!(player.deadline(), Some(next + Duration::from_millis(4)));
 }
