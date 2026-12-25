@@ -113,6 +113,8 @@ impl Converter {
 
 #[cfg(test)]
 mod tests {
+    mod comparison;
+
     use std::f64::consts::TAU;
 
     use super::*;
@@ -135,6 +137,26 @@ mod tests {
             .write(input, |frames| output.extend_from_slice(frames))
             .unwrap();
         output
+    }
+
+    #[test]
+    fn equal_rate_impulse_crosses_a_chunk_boundary_without_leaking_or_repeating() {
+        let mut converter = Converter::new(48000.0, 48000).unwrap();
+        let chunk = converter.input.len();
+        let mut input = vec![StereoSample { left: 0, right: 0 }; 4 * chunk];
+        input[chunk - 1].left = 16384;
+        let mut frames = collect(&mut converter, &input[..chunk]);
+        frames.extend(collect(&mut converter, &input[chunk..]));
+        let (peak, frame) = frames
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]))
+            .unwrap();
+        assert!(peak.abs_diff(chunk - 1 + converter.resampler.output_delay()) <= 1);
+        assert!((0.4..0.5).contains(&frame[0]));
+        assert!((frames.iter().map(|f| f[0]).sum::<f32>() - 0.5).abs() < 0.0001);
+        assert!(frames.iter().all(|f| f[1] == 0.0));
+        assert!(frames[2 * chunk..].iter().all(|f| f[0] == 0.0));
     }
 
     #[test]
@@ -195,6 +217,34 @@ mod tests {
         let steady = &frames[frames.len() - 400..];
         assert!(amplitude(steady, 0, 3400.0, 8000) > 0.49);
         assert!(steady.iter().all(|frame| frame[1].abs() < 0.0001));
+    }
+
+    #[test]
+    fn correction_reversals_preserve_phase_across_partial_writes() {
+        // Quadrature makes a skipped or repeated sample visible even at a peak.
+        let input: Vec<_> = (0..4800)
+            .map(|i| {
+                let phase = TAU * f64::from(i) / 48.0;
+                StereoSample {
+                    left: (16384.0 * phase.cos()).round() as i16,
+                    right: (16384.0 * phase.sin()).round() as i16,
+                }
+            })
+            .collect();
+        let mut converter = Converter::new(48000.0, 48000).unwrap();
+        let mut frames = Vec::new();
+        for (i, samples) in input.chunks(337).enumerate() {
+            converter
+                .set_correction([0.005, -0.005, 0.0][i % 3])
+                .unwrap();
+            frames.extend(collect(&mut converter, samples));
+        }
+        for pair in frames[144..].windows(2) {
+            let [x, y] = pair[0];
+            let [u, v] = pair[1];
+            let advance = (x * v - y * u).atan2(x * u + y * v);
+            assert!((advance - std::f32::consts::TAU / 48.0).abs() < 0.001);
+        }
     }
 
     #[test]
