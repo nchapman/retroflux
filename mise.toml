@@ -374,7 +374,7 @@ run = 'RETROFLUX_GAMBATTE="$PWD/target/compatibility/gambatte/gambatte_libretro.
 description = "Check GPU presentation, UI rendering and the custom Pulse example window"
 run = [
     "cargo test --locked -p retroflux-gpu --lib -- --ignored --test-threads=1",
-    "cargo test --locked -p retroflux-video presenter:: -- --ignored --test-threads=1",
+    "cargo test --locked -p retroflux-video --features slang presenter:: -- --ignored --test-threads=1",
     "cargo test --locked -p retroflux-ui --test renderer -- --ignored --test-threads=1",
     "cargo run --locked -p retroflux-window --example custom_player -- --smoke",
 ]

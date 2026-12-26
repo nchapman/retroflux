@@ -36,6 +36,7 @@ impl Settings {
         path: &Path,
         saves: &Path,
         library: Option<&Path>,
+        external_shader: bool,
     ) -> std::io::Result<Self> {
         // Desktop keys both CLI defaults and menu overrides by resolved
         // library path in Saves. Managed installs use the saves root as the
@@ -54,7 +55,11 @@ impl Settings {
             Choices::new()
         };
         let mut files = MenuPreferences::open(file.open_menu()?, Some(path), base)?;
-        let defaults = Frontend::default();
+        let mut defaults = Frontend::default();
+        if external_shader {
+            // Neither saved preferences nor Restore Defaults may replace the host shader.
+            defaults.video.scanlines = None;
+        }
         files.frontend_defaults = fields(&defaults);
         let mut front = defaults.clone();
         front.load(&files.frontend);
@@ -121,6 +126,11 @@ impl Settings {
         self.defaults.video.scanlines = None;
     }
 
+    fn save(&mut self, game: bool) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.directory)?;
+        self.files.save(game, &fields(&self.front), &self.core)
+    }
+
     pub fn edit(
         &mut self,
         edit: Edit,
@@ -166,9 +176,7 @@ impl Settings {
                 return Ok("Defaults restored for this session".into());
             }
             Edit::Save { game } => {
-                if let Err(error) = std::fs::create_dir_all(&self.directory)
-                    .and_then(|()| self.files.save(game, &fields(&self.front), &self.core))
-                {
+                if let Err(error) = self.save(game) {
                     eprintln!("Saving preferences: {error}");
                     return Ok("Could not apply changes".into());
                 }
@@ -181,5 +189,54 @@ impl Settings {
             }
         }
         Ok(String::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_external_shader_save(for_game: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("core.so");
+        std::fs::write(&library, []).unwrap();
+        let game = root.path().join("game.pulse");
+        let other = root.path().join("other.pulse");
+        let open = |path: &Path, shader| {
+            Settings::open("Pulse", path, root.path(), Some(&library), shader).unwrap()
+        };
+        let mut settings = open(&game, false);
+        settings.front.video.scanlines = Some(true);
+        settings.save(false).unwrap();
+        settings.front.video.scanlines = Some(false);
+        settings.save(true).unwrap();
+
+        let check_saved = |fast| {
+            let current = open(&game, false).front;
+            assert_eq!(current.fast, fast);
+            assert_eq!(current.video.scanlines, Some(false));
+            assert_eq!(open(&other, false).front.video.scanlines, Some(true));
+        };
+        let mut preset = open(&game, true);
+        assert_eq!(preset.front.video.scanlines, None);
+        preset.front.fast = 4;
+        preset.save(for_game).unwrap();
+        check_saved(4);
+
+        // Restore Defaults while the external shader still owns video.
+        preset.front = preset.defaults.clone();
+        assert_eq!(preset.front.video.scanlines, None);
+        preset.save(for_game).unwrap();
+        check_saved(0);
+    }
+
+    #[test]
+    fn external_shader_game_save_preserves_scanline_overrides() {
+        check_external_shader_save(true);
+    }
+
+    #[test]
+    fn external_shader_system_save_preserves_scanline_overrides() {
+        check_external_shader_save(false);
     }
 }

@@ -44,12 +44,7 @@ impl MenuPreferences {
         let mut frontend = fields(file.values(), SYSTEM, "frontend.");
         let mut overrides = fields(file.values(), SYSTEM, "core.");
         if let Some(scope) = &game {
-            // Prefer the resolved key as a unit. An old spelling is a fallback,
-            // never a second layer of overrides on top of a newer save.
-            let scope = match &legacy_game {
-                Some(old) if !file.values().keys().any(|key| key.starts_with(scope)) => old,
-                _ => scope,
-            };
+            let scope = game_scope(file.values(), scope, legacy_game.as_deref());
             frontend.extend(fields(file.values(), scope, "frontend."));
             for key in fields(file.values(), scope, "core-default.").keys() {
                 overrides.remove(key);
@@ -106,6 +101,21 @@ impl MenuPreferences {
             values.retain(|key, _| !key.starts_with(SYSTEM));
             SYSTEM
         };
+        // An external shader hides scanlines. Keep each scope's own choice,
+        // even when promoting the game's other settings to the system.
+        if !frontend.contains_key("scanlines") {
+            let saved = self.file.values();
+            if let Some(game) = &self.game {
+                let source = game_scope(saved, game, self.legacy_game.as_deref());
+                if let Some(value) = saved.get(&format!("{source}frontend.scanlines")) {
+                    values.insert(format!("{game}frontend.scanlines"), value.clone());
+                }
+            }
+            let system = format!("{SYSTEM}frontend.scanlines");
+            if let Some(value) = saved.get(&system) {
+                values.insert(system, value.clone());
+            }
+        }
         // A controller map is a unit: overlaying a partial permutation on a
         // later system remap can assign one button to two different actions.
         let changed_groups: std::collections::BTreeSet<_> = frontend
@@ -132,6 +142,15 @@ impl MenuPreferences {
         self.frontend.clone_from(frontend);
         self.core.clone_from(core);
         Ok(())
+    }
+}
+
+// Prefer the resolved key as a unit. An old spelling is a fallback,
+// never a second layer of overrides on top of a newer save.
+fn game_scope<'a>(values: &Choices, game: &'a str, legacy: Option<&'a str>) -> &'a str {
+    match legacy {
+        Some(old) if !values.keys().any(|key| key.starts_with(game)) => old,
+        _ => game,
     }
 }
 
@@ -187,16 +206,19 @@ mod tests {
         let path = dir.path().join("game.rom");
         let alternate = dir.path().join("sub/../game.rom");
         // Missing content uses the original absolute (unresolved) key.
+        let scanlines = Choices::from([("scanlines".into(), "true".into())]);
         open(&alternate)
-            .save(true, &Choices::new(), &choice("fast"))
+            .save(true, &scanlines, &choice("fast"))
             .unwrap();
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         std::fs::write(&path, b"game").unwrap();
         let mut prefs = open(&alternate);
         assert_eq!(prefs.core, choice("fast"));
         prefs.save(true, &Choices::new(), &choice("slow")).unwrap();
-        assert_eq!(open(&path).core, choice("slow"));
-        assert_eq!(cli.open_menu().unwrap().values().len(), 1);
+        let migrated = open(&path);
+        assert_eq!(migrated.core, choice("slow"));
+        assert_eq!(migrated.frontend, scanlines);
+        assert_eq!(cli.open_menu().unwrap().values().len(), 2);
     }
 
     #[test]

@@ -23,6 +23,12 @@ impl Resolver {
 }
 
 impl LaunchPlan {
+    /// Leave the host's shader chain in place instead of offering scanlines.
+    pub fn with_external_shader(mut self) -> Self {
+        self.resources.external_shader = true;
+        self
+    }
+
     #[cfg(feature = "device-audio")]
     pub fn start(
         self,

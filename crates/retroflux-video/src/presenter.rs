@@ -10,6 +10,8 @@ use crate::{Scale, SoftwareVideo, Upload, Viewport};
 mod image;
 use crate::notification;
 mod shader;
+#[cfg(feature = "slang")]
+mod slang;
 
 use image::{Image, render_pass};
 pub use shader::{PassSize, ShaderPass};
@@ -335,7 +337,7 @@ impl Presenter {
     /// Release the previous session's image and overlays without recreating
     /// the surface, device or pipelines.
     pub fn clear_frame(&mut self) {
-        self.renderer.frame = None;
+        self.renderer.reset_timeline();
         self.renderer.texture_cache.clear();
         self.renderer.shaders.clear_targets();
         self.set_notification(None);
@@ -382,7 +384,7 @@ impl Presenter {
         if let Some(video) = video {
             self.renderer.update(video)?;
         } else {
-            self.renderer.frame = None;
+            self.renderer.reset_timeline();
         }
         self.renderer
             .render(&output.view, size, geometry, self.scale)?;
@@ -486,7 +488,10 @@ struct Renderer {
     pipeline_layout: wgpu::PipelineLayout,
     blit: wgpu::RenderPipeline,
     shaders: shader::Chain,
+    #[cfg(feature = "slang")]
+    slang: Option<Box<slang::Chain>>,
     frame: Option<Frame>,
+    identity: Option<crate::software::FrameIdentity>,
     texture_cache: Vec<Image>,
     notification: Option<Image>,
     pending_notification: Option<String>,
@@ -512,6 +517,12 @@ impl Renderer {
         format: wgpu::TextureFormat,
         descriptor: &wgpu::DeviceDescriptor<'_>,
     ) -> Result<Self> {
+        #[cfg(feature = "slang")]
+        let descriptor = &wgpu::DeviceDescriptor {
+            required_features: descriptor.required_features
+                | (adapter.features() & wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER),
+            ..descriptor.clone()
+        };
         let (device, queue) = crate::open_device(adapter, descriptor)?;
         let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let image_layout = Image::layout(&device);
@@ -540,7 +551,10 @@ impl Renderer {
             pipeline_layout,
             blit,
             shaders: shader::Chain::default(),
+            #[cfg(feature = "slang")]
+            slang: None,
             frame: None,
+            identity: None,
             texture_cache: Vec::new(),
             notification: None,
             pending_notification: None,
@@ -563,13 +577,37 @@ impl Renderer {
             .map(|text| text.chars().take(80).collect());
     }
 
+    fn reset_timeline(&mut self) {
+        self.frame = None;
+        self.identity = None;
+        #[cfg(feature = "slang")]
+        if let Some(chain) = &mut self.slang {
+            chain.clear();
+        }
+    }
+
     fn update(&mut self, video: &mut SoftwareVideo) -> Result<()> {
         self.rotation = video.rotation();
-        if let Some(upload) = video.take_upload_if_needed(self.frame.is_none())? {
-            self.upload(upload)?;
-        } else if let Some(texture) = video.take_texture() {
+        let identity = video.identity;
+        if self
+            .identity
+            .is_some_and(|old| old.timeline != identity.timeline)
+        {
+            self.reset_timeline();
+        }
+        // A geometry-only publication clones the pending upload or lease too.
+        // Consume it without replacing the displayed image or advancing history.
+        let cached = self.frame.is_some() && self.identity == Some(identity);
+        if let Some(upload) = video.take_upload_if_needed(!cached)? {
+            if !cached {
+                self.upload(upload)?;
+            }
+        } else if let Some(texture) = video.take_texture()
+            && !cached
+        {
             self.set_texture(texture)?;
         }
+        self.identity = Some(identity);
         Ok(())
     }
 
@@ -654,6 +692,32 @@ impl Renderer {
         geometry: Geometry,
         scale: Scale,
     ) -> Result<()> {
+        // Bind groups are built lazily, and submission can report validation
+        // failures even when it returns an index. Scope the whole attempt.
+        #[cfg(feature = "slang")]
+        if self.slang.as_ref().is_some_and(|chain| chain.enabled()) && self.frame.is_some() {
+            let device = self.device.clone();
+            match slang::checked(&device, || self.render_once(target, size, geometry, scale)) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    self.slang.as_mut().unwrap().disable();
+                    eprintln!("Disabling shader until the next game: {error}");
+                    return slang::checked(&device, || {
+                        self.render_once(target, size, geometry, scale)
+                    });
+                }
+            }
+        }
+        self.render_once(target, size, geometry, scale)
+    }
+
+    fn render_once(
+        &mut self,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+        geometry: Geometry,
+        scale: Scale,
+    ) -> Result<()> {
         if let Some(message) = self.pending_notification.take() {
             let (width, height, pixels) = notification::rasterize(&message);
             let image = self.upload_image((width, height), "Notification");
@@ -667,11 +731,31 @@ impl Renderer {
                     .rotation
                     .fit(size, frame.image.size(), geometry, scale)
                     .ok_or("invalid viewport")?;
-                let (image, pipeline) = self.shaders.apply(
-                    &mut encoder,
-                    frame,
-                    self.rotation.size((rect.width, rect.height)),
-                    |size| {
+                let viewport = self.rotation.size((rect.width, rect.height));
+                #[cfg(feature = "slang")]
+                let preset = if let Some(chain) = &mut self.slang {
+                    let aspect = geometry
+                        .aspect_ratio
+                        .unwrap_or_else(|| geometry.width as f32 / geometry.height as f32);
+                    Some(chain.apply(
+                        slang::Gpu {
+                            device: &self.device,
+                            queue: &self.queue,
+                            layout: &self.image_layout,
+                        },
+                        &mut encoder,
+                        frame,
+                        viewport,
+                        self.rotation,
+                        aspect,
+                    )?)
+                } else {
+                    None
+                };
+                #[cfg(not(feature = "slang"))]
+                let preset = None;
+                let (image, pipeline) = preset.unwrap_or_else(|| {
+                    self.shaders.apply(&mut encoder, frame, viewport, |size| {
                         Image::new(
                             &self.device,
                             &self.image_layout,
@@ -680,8 +764,8 @@ impl Renderer {
                             "Shader target",
                             wgpu::TextureUsages::RENDER_ATTACHMENT,
                         )
-                    },
-                );
+                    })
+                });
                 Some((image, pipeline.unwrap_or(&self.blit), rect))
             } else {
                 None

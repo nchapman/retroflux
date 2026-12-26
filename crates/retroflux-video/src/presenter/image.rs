@@ -74,7 +74,14 @@ impl Image {
         layout: &wgpu::BindGroupLayout,
         texture: &wgpu::Texture,
     ) -> Self {
-        let view = texture.create_view(&Default::default());
+        Self::bind_view(device, layout, texture.create_view(&Default::default()))
+    }
+
+    pub(super) fn bind_view(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        view: wgpu::TextureView,
+    ) -> Self {
         let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout,

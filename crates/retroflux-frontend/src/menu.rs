@@ -541,6 +541,11 @@ impl Menu {
         self.error = Some(("Library layout changed", message));
     }
 
+    /// Report a nonfatal video setup error without implying a game failed.
+    pub fn shader_error(&mut self, message: String) {
+        self.error = Some(("Could not load shader", message));
+    }
+
     pub fn failed(&mut self, message: String) {
         eprintln!("Launch failed: {message}");
         self.error = Some(("Could not play game", message));

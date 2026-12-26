@@ -19,6 +19,22 @@ The launcher also [resumes games](library.md#launch-games) automatically.
 Use **X** instead of Play to start from power-on with battery saves.
 Without a root, `retroflux ui` opens the [generated demo](ui.md).
 
+### Game shaders
+
+Use `retroflux ui --shader PATH ROOT` to apply a local Slang or GLSL preset
+(`.slangp`, `.glslp`) or single shader (`.slang`, `.glsl`) to game video for this launcher session. For example:
+
+```sh
+mise run ui -- --shader examples/shaders/scanlines.slangp "$HOME/Retroflux"
+```
+
+**Trust the file and its dependencies.** Presets can reference other files and
+supply GPU code. Relative command-line paths start in the current directory,
+not the library. Use a playable root, not `--browse-only`. If compilation fails,
+the launcher reports the error and keeps your saved video settings. While a shader is active, saved scanlines
+settings are ignored and **Screen Effect** is hidden in the game menu. The library
+and pause menu are not filtered. See [game shaders](shaders.md) for compatibility and examples.
+
 ### Windowed shortcuts
 
 `ui ROOT` is the only interactive desktop command. The library and game
@@ -172,7 +188,7 @@ For interactive scaling and scanlines, use **Options → Frontend** in the
 On Linux Wayland, eligible GL Core and Vulkan games use the core device for
 presentation. The Clean menu, paused redraws and unfiltered state previews
 work without a separate player. Linux desktop GLES uses CPU readback.
-Forced frame transfers and custom shader chains are [test cases](hardware-bench.md#presentation-gate),
+Forced frame transfers and custom WGSL chains are [test cases](hardware-bench.md#presentation-gate),
 not CLI options.
 
 On Linux and macOS, `run --headless` accepts `--hw-render glcore` or

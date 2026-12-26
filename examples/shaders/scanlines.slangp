@@ -1,0 +1,4 @@
+shaders = 1
+shader0 = scanlines.slang
+filter_linear0 = false
+DARKEN = 0.5

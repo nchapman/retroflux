@@ -75,6 +75,9 @@ fn ui_help_explains_the_library_root_and_playback_trust() {
         "ROOT/Cores/",
         "ROOT/retroflux.toml",
         "--browse-only",
+        "--shader <PATH>",
+        ".slangp",
+        ".slang",
     ] {
         assert!(help.contains(text), "{text}: {help}");
     }
@@ -83,6 +86,57 @@ fn ui_help_explains_the_library_root_and_playback_trust() {
         let output = run(&["ui", ".", flag, "."]);
         assert_eq!(output.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&output.stderr).contains(flag));
+    }
+}
+
+#[test]
+fn shader_is_only_for_interactive_play() {
+    for command in ["run", "info"] {
+        let output = run(&[command, "--shader", "filter.slangp"]);
+        assert_eq!(output.status.code(), Some(2));
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("unexpected argument") && error.contains("--shader"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn ui_checks_shader_paths_before_opening_a_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    fs::create_dir(dir.path().join("folder.slangp")).unwrap();
+    fs::write(dir.path().join("other.wgsl"), []).unwrap();
+    for name in ["missing.slang", "folder.slangp", "other.wgsl"] {
+        let path = dir.path().join(name);
+        let output = run(&["ui", root, "--shader", path.to_str().unwrap()]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("--shader") && error.contains(name),
+            "{error}"
+        );
+    }
+    let preset = dir.path().join("test.GLSLP");
+    fs::write(&preset, []).unwrap();
+    let path = preset.to_str().unwrap();
+    let output = run(&["ui", "--shader", path, "--browse-only", root]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--browse-only"));
+    // An incomplete library stops startup after argument validation but before winit.
+    for name in [
+        "single pass.slang",
+        "preset.slangp",
+        "stock.glsl",
+        "crt.glslp",
+        "test.GLSLP",
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, []).unwrap();
+        let output = run(&["ui", "--shader", path.to_str().unwrap(), root]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("ROMs"));
     }
 }
 

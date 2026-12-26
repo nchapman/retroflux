@@ -8,10 +8,20 @@ publish.workspace = true
 [features]
 default = ["gpu"]
 gles = []
+slang = ["gpu", "dep:bytemuck", "dep:encoding_rs", "dep:image", "dep:librashader-common", "dep:librashader-pack", "dep:librashader-presets", "dep:librashader-reflect", "dep:librashader-preprocess", "dep:pp-rs"]
 vulkan = ["dep:ash"]
 gpu = ["dep:retroflux-gpu", "dep:pollster", "dep:wgpu"]
 
 [dependencies]
+encoding_rs = { version = "0.8", optional = true }
+bytemuck = { workspace = true, optional = true }
+image = { version = "0.25", default-features = false, optional = true }
+librashader-common = { version = "0.12.1", optional = true }
+librashader-pack = { version = "0.12.1", features = ["parse_legacy_glsl"], optional = true }
+librashader-preprocess = { version = "0.12.1", optional = true }
+pp-rs = { version = "0.2.1", optional = true }
+librashader-presets = { version = "0.12.1", optional = true }
+librashader-reflect = { version = "0.12.1", default-features = false, features = ["stable", "glslang-in", "naga-in", "wgsl"], optional = true }
 ash = { workspace = true, optional = true }
 retroflux-core.workspace = true
 retroflux-gpu = { workspace = true, optional = true }
@@ -20,6 +30,7 @@ triple_buffer.workspace = true
 wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]
+tempfile.workspace = true
 wgpu = { workspace = true, features = ["noop"] }
 
 [lints]

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use retroflux_frontend::environment::Root;
 use retroflux_frontend::menu::{Menu, ThemeSettings};
@@ -32,11 +33,32 @@ const THEME_OPTIONS: [&str; 6] = [
     "transitions",
 ];
 
+// RetroArch 69a4f0e, retroarch.c:7348–7365 resolves relative paths against a
+// shader directory. Here the explicit CLI path is relative to the working directory.
+fn shader_path(path: PathBuf) -> Result<PathBuf, String> {
+    if !matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("slangp" | "slang" | "glslp" | "glsl")
+    ) {
+        return Err("expected a .slangp, .slang, .glslp or .glsl file".into());
+    }
+    if !path.is_file() {
+        return Err("expected an existing local shader file".into());
+    }
+    Ok(path)
+}
+
 pub fn command() -> Command {
     Command::new("ui")
         .about("Play from a trusted root using installed or bundled libretro cores, or try the demo without a root")
         .arg(Arg::new("fullscreen").long("fullscreen").action(ArgAction::SetTrue)
             .help("Start the launcher in borderless fullscreen"))
+        .arg(Arg::new("shader").long("shader").value_name("PATH").requires("root").conflicts_with("browse-only")
+            .value_parser(PathBufValueParser::new().try_map(shader_path))
+            .help("Apply a trusted .slangp, .slang, .glslp or .glsl file to game video instead of scanlines"))
         .arg(Arg::new("theme").long("theme").value_name("DIR")
             .value_parser(value_parser!(PathBuf))
             .help("Load a trusted ES-DE theme directory containing capabilities.xml"))
@@ -52,7 +74,12 @@ pub fn command() -> Command {
 
 pub fn run(args: &ArgMatches) -> crate::AppResult<()> {
     let (menu, resolver) = setup(args)?;
-    host::run(menu, resolver, args.get_flag("fullscreen"))
+    host::run(
+        menu,
+        resolver,
+        args.get_flag("fullscreen"),
+        args.get_one::<PathBuf>("shader").cloned(),
+    )
 }
 
 fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<Resolver>)> {

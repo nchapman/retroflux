@@ -7,7 +7,7 @@ publish.workspace = true
 
 [features]
 # Build the example with the SDK's optional producer adapters.
-sdk-graphics = ["retroflux-pulse/gl", "retroflux-pulse/vulkan", "retroflux-libretro/gl", "retroflux-libretro/vulkan", "retroflux-libretro/gpu"]
+sdk-graphics = ["retroflux-pulse/gl", "retroflux-pulse/vulkan", "retroflux-libretro/gl", "retroflux-libretro/vulkan", "retroflux-libretro/gpu", "retroflux-video/slang"]
 
 [dependencies]
 winit.workspace = true

@@ -15,7 +15,7 @@ retroflux-input = { workspace = true, features = ["gamepads"] }
 retroflux-libretro = { workspace = true, features = ["gpu", "gles"] }
 retroflux-runtime.workspace = true
 retroflux-recording.workspace = true
-retroflux-video = { workspace = true, features = ["gpu"] }
+retroflux-video = { workspace = true, features = ["gpu", "slang"] }
 retroflux-window.workspace = true
 
 # AppKit must create windows on the process main thread.
