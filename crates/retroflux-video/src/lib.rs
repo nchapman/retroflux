@@ -18,7 +18,7 @@ pub use rgb565::{Rgb565, Rgb565Scaler};
 #[cfg(feature = "gles")]
 pub use software::GlesFrame;
 pub use software::channel::{FramePublisher, FrameReceiver, FrameTiming, frame_channel};
-pub use software::{Scale, SoftwareVideo, Upload, Viewport};
+pub use software::{Image as SoftwareImage, Scale, SoftwareVideo, Upload, Viewport};
 
 use retroflux_core::{PixelFormat, VideoFrame, VideoSink};
 

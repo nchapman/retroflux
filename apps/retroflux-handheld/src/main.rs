@@ -204,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn playlist_keeps_individual_discs_visible() -> AppResult<()> {
+    fn complete_playlist_groups_individual_discs() -> AppResult<()> {
         let root = tempfile::tempdir()?;
         let storage = Storage::card(Device::Brick, root.path())?;
         let system = storage.roms.join("psx");
@@ -222,7 +222,7 @@ mod tests {
         };
         let entries = catalog.read_folder(folder, extensions)?;
         let names: Vec<_> = entries.iter().map(|entry| entry.name()).collect();
-        assert_eq!(names, ["First", "Second", "Set"]);
+        assert_eq!(names, ["Set"]);
         Ok(())
     }
 }

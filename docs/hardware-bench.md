@@ -1,5 +1,7 @@
 # Hardware frame benchmark
 
+For handheld GLES measurements, see [Zero software-core comparisons](zero-performance.md).
+
 ## Presentation gate
 
 Test the path a player gets **without a transfer override**. A direct blit

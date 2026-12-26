@@ -217,6 +217,75 @@ fn geometry_only_publications_share_pixels_even_when_the_image_was_skipped() {
 }
 
 #[test]
+fn native_upload_uses_the_published_format_not_the_current_preference() {
+    let (mut tx, mut rx) = frame_channel();
+    let red = 0xf800u16.to_ne_bytes();
+    let frame = VideoFrame {
+        data: &red,
+        width: 1,
+        height: 1,
+        pitch: 2,
+        format: PixelFormat::Rgb565,
+    };
+    tx.submit_frame(frame);
+    tx.publish(BASE).unwrap();
+    rx.prefer_rgb565();
+    assert_eq!(
+        rx.latest().unwrap().0.take_image_if_needed(false),
+        Ok(Some((1, 1, Image::Rgba(&[[255, 0, 0, 255]]))))
+    );
+    for _ in 0..4 {
+        tx.submit_frame(frame);
+        tx.publish(BASE).unwrap();
+        assert_eq!(
+            rx.latest().unwrap().0.take_image_if_needed(false),
+            Ok(Some((1, 1, Image::Rgb565(&[red]))))
+        );
+        submit(&mut tx, 42);
+        tx.publish(BASE).unwrap();
+        assert_eq!(
+            rx.latest().unwrap().0.take_image_if_needed(false),
+            Ok(Some((1, 1, Image::Rgba(&[[0, 0, 42, 255]]))))
+        );
+    }
+}
+
+#[test]
+fn native_upload_keeps_odd_rows_packed_across_redraws_and_snapshots() {
+    let (mut tx, mut rx) = frame_channel();
+    rx.prefer_rgb565();
+    let red = 0xf800u16.to_ne_bytes();
+    let blue = 0x001fu16.to_ne_bytes();
+    tx.set_rotation(1);
+    tx.submit_frame(VideoFrame {
+        data: &[red[0], red[1], 99, blue[0], blue[1]],
+        width: 1,
+        height: 2,
+        pitch: 3,
+        format: PixelFormat::Rgb565,
+    });
+    tx.publish(BASE).unwrap();
+    let (video, _) = rx.latest().unwrap();
+    assert_eq!(video.rotation().turns(), 1);
+    let packed = [red, blue];
+    assert_eq!(
+        video.take_image_if_needed(false),
+        Ok(Some((1, 2, Image::Rgb565(&packed))))
+    );
+    assert!(video.pixels.expanded.as_ref().unwrap().get().is_none());
+    assert!(tx.repeat_frame());
+    assert!(!tx.publish(BASE).unwrap());
+    assert_eq!(video.take_image_if_needed(false), Ok(None));
+    let ((_, _, rgba), _) = tx.snapshot().unwrap();
+    assert_eq!(rgba, [255, 0, 0, 255, 0, 0, 255, 255]);
+    assert_eq!(
+        video.take_image_if_needed(true),
+        Ok(Some((1, 2, Image::Rgb565(&packed))))
+    );
+    assert_eq!(video.take_upload(), Ok(None));
+}
+
+#[test]
 fn packed_frames_keep_pitch_snapshot_and_upload_semantics_across_reuse() {
     let (mut tx, mut rx) = frame_channel();
     rx.prefer_rgb565();
