@@ -38,7 +38,9 @@ the same root. **Cleaning target removes this card.**
 | Close window | F10 |
 
 The default **Fit** mode uses the core's intended aspect. The Mini uses the
-[shared scaling controls](frontend-scaling.md) with nearest-neighbor sampling.
+[shared scaling controls](frontend-scaling.md). Fractional enlargement blends
+pixel boundaries by area in RGB565. Exact multiples stay sharp; reductions
+still sample the nearest pixel center on the reduced axis.
 
 These are the Mini's keyboard events, not the Brick joystick mappings. On
 the original Mini, LessUI uses Start or Select with shoulders to adjust
@@ -81,6 +83,15 @@ For a native CPU benchmark, run `mise run video:bench`. It times conversion,
 frame handoff and Fit scaling for 160×144 RGB565 input at both resolutions,
 not emulation or SDL display flips.
 
+Measure direct RGB565 and Onion SDL separately. Direct surfaces pay for
+fractional blending without saving a conversion pass. In a Cortex-A53
+RAM test, 160×144 Fit to 640×480 took 0.64 ms instead of 0.43 ms with
+nearest; including Onion-style rotation and expansion, streaming took
+1.44 ms instead of 2.14 ms. The most expensive direct case tested was
+640×480 Fit to 752×560 (5.43 ms vs 2.24 ms). These are medians of six
+180-frame means including handoff, **not Mini timings**. Check that case
+on a 560p device along with frame intervals and audio underruns.
+
 ## Test on Onion (Mini Plus only)
 
 From an Onion App launcher, run `exec ./retroflux-miyoo --onion "$PWD/card"`
@@ -91,7 +102,9 @@ from Onion. Leave the system launcher and boot files in place. Don't run a
 second framebuffer owner alongside MainUI.
 
 `--smoke-onion` runs the temporary-library diagnostic with Plus controls.
-With SDL's dummy video driver it also checks the rotated 32-bit output.
+With SDL's dummy video driver it also checks the rotated 32-bit output,
+then verifies that a retained redraw repaints SDL without writing to the
+logical RGB565 buffer.
 
 ### Native scanout trial
 
@@ -127,10 +140,12 @@ then closes the session and removes the card. A key press interrupts the
 trial. Keep the source file and temporary storage separate from user saves.
 
 Completed SDL trials print `Video` timings to stderr in microseconds (median,
-p95 and p99). `draw` includes rendering into the logical RGB565 frame;
-`convert` includes locking the display, rotating and expanding to XRGB8888;
-`flip` measures the SDL call. `total` covers all three. `interval` is the
-elapsed time between consecutive flip returns, not the panel refresh period.
+p95 and p99). For plain gameplay, `draw` includes locking the display,
+scaling, rotating and expanding to XRGB8888 in one pass. With overlays or
+captures, `draw` renders the logical RGB565 frame and `convert` includes the
+separate lock, rotation and expansion. Compare `draw` + `convert` across
+paths and with older builds. `flip` measures the SDL call. `total` covers
+all three. `interval` is the elapsed time between consecutive flip returns, not the panel refresh period.
 The first presentation establishes the baseline. Only benchmark mode takes
 these timestamps. These numbers exclude the core and its source conversion
 from `total`, and do not measure input-to-photon latency.
@@ -269,11 +284,18 @@ can sample it directly. An RGBA upload or save preview expands those pixels
 on demand. Other formats and default consumers still use RGBA. [Video](../crates/retroflux-video/src/rgb565.rs)
 scales into RGB565; the [software UI](../crates/retroflux-ui/src/render/software.rs)
 reuses the GPU renderers' prepared quads and glyphs. On LessUI the renderer
-writes directly into the SDL surface and SDL handles rotation. On Onion the
-[Rust adapter](../apps/retroflux-handheld/src/miyoo/sdl.rs) owns a logical
-frame. [Scanout](../apps/retroflux-handheld/src/miyoo/scanout.rs) rotates it
-180° while expanding to XRGB8888, reusing a converted line when adjacent
-rows match. It never reads back display memory during gameplay. The small
+writes directly into the SDL surface and SDL handles rotation. The
+[scaler](../crates/retroflux-video/src/rgb565/scaler.rs) caches sampling
+positions and reuses two horizontally scaled rows. Fractional edges use
+eight-bit weights and round once per axis. Redraws always use the retained
+source, never the previous output.
+
+On Onion SDL, the [Rust adapter](../apps/retroflux-handheld/src/miyoo/sdl.rs)
+streams plain gameplay bottom row first. [Scanout](../apps/retroflux-handheld/src/miyoo/scanout.rs)
+reads each row backwards and expands it to XRGB8888, writing display memory
+in increasing address order. It converts repeated rows once. Menus, overlays
+and smoke captures still use the logical RGB565 buffer before scanout.
+Neither path reads back display memory during gameplay. The small
 [C shim](../apps/retroflux-handheld/src/miyoo/sdl.c) keeps SDL 1.2 macros,
 surface layout and event unions on the SDK side of the ABI. On the Mini Plus, requesting 16 bpp
 produced diagonal artifacts and a plain 32-bit blit appeared upside down. The [audio worker](../apps/retroflux-handheld/src/miyoo/audio.rs)

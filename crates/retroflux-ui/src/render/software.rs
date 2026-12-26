@@ -6,6 +6,8 @@ use cosmic_text::SwashCache;
 use super::{Image, Prepared, Quad, SIDE, image_key, prepare};
 use crate::{Frame, Ui};
 
+mod rgb565;
+
 /// Renders UI onto an RGB565 surface or a transparent RGBA8 overlay.
 pub struct SoftwareRenderer {
     swash: SwashCache,
@@ -272,15 +274,38 @@ fn draw_image<P: Pixel>(surface: &mut Surface<'_, P>, quad: &Quad, image: &Image
     let columns: Vec<u16> = (0..end - start)
         .map(|i| nearest(dx, i, image.width, width as u32) as u16)
         .collect();
+    let input_row = |y: usize| {
+        let offset = source_row(nearest(dy, y - y0 as usize, image.height, height as u32)) * pitch;
+        &src[offset..offset + pitch]
+    };
+    // Don't scan a large texture to classify a small clipped draw.
+    if image.dither
+        && src.len() <= columns.len() * rows.len()
+        && let Some(mut packed) = P::rgb565(surface)
+        && rgb565::gradient(
+            &mut packed,
+            start..end,
+            rows.clone(),
+            src,
+            &columns,
+            input_row,
+        )
+    {
+        return;
+    }
     surface.spans(start..end, rows, |y, span, dst| {
         let i = y - y0 as usize;
-        let offset = source_row(nearest(dy, i, image.height, height as u32)) * pitch;
+        let input = input_row(y);
         let samples = columns[span.start - start..]
             .iter()
-            .map(|&x| src[offset + usize::from(x)]);
+            .map(|&x| input[usize::from(x)]);
         composite_row(dst, samples, opacity(i), image.dither, span.start, y);
     });
 }
+
+// Anchor the 4x4 Bayer thresholds to output pixels, even when Reveal
+// splits a scanline. Oppose green to red/blue to limit luma variation.
+const BAYER: [[u16; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
 fn composite_row<P: Pixel>(
     dst: &mut [P],
@@ -292,9 +317,6 @@ fn composite_row<P: Pixel>(
 ) {
     let pairs = dst.iter_mut().zip(samples);
     if dither {
-        // Anchor the 4x4 Bayer thresholds to output pixels, even when Reveal
-        // splits a scanline. Oppose green to red/blue to limit luma variation.
-        const BAYER: [[u16; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
         let thresholds = BAYER[y % 4];
         for (i, (pixel, sample)) in pairs.enumerate() {
             let bias = thresholds[(x + i) % 4] * 16 + 8;
@@ -356,6 +378,10 @@ fn draw_rotated<P: Pixel>(
 trait Pixel: Copy + Default {
     fn blend(self, color: [u8; 4]) -> Self;
 
+    fn rgb565<'a>(_surface: &'a mut Surface<'_, Self>) -> Option<Surface<'a, u16>> {
+        None
+    }
+
     // Only RGB565 needs quantization noise for gradients.
     fn dithered(self, color: [u8; 4], _bias: u16) -> Self {
         self.blend(color)
@@ -363,6 +389,13 @@ trait Pixel: Copy + Default {
 }
 
 impl Pixel for u16 {
+    fn rgb565<'a>(surface: &'a mut Surface<'_, Self>) -> Option<Surface<'a, u16>> {
+        Some(Surface {
+            pixels: surface.pixels,
+            ..*surface
+        })
+    }
+
     fn blend(self, [r, g, b, a]: [u8; 4]) -> Self {
         match a {
             0 => self,
@@ -391,7 +424,7 @@ fn draw_quad<P: Pixel>(
     pitch: usize,
 ) {
     let [x0, y0, x1, y1] = quad.visible;
-    let [left, top, width, height] = quad.bounds;
+    let [_, _, width, height] = quad.bounds;
     let start = x0.floor() as usize;
     let end = (x1.ceil() as usize).min(surface.width);
     if start >= end || quad.color[3] == 0 {
@@ -400,6 +433,16 @@ fn draw_quad<P: Pixel>(
     let radius = quad.radius.min(width.min(height) * 0.5);
     let solid = radius == 0.0 && quad.visible.iter().all(|n| n.fract() == 0.0);
     let rows = y0.floor() as usize..(y1.ceil() as usize).min(surface.height);
+    // Amortize the table over larger fills. Beyond 2^24 the coverage
+    // calculation can no longer distinguish adjacent pixel boundaries.
+    if radius >= 0.
+        && end.max(rows.end) <= 1 << 24
+        && end - start >= 32
+        && rows.len() >= 8
+        && let Some(mut packed) = P::rgb565(surface)
+    {
+        return rgb565::solid(&mut packed, quad, radius, start..end, rows);
+    }
     surface.spans(start..end, rows, |y, span, row| {
         // Most backgrounds and full-screen dimmers need no coverage math.
         if solid {
@@ -412,45 +455,62 @@ fn draw_quad<P: Pixel>(
             }
             return;
         }
-        let y = y as f32;
-        let overlap_y = (y + 1.0).min(y1) - y.max(y0);
-        let dy = y + 0.5 - top;
-        for (x, pixel) in span.zip(row) {
-            let x = x as f32;
-            let dx = x + 0.5 - left;
-            let mut coverage = ((x + 1.0).min(x1) - x.max(x0)) * overlap_y;
-            let mut color = quad.color;
-            if radius < 0.0 {
-                // Sample relative to the unclipped box, never a neighboring region.
-                let [u, v, w, h] = quad.atlas;
-                let tx = u as usize + (dx * w / width).clamp(0.0, w - 1.0) as usize;
-                let mut row = (dy * h / height).clamp(0.0, h - 1.0) as usize;
-                if radius < -1. {
-                    let [_, _, a, b] = quad.transform;
-                    coverage *= a + (b - a) * (dy / height).clamp(0., 1.);
-                    if radius == -2. {
-                        row = h as usize - 1 - row;
-                    }
-                }
-                let ty = v as usize + row;
-                for (channel, sample) in color.iter_mut().zip(texels[ty * pitch + tx]) {
-                    *channel = ((u16::from(*channel) * u16::from(sample) + 127) / 255) as u8;
-                }
-            } else if radius > 0.0 {
-                // Signed distance to a rounded box, as in ui.wgsl.
-                let qx = radius - dx.min(width - dx);
-                let qy = radius - dy.min(height - dy);
-                let distance = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt()
-                    + qx.max(qy).min(0.0)
-                    - radius;
-                coverage = coverage.min((0.5 - distance).max(0.0));
-            }
-            color[3] = (f32::from(color[3]) * coverage + 0.5) as u8;
-            if color[3] != 0 {
-                *pixel = pixel.blend(color);
-            }
-        }
+        paint_span(quad, radius, texels, pitch, y, span.start, row);
     });
+}
+
+fn paint_span<P: Pixel>(
+    quad: &Quad,
+    radius: f32,
+    texels: &[[u8; 4]],
+    pitch: usize,
+    y: usize,
+    start: usize,
+    row: &mut [P],
+) {
+    let [x0, y0, x1, y1] = quad.visible;
+    let [left, top, width, height] = quad.bounds;
+    let y = y as f32;
+    let overlap_y = (y + 1.0).min(y1) - y.max(y0);
+    let dy = y + 0.5 - top;
+    for (x, pixel) in (start..).zip(row) {
+        let x = x as f32;
+        let dx = x + 0.5 - left;
+        let mut coverage = ((x + 1.0).min(x1) - x.max(x0)) * overlap_y;
+        let mut color = quad.color;
+        if radius < 0.0 {
+            // Sample relative to the unclipped box, never a neighboring region.
+            let [u, v, w, h] = quad.atlas;
+            let tx = u as usize + (dx * w / width).clamp(0.0, w - 1.0) as usize;
+            let mut row = (dy * h / height).clamp(0.0, h - 1.0) as usize;
+            if radius < -1. {
+                let [_, _, a, b] = quad.transform;
+                coverage *= a + (b - a) * (dy / height).clamp(0., 1.);
+                if radius == -2. {
+                    row = h as usize - 1 - row;
+                }
+            }
+            let ty = v as usize + row;
+            for (channel, sample) in color.iter_mut().zip(texels[ty * pitch + tx]) {
+                *channel = ((u16::from(*channel) * u16::from(sample) + 127) / 255) as u8;
+            }
+        } else if radius > 0.0 {
+            coverage = coverage.min(rounded_coverage(dx, dy, width, height, radius));
+        }
+        color[3] = (f32::from(color[3]) * coverage + 0.5) as u8;
+        if color[3] != 0 {
+            *pixel = pixel.blend(color);
+        }
+    }
+}
+
+fn rounded_coverage(dx: f32, dy: f32, width: f32, height: f32, radius: f32) -> f32 {
+    // Signed distance to a rounded box, as in ui.wgsl.
+    let qx = radius - dx.min(width - dx);
+    let qy = radius - dy.min(height - dy);
+    let distance =
+        (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius;
+    (0.5 - distance).max(0.0)
 }
 
 fn blend_biased(dst: u16, [r, g, b, a]: [u8; 4], bias: u32) -> u16 {

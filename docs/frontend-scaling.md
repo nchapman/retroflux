@@ -2,8 +2,8 @@
 
 The [shared frontend](../crates/retroflux-frontend/src/pause/pages.rs)
 chooses the picture. All presenters use the same [geometry rules](../crates/retroflux-video/src/software.rs).
-The wgpu presenter implements the first fractional scaling candidate.
-GLES, native GL/Vulkan and software RGB565 still sample with nearest neighbor.
+The wgpu and software RGB565 presenters use area coverage for fractional
+enlargement. GLES and native GL/Vulkan still sample with nearest neighbor.
 
 ## Two player choices
 
@@ -188,10 +188,12 @@ expects original source rows.
 4. **Verify the same pictures on GLES and native GL/Vulkan.** Establish the
    quality and cost of the GPU paths before optimizing for software-only
    devices. Measure rather than assume parity.
-5. **Treat the [Miyoo Mini](miyoo-mini.md) as a separate, later port.**
-   Try cached spans and reused RGB565 rows against the established target.
-   If necessary, compare cheaper approximations that preserve geometry. Don't
-   let the Mini's CPU budget set the quality target for GPU hosts.
+5. **[Miyoo Mini](miyoo-mini.md).** The [software scaler](../crates/retroflux-video/src/rgb565/scaler.rs)
+   blends in RGB565, rounding the horizontal and vertical results separately.
+   It uses cached boundaries for common 1–4× widths and a general map for
+   rotations, clipping and other ratios. Exact axes repeat source pixels;
+   reduced axes retain nearest sampling. There is no intermediate enlarged
+   texture. Check the streamed Onion output against the composited path.
 
 **Verify the player experience at each stage.** Compare visible output
 separately from Lab's unscaled `SCREEN` and replay digests. Keep menus,

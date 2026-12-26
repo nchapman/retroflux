@@ -145,6 +145,29 @@ impl Video {
         Ok(())
     }
 
+    // Dummy SDL only: a retained redraw must repaint the display without
+    // touching the compositing buffer. Clear both to catch a skipped draw too.
+    pub fn clear_smoke_buffers(&mut self) -> AppResult<()> {
+        self.logical.as_mut().ok_or("Missing Onion buffer")?.fill(0);
+        self.display.with_pixels(|pixels: &mut [u32], _| {
+            pixels.fill(0);
+            Ok(())
+        })
+    }
+
+    pub fn check_streamed_scanout(&mut self) -> AppResult<()> {
+        if self
+            .logical
+            .as_ref()
+            .ok_or("Missing Onion buffer")?
+            .iter()
+            .any(|&p| p != 0)
+        {
+            return Err("Streamed frame wrote to the logical buffer".into());
+        }
+        self.check_scanout()
+    }
+
     pub fn check_scanout(&mut self) -> AppResult<()> {
         let (w, h) = self.display.size;
         self.display.with_pixels(|pixels: &mut [u32], stride| {
@@ -179,6 +202,22 @@ impl Video {
             return Err(error().into());
         }
         Ok(())
+    }
+
+    /// Only Onion's SDL fallback has an upside-down XRGB8888 target.
+    pub fn can_stream(&self, size: (u32, u32)) -> bool {
+        self.logical.is_some() && self.display.size == size
+    }
+
+    pub fn present_stream(
+        &mut self,
+        draw: impl FnOnce(&mut [u32], usize) -> AppResult<()>,
+        before: impl FnOnce(),
+    ) -> AppResult<()> {
+        let start = self.timing.as_ref().map(|_| Instant::now());
+        self.display.with_pixels(draw)?;
+        // Conversion is part of draw when scanlines go directly to SDL.
+        self.flip(start, start.map(|_| Instant::now()), before)
     }
 
     pub fn present(
@@ -217,6 +256,15 @@ impl Video {
             self.display.with_pixels(draw)?;
             start.map(|_| Instant::now())
         };
+        self.flip(start, drawn, before)
+    }
+
+    fn flip(
+        &mut self,
+        start: Option<Instant>,
+        drawn: Option<Instant>,
+        before: impl FnOnce(),
+    ) -> AppResult<()> {
         before();
         let converted = start.map(|_| Instant::now());
         // SAFETY: The surface is unlocked and remains owned by SDL.

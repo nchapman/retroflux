@@ -505,3 +505,120 @@ fn overlay_rejects_excessive_and_overflowing_sizes() {
         );
     }
 }
+
+// Keep the original pixel math, but never offer the packed surface view.
+#[derive(Clone, Copy, Default)]
+struct Scalar(u16);
+
+impl super::Pixel for Scalar {
+    fn blend(self, color: [u8; 4]) -> Self {
+        Self(self.0.blend(color))
+    }
+
+    fn dithered(self, color: [u8; 4], bias: u16) -> Self {
+        Self(self.0.dithered(color, bias))
+    }
+}
+
+#[track_caller]
+fn compare_scalar(ui: &mut crate::Ui, primitive: Primitive) {
+    let viewport = Viewport::new(79, 37, 37., 1.).unwrap();
+    let mut frame = ui.canvas::<()>(viewport).finish();
+    frame.paint.push(primitive);
+    let mut renderer = SoftwareRenderer::default();
+    for aperture in [0., 13.75] {
+        frame.aperture = aperture;
+        let stride = 83;
+        let mut actual: Vec<_> = (0..stride * 37 - 4).map(|i| (i * 40503) as u16).collect();
+        let mut expected: Vec<_> = actual.iter().copied().map(Scalar).collect();
+        let prepared = renderer.prepare(ui, &frame).unwrap();
+        renderer.rasterize(prepared, &mut expected, stride, aperture);
+        renderer.draw(ui, &frame, &mut actual, stride).unwrap();
+        for (i, (pixel, reference)) in actual.into_iter().zip(expected).enumerate() {
+            assert_eq!(
+                pixel,
+                reference.0,
+                "({}, {}) aperture {aperture}",
+                i % stride,
+                i / stride
+            );
+        }
+    }
+}
+
+#[test]
+fn large_solid_interiors_and_antialiased_edges_match_scalar_coverage() {
+    let mut ui = crate::tests::ui();
+    let rect = |x, y, width, height| Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    let full = rect(0., 0., 79., 37.);
+    for (bounds, clip) in [
+        (full, full),
+        (rect(1.25, 2.625, 75.5, 31.75), full),
+        (rect(-3.75, -1.25, 78., 37.), rect(2.25, 1.5, 71.625, 32.25)),
+        (rect(-9., -3., 93., 41.), rect(3., 2., 65., 33.)),
+        (rect(2., 1., 34., 34.), full),
+        (rect(-16_777_216., 1., 16_777_284., 32.), full),
+    ] {
+        for radius in [0., 0.375, 7.125, 100.] {
+            for alpha in [1, 93, 254, 255] {
+                compare_scalar(
+                    &mut ui,
+                    Primitive::Rect {
+                        bounds,
+                        clip,
+                        radius,
+                        color: Color([37, 131, 241, alpha]),
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn scaled_gradients_match_scalar_dithering_at_split_spans_and_tails() {
+    let mut ui = crate::tests::ui();
+    let bounds = Rect {
+        x: -5.,
+        y: -2.,
+        width: 87.,
+        height: 42.,
+    };
+    let opaque = |v: u8| [v, v.rotate_left(3), !v, 255];
+    let black = |v: u8| [0, 0, 0, v];
+    let mixed = |v: u8| [v, 17, !v, v];
+    let gradients: [fn(u8) -> [u8; 4]; 3] = [opaque, black, mixed];
+    for color in gradients {
+        let pixels = (0..16 * 16).flat_map(|i| color((i * 71) as u8)).collect();
+        let mut image = super::Image::new(16, 16, pixels);
+        image.dither = true;
+        for (x, width) in [
+            (0., 79.),
+            (1., 69.),
+            (2., 72.),
+            (3., 65.),
+            (1.25, 67.5),
+            (7., 2.),
+        ] {
+            image.flip_y = !image.flip_y;
+            compare_scalar(
+                &mut ui,
+                Primitive::Image {
+                    bounds,
+                    clip: Rect {
+                        x,
+                        y: 1.,
+                        width,
+                        height: 35.,
+                    },
+                    image: image.clone(),
+                },
+            );
+        }
+    }
+}

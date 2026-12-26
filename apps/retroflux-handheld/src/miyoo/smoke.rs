@@ -54,6 +54,15 @@ fn fixtures(screen: &mut Screen, device: super::Device) -> AppResult<()> {
     }
     if std::env::var("SDL_VIDEODRIVER").as_deref() == Ok("dummy") && device.onion {
         screen.video.check_scanout()?;
+        // The plain gameplay path skips the logical buffer. Exercise it on
+        // the same retained frame and check the actual dummy SDL surface.
+        screen.video.clear_smoke_buffers()?;
+        let saved = screen.capture.take();
+        if !screen.draw_latest(size, &mut frames, || {})? {
+            return Err("Missing streamed color frame".into());
+        }
+        screen.capture = saved;
+        screen.video.check_streamed_scanout()?;
     }
     let mut pause = pause::Menu::new("Pulse", Platform::MiyooMini);
     pause.draw(screen, size, None, &mut frames, || {})?;
@@ -61,6 +70,29 @@ fn fixtures(screen: &mut Screen, device: super::Device) -> AppResult<()> {
 
     check_fit(screen, size)?;
     capture(screen)
+}
+
+fn matches_area(pattern: &[u16], x: usize, y: usize, w: usize, h: usize, pixel: u16) -> bool {
+    let overlap = |i: usize, n: usize, extent: usize| {
+        let start = i * n;
+        let end = start + n;
+        (start / extent..=(end - 1) / extent)
+            .map(move |j| (j, end.min((j + 1) * extent) - start.max(j * extent)))
+    };
+    let channels = |p: u16| [p >> 11, p >> 5 & 63, p & 31];
+    let mut sums = [0; 3];
+    for (sy, dy) in overlap(y, 144, h) {
+        for (sx, dx) in overlap(x, 160, w) {
+            for (sum, value) in sums.iter_mut().zip(channels(pattern[sy * 160 + sx])) {
+                *sum += dx * dy * usize::from(value);
+            }
+        }
+    }
+    const AREA: usize = 160 * 144;
+    sums.into_iter().zip(channels(pixel)).all(|(sum, value)| {
+        let expected = (sum + AREA / 2) / AREA;
+        expected.abs_diff(usize::from(value)) <= 1
+    })
 }
 
 // Exercise fractional Fit at Game Boy resolution, without a ROM.
@@ -80,8 +112,8 @@ fn check_fit(screen: &mut Screen, size: (u32, u32)) -> AppResult<()> {
         height: 144,
         aspect_ratio: Some(160.0 / 144.0),
     })?;
-    // Both panels fit the image by height. Check every pixel against the
-    // center-sampling formula on both the first draw and a retained redraw.
+    // Compare to the exact footprint before rounding to RGB565. The scaler
+    // rounds after each axis, so a boundary can differ by one channel step.
     let width = (160 * h + 72) / 144;
     let left = (w - width) / 2;
     for draw in 1..=2 {
@@ -94,15 +126,13 @@ fn check_fit(screen: &mut Screen, size: (u32, u32)) -> AppResult<()> {
             return Err("Incomplete fractional Fit frame".into());
         }
         for (y, row) in pixels.chunks_exact(w).enumerate() {
-            let sy = (2 * y + 1) * 144 / (2 * h);
             for (x, &pixel) in row.iter().enumerate() {
-                let expected = if (left..left + width).contains(&x) {
-                    let sx = (2 * (x - left) + 1) * 160 / (2 * width);
-                    pattern[sy * 160 + sx]
+                let matches = if (left..left + width).contains(&x) {
+                    matches_area(&pattern, x - left, y, width, h, pixel)
                 } else {
-                    0
+                    pixel == 0
                 };
-                if pixel != expected {
+                if !matches {
                     return Err(format!("Wrong Fit pixel at ({x}, {y}), draw {draw}").into());
                 }
             }

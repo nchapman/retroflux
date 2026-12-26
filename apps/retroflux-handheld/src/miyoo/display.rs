@@ -100,13 +100,32 @@ impl Presentation for Screen {
         let Some((video, geometry, timing)) = frames.latest_timed() else {
             return Ok(false);
         };
-        self.present(
-            size,
-            Some((video, geometry)),
-            timing,
-            |_, _, _| Ok(()),
-            before,
-        )?;
+        if self.capture.is_none() && self.video.can_stream(size) {
+            self.video.present_stream(
+                |display, pitch| {
+                    let mut output = super::scanout::Rows::new(display, pitch);
+                    self.scaler.rows_bottom_up(
+                        size,
+                        video,
+                        geometry,
+                        self.scale,
+                        |line, count| {
+                            output.write(line, count);
+                        },
+                    )?;
+                    Ok(())
+                },
+                before,
+            )?;
+        } else {
+            self.present(
+                size,
+                Some((video, geometry)),
+                timing,
+                |_, _, _| Ok(()),
+                before,
+            )?;
+        }
         Ok(true)
     }
     fn draw_ui<M>(

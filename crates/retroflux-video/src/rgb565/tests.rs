@@ -61,6 +61,47 @@ fn repeats_redraw_into_fresh_pitched_rows_with_centered_bars() {
 }
 
 #[test]
+fn exact_and_near_native_surfaces_match_streamed_rows_across_resizes() {
+    let mut scaler = Rgb565Scaler::default();
+    let mut video = SoftwareVideo::default();
+    let data: Vec<_> = (0..640 * 480u32)
+        .map(|i| (i as u16).wrapping_mul(3793).to_ne_bytes())
+        .collect();
+    video.submit_frame(VideoFrame {
+        width: 640,
+        height: 480,
+        format: PixelFormat::Rgb565,
+        pitch: 1280,
+        data: data.as_flattened(),
+    });
+    for size in [(752, 560), (640, 480), (1280, 1440), (752, 560)] {
+        let (w, h) = (size.0 as usize, size.1 as usize);
+        let mut pixels = vec![PAD; (w + 1) * h];
+        Rgb565::new(size, &mut pixels, w + 1)
+            .unwrap()
+            .video(&mut video, SQUARE, Scale::Fullscreen, &mut scaler)
+            .unwrap();
+        let mut rows = pixels.chunks_exact(w + 1).rev();
+        scaler
+            .rows_bottom_up(
+                size,
+                &mut video,
+                SQUARE,
+                Scale::Fullscreen,
+                |line, count| {
+                    for _ in 0..count {
+                        let row = rows.next().unwrap();
+                        assert_eq!(line, &row[..w]);
+                        assert_eq!(row[w], PAD);
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(rows.len(), 0);
+    }
+}
+
+#[test]
 fn cropping_keeps_the_original_sampling_grid_and_row_padding() {
     let mut video = SoftwareVideo::default();
     let data = [0xf800u16, 0x07e0, 0x001f, 0xffff, 0x0000, 0xffe0].map(u16::to_ne_bytes);
@@ -136,18 +177,117 @@ fn packed_and_rgba_handoffs_match_for_all_colors_and_fractional_scaling() {
 }
 
 #[test]
-fn nearest_samples_centers_at_integer_fractional_and_reduced_widths() {
+fn fractional_coverage_matches_pixel_areas_and_reductions_keep_center_ties() {
     let mut scaler = Rgb565Scaler::default();
     // Change source widths without resizing the target, and vice versa.
-    for width in 1..=100 {
-        for src_width in [17].into_iter().chain(1..=17) {
-            let src: Vec<_> = (0..src_width).map(|i| [i as u8 * 8, 0, 0, 255]).collect();
-            let mut dst = vec![PAD; width];
-            scale_row(&src, &mut dst, scaler.columns(src_width, width));
-            for (x, &pixel) in dst.iter().enumerate() {
-                let sample = (2 * x + 1) * src_width / (2 * width);
-                assert_eq!(pixel, (sample as u16) << 11);
+    for width in 1..=100u32 {
+        for n in [17].into_iter().chain(1..=17u32) {
+            let src: Vec<_> = (0..n)
+                .map(|i| if i % 2 == 0 { 0u16 } else { 0xffff }.to_ne_bytes())
+                .collect();
+            let mut video = SoftwareVideo::default();
+            video.submit_frame(VideoFrame {
+                width: n,
+                height: 1,
+                pitch: 2 * n as usize,
+                format: PixelFormat::Rgb565,
+                data: src.as_flattened(),
+            });
+            let mut dst = vec![PAD; width as usize];
+            Rgb565::new((width, 1), &mut dst, width as usize)
+                .unwrap()
+                .video(&mut video, SQUARE, Scale::Fullscreen, &mut scaler)
+                .unwrap();
+            for (x, &pixel) in (0..width).zip(&dst) {
+                if width < n || width.is_multiple_of(n) {
+                    let i = (2 * x + 1) * n / (2 * width);
+                    assert_eq!(pixel, u16::from_ne_bytes(src[i as usize]));
+                    continue;
+                }
+                let white = (x * n..(x + 1) * n)
+                    .filter(|i| (i / width) % 2 == 1)
+                    .count() as u32;
+                for (actual, max) in [(pixel >> 11, 31), (pixel >> 5 & 63, 63), (pixel & 31, 31)] {
+                    let expected = (white * max + n / 2) / n;
+                    assert!(expected.abs_diff(actual.into()) <= 1, "x={x} {n}->{width}");
+                }
             }
+        }
+    }
+}
+
+#[test]
+fn area_boundaries_mix_on_both_axes_without_filtering_the_retained_frame() {
+    let mut video = image();
+    let mut scaler = Rgb565Scaler::default();
+    for (turn, first) in [(0, 0xf800), (1, 0x07e0), (2, 0xffff), (3, 0x001f)] {
+        video.set_rotation(turn);
+        let mut out = [PAD; 11];
+        Rgb565::new((3, 3), &mut out, 4)
+            .unwrap()
+            .video(&mut video, SQUARE, Scale::Fit, &mut scaler)
+            .unwrap();
+        assert_eq!(out[0], first);
+        assert_eq!(out[5], 0x8410); // equal shares of red, green, blue and white
+        assert_eq!((out[3], out[7]), (PAD, PAD));
+        if turn == 0 {
+            assert_eq!(
+                out,
+                [
+                    0xf800, 0x8400, 0x07e0, PAD, 0x8010, 0x8410, 0x87f0, PAD, 0x001f, 0x841f,
+                    0xffff
+                ]
+            );
+        }
+    }
+    let (w, h, original) = video.take_upload_if_needed(true).unwrap().unwrap();
+    assert_eq!((w, h), (2, 2));
+    assert_eq!(
+        original,
+        &[
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255
+        ]
+    );
+}
+
+#[test]
+fn fractional_crop_matches_a_slice_of_the_unclipped_span_kernel() {
+    let mut scaler = Rgb565Scaler::default();
+    let mut video = SoftwareVideo::default();
+    let source: Vec<_> = (0..15u16)
+        .map(|i| i.wrapping_mul(19871).to_ne_bytes())
+        .collect();
+    video.submit_frame(VideoFrame {
+        width: 5,
+        height: 3,
+        pitch: 10,
+        format: PixelFormat::Rgb565,
+        data: source.as_flattened(),
+    });
+    let geometry = Geometry {
+        width: 5,
+        height: 3,
+        aspect_ratio: Some(4. / 3.),
+    };
+    for turn in [0, 2] {
+        video.set_rotation(turn);
+        let mut full = [PAD; 12 * 9];
+        let mut crop = [PAD; 9 * 7];
+        Rgb565::new((12, 9), &mut full, 12)
+            .unwrap()
+            .video(&mut video, geometry, Scale::Fullscreen, &mut scaler)
+            .unwrap();
+        Rgb565::new((9, 7), &mut crop, 9)
+            .unwrap()
+            .video(&mut video, geometry, Scale::Cropped, &mut scaler)
+            .unwrap();
+        for (row, reference) in crop
+            .as_chunks::<9>()
+            .0
+            .iter()
+            .zip(&full.as_chunks::<12>().0[1..])
+        {
+            assert_eq!(row, &reference[1..10]);
         }
     }
 }
