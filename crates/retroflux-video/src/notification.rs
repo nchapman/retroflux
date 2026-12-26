@@ -31,8 +31,8 @@ pub fn viewport((sw, sh): (u32, u32), (w, h): (u32, u32)) -> Viewport {
     let width = (w * scale).min(sw);
     let height = (h * scale).min(sh);
     Viewport {
-        x: 8.min(sw - width),
-        y: (sh - height).saturating_sub(8),
+        x: 8.min(sw - width) as i32,
+        y: (sh - height).saturating_sub(8) as i32,
         width,
         height,
     }

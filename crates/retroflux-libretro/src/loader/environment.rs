@@ -215,6 +215,10 @@ impl Environment {
             if let Some(report) = &mut self.report {
                 report.av = Some((info, self.format));
             }
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            if let Some(window) = &self.native {
+                window.set_geometry(info.geometry);
+            }
             self.av = Some(av);
         }
         accepted

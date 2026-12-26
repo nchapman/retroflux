@@ -16,7 +16,6 @@ use retroflux_video::frame_shader::NEAREST;
 #[derive(Clone, Default)]
 pub(super) struct Scene {
     retained: Option<Rc<Texture>>,
-    aspect: Option<f32>,
     effects: Option<Rc<Effects>>,
     intermediate: [Option<Rc<Texture>>; 2],
     // In-flight scenes need only the GPU image, not old CPU pixel buffers.
@@ -104,9 +103,9 @@ impl Scene {
         self.retained = None;
     }
 
-    pub fn geometry(&self) -> Option<((u32, u32), Option<f32>)> {
+    pub fn frame_size(&self) -> Option<(u32, u32)> {
         let extent = self.retained.as_ref()?.extent;
-        Some(((extent.width, extent.height), self.aspect))
+        Some((extent.width, extent.height))
     }
 
     pub fn capture(
@@ -145,12 +144,7 @@ impl Scene {
         source: Source,
         fresh: Fresh,
     ) -> Result<(), &'static str> {
-        let Fresh {
-            extent,
-            flip,
-            aspect,
-        } = fresh;
-        self.aspect = aspect;
+        let Fresh { extent, flip } = fresh;
         target(&mut self.retained, ctx, extent, pipeline.render_pass())?;
         let texture = self.retained.as_ref().unwrap();
         let constants = [

@@ -730,11 +730,11 @@ The [software sink](../crates/retroflux-video/src/software.rs) converts visible
 native-endian pixels to opaque RGBA8 before returning from the callback. Converted
 frames are limited to 256 MiB and textures to the device's dimension limit.
 The [presenter](../crates/retroflux-video/src/presenter.rs) uploads only fresh
-images, recreating the source texture when dimensions change. It uses nearest
-sampling and centers the declared aspect (otherwise base width / height) inside
-the current physical window. Integer mode uses whole multiples of the submitted
-frame height with aspect-corrected width, falling back to fractional fit if
-necessary. Empty or occluded surfaces can skip a draw. A lost surface ends the
+images, recreating the source texture when dimensions change. The default
+[layout](frontend-scaling.md) fits the core's intended aspect inside the window.
+Native and Integer use the submitted pixel grid. The stock wgpu draw uses
+nearest for exact multiples and area coverage for fractional enlargement.
+Custom shaders keep their original inputs and sampling. Empty or occluded surfaces can skip a draw. A lost surface ends the
 run.
 
 ### Hardware transfer and effects

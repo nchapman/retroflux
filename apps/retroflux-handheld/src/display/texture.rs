@@ -238,8 +238,8 @@ impl Blitter {
         // reads four tightly packed vec2 positions from the immutable VBO.
         unsafe {
             gl.viewport(
-                rect.x as i32,
-                (height - rect.y - rect.height) as i32,
+                rect.x,
+                height as i32 - rect.y - rect.height as i32,
                 rect.width as i32,
                 rect.height as i32,
             );

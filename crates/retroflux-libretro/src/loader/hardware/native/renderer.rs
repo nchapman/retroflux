@@ -78,6 +78,7 @@ impl Image {
 }
 
 pub(super) struct Renderer {
+    max_viewport: [i32; 2],
     source: glow::Framebuffer,
     output: glow::Framebuffer,
     retained: Image,
@@ -111,7 +112,10 @@ impl Renderer {
             gl.disable(glow::DITHER);
             gl.clear_color(0., 0., 0., 1.);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            let mut max_viewport = [0; 2];
+            gl.get_parameter_i32_slice(glow::MAX_VIEWPORT_DIMS, &mut max_viewport);
             let renderer = Self {
+                max_viewport,
                 source,
                 output: gl.create_framebuffer()?,
                 retained: Image::new(gl)?,
@@ -241,6 +245,11 @@ impl Renderer {
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
             gl.clear(glow::COLOR_BUFFER_BIT);
             if let Some((x, y, w, h)) = viewport {
+                // GL silently clamps oversized viewports, distorting a crop.
+                let (width, height) = dimensions((w, h))?;
+                if width > self.max_viewport[0] || height > self.max_viewport[1] {
+                    return Err("unsupported GL viewport dimensions".into());
+                }
                 let filtered = rotation.size((w, h));
                 let mut input = self.retained.texture;
                 let (&last, intermediate) =
@@ -259,7 +268,10 @@ impl Renderer {
                     input = target.texture;
                 }
                 gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
-                gl.viewport(x as i32, (size.1 - y - h) as i32, w as i32, h as i32);
+                // Keep the full picture and let the drawable clip it. GL counts
+                // from the bottom, so odd crops need not have the same origin.
+                let bottom = size.1 as i32 - height - y;
+                gl.viewport(x, bottom, width, height);
                 triangle(gl, last, input, rotation);
             }
         }

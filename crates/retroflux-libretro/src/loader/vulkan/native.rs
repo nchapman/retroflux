@@ -31,7 +31,6 @@ const SLOT_COUNT: usize = REDRAW + 1;
 struct Fresh {
     extent: vk::Extent2D,
     flip: bool,
-    aspect: Option<f32>,
 }
 
 struct Slot {
@@ -49,6 +48,7 @@ pub(super) struct Presenter {
     window: NativeWindow,
     scene: Scene,
     normalize: Pipeline,
+    max_viewport: [u32; 2],
     slots: Vec<Slot>,
     chain: Option<Swapchain>,
     recovery: Recovery,
@@ -93,7 +93,10 @@ impl Presenter {
         } else {
             None
         };
+        // SAFETY: Query the physical device selected by this live context.
+        let limits = unsafe { ctx.instance().get_physical_device_properties(ctx.gpu) }.limits;
         let mut output = Self {
+            max_viewport: limits.max_viewport_dimensions,
             entry,
             device: ctx.device.clone(),
             queue: ctx.queue,
@@ -283,7 +286,6 @@ impl Presenter {
         frame: Frame,
         size: (u32, u32),
         flip: bool,
-        aspect: Option<f32>,
     ) -> Result<(), &'static str> {
         let index = self.shared.index() as usize;
         let result = self
@@ -297,7 +299,6 @@ impl Presenter {
                         height: size.1,
                     },
                     flip,
-                    aspect,
                 }),
             )
             .and_then(|_| self.retire_next());
@@ -395,21 +396,20 @@ impl Presenter {
         if let Some(image) = image {
             let chain = self.chain.as_ref().unwrap();
             let extent = chain.extent;
-            let viewport = slot
-                .scene
-                .geometry()
-                .map_or(extent.into(), |(size, aspect)| {
-                    let (x, y, width, height) =
-                        self.window
-                            .viewport((extent.width, extent.height), size, aspect);
-                    vk::Rect2D {
-                        offset: vk::Offset2D {
-                            x: x as i32,
-                            y: y as i32,
-                        },
-                        extent: vk::Extent2D { width, height },
-                    }
-                });
+            let viewport = slot.scene.frame_size().map_or(extent.into(), |size| {
+                let (x, y, width, height) =
+                    self.window.viewport((extent.width, extent.height), size);
+                vk::Rect2D {
+                    offset: vk::Offset2D { x, y },
+                    extent: vk::Extent2D { width, height },
+                }
+            });
+            // A valid swapchain can still be smaller than the logical picture.
+            if viewport.extent.width > self.max_viewport[0]
+                || viewport.extent.height > self.max_viewport[1]
+            {
+                return Err("unsupported Vulkan viewport dimensions");
+            }
             let output = Output {
                 rotation: self.window.rotation(),
                 overlay: &chain.overlay,

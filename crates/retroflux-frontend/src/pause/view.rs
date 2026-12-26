@@ -17,6 +17,9 @@ impl Row {
             Target::Open(_) | Target::Run(Action::Edit(_)) if selected => {
                 row.trailing(Trailing::Chevron)
             }
+            Target::Empty if !self.value.is_empty() => {
+                row.trailing(Trailing::Value(self.value.as_str().into()))
+            }
             Target::Choose(c) if c.field == Field::Sound => {
                 row.trailing(Trailing::Switch(c.current == 1))
             }
@@ -121,7 +124,10 @@ impl Menu {
             Some(Target::Discs(_)) => "Change",
             _ => "Select",
         };
-        hints.extend([hint("B", "Back", Key::Back), hint("A", accept, Key::Accept)]);
+        hints.push(hint("B", "Back", Key::Back));
+        if !matches!(selected.map(|r| &r.target), Some(Target::Empty)) {
+            hints.push(hint("A", accept, Key::Accept));
+        }
         screen.footer(help, hints);
         let rows = &self.panel.rows;
         let active = self.panel.cursor.selected().unwrap_or(0);

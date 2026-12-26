@@ -171,13 +171,7 @@ impl Vulkan {
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]
-    pub(super) fn present_native(
-        &self,
-        width: u32,
-        height: u32,
-        flip: bool,
-        aspect: Option<f32>,
-    ) -> Result<(), String> {
+    pub(super) fn present_native(&self, width: u32, height: u32, flip: bool) -> Result<(), String> {
         let active = self.active.as_ref().ok_or("Vulkan frame before reset")?;
         let mut presenter = active
             .native
@@ -187,7 +181,7 @@ impl Vulkan {
         active
             .shared
             .refresh(false, |frame| {
-                presenter.present(&active.context, frame, (width, height), flip, aspect)
+                presenter.present(&active.context, frame, (width, height), flip)
             })
             .map_err(String::from)
     }

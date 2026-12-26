@@ -21,6 +21,7 @@ pub enum Edit {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Field {
+    Aspect,
     Scale,
     Sound,
     Fast,
@@ -54,6 +55,8 @@ pub struct Video {
 #[derive(Clone)]
 pub struct Frontend {
     pub video: Video,
+    /// Remember the selected shape even when scaling locks the aspect.
+    pub base_grid: bool,
     pub sound: Option<bool>,
     pub fast: u8,
     pub pads: [[Option<Button>; 16]; PLAYERS],
@@ -65,6 +68,7 @@ impl Default for Frontend {
     fn default() -> Self {
         Self {
             video: Video { scale: Scale::Fit },
+            base_grid: false,
             sound: Some(true),
             fast: 0,
             pads: [Button::ALL.map(Some); PLAYERS],
@@ -111,6 +115,16 @@ pub(crate) const STICK_MODES: [(StickDpad, &str); 5] = [
     (StickDpad::ForceRight, "Right (forced)"),
 ];
 
+// Scale, serialized value, picker label. Old files used Integer for whole rows.
+pub(crate) const SCALE_MODES: [(Scale, &str, &str); 6] = [
+    (Scale::Fit, "Fit", "Fit"),
+    (Scale::Native, "Native", "Native"),
+    (Scale::Integer, "IntegerPixels", "Integer"),
+    (Scale::Cropped, "Cropped", "Cropped"),
+    (Scale::Fullscreen, "Fullscreen", "Fullscreen"),
+    (Scale::WholeRows, "Integer", "Whole rows"),
+];
+
 impl Frontend {
     pub(crate) fn stick_mode(&self, port: usize) -> &'static str {
         STICK_MODES
@@ -120,20 +134,49 @@ impl Frontend {
             .1
     }
 
+    // The presenter has one combined scale. Split it back into the two menu
+    // choices, consulting the remembered shape only for modes that lock it.
+    fn video_choices(&self) -> (Scale, bool) {
+        match self.video.scale {
+            Scale::FitBase => (Scale::Fit, true),
+            Scale::CroppedBase => (Scale::Cropped, true),
+            scale @ (Scale::Fit | Scale::Cropped) => (scale, false),
+            scale => (scale, self.base_grid),
+        }
+    }
+
+    pub(crate) fn aspect(&self) -> &'static str {
+        if self.video_choices().1 {
+            "Base"
+        } else {
+            "Core"
+        }
+    }
+
+    pub(crate) fn scaling(&self) -> &'static str {
+        let (scale, _) = self.video_choices();
+        SCALE_MODES
+            .iter()
+            .find(|(mode, _, _)| *mode == scale)
+            .unwrap()
+            .1
+    }
+
+    fn set_video(&mut self, scale: Scale, base_grid: bool) {
+        self.base_grid = base_grid;
+        self.video.scale = match scale {
+            Scale::Fit if base_grid => Scale::FitBase,
+            Scale::Cropped if base_grid => Scale::CroppedBase,
+            scale => scale,
+        };
+    }
+
     /// Preference keys, editable fields and serialized values. Unavailable
     /// settings are omitted.
     pub fn fields(&self) -> Vec<(String, Field, String)> {
         let mut fields = vec![
-            (
-                "scale".into(),
-                Field::Scale,
-                if self.video.scale == Scale::Integer {
-                    "Integer"
-                } else {
-                    "Aspect"
-                }
-                .into(),
-            ),
+            ("aspect".into(), Field::Aspect, self.aspect().into()),
+            ("scale".into(), Field::Scale, self.scaling().into()),
             ("fast".into(), Field::Fast, self.fast.to_string()),
             (
                 "menu".into(),
@@ -172,12 +215,13 @@ impl Frontend {
     /// handle [`Field::Core`] directly.
     pub fn set(&mut self, field: Field, value: &str) {
         match field {
+            Field::Aspect => self.set_video(self.video_choices().0, value == "Base"),
             Field::Scale => {
-                self.video.scale = if value == "Integer" {
-                    Scale::Integer
-                } else {
-                    Scale::Fit
-                }
+                let scale = SCALE_MODES
+                    .iter()
+                    .find(|(_, key, _)| *key == value)
+                    .map_or(Scale::Fit, |(mode, _, _)| *mode);
+                self.set_video(scale, self.video_choices().1);
             }
             Field::Sound => self.sound = Some(value == "true"),
             Field::Fast => {
@@ -270,6 +314,7 @@ pub struct DiscStatus {
 }
 
 pub struct Snapshot {
+    pub geometry: Option<retroflux_core::Geometry>,
     pub disc: Option<DiscStatus>,
     pub front: Frontend,
     pub game: bool,
@@ -322,8 +367,22 @@ mod tests {
     }
 
     #[test]
+    fn aspect_edits_apply_to_both_fit_and_cropped_and_old_aspect_loads_as_fit() {
+        let mut front = Frontend::default();
+        front.set(Field::Scale, "Cropped");
+        assert_eq!(front.video.scale, Scale::Cropped);
+        front.set(Field::Aspect, "Base");
+        assert_eq!(front.video.scale, Scale::CroppedBase);
+        front.set(Field::Aspect, "Core");
+        assert_eq!(front.video.scale, Scale::Cropped);
+        front.load(&[("scale".into(), "Aspect".into())].into());
+        assert_eq!(front.video.scale, Scale::Fit);
+    }
+
+    #[test]
     fn single_disc_picker_is_only_needed_for_an_empty_tray() {
         let mut snapshot = Snapshot {
+            geometry: None,
             disc: None,
             front: Frontend::default(),
             game: false,

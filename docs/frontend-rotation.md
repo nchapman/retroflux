@@ -22,8 +22,9 @@ Source comparison with [RetroArch 1.22.2](https://github.com/libretro/RetroArch/
 - `gfx/video_driver.c:1950–1966` resolves explicit or base aspect before
   testing parity. Its expression adds the core request to a getter that
   already includes the allowed core rotation. Retroflux counts the applied
-  turn **once**: at 90° or 270°, 4:3 displays as 3:4. Integer scale uses the
-  rotated source height, including when the submitted size differs from base.
+  turn **once**: at 90° or 270°, 4:3 displays as 3:4. [Integer scaling](frontend-scaling.md)
+  uses both rotated source dimensions, including when the submitted size
+  differs from base. Legacy Whole rows uses the rotated source height.
 - `gfx/drivers/vulkan.c:4030–4039` changes projection, not core storage.
   `tasks/task_screenshot.c:459–538` distinguishes reading a viewport from
   reading the raw frame cache. Retroflux orients requested images but does

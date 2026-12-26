@@ -10,6 +10,7 @@ use crate::settings::{
 use retroflux_core::Host;
 use retroflux_input::PLAYERS;
 use retroflux_libretro::{CoreError, LibretroSession};
+use retroflux_player::Player;
 use retroflux_runtime::OptionFile;
 
 type Choices = BTreeMap<String, String>;
@@ -65,8 +66,13 @@ impl Settings {
         })
     }
 
-    pub fn snapshot(&self, session: &mut LibretroSession) -> Result<Arc<Snapshot>, CoreError> {
+    pub fn snapshot(
+        &self,
+        session: &mut LibretroSession,
+        player: &Player,
+    ) -> Result<Arc<Snapshot>, CoreError> {
         Ok(Arc::new(Snapshot {
+            geometry: player.mode().map(|mode| mode.geometry),
             disc: session.disc_status()?.map(|disc| DiscStatus {
                 current: disc.current,
                 count: disc.count,
@@ -176,5 +182,38 @@ impl Settings {
             }
         }
         Ok(String::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use retroflux_video::Scale;
+
+    #[test]
+    fn legacy_system_and_new_game_scaling_round_trip_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path();
+        let open = |game: &str| Settings::open("Core", &saves.join(game), saves, None).unwrap();
+        let mut system = open("a");
+        let legacy = Choices::from([("scale".into(), "Integer".into())]);
+        std::fs::create_dir_all(&system.directory).unwrap();
+        system.files.save(false, &legacy, &Choices::new()).unwrap();
+        let mut game = open("a");
+        assert_eq!(game.front.video.scale, Scale::WholeRows);
+        game.front.set(Field::Aspect, "Base");
+        game.front.set(Field::Scale, "IntegerPixels");
+        game.save(true).unwrap();
+        let mut game = open("a");
+        assert_eq!(game.front.video.scale, Scale::Integer);
+        assert_eq!(open("b").front.video.scale, Scale::WholeRows);
+        game.front.set(Field::Scale, "Cropped");
+        assert_eq!(game.front.video.scale, Scale::CroppedBase);
+        game.save(false).unwrap();
+        assert_eq!(open("b").front.video.scale, Scale::CroppedBase);
+        game.front = Frontend::default();
+        game.save(true).unwrap();
+        assert_eq!(open("a").front.video.scale, Scale::Fit);
+        assert_eq!(open("b").front.video.scale, Scale::CroppedBase);
     }
 }

@@ -1,11 +1,9 @@
 # Game aspect and scaling
 
-**Design target, not the current menu.** Retroflux currently
-[offers Aspect and Integer](../crates/retroflux-frontend/src/pause/pages.rs#L210-L223).
-Both use the core's display aspect and the ordinary game draw uses nearest
-sampling. Today's Integer guarantees whole rows, not square blocks. The
-proposal below reserves **Integer** for the same whole multiplier on both
-axes and **Native** for exactly 1:1.
+The [shared frontend](../crates/retroflux-frontend/src/pause/pages.rs)
+chooses the picture. All presenters use the same [geometry rules](../crates/retroflux-video/src/software.rs).
+The wgpu presenter implements the first fractional scaling candidate.
+GLES, native GL/Vulkan and software RGB565 still sample with nearest neighbor.
 
 ## Two player choices
 
@@ -34,10 +32,10 @@ For a 256×224 game intended for a 4:3 TV on a 640×480 display:
 | Cropped, Base grid (8:7) | 768×672 before clipping | The guard accepts 3×; only the central 640×480 is visible. |
 | Fullscreen | 640×480 | Stretch the entire frame, even on a differently shaped display. |
 
-The current 597×448 result has two output rows per input row but about 2.33
-columns per input column. That's a useful **whole rows** layout, not Integer
-under this definition. Before changing the existing setting, decide how to
-preserve that behavior for saved preferences. Don't silently reinterpret them.
+Old settings files called the 597×448 picture **Integer**. It has two
+output rows per input row but about 2.33 columns per input column. It
+remains active as **Whole rows** until the player changes the setting.
+New **Integer** selections use a distinct saved value (`IntegerPixels`).
 
 ## Which shape?
 
@@ -78,9 +76,8 @@ For a submitted frame `w × h` and available game surface `W × H`:
   (at least one). Fractional enlargement and reduction are both allowed.
 - **Native** is exactly `w × h`. **Integer** is `n × w` by `n × h`, where
   `n = min(floor(W / w), floor(H / h))`. Never stretch one axis, interpolate
-  or crop to satisfy either label. If 1× won't fit, propose indicating that
-  exact display is unavailable and using Fit temporarily. Restore the requested
-  mode as soon as it fits.
+  or crop to satisfy either label. If 1× won't fit, temporarily use Fit and restore
+  the requested mode as soon as it fits.
 - **Cropped** follows RetroArch's vertical-axis overscale rule below. It can
   remove text or HUD elements. It does not promise to cover the whole screen.
 - **Fullscreen** maps the entire frame to `W × H`. No bars or clipping;
@@ -91,8 +88,7 @@ For a submitted frame `w × h` and available game surface `W × H`:
 Use an aspect-corrected step `c = round(h × DAR)` pixels wide and `h` high.
 If the step is too large to fit at 1×, use Fit. Otherwise choose
 `n = min(ceil(W / c), ceil(H / h))`. The candidate is `n × c` by `n × h`.
-This rounds the width **before** multiplication, unlike today's Retroflux
-Integer. If the excess width is at least the base width **or** the excess
+This rounds the width **before** multiplication, unlike legacy Whole rows. If the excess width is at least the base width **or** the excess
 height is at least the base height, use Fit at the selected aspect instead.
 The guard compares against the reported base dimensions, not a percentage.
 
@@ -170,24 +166,25 @@ markers as well as stills. [Custom shaders](shaders.md) keep control of their
 input and sampling. Don't insert a rescaled image ahead of a preset that
 expects original source rows.
 
-## Implementation and verification order
+## Implementation and verification
 
-1. **Prove geometry first.** Turn the tables into shared tests for
-   [viewport fitting](../crates/retroflux-video/src/software.rs#L355-L417),
-   including all turns, odd margins, small surfaces, geometry changes and
-   repeated frames. Cropping needs a logical picture and a visible intersection;
-   today's unsigned, in-bounds viewport alone can't describe both.
-2. **Keep one frontend decision.** The [SDK](../crates/retroflux-core/src/video.rs)
+1. **Geometry.** The [viewport tests](../crates/retroflux-video/src/software.rs)
+   cover odd margins, small surfaces and resolution changes. Signed origins
+   describe a full picture extending beyond the surface. Clip to the drawable
+   without changing the texture coordinates.
+2. **One frontend decision.** The [SDK](../crates/retroflux-core/src/video.rs)
    separates geometry from submitted samples. The [libretro exporter](../crates/retroflux-libretro-export/src/geometry.rs)
    and [loader](../crates/retroflux-libretro/src/loader/environment.rs) carry
-   nominal geometry. The [native window callback](../crates/retroflux-libretro/src/loader/callbacks.rs#L242-L255)
-   currently passes a resolved aspect and frame size; those alone can't recover
-   a different base ratio. Check that equivalent facts reach all presenters,
-   including paused redraws, resize and changes without a new frame.
-3. **Start with the desktop wgpu presenter.** Evaluate area coverage in the
-   existing final draw against integer oversampling and today's nearest path.
-   Keep exact copies cheap. Avoid extra full frames, GPU readbacks or
-   steady-state allocations for ordinary enlargement.
+   nominal geometry. The [native window](../crates/retroflux-libretro/src/loader/native.rs)
+   keeps geometry and rotation separate from the retained texture so a redraw
+   can change the layout without a new frame.
+3. **wgpu.** The [stock fractional draw](../crates/retroflux-video/src/presenter/coverage.wgsl)
+   adjusts coordinates for a single hardware-filtered sample. Exact multiples
+   on both axes retain the nearest draw. Sampling follows the texture's transfer
+   function: sRGB textures blend in linear light. Reduced axes use ordinary
+   linear filtering for now, not a full area downsampler. No additional render
+   target, readback or shader pass is needed. An oversized crop that exceeds
+   the device's viewport limit falls back to Fit.
 4. **Verify the same pictures on GLES and native GL/Vulkan.** Establish the
    quality and cost of the GPU paths before optimizing for software-only
    devices. Measure rather than assume parity.

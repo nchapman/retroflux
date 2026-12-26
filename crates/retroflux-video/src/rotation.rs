@@ -94,7 +94,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn odd_turns_invert_display_aspect_and_integer_scale_source_columns() {
+    fn odd_turns_invert_display_aspect_and_scale_oriented_pixels() {
         let geometry = Geometry {
             width: 320,
             height: 240,
@@ -118,6 +118,15 @@ mod tests {
             );
             assert_eq!(
                 fit(geometry, Scale::Integer),
+                Viewport {
+                    x: 200,
+                    y: 40,
+                    width: 400,
+                    height: 640
+                }
+            );
+            assert_eq!(
+                fit(geometry, Scale::WholeRows),
                 Viewport {
                     x: 240,
                     y: 40,

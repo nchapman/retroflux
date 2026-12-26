@@ -19,13 +19,12 @@ mod shader;
 mod tests;
 
 type Size = (u32, u32);
-type Rect = (u32, u32, u32, u32);
+type Rect = (i32, i32, u32, u32);
 
 #[derive(Clone, Copy)]
 struct Frame {
     size: Size,
     bottom_left: bool,
-    aspect: Option<f32>,
 }
 
 const PLATFORM_WAYLAND_KHR: egl::Enum = 0x31d8;
@@ -158,11 +157,10 @@ fn dimensions((width, height): (u32, u32)) -> Result<(i32, i32), &'static str> {
 }
 
 impl Gl {
-    pub(super) fn present_native(&mut self, size: Size, aspect: Option<f32>) -> Result<(), String> {
+    pub(super) fn present_native(&mut self, size: Size) -> Result<(), String> {
         self.draw_native(Some(Frame {
             size,
             bottom_left: self.request.bottom_left_origin,
-            aspect,
         }))
     }
 
@@ -222,9 +220,7 @@ impl Gl {
                     return Ok(());
                 };
                 let window = &native.window;
-                let viewport = renderer
-                    .frame
-                    .map(|f| window.viewport(size, f.size, f.aspect));
+                let viewport = renderer.frame.map(|f| window.viewport(size, f.size));
                 if renderer.draw(
                     &target.gl,
                     size,

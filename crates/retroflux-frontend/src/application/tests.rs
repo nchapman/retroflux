@@ -553,6 +553,7 @@ fn surface_reset_reapplies_the_selected_scale() {
     let mut front = Frontend::default();
     front.video.scale = Scale::Integer;
     let settings = Snapshot {
+        geometry: None,
         front,
         game: true,
         options: vec![],

@@ -31,9 +31,10 @@ impl Actions {
         directory: PathBuf,
         saves: Saves,
         session: &mut LibretroSession,
+        player: &Player,
     ) -> Result<Self, CoreError> {
         Ok(Self {
-            snapshot: settings.snapshot(session)?,
+            snapshot: settings.snapshot(session, player)?,
             settings,
             directory,
             slots: saves.resume.clone(),
@@ -99,6 +100,21 @@ impl Actions {
         }
     }
 
+    pub fn after_advance(
+        &mut self,
+        session: &mut LibretroSession,
+        player: &Player,
+    ) -> Result<(), String> {
+        // Frame advance stays in the menu, without a new pause transition.
+        if self.snapshot.geometry != player.mode().map(|mode| mode.geometry) {
+            self.snapshot = self
+                .settings
+                .snapshot(session, player)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     pub fn pause(
         &mut self,
         session: &mut LibretroSession,
@@ -108,7 +124,10 @@ impl Actions {
         // A key release may go to another window while suspended. Keep the
         // explicit toggle but never carry a momentary hold across a pause.
         self.keys.held = false;
-        self.snapshot = self.settings.snapshot(session).map_err(|e| e.to_string())?;
+        self.snapshot = self
+            .settings
+            .snapshot(session, player)
+            .map_err(|e| e.to_string())?;
         // As on exit, a cancelled launch must not make the automatic resume
         // stale by publishing newer battery files before the first step.
         if player.stats().steps == 0 {
@@ -136,18 +155,16 @@ impl Actions {
                 let message =
                     self.settings
                         .edit(edit, session, &mut player.host(&mut Discard, input))?;
-                // An option visibility callback may rotate the retained game
-                // while paused. Publish that change without a hidden step.
-                if player.video().rotation().turns() != session.rotation()
-                    && let Some(mode) = player.mode()
-                {
+                // Option callbacks can change geometry or rotation while paused.
+                // The publisher skips unchanged pictures without a hidden step.
+                if let Some(mode) = player.mode() {
                     player
                         .video_sink_mut()
                         .publish(mode.geometry)
                         .map_err(CoreError::Callback)?;
                 }
                 self.settings.front.apply_pads(input);
-                self.snapshot = self.settings.snapshot(session)?;
+                self.snapshot = self.settings.snapshot(session, player)?;
                 message
             }
             Command::EffectUnavailable => "Shader unavailable".into(),
@@ -160,13 +177,13 @@ impl Actions {
                     Err(CoreError::Disc(reason)) => format!("Disc change failed: {reason}"),
                     Err(error) => return Err(error),
                 };
-                self.snapshot = self.settings.snapshot(session)?;
+                self.snapshot = self.settings.snapshot(session, player)?;
                 message
             }
             Command::Mute => {
                 let message = mute(&mut self.settings.front.sound, audio);
                 if audio {
-                    self.snapshot = self.settings.snapshot(session)?;
+                    self.snapshot = self.settings.snapshot(session, player)?;
                 }
                 message.into()
             }
@@ -176,7 +193,7 @@ impl Actions {
             Command::Advance => "Pause to advance".into(),
             Command::Reset => {
                 session.reset(&mut player.host(&mut Discard, input))?;
-                self.snapshot = self.settings.snapshot(session)?;
+                self.snapshot = self.settings.snapshot(session, player)?;
                 "Reset".into()
             }
             Command::Slot(next) => {
@@ -263,7 +280,7 @@ impl Actions {
                 Ok(bytes) => {
                     // A failed core restore may leave memory partially mutated.
                     session.restore_state(&mut player.host(&mut Discard, input), &bytes)?;
-                    self.snapshot = self.settings.snapshot(session)?;
+                    self.snapshot = self.settings.snapshot(session, player)?;
                     *loaded = true;
                     format!("Loaded state {number}")
                 }

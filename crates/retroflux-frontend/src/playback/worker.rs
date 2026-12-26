@@ -487,6 +487,9 @@ fn run(
                 }
                 let announce_now = (manual || announce) && tick.stepped;
                 if announce_now {
+                    if manual {
+                        menu.after_advance(session, player)?;
+                    }
                     controls.publish(menu.status(manual));
                     announce = false;
                 }

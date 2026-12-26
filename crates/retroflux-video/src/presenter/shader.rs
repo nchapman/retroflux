@@ -70,6 +70,51 @@ pub(super) fn pipeline(
     Ok(pipeline)
 }
 
+/// A separate layout keeps hardware filtering out of the custom shader ABI.
+pub(super) struct Coverage {
+    pub pipeline: wgpu::RenderPipeline,
+    pub sampler: wgpu::BindGroup,
+}
+
+impl Coverage {
+    pub fn new(
+        device: &wgpu::Device,
+        image_layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+    ) -> Result<Self> {
+        let sampler_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Area coverage"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            bind_group_layouts: &[Some(image_layout), Some(&sampler_layout)],
+            ..Default::default()
+        });
+        let linear = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let sampler = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Area coverage"),
+            layout: &sampler_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Sampler(&linear),
+            }],
+        });
+        Ok(Self {
+            pipeline: pipeline(device, &layout, format, include_str!("coverage.wgsl"))?,
+            sampler,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Chain {
     source: Stage,
@@ -108,6 +153,12 @@ impl Renderer {
 }
 
 impl Chain {
+    pub(super) fn is_empty(&self) -> bool {
+        self.source.pipelines.is_empty()
+            && self.output.is_none()
+            && self.viewport.pipelines.is_empty()
+    }
+
     pub(super) fn clear_targets(&mut self) {
         self.source.targets.clear();
         self.viewport.targets.clear();

@@ -95,8 +95,12 @@ Q/E or Page Up / Page Down for tabs, or to page inside a picker.
 B or Backspace returns one level; F1 or both stick clicks return directly
 to play. The library and menu keep using the original controller layout.
 
-- **Frontend** — aspect or integer scaling, sound and a speed
-  limit for user fast-forward. Sound requires an open output device.
+- **Frontend** — [Screen Scaling and Aspect Ratio](frontend-scaling.md), sound
+  and a speed limit for user fast-forward. Fit and Cropped let you choose
+  between the core's intended shape and the base grid when they differ.
+  Native is 1:1, Integer uses equal whole multiples on both axes, and
+  Fullscreen stretches the game to fill the screen. Sound requires an open
+  output device.
 - **Emulator** — visible options from this core. Open a category if the core
   supplies one. The footer explains the highlighted option.
   Save before relaunching for settings marked as requiring a restart.

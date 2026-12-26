@@ -343,20 +343,34 @@ impl VideoSink for SoftwareVideo {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scale {
+    /// Fit the complete image using the core's intended display aspect.
     Fit,
+    /// Fit using the nominal base dimensions, even for high-resolution frames.
+    FitBase,
+    /// One display pixel per oriented source pixel when it fits.
+    Native,
+    /// Largest fitting uniform integer multiplier on both axes.
     Integer,
+    /// Legacy layout: integer row multiplier with aspect-corrected width.
+    WholeRows,
+    /// Integer row overscale at the core or base aspect, with guarded clipping.
+    Cropped,
+    CroppedBase,
+    /// Stretch the complete image across the available surface.
+    Fullscreen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Viewport {
-    pub x: u32,
-    pub y: u32,
+    /// Origin of the full picture, negative where the surface clips it.
+    pub x: i32,
+    pub y: i32,
     pub width: u32,
     pub height: u32,
 }
 
 impl Viewport {
-    /// Center the display aspect in the surface. Integer scaling preserves whole source rows.
+    /// Center the full picture on the surface. Clip only after sampling.
     pub fn fit(
         surface: (u32, u32),
         frame: (u32, u32),
@@ -384,10 +398,49 @@ impl Viewport {
         if !aspect.is_finite() || aspect <= 0.0 {
             return None;
         }
+        let aspect = if matches!(scale, Scale::FitBase | Scale::CroppedBase) {
+            f64::from(geometry.width) / f64::from(geometry.height)
+        } else {
+            aspect
+        };
         let aspect = if invert { aspect.recip() } else { aspect };
         let width_at = |height| (f64::from(height) * aspect).round().max(1.0);
+        let center = |width, height| {
+            Some(Self {
+                x: ((i64::from(sw) - i64::from(width)) / 2) as i32,
+                y: ((i64::from(sh) - i64::from(height)) / 2) as i32,
+                width,
+                height,
+            })
+        };
+        match scale {
+            Scale::Fullscreen => return center(sw, sh),
+            Scale::Native | Scale::Integer if frame.0 <= sw && frame.1 <= sh => {
+                let n = if scale == Scale::Native {
+                    1
+                } else {
+                    (sw / frame.0).min(sh / frame.1)
+                };
+                return center(n * frame.0, n * frame.1);
+            }
+            Scale::Cropped | Scale::CroppedBase
+                if frame.1 <= sh && width_at(frame.1) <= f64::from(sw) =>
+            {
+                // RetroArch 69a4f0e gfx/video_driver.c: round the 1x step before
+                // overscaling. Reject a crop that loses a whole base dimension.
+                let w = width_at(frame.1) as u32;
+                let n = sw.div_ceil(w).min(sh.div_ceil(frame.1));
+                if let (Some(width), Some(height)) = (w.checked_mul(n), frame.1.checked_mul(n))
+                    && width.saturating_sub(sw) < geometry.width
+                    && height.saturating_sub(sh) < geometry.height
+                {
+                    return center(width, height);
+                }
+            }
+            _ => (),
+        }
         let mut multiple = 0;
-        if scale == Scale::Integer {
+        if scale == Scale::WholeRows {
             // Test rounded widths, including those that fit by less than half a pixel.
             let mut upper = sh / frame.1;
             while multiple < upper {
@@ -407,12 +460,7 @@ impl Viewport {
         } else {
             (width_at(sh) as u32, sh)
         };
-        Some(Self {
-            x: (sw - width) / 2,
-            y: (sh - height) / 2,
-            width,
-            height,
-        })
+        center(width, height)
     }
 }
 
@@ -572,10 +620,10 @@ mod tests {
     }
 
     #[test]
-    fn integer_uses_largest_fitting_source_height_and_rounds_width() {
+    fn whole_rows_uses_largest_fitting_source_height_and_rounds_width() {
         let frame = (256, 224);
         assert_eq!(
-            Viewport::fit((800, 720), frame, BASE, Scale::Integer),
+            Viewport::fit((800, 720), frame, BASE, Scale::WholeRows),
             Some(Viewport {
                 x: 101,
                 y: 136,
@@ -584,7 +632,7 @@ mod tests {
             })
         );
         assert_eq!(
-            Viewport::fit((1000, 720), frame, BASE, Scale::Integer),
+            Viewport::fit((1000, 720), frame, BASE, Scale::WholeRows),
             Some(Viewport {
                 x: 52,
                 y: 24,
@@ -593,7 +641,7 @@ mod tests {
             })
         );
         assert_eq!(
-            Viewport::fit((200, 300), frame, BASE, Scale::Integer),
+            Viewport::fit((200, 300), frame, BASE, Scale::WholeRows),
             Some(Viewport {
                 x: 0,
                 y: 75,
@@ -601,6 +649,50 @@ mod tests {
                 height: 150
             })
         );
+    }
+
+    #[test]
+    fn aspect_and_pixel_grid_are_independent_across_resolution_changes() {
+        let geometry = Geometry {
+            width: 256,
+            height: 224,
+            aspect_ratio: Some(4.0 / 3.0),
+        };
+        let picture = |width, mode| {
+            let v = Viewport::fit((640, 480), (width, 224), geometry, mode).unwrap();
+            (v.x, v.y, v.width, v.height)
+        };
+        for width in [256, 512] {
+            assert_eq!(picture(width, Scale::Fit), (0, 0, 640, 480));
+            assert_eq!(picture(width, Scale::FitBase), (45, 0, 549, 480));
+            assert_eq!(picture(width, Scale::WholeRows), (21, 16, 597, 448));
+            assert_eq!(picture(width, Scale::CroppedBase), (-64, -96, 768, 672));
+            // 3 * round(224 * 4/3) exceeds the screen by a whole base width.
+            assert_eq!(picture(width, Scale::Cropped), (0, 0, 640, 480));
+        }
+        assert_eq!(picture(256, Scale::Native), (192, 128, 256, 224));
+        assert_eq!(picture(256, Scale::Integer), (64, 16, 512, 448));
+        assert_eq!(picture(512, Scale::Integer), (64, 128, 512, 224));
+        assert_eq!(picture(512, Scale::Native), (64, 128, 512, 224));
+    }
+
+    #[test]
+    fn overscale_can_leave_bars_and_small_surfaces_fall_back_to_fit() {
+        let geometry = Geometry {
+            width: 160,
+            height: 144,
+            aspect_ratio: None,
+        };
+        let picture = |surface, mode| {
+            let v = Viewport::fit(surface, (160, 144), geometry, mode).unwrap();
+            (v.x, v.y, v.width, v.height)
+        };
+        assert_eq!(picture((1280, 800), Scale::Cropped), (160, -32, 960, 864));
+        assert_eq!(picture((721, 720), Scale::Cropped), (-39, 0, 800, 720));
+        assert_eq!(picture((1280, 800), Scale::Fullscreen), (0, 0, 1280, 800));
+        for mode in [Scale::Native, Scale::Integer, Scale::Cropped] {
+            assert_eq!(picture((80, 80), mode), (0, 4, 80, 72));
+        }
     }
 
     #[test]

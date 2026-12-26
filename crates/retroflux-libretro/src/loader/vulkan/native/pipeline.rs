@@ -337,12 +337,15 @@ impl Pipeline {
         // SAFETY: The caller supplies a compatible target and recording state.
         unsafe {
             self.device
-                .cmd_begin_render_pass(cmd, &pass, vk::SubpassContents::INLINE)
+                .cmd_begin_render_pass(cmd, &pass, vk::SubpassContents::INLINE);
+            // A cropped viewport can have a negative origin; scissors cannot.
+            // Clip every draw to this attachment without changing its UV grid.
+            self.device.cmd_set_scissor(cmd, 0, &[pass.render_area]);
         };
     }
 
     /// # Safety
-    /// Record in a compatible pass with a contained nonempty viewport. Use
+    /// Record after `begin` with a nonempty, possibly cropped viewport. Use
     /// this pipeline's idle descriptor slot only once per submission. Keep
     /// the sampled view live and synchronized through fragment reads.
     pub(super) unsafe fn draw(
@@ -378,7 +381,6 @@ impl Pipeline {
             device.update_descriptor_sets(&[write], &[]);
             device.cmd_bind_pipeline(cmd, graphics, self.pipeline);
             device.cmd_set_viewport(cmd, 0, &[area]);
-            device.cmd_set_scissor(cmd, 0, &[viewport]);
             device.cmd_bind_descriptor_sets(cmd, graphics, self.layout, 0, &[set], &[]);
             device.cmd_push_constants(
                 cmd,

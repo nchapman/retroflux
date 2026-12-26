@@ -137,17 +137,29 @@ impl<'a> Rgb565<'a> {
     ) {
         let source = (w, h);
         let (w, h) = rotation.size(source);
-        let columns = scaler.columns(w as usize, rect.width as usize);
         let width = self.size.0 as usize;
-        let left = rect.x as usize;
-        let right = left + rect.width as usize;
+        let left = rect.x.max(0) as usize;
+        let top = rect.y.max(0) as usize;
+        let skip_x = (-rect.x).max(0) as usize;
+        let skip_y = (-rect.y).max(0) as usize;
+        let right = (left + rect.width as usize - skip_x).min(width);
+        // Only the complete, unrotated row can use the integer repeat kernels.
+        let whole_row = rotation.turns() == 0 && right - left == rect.width as usize;
+        let columns = if whole_row {
+            scaler.columns(w as usize, rect.width as usize)
+        } else {
+            &[]
+        };
         let mut rows = self.pixels.chunks_mut(self.stride);
-        for row in rows.by_ref().take(rect.y as usize) {
+        for row in rows.by_ref().take(top) {
             row[..width].fill(0);
         }
         // Clear bars while the row is hot; copy the whole visible width on repeats.
         let mut previous: Option<(usize, &[u16])> = None;
-        for (sy, row) in centers(h as usize, rect.height as usize).zip(rows.by_ref()) {
+        for (sy, row) in centers(h as usize, rect.height as usize)
+            .skip(skip_y)
+            .zip(rows.by_ref())
+        {
             let dst = &mut row[..width];
             if let Some((last, pixels)) = previous
                 && last == sy
@@ -157,13 +169,13 @@ impl<'a> Rgb565<'a> {
             }
             dst[..left].fill(0);
             dst[right..].fill(0);
-            if rotation.turns() == 0 {
+            if whole_row {
                 let src = &pixels[sy * w as usize..(sy + 1) * w as usize];
                 scale_row(src, &mut dst[left..right], columns);
             } else {
                 for (pixel, sx) in dst[left..right]
                     .iter_mut()
-                    .zip(centers(w as usize, rect.width as usize))
+                    .zip(centers(w as usize, rect.width as usize).skip(skip_x))
                 {
                     *pixel = pixels[rotation.source_index(source, sx as u32, sy as u32)].rgb565();
                 }

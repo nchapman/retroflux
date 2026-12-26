@@ -497,7 +497,7 @@ pub(in crate::loader) fn wayland_frame(
         vk::ImageUsageFlags::empty(),
         |_| {
             bench::FENCE_WAIT.set(None);
-            backend.present_native(8, 6, false, None).unwrap();
+            backend.present_native(8, 6, false).unwrap();
             // Without a present semaphore, core-only submissions retire
             // immediately rather than waiting for reuse of the sync index.
             assert_eq!(bench::FENCE_WAIT.get().is_some(), suspended);
@@ -590,7 +590,7 @@ pub(in crate::loader) fn wayland_frame(
                 .borrow_mut()
                 .acquire_errors
                 .extend([vk::Result::ERROR_OUT_OF_DATE_KHR; 2]);
-            backend.present_native(8, 6, true, None).unwrap();
+            backend.present_native(8, 6, true).unwrap();
             assert_eq!(target.take_feedback().draws, 0);
             let retained = backend.capture_native().unwrap().unwrap();
             backend.repeat().unwrap();

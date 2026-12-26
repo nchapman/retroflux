@@ -61,6 +61,51 @@ fn repeats_redraw_into_fresh_pitched_rows_with_centered_bars() {
 }
 
 #[test]
+fn cropping_keeps_the_original_sampling_grid_and_row_padding() {
+    let mut video = SoftwareVideo::default();
+    let data = [0xf800u16, 0x07e0, 0x001f, 0xffff, 0x0000, 0xffe0].map(u16::to_ne_bytes);
+    video.submit_frame(VideoFrame {
+        data: data.as_flattened(),
+        width: 3,
+        height: 2,
+        pitch: 6,
+        format: PixelFormat::Rgb565,
+    });
+    // Leave room for a two-pixel crop in either orientation under the base-size guard.
+    let geometry = Geometry {
+        width: 6,
+        height: 4,
+        aspect_ratio: None,
+    };
+    let mut scaler = Rgb565Scaler::default();
+    for turn in 0..4 {
+        video.set_rotation(turn);
+        let rotation = video.rotation();
+        let mut render = |size| {
+            let (w, h) = rotation.size(size);
+            let mut pixels = vec![PAD; ((w + 1) * h) as usize];
+            Rgb565::new((w, h), &mut pixels, (w + 1) as usize)
+                .unwrap()
+                .video(&mut video, geometry, Scale::Cropped, &mut scaler)
+                .unwrap();
+            pixels
+                .chunks_exact((w + 1) as usize)
+                .map(|row| {
+                    assert_eq!(row[w as usize], PAD);
+                    row[..w as usize].to_vec()
+                })
+                .collect::<Vec<_>>()
+        };
+        let full = render((9, 6));
+        let clipped = render((7, 5));
+        let (x, y) = rotation.size((1, 0));
+        for (row, expected) in clipped.iter().zip(&full[y as usize..]) {
+            assert_eq!(row, &expected[x as usize..][..row.len()]);
+        }
+    }
+}
+
+#[test]
 fn packed_and_rgba_handoffs_match_for_all_colors_and_fractional_scaling() {
     let data: Vec<_> = (0..=u16::MAX).map(u16::to_ne_bytes).collect();
     let render = |packed, size| {

@@ -134,7 +134,7 @@ fn prepare(
         session.set_controller(&mut host, port, device)?;
     }
     let saves = Saves::restore(&directory, fresh, session, &mut host)?;
-    let menu = Actions::new(settings, directory, saves, session)?;
+    let menu = Actions::new(settings, directory, saves, session, player)?;
     log_launch("saves ready");
     Ok(menu)
 }

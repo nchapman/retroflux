@@ -1,7 +1,7 @@
 use super::*;
-use crate::settings::{CoreOption, CoreOptionCategory, Frontend, Shortcuts, Video};
+use crate::settings::{CoreOption, CoreOptionCategory, Frontend};
 use Key::*;
-use retroflux_input::{Button, PLAYERS};
+use retroflux_input::Button;
 use retroflux_video::Scale;
 
 fn option(key: &str, visible: bool) -> CoreOption {
@@ -23,14 +23,12 @@ fn option(key: &str, visible: bool) -> CoreOption {
 fn settings() -> Snapshot {
     Snapshot {
         disc: None,
-        front: Frontend {
-            video: Video { scale: Scale::Fit },
-            sound: Some(true),
-            fast: 0,
-            pads: [Button::ALL.map(Some); PLAYERS],
-            stick_dpad: Default::default(),
-            shortcuts: Shortcuts::default(),
-        },
+        geometry: Some(retroflux_core::Geometry {
+            width: 256,
+            height: 224,
+            aspect_ratio: Some(4. / 3.),
+        }),
+        front: Frontend::default(),
         game: true,
         options: vec![option("hidden", false), option("color", true)],
         categories: vec![CoreOptionCategory {
@@ -79,9 +77,100 @@ fn frontend_offers_scaling_sound_and_speed_on_every_host() {
             rows.iter()
                 .map(|row| row.label.as_str())
                 .collect::<Vec<_>>(),
-            ["Screen Scaling", "Sound", "Fast Forward"]
+            ["Screen Scaling", "Aspect Ratio", "Sound", "Fast Forward"]
         );
     }
+}
+
+#[test]
+fn scaling_and_aspect_have_separate_pickers_and_keep_the_shape_when_locked() {
+    let mut menu = options();
+    let mut snapshot = settings();
+    let Target::Choose(scale) = &menu.panel.rows[0].target else {
+        panic!()
+    };
+    assert_eq!(
+        scale
+            .values
+            .iter()
+            .map(|(_, label)| label.as_str())
+            .collect::<Vec<_>>(),
+        ["Fit", "Native", "Integer", "Cropped", "Fullscreen"]
+    );
+    assert_eq!(menu.panel.rows[1].value, "Core (4:3)");
+    assert_eq!(
+        enter(&mut menu, &[Down, Accept, Down, Accept]),
+        Some(Action::Edit(Edit::Set(Field::Aspect, "Base".into())))
+    );
+    snapshot.front.set(Field::Aspect, "Base");
+    assert_eq!(snapshot.front.video.scale, Scale::FitBase);
+    for (i, expected, aspect) in [
+        (1, Scale::Native, "Pixel grid"),
+        (2, Scale::Integer, "Pixel grid"),
+        (4, Scale::Fullscreen, "Screen"),
+        (3, Scale::CroppedBase, "Base grid (8:7)"),
+        (0, Scale::FitBase, "Base grid (8:7)"),
+    ] {
+        let Target::Choose(choice) = &menu.panel.rows[0].target else {
+            panic!()
+        };
+        let Action::Edit(Edit::Set(Field::Scale, value)) = choice.set(i) else {
+            panic!()
+        };
+        snapshot.front.set(Field::Scale, &value);
+        assert_eq!(snapshot.front.video.scale, expected);
+        let mut next = settings();
+        next.front = snapshot.front.clone();
+        menu.update(Arc::new(next));
+        layout(&mut menu);
+        let row = menu.panel.selected().unwrap();
+        assert_eq!(row.value, aspect);
+        if matches!(expected, Scale::Native | Scale::Integer | Scale::Fullscreen) {
+            assert!(!row.help.is_empty());
+            assert_eq!(enter(&mut menu, &[Accept, Clear, Right]), None);
+            assert!(menu.picker.is_none());
+        }
+    }
+}
+
+#[test]
+fn geometry_refresh_hides_redundant_choices_and_restores_the_base_grid() {
+    let mut menu = options();
+    enter(&mut menu, &[Down, Accept]);
+    for (width, aspect, value) in [
+        (256, None, "8:7"),
+        (298, Some(4. / 3.), "149:112"),
+        (320, Some(4. / 3.), "Base grid (10:7)"),
+    ] {
+        let mut next = settings();
+        next.front.set(Field::Aspect, "Base");
+        let g = next.geometry.as_mut().unwrap();
+        g.width = width;
+        g.aspect_ratio = aspect;
+        menu.update(Arc::new(next));
+        layout(&mut menu);
+        assert!(menu.picker.is_none());
+        let row = menu.panel.selected().unwrap();
+        assert_eq!(row.value, value);
+        assert_eq!(matches!(row.target, Target::Choose(_)), width == 320);
+    }
+}
+
+#[test]
+fn old_integer_is_named_whole_rows_until_the_player_switches() {
+    let mut snapshot = settings();
+    snapshot
+        .front
+        .load(&[("scale".into(), "Integer".into())].into());
+    let mut menu = options();
+    menu.update(Arc::new(snapshot));
+    layout(&mut menu);
+    assert_eq!(menu.panel.rows[0].value, "Whole rows");
+    assert!(matches!(menu.panel.rows[1].target, Target::Empty));
+    assert_eq!(
+        enter(&mut menu, &[Clear]),
+        Some(Action::Edit(Edit::Set(Field::Scale, "Fit".into())))
+    );
 }
 
 #[test]
@@ -193,7 +282,7 @@ fn adjust_and_clear_bindings_without_changing_the_navigation_buttons() {
     let mut menu = options();
     assert_eq!(
         enter(&mut menu, &[Right]),
-        Some(Action::Edit(Edit::Set(Field::Scale, "Integer".into())))
+        Some(Action::Edit(Edit::Set(Field::Scale, "Native".into())))
     );
     enter(&mut menu, &[PageDown, PageDown, Right]);
     enter(&mut menu, &[Down; 6]);
@@ -418,7 +507,7 @@ fn sound_is_a_switch_but_scaling_opens_a_picker() {
     let mut menu = options();
     enter(&mut menu, &[Accept]);
     assert_eq!(menu.picker.as_ref().unwrap().selected(), Some(0));
-    enter(&mut menu, &[Back, Down]);
+    enter(&mut menu, &[Back, Down, Down]);
     for key in [Accept, Left, Right] {
         assert_eq!(
             enter(&mut menu, &[key]),

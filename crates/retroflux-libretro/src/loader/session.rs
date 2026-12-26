@@ -173,9 +173,9 @@ impl LibretroSession {
             .native
             .as_ref()
             .ok_or_else(|| CoreError::Hardware("no native window".into()))?;
-        window.set_rotation(self.env.rotation);
         window.update(scale, composition);
         if redraw && let Some(hw) = &mut self.env.hardware {
+            window.sync_layout(self.env.rotation);
             hw.redraw_native()?;
         }
         Ok(())
@@ -1060,7 +1060,7 @@ impl Session for LibretroSession {
         // changes the retained image. Never run the core to repaint it.
         #[cfg(all(target_os = "linux", feature = "gpu"))]
         if let Some(window) = &self.env.native
-            && window.set_rotation(self.env.rotation)
+            && window.sync_layout(self.env.rotation)
             && self.env.has_video
             && let Some(hw) = &mut self.env.hardware
         {

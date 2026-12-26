@@ -72,7 +72,6 @@ fn native_blit_scales_flips_and_restores_core_state() {
                 let frame = Frame {
                     size: (1, 2),
                     bottom_left,
-                    aspect: None,
                 };
                 compositor
                     .run(target, surface, Some(frame), |renderer| {
@@ -208,7 +207,6 @@ fn native_redraw_uses_retained_frame_and_composites_after_viewport_effects() {
         let frame = Frame {
             size: (1, 2),
             bottom_left: false,
-            aspect: None,
         };
         compositor
             .run(target, surface, Some(frame), |_| Ok(()))
@@ -241,6 +239,17 @@ fn native_redraw_uses_retained_frame_and_composites_after_viewport_effects() {
                 )?;
                 assert_eq!(pixel(gl, 3, 0), [255, 0, 0]);
                 assert_eq!(pixel(gl, 2, 5), [0, 0, 255]);
+                // Crop one row at the top and two at the bottom. The split
+                // stays four rows down, not halfway through the visible area.
+                renderer.draw(
+                    gl,
+                    SIZE,
+                    Some((-1, -1, 6, 10)),
+                    Default::default(),
+                    &NativeComposition::default(),
+                )?;
+                assert_eq!(pixel(gl, 0, 3), [255, 0, 0]);
+                assert_eq!(pixel(gl, 3, 4), [0, 0, 255]);
                 Ok(())
             })
             .unwrap();
@@ -281,7 +290,6 @@ fn invalid_effect_restores_context_and_keeps_the_new_unfiltered_frame() {
         let mut frame = Frame {
             size: (1, 1),
             bottom_left: true,
-            aspect: None,
         };
         compositor
             .run(target, surface, Some(frame), |renderer| {

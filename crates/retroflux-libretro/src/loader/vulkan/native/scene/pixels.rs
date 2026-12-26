@@ -30,15 +30,26 @@ fn redraw(
     composition: &NativeComposition,
     width: u32,
 ) -> Vec<[u8; 4]> {
-    redraw_rotated(session, scene, composition, width, 0)
+    redraw_in(session, scene, composition, width, 0, inset(width))
 }
 
-fn redraw_rotated(
+fn inset(width: u32) -> vk::Rect2D {
+    vk::Rect2D {
+        offset: vk::Offset2D { x: 1, y: 1 },
+        extent: vk::Extent2D {
+            width: width - 2,
+            height: 4,
+        },
+    }
+}
+
+fn redraw_in(
     session: &Session,
     scene: &mut Scene,
     composition: &NativeComposition,
     width: u32,
     turns: u32,
+    viewport: vk::Rect2D,
 ) -> Vec<[u8; 4]> {
     let ctx = &session.context;
     let before = session.shared.index();
@@ -46,13 +57,6 @@ fn redraw_rotated(
     let overlay = Pipeline::overlay(&ctx.device, RGBA, layout).unwrap();
     let extent = vk::Extent2D { width, height: 6 };
     let image = Texture::new(ctx, extent, Some(overlay.render_pass())).unwrap();
-    let viewport = vk::Rect2D {
-        offset: vk::Offset2D { x: 1, y: 1 },
-        extent: vk::Extent2D {
-            width: width - 2,
-            height: 4,
-        },
-    };
     let output = Output {
         rotation: retroflux_video::Rotation::new(turns),
         overlay: &overlay,
@@ -157,7 +161,6 @@ fn retained_active_frame_survives_core_teardown_resize_multipass_and_overlay() {
                         height: 4,
                     },
                     flip: true,
-                    aspect: None,
                 };
                 // SAFETY: The fixture supplies a sampleable view and producer
                 // commands. Submit normalization with them before fixture teardown.
@@ -184,7 +187,14 @@ fn retained_active_frame_survives_core_teardown_resize_multipass_and_overlay() {
         &[BLACK, BLUE, BLUE, BLACK, BLACK, ORANGE, ORANGE, BLACK]
     );
     for turns in 0..4 {
-        let pixels = redraw_rotated(session, &mut scene, &NativeComposition::default(), 6, turns);
+        let pixels = redraw_in(
+            session,
+            &mut scene,
+            &NativeComposition::default(),
+            6,
+            turns,
+            inset(6),
+        );
         for y in 0..4 {
             for x in 0..4 {
                 let blue = [y == 0, x == 0, y == 3, x == 3][turns as usize];
@@ -195,6 +205,24 @@ fn retained_active_frame_survives_core_teardown_resize_multipass_and_overlay() {
             }
         }
     }
+    // The first source row covers the three rows above the drawable.
+    // Clamping the viewport instead of clipping would leave a blue stripe.
+    let cropped = vk::Rect2D {
+        offset: vk::Offset2D { x: -1, y: -3 },
+        extent: vk::Extent2D {
+            width: 6,
+            height: 12,
+        },
+    };
+    let pixels = redraw_in(
+        session,
+        &mut scene,
+        &NativeComposition::default(),
+        4,
+        0,
+        cropped,
+    );
+    assert_eq!(pixels, [ORANGE; 24]);
     // Detect sampling the oversized fixture or running passes out of order.
     let effects = [
         "fn effect(uv: vec2f) -> vec4f {

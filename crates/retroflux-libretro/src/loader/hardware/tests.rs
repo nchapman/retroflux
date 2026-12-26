@@ -32,7 +32,7 @@ pub(in crate::loader) fn suspended_wayland_frame(window: crate::NativeWindow) {
         gl.clear_color(1., 0., 0., 1.);
         gl.clear(glow::COLOR_BUFFER_BIT);
     }
-    core.present_native((3, 2), None).unwrap();
+    core.present_native((3, 2)).unwrap();
     core.redraw_native().unwrap();
     assert_eq!(window.take_feedback().draws, 0);
     let frame = core.capture_native().unwrap().unwrap();
@@ -57,7 +57,7 @@ pub(in crate::loader) fn suspended_wayland_frame(window: crate::NativeWindow) {
     core.redraw_native().unwrap();
     assert_eq!(window.take_feedback().draws, 1);
     assert!(core.capture_native().unwrap().is_none());
-    core.present_native((3, 2), None).unwrap();
+    core.present_native((3, 2)).unwrap();
     assert_eq!(core.capture_native().unwrap().unwrap(), frame);
 }
 

@@ -557,6 +557,7 @@ struct Renderer {
     image_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     blit: wgpu::RenderPipeline,
+    coverage: shader::Coverage,
     shaders: shader::Chain,
     #[cfg(feature = "slang")]
     slang: Option<Box<slang::Chain>>,
@@ -601,6 +602,7 @@ impl Renderer {
             ..Default::default()
         });
         let blit = shader::pipeline(&device, &pipeline_layout, format, shader::NEAREST)?;
+        let coverage = shader::Coverage::new(&device, &image_layout, format)?;
         if let Some(error) = pollster::block_on(allocation.pop()) {
             return Err(error.into());
         }
@@ -620,6 +622,7 @@ impl Renderer {
             image_layout,
             pipeline_layout,
             blit,
+            coverage,
             shaders: shader::Chain::default(),
             #[cfg(feature = "slang")]
             slang: None,
@@ -801,29 +804,52 @@ impl Renderer {
                     .rotation
                     .fit(size, frame.image.size(), geometry, scale)
                     .ok_or("invalid viewport")?;
+                // A valid surface can still be too large for an overscaled
+                // viewport or a viewport-sized shader intermediate.
+                let rect = if (rect.width > size.0 || rect.height > size.1)
+                    && self.check_size((rect.width, rect.height)).is_err()
+                {
+                    let fallback = if scale == Scale::CroppedBase {
+                        Scale::FitBase
+                    } else {
+                        Scale::Fit
+                    };
+                    self.rotation
+                        .fit(size, frame.image.size(), geometry, fallback)
+                        .ok_or("invalid viewport")?
+                } else {
+                    rect
+                };
+                // The fit is in display axes. Undo the swap for shader inputs
+                // and divisibility checks against the unrotated source texture.
                 let viewport = self.rotation.size((rect.width, rect.height));
                 #[cfg(feature = "slang")]
-                let preset = if let Some(chain) = &mut self.slang {
-                    let aspect = geometry
-                        .aspect_ratio
-                        .unwrap_or_else(|| geometry.width as f32 / geometry.height as f32);
-                    Some(chain.apply(
-                        slang::Gpu {
-                            device: &self.device,
-                            queue: &self.queue,
-                            layout: &self.image_layout,
-                        },
-                        &mut encoder,
-                        frame,
-                        viewport,
-                        self.rotation,
-                        aspect,
-                    )?)
-                } else {
-                    None
-                };
+                let preset =
+                    if let Some(chain) = self.slang.as_mut().filter(|chain| chain.enabled()) {
+                        let aspect = geometry
+                            .aspect_ratio
+                            .unwrap_or_else(|| geometry.width as f32 / geometry.height as f32);
+                        Some(chain.apply(
+                            slang::Gpu {
+                                device: &self.device,
+                                queue: &self.queue,
+                                layout: &self.image_layout,
+                            },
+                            &mut encoder,
+                            frame,
+                            viewport,
+                            self.rotation,
+                            aspect,
+                        )?)
+                    } else {
+                        None
+                    };
                 #[cfg(not(feature = "slang"))]
                 let preset = None;
+                let (w, h) = frame.image.size();
+                let coverage = preset.is_none()
+                    && self.shaders.is_empty()
+                    && (!viewport.0.is_multiple_of(w) || !viewport.1.is_multiple_of(h));
                 let (image, pipeline) = match preset {
                     Some(output) => output,
                     None => self.shaders.apply(&mut encoder, frame, viewport, |size| {
@@ -837,12 +863,18 @@ impl Renderer {
                         )
                     }),
                 };
-                Some((image, pipeline.unwrap_or(&self.blit), rect))
+                Some((image, pipeline.unwrap_or(&self.blit), rect, coverage))
             } else {
                 None
             };
             let mut pass = render_pass(&mut encoder, target);
-            if let Some((image, pipeline, rect)) = output {
+            if let Some((image, pipeline, rect, coverage)) = output {
+                let pipeline = if coverage {
+                    pass.set_bind_group(1, &self.coverage.sampler, &[]);
+                    &self.coverage.pipeline
+                } else {
+                    pipeline
+                };
                 image.draw(&mut pass, pipeline, rect, self.rotation);
             }
             if let Some(image) = &self.notification {

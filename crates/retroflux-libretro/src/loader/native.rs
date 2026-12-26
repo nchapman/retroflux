@@ -100,11 +100,20 @@ enum Display {
     Handheld(Arc<dyn HandheldSurface>),
 }
 
+// Retained textures keep their submitted size, but even a Vulkan retry
+// during a duplicate refresh must see the latest accepted base geometry.
+#[derive(Default)]
+struct Layout {
+    rotation: Cell<Rotation>,
+    geometry: Cell<Option<Geometry>>,
+    geometry_changed: Cell<bool>,
+}
+
 #[derive(Clone)]
 pub struct NativeWindow {
     display: Display,
     scale: Rc<Cell<Scale>>,
-    rotation: Rc<Cell<Rotation>>,
+    layout: Rc<Layout>,
     composition: Rc<RefCell<NativeComposition>>,
     feedback: Rc<Cell<NativePresentation>>,
     #[cfg(feature = "test-composition")]
@@ -145,7 +154,7 @@ impl NativeWindow {
         Self {
             display,
             scale: Rc::new(Cell::new(scale)),
-            rotation: Rc::default(),
+            layout: Rc::default(),
             composition: Rc::default(),
             feedback: Rc::default(),
             #[cfg(feature = "test-composition")]
@@ -228,28 +237,26 @@ impl NativeWindow {
         })
     }
 
-    pub(super) fn set_rotation(&self, turns: u32) -> bool {
+    pub(super) fn set_geometry(&self, geometry: Geometry) {
+        if self.layout.geometry.replace(Some(geometry)) != Some(geometry) {
+            self.layout.geometry_changed.set(true);
+        }
+    }
+
+    // A new frame or an explicit redraw consumes any pending relayout.
+    // Otherwise the session repaints the retained image at the end of step.
+    pub(super) fn sync_layout(&self, turns: u32) -> bool {
         let rotation = Rotation::new(turns);
-        self.rotation.replace(rotation) != rotation
+        let changed = self.layout.geometry_changed.take();
+        self.layout.rotation.replace(rotation) != rotation || changed
     }
 
     pub(super) fn rotation(&self) -> Rotation {
-        self.rotation.get()
+        self.layout.rotation.get()
     }
 
-    pub(super) fn viewport(
-        &self,
-        output: (u32, u32),
-        source: (u32, u32),
-        aspect: Option<f32>,
-    ) -> (u32, u32, u32, u32) {
-        let geometry = Geometry {
-            width: source.0,
-            height: source.1,
-            aspect_ratio: aspect,
-        };
-        // Both backends validate frame dimensions. The video callback uses
-        // the validated base dimensions for nonpositive core aspect ratios.
+    pub(super) fn viewport(&self, output: (u32, u32), source: (u32, u32)) -> (i32, i32, u32, u32) {
+        let geometry = self.layout.geometry.get().expect("configured native frame");
         let v = self
             .rotation()
             .fit(output, source, geometry, self.scale.get())
@@ -325,6 +332,11 @@ fn native_wayland_negotiation_resize_and_duplicate_retirement() {
             .unwrap();
         let window = Arc::new(window);
         let target = NativeWindow::new(window.clone(), Scale::Fit).unwrap();
+        target.set_geometry(Geometry {
+            width: 320,
+            height: 240,
+            aspect_ratio: None,
+        });
         (window, target)
     };
     super::hardware::tests::suspended_wayland_frame(window().1);
@@ -343,4 +355,44 @@ fn zero_extent_suspends_presentation_but_a_single_pixel_is_drawable() {
     for size in [(1, 1), (1, 480), (640, 1), (640, 480)] {
         assert_eq!(drawable_size(size), Some(size));
     }
+}
+
+#[test]
+fn retained_native_frame_tracks_base_geometry_independently_of_source_and_aspect() {
+    struct Unused;
+    // SAFETY: The layout test never creates a surface or exposes any handles.
+    unsafe impl WaylandWindow for Unused {
+        fn handles(&self) -> Result<(DisplayHandle<'_>, WindowHandle<'_>), HandleError> {
+            unreachable!()
+        }
+        fn size(&self) -> (u32, u32) {
+            unreachable!()
+        }
+        fn request_redraw(&self) {
+            unreachable!()
+        }
+    }
+    let window = NativeWindow::with_display(Display::Wayland(Arc::new(Unused)), Scale::FitBase);
+    let presenter = window.clone();
+    let mut geometry = Geometry {
+        width: 256,
+        height: 224,
+        aspect_ratio: Some(4. / 3.),
+    };
+    let retained = (512, 224);
+    let viewport = || presenter.viewport((640, 480), retained);
+    window.set_geometry(geometry);
+    assert!(window.sync_layout(0));
+    window.set_geometry(geometry);
+    assert!(!window.sync_layout(0));
+    assert_eq!(viewport(), (45, 0, 549, 480));
+    window.update(Scale::CroppedBase, NativeComposition::default());
+    assert_eq!(viewport(), (-64, -96, 768, 672));
+    geometry.width = 320;
+    geometry.height = 240;
+    window.set_geometry(geometry);
+    assert!(window.sync_layout(0));
+    assert_eq!(viewport(), (-128, -96, 897, 672));
+    assert!(window.sync_layout(1));
+    assert_eq!(presenter.rotation(), Rotation::new(1));
 }

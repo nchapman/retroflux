@@ -37,8 +37,8 @@ the same root. **Cleaning target removes this card.**
 | Menu (pause, back, exit at library root) | Tap Escape |
 | Close window | F10 |
 
-The default **Aspect** mode fits the image to the panel with nearest-neighbor
-scaling. **Integer** is also available.
+The default **Fit** mode uses the core's intended aspect. The Mini uses the
+[shared scaling controls](frontend-scaling.md) with nearest-neighbor sampling.
 
 These are the Mini's keyboard events, not the Brick joystick mappings. On
 the original Mini, LessUI uses Start or Select with shoulders to adjust

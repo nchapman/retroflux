@@ -265,22 +265,17 @@ impl Hardware {
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]
-    pub(super) fn present_native(
-        &mut self,
-        width: u32,
-        height: u32,
-        aspect: Option<f32>,
-    ) -> Result<(), String> {
+    pub(super) fn present_native(&mut self, width: u32, height: u32) -> Result<(), String> {
         if !self.fits(width, height) {
             return Err("invalid hardware frame dimensions".into());
         }
         match self {
-            Self::Gl(gl) => gl.present_native((width, height), aspect),
+            Self::Gl(gl) => gl.present_native((width, height)),
             Self::Vulkan {
                 backend,
                 request,
                 ready: true,
-            } => backend.present_native(width, height, request.bottom_left_origin, aspect),
+            } => backend.present_native(width, height, request.bottom_left_origin),
             Self::Vulkan { .. } => Err("hardware frame before reset".into()),
         }
     }

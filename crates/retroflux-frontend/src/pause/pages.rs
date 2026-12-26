@@ -181,6 +181,115 @@ fn buttons(shortcut: bool) -> Vec<(String, String)> {
         .collect()
 }
 
+fn grid_ratio(mut width: u32, mut height: u32) -> String {
+    let (w, h) = (width, height);
+    while height != 0 {
+        (width, height) = (height, width % height);
+    }
+    format!("{}:{}", w / width, h / width)
+}
+
+fn display_ratio(aspect: f32) -> String {
+    // Cores supply floats. Recover simple fractions without inventing long ratios.
+    for denominator in 1..=64 {
+        let numerator = (aspect * denominator as f32).round();
+        if numerator > 0. && (aspect - numerator / denominator as f32).abs() < 0.0001 {
+            return format!("{numerator}:{denominator}");
+        }
+    }
+    format!("{aspect:.3}:1")
+}
+
+fn aspect_row(settings: &Snapshot) -> Row {
+    const LABEL: &str = "Aspect Ratio";
+    let locked = |value: &str, help: &str| {
+        let mut row = Row::new(LABEL, help, Target::Empty);
+        row.value = value.into();
+        row
+    };
+    match settings.front.video.scale {
+        Scale::Native | Scale::Integer => {
+            return locked(
+                "Pixel grid",
+                "Native and Integer follow the pixels in each frame.",
+            );
+        }
+        Scale::Fullscreen => {
+            return locked("Screen", "Fullscreen stretches the picture to the screen.");
+        }
+        _ => (),
+    }
+    let Some(g) = settings.geometry.filter(|g| g.width > 0 && g.height > 0) else {
+        return locked("Unavailable", "Waiting for the core's video geometry.");
+    };
+    let grid = grid_ratio(g.width, g.height);
+    let base = g.width as f32 / g.height as f32;
+    let core = g
+        .aspect_ratio
+        .filter(|a| a.is_finite() && *a > 0.)
+        .unwrap_or(base);
+    let ratio = if core == base {
+        grid.clone()
+    } else {
+        display_ratio(core)
+    };
+    let core_label = format!("Core ({ratio})");
+    if settings.front.video.scale == Scale::WholeRows {
+        return locked(&core_label, "Legacy whole rows always use the core aspect.");
+    }
+    // Match Pastime 1350fa0's tolerance for nearly identical ratios.
+    if (core - base).abs() < 0.005 {
+        let ratio = if matches!(
+            settings.front.video.scale,
+            Scale::FitBase | Scale::CroppedBase
+        ) {
+            &grid
+        } else {
+            &ratio
+        };
+        return locked(ratio, "Core and base grid have the same aspect ratio.");
+    }
+    Row::choice(
+        LABEL,
+        "Use the core's intended shape or the proportions of its base grid.",
+        Field::Aspect,
+        settings.front.aspect(),
+        "Core",
+        vec![
+            ("Core".into(), core_label),
+            ("Base".into(), format!("Base grid ({grid})")),
+        ],
+    )
+}
+
+fn scaling_row(settings: &Snapshot) -> Row {
+    let choices = crate::settings::SCALE_MODES
+        .into_iter()
+        .filter(|(mode, _, _)| {
+            *mode != Scale::WholeRows || settings.front.video.scale == Scale::WholeRows
+        })
+        .map(|(_, value, label)| (value.into(), label.into()))
+        .collect();
+    let help = match settings.front.video.scale {
+        Scale::Fit | Scale::FitBase => "Show the complete picture at the selected aspect ratio.",
+        Scale::Native => "One screen pixel per game pixel. Uses Fit if too large.",
+        Scale::Integer => "Use equal whole multiples on both axes. Uses Fit if too large.",
+        Scale::Cropped | Scale::CroppedBase => {
+            "Enlarge the picture. Edges and game text may be cut off."
+        }
+        Scale::Fullscreen => "Fill the screen, even if the picture stretches.",
+        Scale::WholeRows => "Legacy scaling keeps whole rows, not square pixels.",
+    };
+    Row::choice(
+        "Screen Scaling",
+        help,
+        Field::Scale,
+        settings.front.scaling(),
+        "Fit",
+        choices,
+    )
+}
+
 pub(super) fn rows(
     page: &Page,
     settings: Option<&Snapshot>,
@@ -208,19 +317,7 @@ pub(super) fn rows(
     let front = &settings.front;
     match page {
         Frontend => {
-            let scale = if front.video.scale == Scale::Integer {
-                "Integer"
-            } else {
-                "Aspect"
-            };
-            let mut rows = vec![Row::choice(
-                "Screen Scaling",
-                "Integer uses whole pixels when the picture fits.",
-                Field::Scale,
-                scale,
-                "Aspect",
-                ["Aspect", "Integer"].map(|s| (s.into(), s.into())).into(),
-            )];
+            let mut rows = vec![scaling_row(settings), aspect_row(settings)];
             if let Some(enabled) = front.sound {
                 rows.push(Row::toggle(
                     "Sound",

@@ -240,18 +240,11 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             }
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             if let Some(window) = &r.env.native {
-                let geometry = r.env.av.expect("checked hardware geometry").geometry;
-                let aspect = if geometry.aspect_ratio > 0.0 {
-                    geometry.aspect_ratio
-                } else {
-                    geometry.base_width as f32 / geometry.base_height as f32
-                };
-                window.set_rotation(r.env.rotation);
-                hw.present_native(width, height, Some(aspect))
-                    .map_err(|error| {
-                        eprintln!("Hardware video: {error}");
-                        "native presentation failed"
-                    })?;
+                window.sync_layout(r.env.rotation);
+                hw.present_native(width, height).map_err(|error| {
+                    eprintln!("Hardware video: {error}");
+                    "native presentation failed"
+                })?;
                 window.submitted();
                 if let Some(report) = &mut r.env.report {
                     report.transfer_time += start.expect("timed hardware frame").elapsed();

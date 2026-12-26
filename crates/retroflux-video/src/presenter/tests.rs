@@ -272,8 +272,8 @@ fn notification_normalizes_case_and_replaces_unknown_glyphs() {
 fn notification_stays_inside_small_surfaces() {
     for size in [(1, 1), (100, 10), (320, 240), (1920, 1080)] {
         let rect = notification::viewport(size, (483, 11));
-        assert!(rect.width > 0 && rect.x + rect.width <= size.0);
-        assert!(rect.height > 0 && rect.y + rect.height <= size.1);
+        assert!(rect.width > 0 && rect.x as u32 + rect.width <= size.0);
+        assert!(rect.height > 0 && rect.y as u32 + rect.height <= size.1);
     }
 }
 
@@ -569,6 +569,82 @@ fn readback(renderer: &Renderer, target: &wgpu::Texture) -> Result<wgpu::Buffer>
     })?;
     rx.try_recv()??;
     Ok(buffer)
+}
+
+#[test]
+#[ignore = "requires a GPU; run mise run video:check"]
+fn gpu_fractional_coverage_preserves_exact_axes_and_custom_passes() -> Result<()> {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&adapter, format)?;
+    let pixels = [BLACK, RED, BLACK, GREEN, GREEN, GREEN];
+    let geometry = Geometry {
+        width: 3,
+        height: 2,
+        aspect_ratio: None,
+    };
+    let draw = |renderer: &mut Renderer, size: (u32, u32), scale| -> Result<Vec<[u8; 4]>> {
+        let target = render_target(renderer, format, size.0, size.1);
+        renderer.render(
+            &target.create_view(&Default::default()),
+            size,
+            geometry,
+            scale,
+        )?;
+        let buffer = readback(renderer, &target)?;
+        let bytes = buffer.slice(..).get_mapped_range()?;
+        Ok(bytes
+            .chunks(STRIDE as usize)
+            .flat_map(|row| row.as_chunks::<4>().0[..size.0 as usize].iter().copied())
+            .collect())
+    };
+    for external in [false, true] {
+        if external {
+            let image = renderer.upload_image((3, 2), "Producer");
+            image.write(&renderer.queue, pixels.as_flattened());
+            renderer.set_texture(Arc::new(image.view.texture().clone()))?;
+        } else {
+            renderer.upload((3, 2, pixels.as_flattened()))?;
+        }
+        for turns in 0..4 {
+            let rotation = crate::Rotation::new(turns);
+            renderer.rotation = rotation;
+            // On odd turns 6x8 is divisible by 3x2, but not the oriented
+            // frame (2x3). The fractional axis must still be filtered.
+            let size = rotation.size((8, 6));
+            let result = draw(&mut renderer, size, Scale::Fullscreen)?;
+            for y in 0..size.1 {
+                for x in 0..size.0 {
+                    let i = rotation.source_index((8, 6), x, y);
+                    let expected = if i >= 24 {
+                        GREEN
+                    } else {
+                        [[0, 0, 85, 255, 255, 85, 0, 0][i % 8], 0, 0, 255]
+                    };
+                    let actual = result[(y * size.0 + x) as usize];
+                    assert!(
+                        actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
+                        "{turns} ({x},{y}): {actual:?} != {expected:?}"
+                    );
+                }
+            }
+        }
+        renderer.rotation = Default::default();
+        // Center the full 9x6 frame before clipping, including the odd bottom row.
+        let cropped = draw(&mut renderer, (7, 5), Scale::Cropped)?;
+        assert_eq!(&cropped[..7], &[BLACK, BLACK, RED, RED, RED, BLACK, BLACK]);
+        assert_eq!(&cropped[21..], &[GREEN; 14]);
+        renderer.set_shader_passes(&[SWAP])?;
+        let custom = draw(&mut renderer, (8, 4), Scale::Fullscreen)?;
+        assert_eq!(
+            &custom[..8],
+            &[BLACK, BLACK, BLACK, BLUE, BLUE, BLACK, BLACK, BLACK]
+        );
+        renderer.set_shader_passes(&[])?;
+    }
+    Ok(())
 }
 
 #[test]
