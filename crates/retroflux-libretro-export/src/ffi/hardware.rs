@@ -64,6 +64,31 @@ fn supported(api: Api) -> bool {
     }
 }
 
+fn apply_preference(candidates: &mut Vec<Api>, preferred: u32, flexible: bool) {
+    if preferred == sys::RETRO_HW_CONTEXT_NONE {
+        return;
+    }
+    // RetroArch 69a4f0e (runloop.c:724-855,2226-2312) reports the driver
+    // even on GLES builds. SET_HW_RENDER decides which GLES tiers work.
+    let desktop_gl = matches!(
+        preferred,
+        sys::RETRO_HW_CONTEXT_OPENGL | sys::RETRO_HW_CONTEXT_OPENGL_CORE
+    );
+    if !flexible {
+        candidates
+            .retain(|&api| kind(api) == preferred || (desktop_gl && matches!(api, Api::Gles(_))));
+    }
+    candidates.sort_by_key(|&api| {
+        if kind(api) == preferred {
+            0
+        } else if desktop_gl && matches!(api, Api::Gl(_) | Api::Gles(_)) {
+            1
+        } else {
+            2
+        }
+    });
+}
+
 impl Hardware {
     pub fn negotiate(
         video: Video,
@@ -88,16 +113,8 @@ impl Hardware {
             )
         };
         trace!("hardware preferred={preferred} flexible={flexible}");
-        let mut candidates: Vec<_> = video
-            .apis()
-            .filter(|&api| {
-                supported(api)
-                    && (preferred == sys::RETRO_HW_CONTEXT_NONE
-                        || flexible
-                        || preferred == kind(api))
-            })
-            .collect();
-        candidates.sort_by_key(|&api| kind(api) != preferred);
+        let mut candidates: Vec<_> = video.apis().filter(|&api| supported(api)).collect();
+        apply_preference(&mut candidates, preferred, flexible);
         for api in candidates {
             if failed.load(Relaxed) {
                 break;
@@ -296,5 +313,35 @@ impl Graphics for VideoBridge<'_> {
         {
             device.discard();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use retroflux_core::graphics::{GlRequirements, GlesRequirements, VkRequirements};
+
+    #[test]
+    fn desktop_gl_preferences_keep_driver_compatible_probes_in_declaration_order() {
+        let gl = Api::Gl(GlRequirements::core(3, 3));
+        let es2 = Api::Gles(GlesRequirements::new(GlesVersion::Es20));
+        let es3 = Api::Gles(GlesRequirements::new(GlesVersion::Es30));
+        let vk = Api::Vulkan(VkRequirements::GRAPHICS);
+        let compute = Api::Vulkan(VkRequirements::GRAPHICS_COMPUTE);
+        let probes = |preferred, flexible| {
+            let mut candidates = vec![vk, es3, gl, compute, es2];
+            apply_preference(&mut candidates, preferred, flexible);
+            candidates
+        };
+        let legacy = sys::RETRO_HW_CONTEXT_OPENGL;
+        let core = sys::RETRO_HW_CONTEXT_OPENGL_CORE;
+        assert_eq!(probes(legacy, true), [es3, gl, es2, vk, compute]);
+        assert_eq!(probes(core, true), [gl, es3, es2, vk, compute]);
+        assert_eq!(probes(legacy, false), [es3, es2]);
+        assert_eq!(probes(core, false), [gl, es3, es2]);
+        assert_eq!(
+            probes(sys::RETRO_HW_CONTEXT_OPENGLES2, true),
+            [es2, vk, es3, gl, compute]
+        );
     }
 }

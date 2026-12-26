@@ -135,6 +135,8 @@ pub struct LibretroCore {
     exports: Exports,
     path: Option<CString>,
     realtime: bool,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    reject_software_gpu: bool,
     pacing: Pacing,
     log_level: CoreLogLevel,
     api: HardwareApi,
@@ -293,6 +295,8 @@ impl LibretroCore {
             exports,
             path: path.to_str().and_then(|s| CString::new(s).ok()),
             realtime: false,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            reject_software_gpu: false,
             pacing: Pacing::Unblocked,
             log_level: CoreLogLevel::default(),
             api: HardwareApi::Auto,
@@ -309,6 +313,14 @@ impl LibretroCore {
     /// Select which hardware API to offer during content loading.
     pub fn set_hardware_api(&mut self, api: HardwareApi) {
         self.api = api;
+    }
+
+    /// Decline known CPU-backed graphics APIs before accepting a hardware
+    /// request. This does not prohibit ordinary software video frames. Off by
+    /// default so headless and diagnostic hosts can use software drivers.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn set_reject_software_gpu(&mut self, reject: bool) {
+        self.reject_software_gpu = reject;
     }
 
     /// Report initial pacing. Manual steps always use the frame-time reference.

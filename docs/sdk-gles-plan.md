@@ -118,12 +118,14 @@ software rendering.
 
 For exports, follow the [preference contract](../crates/retroflux-libretro-sys/libretro.h#L2026-L2048).
 Initialize the output to `NONE`. An unanswered query leaves the registration
-order intact. A flexible preference moves matching context tags first,
-preserving order within groups. A fixed non-`NONE` preference allows only
-that tag. Both explicit minor versions share a tag, so keep their declared
-order. Don't reinterpret fixed desktop GL as GLES to work around RetroArch:
-a GLES-only export can fall back to declared pixels or fail on that setup.
-Test this limitation with switching both enabled and disabled.
+order intact. Exact tags come first. With a flexible desktop GL hint, try
+other GL-family declarations next, then the rest. Preserve registration
+order within each group, including the two explicit GLES minor versions.
+A fixed preference normally permits only its own tag. The narrow exception
+is a desktop GL hint: also try declared GLES tiers after exact matches,
+never Vulkan. RetroArch's [driver hint][requests] does not distinguish
+a GLES build. Only an accepted and validated GLES context satisfies a GLES
+requirement; a desktop context never does.
 
 On import, extend the [environment reply](../crates/retroflux-libretro/src/loader/environment.rs)
 alongside the request handler. Use the same host capabilities for both:

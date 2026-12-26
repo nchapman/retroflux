@@ -191,6 +191,13 @@ work without a separate player. Linux desktop GLES uses CPU readback.
 Forced frame transfers and custom WGSL chains are [test cases](hardware-bench.md#presentation-gate),
 not CLI options.
 
+The desktop launcher skips known software Vulkan adapters and prefers an
+accelerated or unclassified adapter over software GL. Software GL can still
+display the library and ordinary pixel frames. For core hardware requests
+the launcher declines known software GL, GLES and Vulkan devices before
+acceptance. Set `RETROFLUX_ALLOW_SOFTWARE_GPU=1` for desktop diagnostics
+on software drivers. This doesn't affect headless runs or exports.
+
 On Linux and macOS, `run --headless` accepts `--hw-render glcore` or
 `--hw-render vulkan` to limit the hardware API offered to a core. Neither
 option disables software rendering. Leave the default `auto` for Linux

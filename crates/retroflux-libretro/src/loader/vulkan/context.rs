@@ -86,9 +86,16 @@ impl Context {
         &self.owner.instance
     }
 
-    pub fn new(entry: &Entry, hooks: Negotiation) -> Result<Self, String> {
+    // Check eligibility before SET_HW_RENDER commits. A later negotiated
+    // instance may enumerate different devices, so filter that list too.
+    pub fn probe_accelerated(entry: &Entry) -> Result<(), String> {
+        let owner = InstanceOwner::new(entry, Negotiation::default(), &[])?;
+        owner.select_queue(&owner.devices(true)?).map(|_| ())
+    }
+
+    pub fn new(entry: &Entry, hooks: Negotiation, reject_software: bool) -> Result<Self, String> {
         let owner = InstanceOwner::new(entry, hooks, &[])?;
-        let devices = owner.devices()?;
+        let devices = owner.devices(reject_software)?;
         let queue = owner.select_queue(&devices)?;
         Self::with_queue(entry, hooks, owner, &devices, queue)
     }
@@ -97,9 +104,10 @@ impl Context {
     pub fn new_native(
         entry: &Entry,
         hooks: Negotiation,
+        reject_software: bool,
         window: &super::super::native::NativeWindow,
     ) -> Result<Self, String> {
-        let (owner, candidates) = InstanceOwner::native(entry, hooks, window)?;
+        let (owner, candidates) = InstanceOwner::native(entry, hooks, window, reject_software)?;
         Self::with_queue(entry, hooks, owner, &candidates.devices, candidates.queue)
     }
 
@@ -109,7 +117,7 @@ impl Context {
         window: &super::super::native::NativeWindow,
     ) -> Result<(), String> {
         // Do not invoke the core's stateful hooks until after retro_load_game.
-        InstanceOwner::native(entry, Negotiation::default(), window).map(|_| ())
+        InstanceOwner::native(entry, Negotiation::default(), window, true).map(|_| ())
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -215,6 +223,7 @@ impl InstanceOwner {
         entry: &Entry,
         hooks: Negotiation,
         window: &super::super::native::NativeWindow,
+        reject_software: bool,
     ) -> Result<(Self, surface::Candidates), String> {
         let extensions = window.vulkan_extensions()?;
         let names = extensions
@@ -222,17 +231,12 @@ impl InstanceOwner {
             .map(|name| name.as_c_str())
             .collect::<Vec<_>>();
         let mut owner = Self::new(entry, hooks, &names)?;
-        let mut devices = owner.devices()?;
+        let devices = owner.devices(reject_software || window.handheld_surface().is_some())?;
         let Some(host) = window.handheld_surface() else {
             owner.surface = Some(surface::Surface::wayland(entry, &owner.instance, window)?);
             let queue = owner.select_queue(&devices)?;
             return Ok((owner, surface::Candidates { devices, queue }));
         };
-        devices.retain(|&gpu| {
-            // SAFETY: Enumerated from this live instance.
-            let properties = unsafe { owner.instance.get_physical_device_properties(gpu) };
-            surface::hardware(&properties)
-        });
         let direct = names.contains(&ash::khr::display::NAME);
         let candidates = surface::candidates(&devices, direct, |gpu| {
             if direct {
@@ -260,10 +264,22 @@ impl InstanceOwner {
         Ok((owner, candidates))
     }
 
-    fn devices(&self) -> Result<Vec<vk::PhysicalDevice>, String> {
+    fn devices(&self, reject_software: bool) -> Result<Vec<vk::PhysicalDevice>, String> {
         // SAFETY: The instance is live through device negotiation.
-        unsafe { self.instance.enumerate_physical_devices() }
-            .map_err(|e| format!("enumerating Vulkan devices: {e}"))
+        let mut devices = unsafe { self.instance.enumerate_physical_devices() }
+            .map_err(|e| format!("enumerating Vulkan devices: {e}"))?;
+        if reject_software {
+            devices.retain(|&gpu| {
+                // SAFETY: Enumerated from this live instance.
+                let properties = unsafe { self.instance.get_physical_device_properties(gpu) };
+                retroflux_graphics::vulkan::acceleration(&properties)
+                    != retroflux_graphics::Acceleration::Software
+            });
+            if devices.is_empty() {
+                return Err("no Vulkan device other than software available".into());
+            }
+        }
+        Ok(devices)
     }
 
     fn surface_handle(&self) -> vk::SurfaceKHR {

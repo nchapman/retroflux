@@ -3159,6 +3159,7 @@ dependencies = [
  "pp-rs",
  "retroflux-core",
  "retroflux-gpu",
+ "retroflux-graphics",
  "tempfile",
  "triple_buffer",
  "wgpu",

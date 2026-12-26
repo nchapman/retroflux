@@ -1,5 +1,12 @@
 use super::*;
 
+#[test]
+fn missing_renderer_is_not_evidence_of_software_gl() {
+    assert!(super::check_renderer(None).is_ok());
+    assert!(super::check_renderer(Some(c"unknown")).is_ok());
+    assert!(super::check_renderer(Some(c"llvmpipe")).is_err());
+}
+
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub(in crate::loader) fn suspended_wayland_frame(window: crate::NativeWindow) {
     unsafe extern "C" fn reset() {}
@@ -12,7 +19,7 @@ pub(in crate::loader) fn suspended_wayland_frame(window: crate::NativeWindow) {
         request.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
         // Probing on a Wayland-only driver must leave the real surface available.
         assert_eq!(
-            gles::without_headless_gl(request, Some(&window)),
+            gles::without_headless_gl(false, request, Some(&window)),
             RETRO_HW_CONTEXT_OPENGL_CORE
         );
     }

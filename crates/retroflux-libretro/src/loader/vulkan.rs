@@ -57,6 +57,7 @@ static ENTRY: LazyLock<Result<Entry, String>> = LazyLock::new(|| {
 });
 
 pub(super) struct Vulkan {
+    reject_software: bool,
     entry: &'static Entry,
     // Imported device children must drop before the session's device.
     #[cfg(feature = "gpu")]
@@ -83,8 +84,18 @@ impl Vulkan {
         Context::preflight(ENTRY.as_ref().map_err(Clone::clone)?, window)
     }
 
+    pub(super) fn for_request(reject_software: bool) -> Result<Self, String> {
+        let mut backend = Self::new()?;
+        if reject_software {
+            Context::probe_accelerated(backend.entry)?;
+            backend.reject_software = true;
+        }
+        Ok(backend)
+    }
+
     pub(super) fn new() -> Result<Self, String> {
         Ok(Self {
+            reject_software: false,
             entry: ENTRY.as_ref().map_err(Clone::clone)?,
             #[cfg(feature = "gpu")]
             output: RefCell::default(),
@@ -124,11 +135,11 @@ impl Vulkan {
     fn create_session(&mut self, hooks: Negotiation) -> Result<(), String> {
         #[cfg(all(target_os = "linux", feature = "gpu"))]
         let context = match &self.window {
-            Some(window) => Context::new_native(self.entry, hooks, window)?,
-            None => Context::new(self.entry, hooks)?,
+            Some(window) => Context::new_native(self.entry, hooks, self.reject_software, window)?,
+            None => Context::new(self.entry, hooks, self.reject_software)?,
         };
         #[cfg(not(all(target_os = "linux", feature = "gpu")))]
-        let context = Context::new(self.entry, hooks)?;
+        let context = Context::new(self.entry, hooks, self.reject_software)?;
         let readback = Readback::new(&context)?;
         let shared = Arc::new(Shared::default());
         let interface = frame::interface(

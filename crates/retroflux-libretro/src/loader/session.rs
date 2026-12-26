@@ -115,6 +115,7 @@ impl LibretroCore {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             env.api = self.api;
+            env.reject_software_gpu = self.reject_software_gpu;
         }
         env.allow_override = self.realtime;
         env.pacing = self.pacing;

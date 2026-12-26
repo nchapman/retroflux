@@ -77,6 +77,7 @@ fn offscreen_gles_rejects_desktop_gl_and_vulkan() {
             super::super::negotiate(
                 &mut slot,
                 HardwareApi::OffscreenGles,
+                false,
                 (&raw mut req).cast(),
                 #[cfg(feature = "gpu")]
                 &mut None,
@@ -104,7 +105,7 @@ fn first_preference_with_current_worker(api: HardwareApi) {
     )
     .unwrap();
     env.api = api;
-    let expected = preference(env.api);
+    let expected = preference(env.api, false);
     assert_ne!(expected.0, retroflux_libretro_sys::RETRO_HW_CONTEXT_NONE);
     env.loading = true;
     let mut req = request();

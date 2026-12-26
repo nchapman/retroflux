@@ -209,6 +209,63 @@ offscreen: Vulkan unavailable: not enabled for this host; selected pixels
 Console requires hardware video ([Vulkan]); no compatible graphics provider
 ```
 
+### When the device runs on the CPU
+
+In your renderer's `create`, check
+`context.acceleration() == retroflux_graphics::Acceleration::Software`.
+This works on `VkContext`, `GlContext` and `GlesContext`. Vulkan uses the
+selected physical device's type and name. GL uses the current renderer
+string. Known software names such as llvmpipe override hardware hints.
+Treat `Unknown` as inconclusive, not a reason to reject a device.
+Recheck on each context generation.
+
+If your emulator's CPU rasterizer is faster, choose it **inside** the
+renderer. For a fresh frame, upload the software picture to a
+texture and draw it into the supplied framebuffer or Vulkan target. Keep
+the same frame, synchronization and repeat contract. Do not return a
+creation error to request `or_pixels`: after acceptance the frontend
+expects hardware frames or duplicates. The SDK reports the device; it
+doesn't switch the frontend or generate an upload pass for you.
+
+For example, choose between two core-provided implementations at creation
+time, not on each draw (illustrative GL renderer):
+
+```rust,ignore
+fn create(context: &GlContext) -> Result<Self, GraphicsError> {
+    use retroflux_graphics::Acceleration;
+    if context.acceleration() == Acceleration::Software {
+        Ok(Self::Upload(CpuUpload::new(context)?))
+    } else {
+        Ok(Self::Native(GpuRasterizer::new(context)?))
+    }
+}
+```
+
+Both paths must honor the target lifetime and orientation. Never rerun
+guest-visible work on redraw or upload again for a duplicate.
+
+`Presenter::new` keeps wgpu's compatible adapter, even on software-only
+machines. To opt into the desktop policy, use `Presenter::with_adapter_policy`
+with `AdapterPolicy::PreferAccelerated`. This controls the window, not the
+core's renderer.
+
+The [desktop launcher](cli.md#video-output) can decline software devices
+*before* accepting a request. Exports must honor the external frontend's
+choice. RetroArch 1.22.2 can [retry with a null GPU or use default creation](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L631-L690);
+declining device creation isn't a way to renegotiate the video API.
+
+To reproduce the pre-acceptance check on Linux with Mesa and lavapipe,
+set `VK_DRIVER_FILES` to the installed lavapipe ICD manifest (the filename
+can include an architecture suffix). The test checks both refusal before
+commitment and acceptance by the default headless host:
+
+```sh
+LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless \
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
+cargo test --release --locked -p retroflux-libretro --features gpu,gles,vulkan \
+  --lib software_devices_are_opt_in -- --ignored --nocapture
+```
+
 ## One host contract
 
 ```text
@@ -296,7 +353,8 @@ requires hardware frames or null duplicates after hardware negotiation.
 `GET_PREFERRED_HW_RENDER` [can write a preference even when it returns
 false](../crates/retroflux-libretro-sys/libretro.h#L2024-L2048). Initialize
 the output to `NONE` to distinguish an unanswered query. Respect a fixed
-preference. Don't retry a successful `SET_HW_RENDER` or replay stateful device
+preference except for the GL driver ambiguity below. This exception applies
+to all frontends because the hint does not identify a GLES build. Don't retry a successful `SET_HW_RENDER` or replay stateful device
 hooks. Keep callback storage alive independently of a stack load request.
 
 - **GL Core:** acquire functions after reset and ask for the current framebuffer
@@ -304,7 +362,11 @@ hooks. Keep callback storage alive independently of a stack load request.
   Never swap the frontend's window. On [reset without destroy](../crates/retroflux-libretro-sys/libretro.h#L7155-L7168), abandon stale names.
 - **GLES:** use the dedicated 2.0 and 3.0 tags or an explicit 3.1 or 3.2
   version. The exporter checks the actual context at reset, then the current
-  framebuffer on each draw. A fixed desktop GL preference isn't GLES.
+  framebuffer on each draw. RetroArch's `gl` driver reports desktop GL even
+  on GLES builds. For `OPENGL` or `OPENGL_CORE` try exact matches first,
+  then GLES even when switching is disabled. With switching enabled, keep
+  other GL-family requests ahead of unrelated APIs. Preserve declaration
+  order within each group. See [negotiation rules](sdk-gles-plan.md#preferences-in-both-directions).
   A clean refusal permits another candidate; an accepted request followed
   by an insufficient context fails the session.
 - **Vulkan:** obtain the v5 interface at reset. Allocate export-owned output
@@ -384,6 +446,9 @@ Use the [pinned Vulkan ABI and independent probes](clean-room.md#linux-hardware-
   frame delivery, not pixel or audio equivalence in RetroArch.
 
 ### External GLES observations
+
+These measurements predate the fixed GL hint exception. For the current
+behavior with switching on and off, see the [Zero comparison](retroarch-differences.md).
 
 On Linux Wayland (Intel Lunar Lake, Mesa 26.3.3), we built the
 [two RetroArch pins](sdk-gles-plan.md) with `--enable-wayland`,

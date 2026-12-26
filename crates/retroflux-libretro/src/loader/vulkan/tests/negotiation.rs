@@ -209,7 +209,7 @@ fn hooks() -> Negotiation {
 
 #[test]
 fn declined_device_negotiation_keeps_portability_on_frontend_retry() {
-    let error = Context::new(&entry(), hooks())
+    let error = Context::new(&entry(), hooks(), false)
         .err()
         .expect("device creation must fail");
     assert!(error.starts_with("creating Vulkan device:"), "{error}");
@@ -274,7 +274,7 @@ fn null_device_after_wrapped_instance_creation_releases_core_before_instance() {
         ..hooks()
     };
     assert_eq!(
-        Context::new(&entry(), hooks).err().as_deref(),
+        Context::new(&entry(), hooks, false).err().as_deref(),
         Some("core supplied a null Vulkan device")
     );
     assert_eq!(

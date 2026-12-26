@@ -89,6 +89,7 @@ pub struct GlesOutput {
 /// A preference is a hint, not a commitment. Never run a core's stateful
 /// negotiation hooks or touch its callback slots during a capability probe.
 pub(in crate::loader) fn desktop_preference(
+    reject_software: bool,
     #[cfg(feature = "gpu")] window: impl FnOnce() -> Option<crate::NativeWindow>,
 ) -> u32 {
     let desktop = retro_hw_render_callback {
@@ -97,10 +98,14 @@ pub(in crate::loader) fn desktop_preference(
         version_minor: 3,
         ..descriptor(GlesRequirements::new(GlesVersion::Es20))
     };
-    if Gl::create(desktop).is_ok() {
+    if Gl::create(desktop)
+        .and_then(|gl| gl.check_driver(reject_software))
+        .is_ok()
+    {
         return desktop.context_type;
     }
     without_headless_gl(
+        reject_software,
         #[cfg(feature = "gpu")]
         desktop,
         #[cfg(feature = "gpu")]
@@ -109,6 +114,7 @@ pub(in crate::loader) fn desktop_preference(
 }
 
 pub(super) fn without_headless_gl(
+    reject_software: bool,
     #[cfg(feature = "gpu")] desktop: retro_hw_render_callback,
     #[cfg(feature = "gpu")] native: Option<&crate::NativeWindow>,
 ) -> u32 {
@@ -116,22 +122,24 @@ pub(super) fn without_headless_gl(
     // Drop the probe (including its temporary surface) before actual negotiation.
     #[cfg(feature = "gpu")]
     if let Some(window) = native
-        && super::native::create(desktop, window).is_ok()
+        && super::native::create(desktop, window)
+            .and_then(|gl| gl.check_driver(reject_software))
+            .is_ok()
     {
         return desktop.context_type;
     }
-    if super::Vulkan::new()
+    if super::Vulkan::for_request(reject_software)
         .and_then(|mut vk| vk.prepare(Default::default()))
         .is_ok()
     {
         return retroflux_libretro_sys::RETRO_HW_CONTEXT_VULKAN;
     }
-    preference(HardwareApi::Auto).0
+    preference(HardwareApi::Auto, reject_software).0
 }
 
 /// Probe the actual worker context, not just the window version. The two
 /// explicit minor versions share a wire tag; each request is still checked.
-pub(in crate::loader) fn preference(api: HardwareApi) -> (u32, bool) {
+pub(in crate::loader) fn preference(api: HardwareApi, reject_software: bool) -> (u32, bool) {
     for version in [
         GlesVersion::Es32,
         GlesVersion::Es31,
@@ -139,7 +147,9 @@ pub(in crate::loader) fn preference(api: HardwareApi) -> (u32, bool) {
         GlesVersion::Es20,
     ] {
         let request = descriptor(GlesRequirements::new(version));
-        if create(api, version, request).is_ok() {
+        if create(api, version, request).is_ok_and(|(_, context)| {
+            !reject_software || context.acceleration() != retroflux_graphics::Acceleration::Software
+        }) {
             return (kind(version), version != GlesVersion::Es20);
         }
     }

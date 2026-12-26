@@ -10,7 +10,7 @@ default = ["gpu"]
 gles = []
 slang = ["gpu", "dep:bytemuck", "dep:encoding_rs", "dep:image", "dep:librashader-common", "dep:librashader-pack", "dep:librashader-presets", "dep:librashader-reflect", "dep:librashader-preprocess", "dep:pp-rs"]
 vulkan = ["dep:ash"]
-gpu = ["dep:retroflux-gpu", "dep:pollster", "dep:wgpu"]
+gpu = ["dep:retroflux-graphics", "dep:retroflux-gpu", "dep:pollster", "dep:wgpu"]
 
 [dependencies]
 encoding_rs = { version = "0.8", optional = true }
@@ -24,6 +24,7 @@ librashader-presets = { version = "0.12.1", optional = true }
 librashader-reflect = { version = "0.12.1", default-features = false, features = ["stable", "glslang-in", "naga-in", "wgsl"], optional = true }
 ash = { workspace = true, optional = true }
 retroflux-core.workspace = true
+retroflux-graphics = { workspace = true, optional = true }
 retroflux-gpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 triple_buffer.workspace = true

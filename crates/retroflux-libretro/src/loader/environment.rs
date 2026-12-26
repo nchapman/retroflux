@@ -86,6 +86,8 @@ pub(super) struct Environment {
     pub(super) request_gles: Option<super::RequestGles>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) api: super::HardwareApi,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) reject_software_gpu: bool,
     // The API and window share group are fixed for this environment. A core
     // can repeat its query with a context current, when probing is no longer safe.
     #[cfg(all(target_os = "linux", feature = "gles"))]
@@ -124,6 +126,8 @@ impl Environment {
             request_gles: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             api: super::HardwareApi::Auto,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            reject_software_gpu: false,
             #[cfg(all(target_os = "linux", feature = "gles"))]
             preference: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -236,6 +240,7 @@ impl Environment {
             HardwareApi::Auto => {
                 let tag = accepted.unwrap_or_else(|| {
                     gles::desktop_preference(
+                        self.reject_software_gpu,
                         #[cfg(feature = "gpu")]
                         || {
                             self.request_native_window();
@@ -255,7 +260,7 @@ impl Environment {
                 true,
             )),
             HardwareApi::SharedGles(_) | HardwareApi::OffscreenGles => {
-                let (tag, flexible) = gles::preference(self.api);
+                let (tag, flexible) = gles::preference(self.api, self.reject_software_gpu);
                 // The accepted worker still proves support even if the driver
                 // cannot allocate another context for probing.
                 Some(if tag == RETRO_HW_CONTEXT_NONE {
@@ -393,6 +398,7 @@ impl Environment {
                     let accepted = super::hardware::negotiate(
                         &mut self.hardware,
                         api,
+                        self.reject_software_gpu,
                         data,
                         #[cfg(all(target_os = "linux", feature = "gpu"))]
                         &mut self.native,
@@ -1316,6 +1322,44 @@ mod tests {
         assert!(unsafe { env.command(None, true, cmd, (&raw mut preferred).cast()) });
         assert_eq!(preferred, RETRO_HW_CONTEXT_OPENGLES2);
         drop(guard);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    #[test]
+    #[ignore = "requires Mesa software GL/GLES and a CPU-only Vulkan ICD"]
+    fn software_devices_are_opt_in_for_gameplay_but_available_headlessly() {
+        unsafe extern "C" fn reset() {}
+        for kind in [
+            RETRO_HW_CONTEXT_VULKAN,
+            RETRO_HW_CONTEXT_OPENGL_CORE,
+            RETRO_HW_CONTEXT_OPENGLES2,
+        ] {
+            for reject in [true, false] {
+                let mut env = environment();
+                env.loading = true;
+                env.reject_software_gpu = reject;
+                // SAFETY: Only integers, bools and optional function pointers.
+                let mut req: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+                req.context_type = kind;
+                req.context_reset = Some(reset);
+                // SAFETY: The initialized descriptor remains writable through the call.
+                let accepted = unsafe {
+                    env.command(
+                        None,
+                        true,
+                        RETRO_ENVIRONMENT_SET_HW_RENDER,
+                        (&raw mut req).cast(),
+                    )
+                };
+                assert_eq!(accepted, !reject, "context {kind}");
+                assert_eq!(env.hardware.is_some(), accepted);
+                assert_eq!(req.get_proc_address.is_some(), accepted);
+            }
+        }
+        let mut env = environment();
+        env.reject_software_gpu = true;
+        env.probe_preference(None);
+        assert_eq!(env.preference, Some((RETRO_HW_CONTEXT_NONE, true)));
     }
 
     #[test]

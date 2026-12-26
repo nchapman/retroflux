@@ -148,6 +148,17 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   the share group instead. A forced API reports its type but returns
   false to disallow switching. Revisit with a new backend or driver fallback;
   a core may try a different API anyway. See the [Flycast probe](clean-room.md#linux-hardware-playback).
+- **Exported GLES requests.** RetroArch 1.22.2
+  [reports a driver, not its build's API](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L2226-L2272).
+  Its [request checks](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L724-L855)
+  allow GLES on fixed `gl` or `glcore` and reject the wrong API before
+  commitment. Our [exporter](../crates/retroflux-libretro-export/src/ffi/hardware.rs)
+  therefore probes GLES after exact desktop matches even for a fixed hint,
+  without allowing Vulkan. Revisit if the frontend distinguishes GLES hints.
+  On Zero's Mali-G31, the [pbuffer reference](zero-performance.md#reference-setup)
+  with Pulse (`oracle,vulkan,gles30`, Vulkan registered first) reported
+  `OPENGL` with `driver_switch_enable` both true and false. Both runs
+  accepted GLES 3 first, produced 60 hardware frames and identical final RGBA.
 - **Hardware images.** RetroArch can sample the core's GL texture or Vulkan
   view. On [Wayland](architecture.md#hardware-transfer-and-effects) we retain
   an unfiltered image on the same device for paused redraws and previews.
