@@ -9,7 +9,7 @@ use retroflux_frontend::WgpuDisplay;
 use retroflux_frontend::keyboard::{Code, Response};
 use retroflux_frontend::{Activity, Application, Event, Platform, WakeSources, menu::Menu};
 use retroflux_input::Gamepads;
-use retroflux_video::{Presenter, Scale};
+use retroflux_video::{AdapterPolicy, Presenter, Scale};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
@@ -30,6 +30,14 @@ use retroflux_window::PendingFrame;
 use std::sync::mpsc;
 
 const TITLE: &str = "Retroflux · Library";
+
+fn adapter_policy() -> AdapterPolicy {
+    if std::env::var("RETROFLUX_ALLOW_SOFTWARE_GPU").as_deref() == Ok("1") {
+        AdapterPolicy::Compatible
+    } else {
+        AdapterPolicy::PreferAccelerated
+    }
+}
 
 pub fn run(
     menu: Menu,
@@ -193,7 +201,8 @@ impl Launcher {
                     .with_inner_size(PhysicalSize::new(640, 480)),
             )?,
         );
-        let mut video = Presenter::new(window.clone(), Scale::Fit)?;
+        let mut video =
+            Presenter::with_adapter_policy(window.clone(), Scale::Fit, adapter_policy())?;
         let external_shader = shader.is_some_and(|path| {
             if let Err(error) = video.set_shader_preset(&path) {
                 eprintln!("--shader: {error}");
@@ -305,7 +314,9 @@ impl Launcher {
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         let core = {
                             let mut core = core;
-                            core.set_reject_software_gpu(!retroflux_video::software_gpu_allowed());
+                            core.set_reject_software_gpu(
+                                adapter_policy() == AdapterPolicy::PreferAccelerated,
+                            );
                             core
                         };
                         #[cfg(target_os = "linux")]
@@ -391,7 +402,8 @@ impl Launcher {
         Ok(match slot {
             Some(presenter) => presenter,
             None => {
-                let presenter = Presenter::new(window.clone(), Scale::Fit)?;
+                let presenter =
+                    Presenter::with_adapter_policy(window.clone(), Scale::Fit, adapter_policy())?;
                 slot.insert(WgpuDisplay::new(presenter))
             }
         })

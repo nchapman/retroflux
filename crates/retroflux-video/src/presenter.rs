@@ -186,11 +186,6 @@ fn present_mode(wayland: bool, supported: &[wgpu::PresentMode]) -> wgpu::Present
     }
 }
 
-/// Explicit desktop diagnostic override. Offscreen callers supply their own adapter.
-pub fn software_gpu_allowed() -> bool {
-    std::env::var("RETROFLUX_ALLOW_SOFTWARE_GPU").as_deref() == Ok("1")
-}
-
 /// Some software Vulkan implementations advertise a non-CPU device type.
 pub fn software_adapter(name: &str, kind: wgpu::DeviceType) -> bool {
     use retroflux_graphics::Acceleration;
@@ -198,21 +193,40 @@ pub fn software_adapter(name: &str, kind: wgpu::DeviceType) -> bool {
         || Acceleration::from_renderer_name(name) == Acceleration::Software
 }
 
-fn window_priority(name: &str, kind: wgpu::DeviceType, backend: wgpu::Backend) -> Option<u8> {
-    if !software_adapter(name, kind) {
+/// Selection policy for a window's presentation device, not the core's renderer.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AdapterPolicy {
+    /// Accept wgpu's compatible adapter, including software implementations.
+    #[default]
+    Compatible,
+    /// Prefer hardware or unknown devices, allow software GL but not software Vulkan.
+    PreferAccelerated,
+}
+
+fn window_priority(
+    policy: AdapterPolicy,
+    name: &str,
+    kind: wgpu::DeviceType,
+    backend: wgpu::Backend,
+) -> Option<u8> {
+    if policy == AdapterPolicy::Compatible || !software_adapter(name, kind) {
         return Some(0);
     }
     // Software GL can still display the library and native CPU-rendered frames.
     (backend != wgpu::Backend::Vulkan).then_some(1)
 }
 
-fn window_adapter(instance: &wgpu::Instance, surface: &wgpu::Surface<'_>) -> Result<wgpu::Adapter> {
+fn window_adapter(
+    policy: AdapterPolicy,
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface<'_>,
+) -> Result<wgpu::Adapter> {
     let preferred = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         compatible_surface: Some(surface),
         ..Default::default()
     }))?;
     let info = preferred.get_info();
-    if software_gpu_allowed() || !software_adapter(&info.name, info.device_type) {
+    if window_priority(policy, &info.name, info.device_type, info.backend) == Some(0) {
         return Ok(preferred);
     }
     // Keep wgpu's default ordering unless it selected a software driver.
@@ -221,15 +235,32 @@ fn window_adapter(instance: &wgpu::Instance, surface: &wgpu::Surface<'_>) -> Res
         .filter(|adapter| adapter.is_surface_supported(surface))
         .filter_map(|adapter| {
             let info = adapter.get_info();
-            window_priority(&info.name, info.device_type, info.backend).map(|rank| (rank, adapter))
+            window_priority(policy, &info.name, info.device_type, info.backend)
+                .map(|rank| (rank, adapter))
         })
         .min_by_key(|(rank, _)| *rank)
         .map(|(_, adapter)| adapter)
-        .ok_or_else(|| format!("Only software Vulkan is available ({}); set RETROFLUX_ALLOW_SOFTWARE_GPU=1 to allow it", info.name).into())
+        .ok_or_else(|| {
+            format!(
+                "Only software Vulkan is available ({}); use AdapterPolicy::Compatible to allow it",
+                info.name
+            )
+            .into()
+        })
 }
 
 impl Presenter {
+    /// Accept wgpu's surface-compatible adapter, including software devices.
     pub fn new(window: impl Into<wgpu::SurfaceTarget<'static>>, scale: Scale) -> Result<Self> {
+        Self::with_adapter_policy(window, scale, AdapterPolicy::default())
+    }
+
+    /// Create a window presenter with a host-selected device policy.
+    pub fn with_adapter_policy(
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+        scale: Scale,
+        policy: AdapterPolicy,
+    ) -> Result<Self> {
         let instance = wgpu::Instance::default();
         let window = window.into();
         let handle = match &window {
@@ -246,7 +277,7 @@ impl Presenter {
             }
             other => (instance.create_surface(other)?, None),
         };
-        let adapter = window_adapter(&instance, &surface)?;
+        let adapter = window_adapter(policy, &instance, &surface)?;
         // Defer configuration until the first non-empty physical window size.
         let mut config = surface
             .get_default_config(&adapter, 0, 0)

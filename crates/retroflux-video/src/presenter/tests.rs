@@ -13,6 +13,19 @@ mod noop;
 mod slang;
 
 #[test]
+fn default_presenter_accepts_software_vulkan_for_pixel_frames() {
+    assert_eq!(
+        window_priority(
+            AdapterPolicy::default(),
+            "llvmpipe",
+            wgpu::DeviceType::Cpu,
+            wgpu::Backend::Vulkan
+        ),
+        Some(0)
+    );
+}
+
+#[test]
 fn window_prefers_real_devices_and_avoids_cpu_vulkan() {
     use wgpu::{
         Backend::{Gl, Vulkan},
@@ -28,7 +41,8 @@ fn window_prefers_real_devices_and_avoids_cpu_vulkan() {
             .iter()
             .enumerate()
             .filter_map(|(i, &(name, kind, backend))| {
-                window_priority(name, kind, backend).map(|rank| (rank, i))
+                window_priority(AdapterPolicy::PreferAccelerated, name, kind, backend)
+                    .map(|rank| (rank, i))
             })
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, i)| i)

@@ -11,7 +11,7 @@ mod software;
 pub mod surface;
 
 #[cfg(feature = "gpu")]
-pub use presenter::{PassSize, Presenter, ShaderPass, software_adapter, software_gpu_allowed};
+pub use presenter::{AdapterPolicy, PassSize, Presenter, ShaderPass, software_adapter};
 #[cfg(feature = "gpu")]
 use retroflux_gpu::open_device;
 pub use rgb565::{Rgb565, Rgb565Scaler};
