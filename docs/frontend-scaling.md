@@ -146,9 +146,19 @@ these eight output samples:
 A  A  (11A + 5B)/16  B  B  (5B + 11C)/16  C  C
 ```
 
-Only two of the eight need a horizontal blend. That's worth testing on the
-Mini before paying for a full intermediate image. Coverage-based blending is
-another candidate, but gives different weights (⅔ and ⅓ here).
+**Area coverage is the first production candidate for fractional enlargement.**
+Weight each source pixel by how much of the output pixel it covers. In the
+same example, only two of eight samples still need a horizontal blend:
+
+```text
+A  A  (2A + B)/3  B  B  (B + 2C)/3  C  C
+```
+
+Each source pixel now contributes exactly 8/3 output pixels before rounding.
+The visual reference gives A and C slightly more weight than B. This is why
+we compare sharpness and stability in motion rather than require a byte match
+to the reference. Test optimized coverage implementations against the coverage
+weights themselves, including rounding to the destination format.
 
 At 1× or exact enlargement, reproduce the source values in uniform blocks.
 Never soften an exact axis to correct a fractional one. When actually shrinking
