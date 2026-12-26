@@ -56,7 +56,9 @@ impl Device {
             return Err("Cannot read MI_GFX test page".into());
         }
         let mut expected = vec![0; PIXELS];
-        super::super::scanout::present(&source, 640, &mut expected, 640, 640);
+        retroflux_video::RotatedXrgb8888::default()
+            .target((640, 480), &mut expected, 640)?
+            .blit(&source, 640)?;
         for (i, (a, b)) in actual.into_iter().zip(expected).enumerate() {
             if (a ^ b) & 0xffffff != 0 {
                 return Err(format!("MI_GFX pixel {i}: {a:08x}, expected {b:08x}"));

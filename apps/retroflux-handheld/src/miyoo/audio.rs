@@ -49,10 +49,7 @@ pub fn played() -> bool {
     PLAYED.load(Ordering::Relaxed)
 }
 
-pub fn open(mode: AvInfo, volume: u8, device: super::Device) -> Option<Sound> {
-    // On the Plus under Onion, 32 ms repeatedly starved the SDL callback.
-    // 48 ms still had an occasional underrun in repeated GB cold starts.
-    let latency_ms = if device.onion { 64 } else { 32 };
+pub fn open(mode: AvInfo, volume: u8, latency_ms: u32) -> Option<Sound> {
     match start(mode, volume, latency_ms) {
         Ok(output) => Some(Sound::new(output, mode)),
         Err(error) => {

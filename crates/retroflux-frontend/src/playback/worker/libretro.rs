@@ -20,6 +20,7 @@ impl Playback {
         audio: impl Fn(AvInfo, u8) -> Option<Sound> + Send + 'static,
     ) -> std::io::Result<(Self, FrameReceiver)> {
         Self::worker(
+            resources.prefer_rgb565,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             resources.native,
             wake,

@@ -6,12 +6,21 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use retroflux_frontend::AppResult;
+use retroflux_frontend::{
+    AppResult,
+    ui::software::{SoftwareFrame, SoftwareOutput},
+};
+use retroflux_video::RotatedXrgb8888;
 
-use super::Device;
+use super::Display;
 
 unsafe extern "C" {
-    fn mini_open(width: c_int, height: c_int, use_32bit: c_int, lessui: c_int) -> *mut c_void;
+    fn mini_open(
+        width: c_int,
+        height: c_int,
+        use_32bit: c_int,
+        require_drain: c_int,
+    ) -> *mut c_void;
     fn mini_lock(
         screen: *mut c_void,
         width: c_int,
@@ -90,27 +99,40 @@ impl Surface {
     }
 }
 
+enum Output {
+    Direct,
+    Converted {
+        logical: Vec<u16>,
+        scanout: RotatedXrgb8888,
+    },
+    Accelerated(super::gfx::Presenter),
+}
+
 pub struct Video {
+    // Rust drops fields in declaration order. Stop the pan worker and
+    // restore fbdev before Surface drops the shared SDL mode.
+    output: Output,
     display: Surface,
-    native: Option<super::gfx::Presenter>,
-    // Only the SDL fallback on Onion needs a separate logical RGB565 frame.
-    logical: Option<Vec<u16>>,
     timing: Option<super::bench::Timing>,
 }
 
 impl Video {
-    pub fn open(device: Device, native: bool) -> AppResult<Self> {
+    pub fn open(mode: Display) -> AppResult<Self> {
         if ACTIVE.swap(true, Ordering::Acquire) {
             return Err("SDL video is already open".into());
         }
-        let size = device.size();
+        let size = mode.size();
+        let (use_32bit, require_drain) = match mode {
+            Display::DirectRgb565 { require_drain, .. } => (false, require_drain),
+            Display::RotatedXrgb8888 | Display::MiGfx => (true, false),
+        };
         // SAFETY: Exclusive video initialization, with a known panel mode.
         let screen = unsafe {
             mini_open(
                 size.0 as i32,
                 size.1 as i32,
-                device.onion.into(),
-                device.lessui.into(),
+                use_32bit.into(),
+                require_drain.into(),
             )
         };
         let Some(screen) = NonNull::new(screen) else {
@@ -120,16 +142,20 @@ impl Video {
             ACTIVE.store(false, Ordering::Release);
             return Err(message.into());
         };
-        let mut video = Self {
-            native: None,
-            display: Surface { screen, size },
-            logical: (device.onion && !native).then(|| vec![0; size.0 as usize * size.1 as usize]),
-            timing: None,
+        let display = Surface { screen, size };
+        let output = match mode {
+            Display::DirectRgb565 { .. } => Output::Direct,
+            Display::RotatedXrgb8888 => Output::Converted {
+                logical: vec![0; size.0 as usize * size.1 as usize],
+                scanout: RotatedXrgb8888::default(),
+            },
+            Display::MiGfx => Output::Accelerated(super::gfx::Presenter::open()?),
         };
-        if native {
-            video.native = Some(super::gfx::Presenter::open()?);
-        }
-        Ok(video)
+        Ok(Self {
+            output,
+            display,
+            timing: None,
+        })
     }
 
     pub fn profile(&mut self) {
@@ -137,7 +163,7 @@ impl Video {
     }
 
     pub fn finish(&mut self, report: bool) -> AppResult<()> {
-        if let Some(mut native) = self.native.take() {
+        if let Output::Accelerated(native) = &mut self.output {
             native.finish(report)?;
         } else if report && let Some(timing) = self.timing.take() {
             timing.report();
@@ -148,7 +174,10 @@ impl Video {
     // Dummy SDL only: a retained redraw must repaint the display without
     // touching the compositing buffer. Clear both to catch a skipped draw too.
     pub fn clear_smoke_buffers(&mut self) -> AppResult<()> {
-        self.logical.as_mut().ok_or("Missing Onion buffer")?.fill(0);
+        let Output::Converted { logical, .. } = &mut self.output else {
+            return Err("Expected converted display".into());
+        };
+        logical.fill(0);
         self.display.with_pixels(|pixels: &mut [u32], _| {
             pixels.fill(0);
             Ok(())
@@ -156,13 +185,10 @@ impl Video {
     }
 
     pub fn check_streamed_scanout(&mut self) -> AppResult<()> {
-        if self
-            .logical
-            .as_ref()
-            .ok_or("Missing Onion buffer")?
-            .iter()
-            .any(|&p| p != 0)
-        {
+        let Output::Converted { logical, .. } = &self.output else {
+            return Err("Expected converted display".into());
+        };
+        if logical.iter().any(|&p| p != 0) {
             return Err("Streamed frame wrote to the logical buffer".into());
         }
         self.check_scanout()
@@ -203,68 +229,46 @@ impl Video {
         }
         Ok(())
     }
+}
 
-    /// Only Onion's SDL fallback has an upside-down XRGB8888 target.
-    pub fn can_stream(&self, size: (u32, u32)) -> bool {
-        self.logical.is_some() && self.display.size == size
-    }
-
-    pub fn present_stream(
-        &mut self,
-        draw: impl FnOnce(&mut [u32], usize) -> AppResult<()>,
-        before: impl FnOnce(),
-    ) -> AppResult<()> {
-        let start = self.timing.as_ref().map(|_| Instant::now());
-        self.display.with_pixels(draw)?;
-        // Conversion is part of draw when scanlines go directly to SDL.
-        self.flip(start, start.map(|_| Instant::now()), before)
-    }
-
-    pub fn present(
-        &mut self,
-        frame: Option<retroflux_video::FrameTiming>,
-        draw: impl FnOnce(&mut [u16], usize) -> AppResult<()>,
-        before: impl FnOnce(),
-    ) -> AppResult<()> {
+impl SoftwareOutput for Video {
+    fn present<M>(&mut self, frame: SoftwareFrame<'_, M>, before: impl FnOnce()) -> AppResult<()> {
+        if frame.size != self.display.size {
+            return Err("Frame size differs from display mode".into());
+        }
         let start = self.timing.as_ref().map(|_| Instant::now());
         let width = self.display.size.0 as usize;
-        if let Some(native) = &mut self.native {
-            draw(native.pixels()?, width)?;
-            let drawn = start.map(|_| Instant::now());
-            before();
-            let times =
-                start
-                    .zip(drawn)
-                    .zip(frame)
-                    .map(|((start, drawn), frame)| super::gfx::Submission {
+        let drawn = match &mut self.output {
+            Output::Direct => {
+                self.display
+                    .with_pixels(|pixels, stride| frame.draw(pixels, stride))?;
+                start.map(|_| Instant::now())
+            }
+            Output::Converted { logical, scanout } => {
+                let prepared = frame.prepare_rotated(logical)?;
+                let streaming = prepared.streaming();
+                let composed = start.filter(|_| !streaming).map(|_| Instant::now());
+                self.display
+                    .with_pixels(|pixels, stride| prepared.write(scanout, pixels, stride))?;
+                // A streamed draw includes the lock, scaling and conversion.
+                composed.or_else(|| start.map(|_| Instant::now()))
+            }
+            Output::Accelerated(native) => {
+                let timing = frame.timing;
+                frame.draw(native.pixels()?, width)?;
+                let drawn = start.map(|_| Instant::now());
+                before();
+                let times = start.zip(drawn).zip(timing).map(|((start, drawn), frame)| {
+                    super::gfx::Submission {
                         frame,
                         start,
                         drawn,
                         queued: Instant::now(),
-                    });
-            return native.submit(times);
-        }
-        let drawn = if let Some(logical) = &mut self.logical {
-            draw(logical, width)?;
-            let drawn = start.map(|_| Instant::now());
-            self.display.with_pixels(|display, pitch| {
-                super::scanout::present(logical, width, display, pitch, width);
-                Ok(())
-            })?;
-            drawn
-        } else {
-            self.display.with_pixels(draw)?;
-            start.map(|_| Instant::now())
+                    }
+                });
+                return native.submit(times);
+            }
         };
-        self.flip(start, drawn, before)
-    }
-
-    fn flip(
-        &mut self,
-        start: Option<Instant>,
-        drawn: Option<Instant>,
-        before: impl FnOnce(),
-    ) -> AppResult<()> {
         before();
         let converted = start.map(|_| Instant::now());
         // SAFETY: The surface is unlocked and remains owned by SDL.
@@ -280,11 +284,9 @@ impl Video {
     }
 }
 
-impl Drop for Video {
+impl Drop for Surface {
     fn drop(&mut self) {
-        // Stop direct framebuffer access before SDL restores the video mode.
-        drop(self.native.take());
-        // SAFETY: Video is the unique SDL owner. The host joins playback first.
+        // SAFETY: Surface owns SDL exclusively. The host joins playback first.
         unsafe { mini_quit() };
         ACTIVE.store(false, Ordering::Release);
     }

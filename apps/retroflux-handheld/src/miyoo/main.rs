@@ -1,10 +1,9 @@
 //! SDL 1.2 host for Miyoo Mini handhelds and windowed Linux development.
 mod audio;
 mod bench;
-mod display;
 mod gfx;
 mod input;
-mod scanout;
+mod profile;
 mod sdl;
 mod smoke;
 
@@ -12,60 +11,19 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use display::Screen;
 use input::Controls;
+use profile::{Device, Display};
 use retroflux_frontend::playback::Game;
-use retroflux_frontend::{AppResult, Launch, Platform};
+use retroflux_frontend::{AppResult, Launch, ui::software::SoftwareDisplay};
 use retroflux_handheld::{Session, Storage};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Device {
-    lessui: bool,
-    onion: bool,
-    high_resolution: bool,
-    plus: bool,
-}
-
-impl Device {
-    fn lessui(model: &str) -> AppResult<Self> {
-        let (high_resolution, plus) = match model {
-            "miyoomini" => (false, false),
-            "miyoomini560p" => (true, false),
-            "miyoominiplus" => (false, true),
-            "miyoominiplus560p" => (true, true),
-            _ => return Err("Expected a Miyoo Mini or Mini Plus running LessUI".into()),
-        };
-        Ok(Self {
-            lessui: true,
-            onion: false,
-            high_resolution,
-            plus,
-        })
-    }
-
-    fn size(self) -> (u32, u32) {
-        if self.high_resolution {
-            (752, 560)
-        } else {
-            (640, 480)
-        }
-    }
-}
-
-impl retroflux_handheld::Profile for Device {
-    fn data_directory(self) -> &'static str {
-        ".userdata/miyoomini/Retroflux"
-    }
-    fn platform(self) -> Platform {
-        Platform::MiyooMini
-    }
-}
+type Screen = SoftwareDisplay<sdl::Video>;
 
 fn events(
     host: &mut Session<impl Fn(Launch) -> Result<Game, String>>,
     controls: &mut Controls,
     video: &mut sdl::Video,
-    plus: bool,
+    volume_keys: bool,
 ) -> bool {
     for _ in 0..128 {
         match video.poll() {
@@ -81,7 +39,7 @@ fn events(
             }
             Some(sdl::Event::Key(key, down)) => {
                 if host.focused()
-                    && let Some(action) = controls.key(key, down, plus, !host.app.playing())
+                    && let Some(action) = controls.key(key, down, volume_keys, !host.app.playing())
                     && !host.handle(action)
                 {
                     return false;
@@ -102,24 +60,15 @@ enum Mode {
 fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     let device = storage.device;
     let size = device.size();
-    let native = if device.onion && mode != Mode::Smoke {
-        match std::env::var("RETROFLUX_MIYOO_VIDEO").as_deref() {
-            Ok("gfx") => true,
-            Ok("sdl") | Err(std::env::VarError::NotPresent) => false,
-            _ => return Err("Expected RETROFLUX_MIYOO_VIDEO=gfx or sdl".into()),
-        }
-    } else {
-        false
-    };
-    let mut screen = Screen::new(device, native)?;
-    let profile = native
+    let mut screen = Screen::new(sdl::Video::open(device.display)?);
+    let profile = device.display == Display::MiGfx
         && mode == Mode::Interactive
         && std::env::var("RETROFLUX_MIYOO_PROFILE")
             .or_else(|_| std::env::var("RETROFLUX_LAUNCH_LOG"))
             .as_deref()
             == Ok("1");
     if profile {
-        screen.video.profile();
+        screen.output.profile();
     }
     // SDL 1.2 has no timed event wait. Coalesce frame wakes without delaying
     // playback for a polling interval, and pump physical keys at least every 8 ms.
@@ -130,7 +79,7 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     app.set_resolver(resolver.clone());
     let mut host = Session::new(app, size, None, |launch| {
         let sender = notify.clone();
-        resolver.plan(launch)?.start_with_audio(
+        resolver.plan(launch)?.prefer_rgb565().start_with_audio(
             move |path| {
                 #[allow(unsafe_code)]
                 // SAFETY: The trusted installation supplies only reusable cores.
@@ -141,7 +90,7 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
             move || {
                 let _ = sender.try_send(());
             },
-            move |mode, volume| audio::open(mode, volume, device),
+            move |mode, volume| audio::open(mode, volume, device.audio_latency_ms),
         )
     });
     if mode == Mode::Smoke {
@@ -149,7 +98,7 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     }
     let result = play(&mut host, &mut screen, &wakes, device, mode);
     host.app.shutdown(result)?;
-    screen.video.finish(profile || mode == Mode::Bench)?;
+    screen.output.finish(profile || mode == Mode::Bench)?;
     if mode == Mode::Bench {
         eprintln!("Miyoo benchmark complete");
     }
@@ -167,10 +116,10 @@ fn play(
     let mut trial = (mode == Mode::Bench).then(bench::Trial::new);
     loop {
         if let Some(trial) = &mut trial {
-            if trial.complete(host, &mut screen.video)? {
+            if trial.complete(host, &mut screen.output)? {
                 break;
             }
-        } else if !events(host, &mut controls, &mut screen.video, device.plus) {
+        } else if !events(host, &mut controls, &mut screen.output, device.volume_keys) {
             break;
         }
         let delay = host.update(screen)?;
@@ -187,17 +136,12 @@ fn play(
 fn main() -> AppResult<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let flag = args.first().and_then(|s| s.to_str());
-    let onion = matches!(flag, Some("--onion" | "--smoke-onion" | "--bench-onion"));
-    let local = Device {
-        lessui: false,
-        onion,
-        high_resolution: matches!(flag, Some("--local-560p" | "--smoke-560p")),
-        plus: onion,
-    };
+    let local = Device::local(matches!(flag, Some("--local-560p" | "--smoke-560p")));
     match (flag, args.len()) {
         (Some("--smoke" | "--smoke-560p" | "--smoke-onion"), 1) => {
             let temp = tempfile::tempdir()?;
-            run(Storage::local(local, temp.path())?, Mode::Smoke)
+            let device = if flag == Some("--smoke-onion") { Device::onion(None)? } else { local };
+            run(Storage::local(device, temp.path())?, Mode::Smoke)
         }
         (Some("--local" | "--local-560p"), 2) => {
             run(Storage::local(local, Path::new(&args[1]))?, Mode::Interactive)
@@ -206,10 +150,12 @@ fn main() -> AppResult<()> {
             if std::env::var("DEVICE_ID").as_deref() != Ok("354") {
                 return Err("Expected a Miyoo Mini Plus running Onion".into());
             }
+            let request = std::env::var_os("RETROFLUX_MIYOO_VIDEO");
+            let device = Device::onion(request.as_deref().map(|s| s.to_str().unwrap_or("")))?;
             if command == "--bench-onion" {
-                return bench::run(local, Path::new(&args[1]));
+                return bench::run(device, Path::new(&args[1]));
             }
-            run(Storage::local(local, Path::new(&args[1]))?, Mode::Interactive)
+            run(Storage::local(device, Path::new(&args[1]))?, Mode::Interactive)
         }
         (Some("--lessui"), 1) => {
             let device = Device::lessui(&std::env::var("LESSUI_DEVICE")?)?;
@@ -218,25 +164,5 @@ fn main() -> AppResult<()> {
         _ => Err(
             "Usage: retroflux-miyoo --local[-560p] SD_DIRECTORY | --onion DEV_DIRECTORY | --bench-onion ROM | --lessui | --smoke[-560p|-onion]".into(),
         ),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn panel_and_button_layout_are_independent() {
-        for (name, size, plus) in [
-            ("miyoomini", (640, 480), false),
-            ("miyoominiplus", (640, 480), true),
-            ("miyoomini560p", (752, 560), false),
-            ("miyoominiplus560p", (752, 560), true),
-        ] {
-            let device = Device::lessui(name).unwrap();
-            assert_eq!((device.size(), device.plus), (size, plus));
-        }
-        assert!(Device::lessui("brick").is_err());
-        assert!(Device::lessui("miyoominiflip").is_err());
     }
 }

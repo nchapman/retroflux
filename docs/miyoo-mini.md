@@ -83,10 +83,10 @@ For a native CPU benchmark, run `mise run video:bench`. It times conversion,
 frame handoff and Fit scaling for 160×144 RGB565 input at both resolutions,
 not emulation or SDL display flips.
 
-Measure direct RGB565 and Onion SDL separately. Direct surfaces pay for
+Measure direct RGB565 and converted SDL scanout separately. Direct surfaces pay for
 fractional blending without saving a conversion pass. In a Cortex-A53
 RAM test, 160×144 Fit to 640×480 took 0.64 ms instead of 0.43 ms with
-nearest; including Onion-style rotation and expansion, streaming took
+nearest; including 180° rotation and expansion, streaming took
 1.44 ms instead of 2.14 ms. The most expensive direct case tested was
 640×480 Fit to 752×560 (5.43 ms vs 2.24 ms). These are medians of six
 180-frame means including handoff, **not Mini timings**. Check that case
@@ -278,24 +278,31 @@ audio underruns aren't measurements of the device.
 
 The two executables share [storage and session lifecycle](../apps/retroflux-handheld/src/lib.rs)
 and the same [presentation contract](../crates/retroflux-frontend/src/ui/graphics.rs).
-The GB core publishes RGB565. The Miyoo requests packed RGB565 from the
-[software path](../crates/retroflux-video/src/software.rs) so the renderer
-can sample it directly. An RGBA upload or save preview expands those pixels
-on demand. Other formats and default consumers still use RGBA. [Video](../crates/retroflux-video/src/rgb565.rs)
-scales into RGB565; the [software UI](../crates/retroflux-ui/src/render/software.rs)
-reuses the GPU renderers' prepared quads and glyphs. On LessUI the renderer
-writes directly into the SDL surface and SDL handles rotation. The
-[scaler](../crates/retroflux-video/src/rgb565/scaler.rs) caches sampling
-positions and reuses two horizontally scaled rows. Fractional edges use
-eight-bit weights and round once per axis. Redraws always use the retained
-source, never the previous output.
+The [host profile](../apps/retroflux-handheld/src/miyoo/profile.rs) translates
+launcher and model information into display, input and audio requirements.
+The launch plan requests packed RGB565 before playback starts. The
+[frame channel](../crates/retroflux-video/src/software/channel.rs) keeps
+RGB565 submissions packed and expands them for an RGBA upload or save preview
+only on demand. Other source formats still become RGBA.
 
-On Onion SDL, the [Rust adapter](../apps/retroflux-handheld/src/miyoo/sdl.rs)
-streams plain gameplay bottom row first. [Scanout](../apps/retroflux-handheld/src/miyoo/scanout.rs)
-reads each row backwards and expands it to XRGB8888, writing display memory
-in increasing address order. It converts repeated rows once. Menus, overlays
-and smoke captures still use the logical RGB565 buffer before scanout.
-Neither path reads back display memory during gameplay. The small
+The [software presenter](../crates/retroflux-frontend/src/ui/software.rs)
+combines the [RGB565 scaler](../crates/retroflux-video/src/rgb565/scaler.rs)
+and [software UI](../crates/retroflux-ui/src/render/software.rs). Game
+rotation is applied before UI composition. A retained redraw uses the
+original frame, not the previous output. The [SDL adapter](../apps/retroflux-handheld/src/miyoo/sdl.rs)
+owns one of three outputs:
+
+- **Direct RGB565** (local and LessUI): draw into the SDL surface. LessUI's
+  SDL handles panel rotation and requires a DMA drain before reuse.
+- **Rotated XRGB8888** (default on Onion): [scanout](../crates/retroflux-video/src/rgb565/scanout.rs)
+  expands the RGB565 scene with a 180° turn, writing forward without
+  framebuffer reads. Plain gameplay streams bottom-up rows; menus, overlays
+  and diagnostic captures use a reusable composition buffer first.
+- **MI_GFX** (explicit Mini Plus trial): draw into a DMA-backed RGB565
+  surface and let the accelerator convert and rotate. The host owns
+  fences, page selection, panning and mode restoration.
+
+The small
 [C shim](../apps/retroflux-handheld/src/miyoo/sdl.c) keeps SDL 1.2 macros,
 surface layout and event unions on the SDK side of the ABI. On the Mini Plus, requesting 16 bpp
 produced diagonal artifacts and a plain 32-bit blit appeared upside down. The [audio worker](../apps/retroflux-handheld/src/miyoo/audio.rs)

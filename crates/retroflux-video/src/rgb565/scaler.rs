@@ -13,7 +13,7 @@ pub struct Rgb565Scaler {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct Grid {
+pub(super) struct Grid {
     size: (u32, u32),
     frame: (u32, u32),
     rotation: Rotation,
@@ -21,7 +21,15 @@ struct Grid {
 }
 
 impl Grid {
-    fn from_video(
+    fn fills_surface(self) -> bool {
+        self.rotation.turns() == 0 && (self.rect.width, self.rect.height) == self.size
+    }
+
+    pub(super) fn one_to_one(self) -> bool {
+        self.fills_surface() && self.frame == self.size
+    }
+
+    pub(super) fn from_video(
         size: (u32, u32),
         video: &mut SoftwareVideo,
         geometry: Geometry,
@@ -56,8 +64,7 @@ impl Rgb565Scaler {
         let (grid, image) = Grid::from_video(surface.size, video, geometry, scale)?;
         // Full-surface exact multiples can write top down into the target
         // without first copying the source through scratch scanlines.
-        if grid.rotation.turns() == 0
-            && (grid.rect.width, grid.rect.height) == grid.size
+        if grid.fills_surface()
             && grid.size.0.is_multiple_of(grid.frame.0)
             && grid.size.1.is_multiple_of(grid.frame.1)
         {
@@ -91,7 +98,7 @@ impl Rgb565Scaler {
         self.render(grid, image, write)
     }
 
-    fn render(
+    pub(super) fn render(
         &mut self,
         grid: Grid,
         image: Image<'_>,

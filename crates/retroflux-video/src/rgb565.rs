@@ -6,6 +6,19 @@ use crate::{Scale, SoftwareVideo, Viewport, notification};
 mod tests;
 
 mod scaler;
+mod scanout;
+pub use scanout::{RotatedXrgb8888, Xrgb8888Target};
+
+fn surface_len((w, h): (u32, u32), stride: usize) -> Result<usize, &'static str> {
+    let (width, height) = (w as usize, h as usize);
+    if width == 0 || height == 0 || stride < width {
+        return Err("invalid surface dimensions or stride");
+    }
+    stride
+        .checked_mul(height - 1)
+        .and_then(|offset| offset.checked_add(width))
+        .ok_or("surface stride overflow")
+}
 pub use scaler::Rgb565Scaler;
 
 /// A borrowed top-down surface of native-endian RGB565 pixels.
@@ -22,14 +35,7 @@ impl<'a> Rgb565<'a> {
         pixels: &'a mut [u16],
         stride: usize,
     ) -> Result<Self, &'static str> {
-        let (width, height) = (size.0 as usize, size.1 as usize);
-        if width == 0 || height == 0 || stride < width {
-            return Err("invalid RGB565 dimensions or stride");
-        }
-        let len = stride
-            .checked_mul(height - 1)
-            .and_then(|offset| offset.checked_add(width))
-            .ok_or("RGB565 stride overflow")?;
+        let len = surface_len(size, stride)?;
         let pixels = pixels.get_mut(..len).ok_or("short RGB565 surface")?;
         Ok(Self {
             size,

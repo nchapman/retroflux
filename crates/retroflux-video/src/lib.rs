@@ -14,7 +14,7 @@ pub mod surface;
 pub use presenter::{AdapterPolicy, PassSize, Presenter, ShaderPass, software_adapter};
 #[cfg(feature = "gpu")]
 use retroflux_gpu::open_device;
-pub use rgb565::{Rgb565, Rgb565Scaler};
+pub use rgb565::{Rgb565, Rgb565Scaler, RotatedXrgb8888, Xrgb8888Target};
 #[cfg(feature = "gles")]
 pub use software::GlesFrame;
 pub use software::channel::{FramePublisher, FrameReceiver, FrameTiming, frame_channel};

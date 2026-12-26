@@ -107,6 +107,13 @@ pub fn start(
         wake: Box::new(wake),
     });
     let worker = client.clone();
+    // Software sessions return to the actual library panel, including after
+    // renderer fallback. A core's hardware request can temporarily replace it.
+    let plan = if prefer_vulkan {
+        plan
+    } else {
+        plan.prefer_rgb565()
+    };
     let game = plan.with_native(&display).start(
         move |path| {
             let mut core = host::open_core(path)?;

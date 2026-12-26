@@ -52,24 +52,37 @@ fn fixtures(screen: &mut Screen, device: super::Device) -> AppResult<()> {
     if pixels[w / 4] != 0xf800 || pixels[(h - 1) * w + 3 * w / 4] != 0xffff || pixels[0] != 0 {
         return Err("Wrong RGB565 colors, orientation or aspect".into());
     }
-    if std::env::var("SDL_VIDEODRIVER").as_deref() == Ok("dummy") && device.onion {
-        screen.video.check_scanout()?;
+    if std::env::var("SDL_VIDEODRIVER").as_deref() == Ok("dummy")
+        && device.display == super::Display::RotatedXrgb8888
+    {
+        screen.output.check_scanout()?;
         // The plain gameplay path skips the logical buffer. Exercise it on
         // the same retained frame and check the actual dummy SDL surface.
-        screen.video.clear_smoke_buffers()?;
+        screen.output.clear_smoke_buffers()?;
         let saved = screen.capture.take();
         if !screen.draw_latest(size, &mut frames, || {})? {
             return Err("Missing streamed color frame".into());
         }
         screen.capture = saved;
-        screen.video.check_streamed_scanout()?;
+        screen.output.check_streamed_scanout()?;
     }
     let mut pause = pause::Menu::new("Pulse", Platform::MiyooMini);
     pause.draw(screen, size, None, &mut frames, || {})?;
     capture(screen)?;
 
     check_fit(screen, size)?;
-    capture(screen)
+    capture(screen)?;
+
+    // A reset or restore retires the old image, even if no new frame arrives.
+    sender.invalidate();
+    let mut presented = false;
+    if screen.draw_latest(size, &mut frames, || presented = true)?
+        || !presented
+        || screen.capture.as_ref().unwrap().iter().any(|&p| p != 0)
+    {
+        return Err("Retired frame did not clear without a game publication".into());
+    }
+    Ok(())
 }
 
 fn matches_area(pattern: &[u16], x: usize, y: usize, w: usize, h: usize, pixel: u16) -> bool {
@@ -163,8 +176,8 @@ pub fn exercise(
         host.update(screen)?;
         wait(10)?;
     }
-    screen.video.tap(input::SPACE)?;
-    if !events(host, &mut controls, &mut screen.video, device.plus) || !host.app.playing() {
+    screen.output.tap(input::SPACE)?;
+    if !events(host, &mut controls, &mut screen.output, device.volume_keys) || !host.app.playing() {
         return Err("SDL keyboard failed to launch Pulse".into());
     }
     host.app.game().unwrap().set_active(true);
@@ -189,8 +202,8 @@ pub fn exercise(
             return Err("No nonzero SDL audio callback".into());
         }
     }
-    screen.video.tap(input::ESCAPE)?;
-    if !events(host, &mut controls, &mut screen.video, device.plus) {
+    screen.output.tap(input::ESCAPE)?;
+    if !events(host, &mut controls, &mut screen.output, device.volume_keys) {
         return Err("Unexpected SDL quit".into());
     }
     host.app.draw(screen, size, || {})?;

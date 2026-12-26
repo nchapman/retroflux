@@ -266,6 +266,8 @@ impl Presentation for Screen {
         frames: &mut FrameReceiver,
         before_present: impl FnOnce(),
     ) -> AppResult<bool> {
+        // Also handle independently created channels and a switch to GLES
+        // after launch. Already published RGBA frames remain valid.
         frames.prefer_rgb565();
         let Some((video, geometry)) = frames.latest() else {
             // Keep the library until the first publication. An empty selection

@@ -23,6 +23,13 @@ impl Resolver {
 }
 
 impl LaunchPlan {
+    /// Keep RGB565 software frames packed from the first submission for a
+    /// presenter that can consume them directly. The default is RGBA.
+    pub fn prefer_rgb565(mut self) -> Self {
+        self.resources = self.resources.prefer_rgb565();
+        self
+    }
+
     #[cfg(feature = "device-audio")]
     pub fn start(
         self,

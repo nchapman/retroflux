@@ -131,8 +131,22 @@ and Android use `WgpuDisplay`, with [native Wayland presentation](#hardware-tran
 for eligible desktop games. Handheld uses the same compositor with a
 [host-owned Vulkan swapchain](../apps/retroflux-handheld/src/vulkan.rs),
 [GLES 2](../apps/retroflux-handheld/src/display.rs) or
-[software RGB565](../apps/retroflux-handheld/src/miyoo/display.rs).
+[software RGB565](../crates/retroflux-frontend/src/ui/software.rs).
 All three renderers consume the same [prepared quads and glyph atlases](../crates/retroflux-ui/src/render.rs).
+
+A presenter that consumes packed RGB565 can request it on the
+[launch plan](../crates/retroflux-frontend/src/playback/plan.rs) before
+the worker starts. This changes how the frame channel retains RGB565,
+not which formats a core can submit. Other inputs still become RGBA.
+GPU transfers and the core's video contract are unchanged.
+
+With the frontend's `software` feature, `SoftwareDisplay` composes gameplay
+and UI. A host implements `SoftwareOutput` to acquire and release surfaces,
+submit the scene and handle synchronization. It can draw directly into
+RGB565 (including a hardware blitter's source), or prepare a 180° XRGB8888
+[scanout](../crates/retroflux-video/src/rgb565/scanout.rs). Plain gameplay
+can stream directly to that display. Neither the panel orientation nor
+the scanout format changes game geometry or save previews.
 
 A launch hands the selected library entry to the backend. When connected,
 the backend exposes [`GameScreen`](../crates/retroflux-frontend/src/game.rs)

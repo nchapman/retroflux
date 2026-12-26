@@ -171,3 +171,62 @@ fn paused_fast_forward_ignores_toggles_but_accepts_releases() {
         assert_eq!(keys.ratio(None, 4), toggled.then_some(4.0));
     }
 }
+
+#[test]
+fn packed_preference_only_applies_to_rgb565_even_during_worker_startup() {
+    use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
+    use retroflux_video::SoftwareImage;
+
+    for (format, data, expected) in [
+        (
+            PixelFormat::Rgb565,
+            0xf800u16.to_ne_bytes().to_vec(),
+            [255, 0, 0, 255],
+        ),
+        (
+            PixelFormat::Xrgb1555,
+            0x03e0u16.to_ne_bytes().to_vec(),
+            [0, 255, 0, 255],
+        ),
+        (
+            PixelFormat::Xrgb8888,
+            0x123456u32.to_ne_bytes().to_vec(),
+            [18, 52, 86, 255],
+        ),
+    ] {
+        let (worker, mut frames) = Playback::worker(
+            true,
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            None,
+            || {},
+            move |mut player, _| {
+                let video = player.video_sink_mut();
+                video.submit_frame(VideoFrame {
+                    data: &data,
+                    width: 1,
+                    height: 1,
+                    pitch: data.len(),
+                    format,
+                });
+                video.publish(Geometry {
+                    width: 1,
+                    height: 1,
+                    aspect_ratio: None,
+                })?;
+                let ((_, _, rgba), _) = video.snapshot().unwrap();
+                assert_eq!(rgba, expected);
+                Ok(())
+            },
+        )
+        .unwrap();
+        worker.join().unwrap();
+        let (video, _) = frames.latest().unwrap();
+        let (_, _, image) = video.take_image_if_needed(false).unwrap().unwrap();
+        match format {
+            PixelFormat::Rgb565 => {
+                assert_eq!(image, SoftwareImage::Rgb565(&[0xf800u16.to_ne_bytes()]))
+            }
+            _ => assert_eq!(image, SoftwareImage::Rgba(&[expected])),
+        }
+    }
+}

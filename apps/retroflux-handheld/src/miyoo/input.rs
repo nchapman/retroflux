@@ -46,7 +46,13 @@ pub struct Controls {
 }
 
 impl Controls {
-    pub fn key(&mut self, key: i32, down: bool, plus: bool, in_library: bool) -> Option<Action> {
+    pub fn key(
+        &mut self,
+        key: i32,
+        down: bool,
+        volume_keys: bool,
+        in_library: bool,
+    ) -> Option<Action> {
         let button = match key {
             ESCAPE => {
                 // Menu + volume belongs to the Plus brightness controller.
@@ -91,7 +97,7 @@ impl Controls {
         // Original Mini: LessUI keymon owns Start/Select + shoulders.
         const MODIFIERS: [Button; 2] = [Button::Start, Button::Select];
         const SHOULDERS: [Button; 4] = [Button::L, Button::R, Button::L2, Button::R2];
-        if !plus
+        if !volume_keys
             && down
             && (MODIFIERS.contains(&button) || SHOULDERS.contains(&button))
             && MODIFIERS.iter().any(|&b| self.physical[b as usize])
@@ -104,7 +110,7 @@ impl Controls {
             }
             return (self.pad != previous).then_some(Action::Pad(self.pad));
         }
-        if !plus && button == Button::Start {
+        if !volume_keys && button == Button::Start {
             if down && in_library {
                 self.start.press(false);
                 return None;

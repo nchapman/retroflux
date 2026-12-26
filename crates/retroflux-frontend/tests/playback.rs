@@ -277,46 +277,108 @@ fn options_and_slots_survive_relaunch_and_battery_is_checkpointed_on_pause() {
     }
 }
 
+use retroflux_frontend::{AppResult, Presentation, preview::Preview};
+use retroflux_video::{FrameReceiver, Scale, SoftwareImage, SoftwareVideo};
+
+#[derive(Default)]
+struct PulseDisplay {
+    column: Option<usize>,
+    packed: Option<bool>,
+}
+
+impl PulseDisplay {
+    fn inspect(&mut self, background: Option<(&mut SoftwareVideo, retroflux_core::Geometry)>) {
+        let Some((video, _)) = background else {
+            self.clear_frame();
+            return;
+        };
+        let (_, _, image) = video.take_image_if_needed(true).unwrap().unwrap();
+        self.packed = Some(matches!(image, SoftwareImage::Rgb565(_)));
+        let (_, _, rgba) = video.take_upload_if_needed(true).unwrap().unwrap();
+        self.column = Some(
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
+                .position(|p| p[1] != 0)
+                .unwrap(),
+        );
+    }
+}
+
+impl Presentation for PulseDisplay {
+    fn clear_frame(&mut self) {
+        *self = Self::default();
+    }
+    fn set_scale(&mut self, _: Scale) {}
+    fn draw_latest(
+        &mut self,
+        _: (u32, u32),
+        frames: &mut FrameReceiver,
+        _: impl FnOnce(),
+    ) -> AppResult<bool> {
+        self.inspect(frames.latest());
+        Ok(self.column.is_some())
+    }
+    fn draw_ui<M>(
+        &mut self,
+        _: (u32, u32),
+        _: &mut retroflux_ui::Ui,
+        _: &retroflux_ui::Frame<M>,
+        background: Option<(&mut SoftwareVideo, retroflux_core::Geometry)>,
+        _: impl FnOnce(),
+    ) -> AppResult<bool> {
+        self.inspect(background);
+        Ok(false)
+    }
+}
+
+#[test]
+fn first_software_frame_uses_the_presenters_storage_not_the_platform() {
+    use retroflux_frontend::emulators::Resolver;
+
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("pulse/Bar.pulse");
+    std::fs::create_dir(rom.parent().unwrap()).unwrap();
+    std::fs::write(&rom, [3]).unwrap();
+    std::fs::write(dir.0.join("libretroflux_pulse_libretro.so"), []).unwrap();
+    let resolver = Resolver::package(&dir.0, &dir.0);
+    for platform in [
+        Platform::MiyooMini,
+        Platform::TrimuiBrick,
+        Platform::Rg40xxV,
+        Platform::Android,
+        Platform::Desktop,
+    ] {
+        for packed in [false, true] {
+            let mut request = launch(&rom);
+            request.platform = platform;
+            request.fresh = true;
+            let plan = resolver.plan(request).unwrap();
+            let plan = if packed { plan.prefer_rgb565() } else { plan };
+            let (wake, wakes) = mpsc::channel();
+            let mut game = plan
+                .start_with_audio(|_| open(), move || wake.send(()).unwrap(), |_, _| None)
+                .unwrap();
+            game.screen().unwrap().control.command(Command::Advance);
+            next(&mut game, &wakes);
+            game.screen().unwrap().control.command(Command::Save);
+            let Preview::Image(_, _, pixels) = next(&mut game, &wakes).slot.preview else {
+                panic!("missing preview")
+            };
+            assert_eq!(&pixels[12..16], &[0, 255, 0, 255]);
+            let mut display = PulseDisplay::default();
+            game.screen()
+                .unwrap()
+                .draw(&mut display, (320, 240), || {})
+                .unwrap();
+            assert_eq!(display.packed, Some(packed), "{platform:?}");
+            game.finish().unwrap();
+        }
+    }
+}
+
 #[test]
 fn paused_reset_and_restore_retire_displayed_frames() {
-    use retroflux_frontend::{AppResult, Presentation, preview::Preview};
-    use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
-
-    fn column((frame, _): (&mut SoftwareVideo, retroflux_core::Geometry)) -> usize {
-        let (_, _, rgba) = frame.take_upload_if_needed(true).unwrap().unwrap();
-        rgba.as_chunks::<4>()
-            .0
-            .iter()
-            .position(|p| p[1] != 0)
-            .unwrap()
-    }
-    struct Display(Option<usize>);
-    impl Presentation for Display {
-        fn clear_frame(&mut self) {
-            self.0 = None;
-        }
-        fn set_scale(&mut self, _: Scale) {}
-        fn draw_latest(
-            &mut self,
-            _: (u32, u32),
-            frames: &mut FrameReceiver,
-            _: impl FnOnce(),
-        ) -> AppResult<bool> {
-            self.0 = frames.latest().map(column);
-            Ok(self.0.is_some())
-        }
-        fn draw_ui<M>(
-            &mut self,
-            _: (u32, u32),
-            _: &mut retroflux_ui::Ui,
-            _: &retroflux_ui::Frame<M>,
-            background: Option<(&mut SoftwareVideo, retroflux_core::Geometry)>,
-            _: impl FnOnce(),
-        ) -> AppResult<bool> {
-            self.0 = background.map(column);
-            Ok(false)
-        }
-    }
     let (_guard, dir) = fixture();
     let rom = dir.0.join("timeline.pulse");
     std::fs::write(&rom, [3]).unwrap();
@@ -334,12 +396,12 @@ fn paused_reset_and_restore_retire_displayed_frames() {
         next(&mut game, &wakes);
         game.set_active(false);
         assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
-        let mut display = Display(None);
+        let mut display = PulseDisplay::default();
         game.screen()
             .unwrap()
             .draw(&mut display, (320, 240), || {})
             .unwrap();
-        assert!(display.0.is_some());
+        assert!(display.column.is_some());
         game.screen().unwrap().control.command(Command::Save);
         assert!(matches!(
             next(&mut game, &wakes).slot.preview,
@@ -364,7 +426,7 @@ fn paused_reset_and_restore_retire_displayed_frames() {
             .draw(&mut display, (320, 240), || {})
             .unwrap();
         assert!(
-            display.0.is_none(),
+            display.column.is_none(),
             "old frame still visible after {action:?}"
         );
     }
@@ -373,13 +435,13 @@ fn paused_reset_and_restore_retire_displayed_frames() {
     game.menu_key(Key::Toggle);
     game.set_active(true);
     let draw = |game: &mut Game| {
-        let mut display = Display(None);
+        let mut display = PulseDisplay::default();
         game.screen()
             .unwrap()
             .draw(&mut display, (320, 240), || {})
             .unwrap();
         assert!(game.menu_open() && !game.running());
-        display.0
+        display.column
     };
     assert_eq!(draw(&mut game), None);
     for key in [Key::Last, Key::Up, Key::Up] {

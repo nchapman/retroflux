@@ -188,12 +188,12 @@ expects original source rows.
 4. **Verify the same pictures on GLES and native GL/Vulkan.** Establish the
    quality and cost of the GPU paths before optimizing for software-only
    devices. Measure rather than assume parity.
-5. **[Miyoo Mini](miyoo-mini.md).** The [software scaler](../crates/retroflux-video/src/rgb565/scaler.rs)
+5. **Software RGB565.** The [software scaler](../crates/retroflux-video/src/rgb565/scaler.rs)
    blends in RGB565, rounding the horizontal and vertical results separately.
    It uses cached boundaries for common 1–4× widths and a general map for
    rotations, clipping and other ratios. Exact axes repeat source pixels;
    reduced axes retain nearest sampling. There is no intermediate enlarged
-   texture. Check the streamed Onion output against the composited path.
+   texture. Check streamed and composited output on the same rotated display.
 
 **Verify the player experience at each stage.** Compare visible output
 separately from Lab's unscaled `SCREEN` and replay digests. Keep menus,
@@ -201,7 +201,7 @@ notifications and [save previews](frontend-rotation.md#ownership-and-capture)
 independent of gameplay clipping. Run the [presentation gate](hardware-bench.md#presentation-gate).
 Measure emulation throughput, pacing and audio as well as draw time. On the
 Mini, include conversion and scanout: blending vertical boundaries can cost
-[repeated-row reuse](../apps/retroflux-handheld/src/miyoo/scanout.rs) downstream.
+[repeated-row reuse](../crates/retroflux-video/src/rgb565/scanout.rs) downstream.
 
 ## Source notes
 

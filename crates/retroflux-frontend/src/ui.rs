@@ -1,5 +1,7 @@
 //! Host presentation and shared menu typography.
 mod graphics;
+#[cfg(any(feature = "software", test))]
+pub mod software;
 pub use graphics::Presentation;
 #[cfg(feature = "display")]
 pub use graphics::WgpuDisplay;

@@ -131,6 +131,10 @@ pub fn start(
     api: HardwareApi,
     wake: impl Fn() + Send + 'static,
 ) -> Result<Game, String> {
+    let plan = match api {
+        HardwareApi::SharedGles(_) => plan.prefer_rgb565(),
+        _ => plan,
+    };
     plan.start(
         move |path| {
             let mut core = open_core(path)?;

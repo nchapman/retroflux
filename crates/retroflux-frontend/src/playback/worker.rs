@@ -41,11 +41,15 @@ impl Playback {
     /// Starts paused. Resume when the event loop can present frames and has focus.
     /// `wake` runs on the worker after publication and once more on exit.
     fn worker(
+        prefer_rgb565: bool,
         #[cfg(all(target_os = "linux", feature = "gpu"))] native: Option<native::Changes>,
         wake: impl Fn() + Send + 'static,
         run: impl FnOnce(Player, Worker<'_>) -> Result<(), String> + Send + 'static,
     ) -> std::io::Result<(Self, FrameReceiver)> {
         let (mut player, frames) = Player::new(Instant::now());
+        if prefer_rgb565 {
+            frames.prefer_rgb565();
+        }
         player.command(Transport::Pause, Instant::now());
         let controls = Arc::new(Controls {
             #[cfg(all(target_os = "linux", feature = "gpu"))]

@@ -27,17 +27,17 @@ static int display_ready(void) {
     return !poisoned;
 }
 
-SDL_Surface *mini_open(int width, int height, int use_32bit, int lessui) {
+SDL_Surface *mini_open(int width, int height, int use_32bit, int require_drain) {
     if (!display_ready()) return NULL;
 #ifdef __arm__
     // Resolve the same vendor dependency as LessUI's SDL, not a second SDK.
     drain = use_32bit ? NULL : dlsym(RTLD_DEFAULT, "MI_GFX_WaitAllDone");
-    if (lessui && !drain) {
-        SDL_SetError("LessUI SDL requires MI_GFX_WaitAllDone");
+    if (require_drain && !drain) {
+        SDL_SetError("SDL display requires MI_GFX_WaitAllDone");
         return NULL;
     }
 #else
-    (void)lessui;
+    (void)require_drain;
 #endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0)
         return NULL;
@@ -56,7 +56,7 @@ int mini_flip(SDL_Surface *screen) {
     // fails. Drain even on flip errors, before another draw or SDL shutdown.
     if (drain && drain(TRUE, 0)) {
         mini_video_poison();
-        SDL_SetError("Cannot drain LessUI display DMA");
+        SDL_SetError("Cannot drain display DMA");
         return -1;
     }
 #endif

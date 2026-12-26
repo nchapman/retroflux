@@ -222,7 +222,7 @@ env = { SDL_VIDEODRIVER = "dummy", SDL_AUDIODRIVER = "dummy" }
 run = [
     "cargo clippy --locked -p retroflux-handheld --features miyoo --all-targets -- -D warnings",
     "cargo test --locked -p retroflux-ui --no-default-features --features software",
-    "cargo test --locked -p retroflux-video -p retroflux-frontend --no-default-features --features retroflux-frontend/playback",
+    "cargo test --locked -p retroflux-video -p retroflux-frontend --no-default-features --features retroflux-frontend/playback,retroflux-frontend/software",
     "cargo test --locked -p retroflux-audio --no-default-features --features playback",
     "cargo test --locked -p retroflux-handheld --features miyoo",
     "cargo run --locked --release -p retroflux-handheld --bin retroflux-miyoo --features miyoo -- --smoke",

@@ -66,6 +66,7 @@ pub struct Resources {
     system: PathBuf,
     core_save: PathBuf,
     library: Option<PathBuf>,
+    prefer_rgb565: bool,
     #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
     gpu: Option<Box<dyn FnOnce() -> Result<GpuContext, String> + Send>>,
     #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
@@ -82,6 +83,7 @@ impl From<&Path> for Resources {
             system: root.join("system"),
             core_save: root.join("save"),
             library: None,
+            prefer_rgb565: false,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             gpu: None,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
@@ -109,6 +111,13 @@ impl From<&crate::emulators::SelectedCore> for Resources {
 }
 
 impl Resources {
+    /// Retain software RGB565 submissions in their original format instead of
+    /// eagerly expanding to RGBA. Other inputs and hardware transfers are unchanged.
+    pub fn prefer_rgb565(mut self) -> Self {
+        self.prefer_rgb565 = true;
+        self
+    }
+
     /// A library layout with separate firmware and shared core/host saves.
     pub fn library(core: &Path, system: &Path, save: &Path) -> Self {
         Self {
@@ -116,6 +125,7 @@ impl Resources {
             system: system.to_owned(),
             core_save: save.to_owned(),
             library: Some(core.to_owned()),
+            prefer_rgb565: false,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             gpu: None,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
@@ -196,9 +206,6 @@ impl Game {
         player: Playback,
         frames: FrameReceiver,
     ) -> Self {
-        if platform.capabilities().rgb565_only {
-            frames.prefer_rgb565();
-        }
         let (pad, inputs) = pad::channel();
         let control = PlaybackControl {
             player,

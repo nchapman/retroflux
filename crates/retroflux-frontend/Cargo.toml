@@ -12,6 +12,7 @@ device-audio = ["playback", "theme-sounds"]
 gles = ["playback", "retroflux-libretro/gles", "retroflux-video/gles"]
 theme-sounds = ["dep:cpal", "retroflux-audio/device"]
 gpu = ["display", "retroflux-libretro?/gpu"]
+software = ["retroflux-ui/software"]
 # Composition alone does not require native libretro presentation.
 display = ["dep:wgpu", "retroflux-ui/gpu", "retroflux-ui/software", "retroflux-video/gpu"]
 
