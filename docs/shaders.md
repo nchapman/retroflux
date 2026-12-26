@@ -125,4 +125,15 @@ at 1536×1152 exposed the wrap difference: with bilinear sampling the first
 corner channel was 86 in RetroArch and 255 with forced edge clamping. The
 [GPU regression](../crates/retroflux-video/src/presenter/tests/slang/compat.rs)
 checks this corner on both original and intermediate textures, plus explicit
-edge clamping.
+edge clamping. It also checks the low byte of GLSL FXAA’s `0.587 / 0.299`
+coefficient. Dividing the decimal constants before rounding them to single
+precision changed the result by one bit, enough to change the edge direction
+on checkerboards.
+
+Apple’s `gl` driver rejects `#version 130`. For Super-4xBR 3D 4P, Adaptive
+Sharpen and CRT Guest Dr Venom Fast, use RetroArch `gl` on Mesa to test the
+unmodified shaders. Keep driver comparisons separate: on the pattern above,
+Super-4xBR produced a peak channel difference of 121 between RetroArch on
+Mesa llvmpipe and on macOS. This control used `#version 120` on both drivers;
+verify that changing only the version directive leaves Mesa’s output unchanged
+at every pass before using it as a control.

@@ -187,7 +187,10 @@ impl Environment<'_> {
                     .get(loc.start as usize..loc.end as usize)
                     .ok_or("invalid punctuation span")?
                     .to_owned(),
-                TokenValue::Float(f) => format!("{:?}", f.value),
+                // glslang folds even float division in double precision
+                // (MachineIndependent/Constant.cpp, EOpDiv). Print the exact
+                // f32 operand at that precision, not its shorter f32 spelling.
+                TokenValue::Float(f) => format!("{:?}", f64::from(f.value)),
                 TokenValue::Integer(i) if i.signed => i.value.to_string(),
                 TokenValue::Integer(i) => format!("{}u", i.value),
                 TokenValue::Version(_) | TokenValue::Pragma(_) => continue,

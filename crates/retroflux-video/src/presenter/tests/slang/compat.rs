@@ -3,6 +3,37 @@ use std::fs::write;
 
 #[test]
 #[ignore = "requires a GPU; run mise run video:check"]
+fn glsl_constant_folding_preserves_float_operands() -> Result<()> {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("luma.glsl");
+    // In libretro's GLSL FXAA a one-bit change in this luma coefficient
+    // flips the direction selected for symmetric edges.
+    write(
+        &path,
+        r#"#version 330
+#ifdef VERTEX
+in vec4 VertexCoord;
+uniform mat4 MVPMatrix;
+void main(){gl_Position=MVPMatrix*VertexCoord;}
+#else
+out vec4 color;
+void main(){
+    uint bits = floatBitsToUint(0.587 / 0.299);
+    color = vec4(float(bits & 255u) / 255.0,0.0,0.0,1.0);
+}
+#endif"#,
+    )?;
+    let mut renderer = gpu_renderer()?;
+    renderer.set_shader_preset(&path)?;
+    renderer.upload((1, 1, &BLACK))?;
+    let expected = (0.587_f32 / 0.299_f32).to_bits() as u8;
+    assert_eq!(pixel(&mut renderer, (1, 1), SQUARE)?[0], expected);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU; run mise run video:check"]
 fn glsl_sampling_honors_wrap_modes_and_truncates_intermediate_sizes() -> Result<()> {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir()?;
