@@ -145,9 +145,6 @@ pub fn open(device: Device, fullscreen: bool, app: &mut Application<Game>) -> Ap
                     display: WgpuDisplay::new(video),
                     showing_video: false,
                 };
-                // Compile the optional effect too, before a core is opened.
-                screen.set_scanlines(true)?;
-                screen.set_scanlines(false)?;
                 // A rejected hardware request can return to software during load.
                 // Never draw a game before the worker has selected its presenter.
                 if !app.playing() {
@@ -248,15 +245,10 @@ impl Presentation for Screen {
         self.showing_video = false;
         self.display.clear_frame();
         self.set_scale(Scale::Fit);
-        self.set_scanlines(false).expect("empty effect chain");
     }
 
     fn set_scale(&mut self, scale: Scale) {
         self.display.set_scale(scale);
-    }
-
-    fn set_scanlines(&mut self, enabled: bool) -> AppResult<()> {
-        self.display.set_scanlines(enabled)
     }
 
     fn draw_latest(

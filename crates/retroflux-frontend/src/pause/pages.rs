@@ -221,18 +221,6 @@ pub(super) fn rows(
                 "Aspect",
                 ["Aspect", "Integer"].map(|s| (s.into(), s.into())).into(),
             )];
-            if !capabilities.rgb565_only
-                && let Some(enabled) = front.video.scanlines
-            {
-                rows.push(Row::toggle(
-                    "Screen Effect",
-                    "Add horizontal lines to the game image.",
-                    Field::Effect,
-                    enabled,
-                    ["None", "Scanlines"],
-                    false,
-                ));
-            }
             if let Some(enabled) = front.sound {
                 rows.push(Row::toggle(
                     "Sound",

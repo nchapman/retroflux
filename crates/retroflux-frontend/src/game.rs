@@ -234,14 +234,7 @@ impl<C: Control> GameScreen<C> {
         if self.video != self.applied
             && let Some(next) = self.video
         {
-            if let Err(error) = next.apply(presenter, self.applied) {
-                eprintln!("Unable to apply screen effect: {error}");
-                self.control.command(Command::EffectUnavailable);
-                self.video = Some(Video {
-                    scanlines: None,
-                    ..next
-                });
-            }
+            presenter.set_scale(next.scale);
             self.applied = self.video;
         }
         let label = self.overlay.label(now);

@@ -63,10 +63,7 @@ impl Presentation for Screen {
     fn set_scale(&mut self, scale: Scale) {
         self.scale = scale;
     }
-    fn set_scanlines(&mut self, _: bool) -> AppResult<()> {
-        // Ignore effects saved by GPU hosts without rewriting their preferences.
-        Ok(())
-    }
+
     fn draw_overlay<M>(
         &mut self,
         size: (u32, u32),

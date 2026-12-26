@@ -4,11 +4,10 @@
 use std::collections::BTreeMap;
 use std::hash::Hash;
 
-use crate::Presentation;
 use retroflux_input::{Button, LiveInput, PLAYERS, StickDpad};
 use retroflux_video::Scale;
 
-use crate::{AppResult, Command};
+use crate::Command;
 
 mod preferences;
 pub use preferences::MenuPreferences;
@@ -23,7 +22,6 @@ pub enum Edit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Field {
     Scale,
-    Effect,
     Sound,
     Fast,
     Pad(usize, Button),
@@ -51,36 +49,6 @@ pub struct Shortcuts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Video {
     pub scale: Scale,
-    // None preserves the command-line shader chain.
-    pub scanlines: Option<bool>,
-}
-
-impl Video {
-    pub fn apply(self, presenter: &mut impl Presentation, previous: Option<Self>) -> AppResult<()> {
-        presenter.set_scale(self.scale);
-        self.apply_effect(previous, |enabled| presenter.set_scanlines(enabled))
-    }
-
-    fn apply_effect(
-        self,
-        previous: Option<Self>,
-        mut install: impl FnMut(bool) -> AppResult<()>,
-    ) -> AppResult<()> {
-        if let Some(enabled) = self.scanlines
-            && previous.and_then(|v| v.scanlines) != Some(enabled)
-        {
-            if enabled && let Err(error) = install(true) {
-                // A rejected chain leaves the old one installed. It might
-                // belong to the previous game in the shared window.
-                install(false)?;
-                return Err(error);
-            }
-            if !enabled {
-                install(false)?;
-            }
-        }
-        Ok(())
-    }
 }
 
 #[derive(Clone)]
@@ -96,10 +64,7 @@ pub struct Frontend {
 impl Default for Frontend {
     fn default() -> Self {
         Self {
-            video: Video {
-                scale: Scale::Fit,
-                scanlines: Some(false),
-            },
+            video: Video { scale: Scale::Fit },
             sound: Some(true),
             fast: 0,
             pads: [Button::ALL.map(Some); PLAYERS],
@@ -156,7 +121,7 @@ impl Frontend {
     }
 
     /// Preference keys, editable fields and serialized values. Unavailable
-    /// settings (such as effects with a custom shader chain) are omitted.
+    /// settings are omitted.
     pub fn fields(&self) -> Vec<(String, Field, String)> {
         let mut fields = vec![
             (
@@ -176,9 +141,6 @@ impl Frontend {
                 self.shortcuts.start_select.to_string(),
             ),
         ];
-        if let Some(enabled) = self.video.scanlines {
-            fields.push(("scanlines".into(), Field::Effect, enabled.to_string()));
-        }
         if let Some(enabled) = self.sound {
             fields.push(("sound".into(), Field::Sound, enabled.to_string()));
         }
@@ -217,7 +179,6 @@ impl Frontend {
                     Scale::Fit
                 }
             }
-            Field::Effect => self.video.scanlines = Some(value == "true"),
             Field::Sound => self.sound = Some(value == "true"),
             Field::Fast => {
                 self.fast = match value {
@@ -329,60 +290,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn failed_effect_clears_the_shared_chain_before_reporting_the_error() {
-        let video = Video {
-            scale: Scale::Fit,
-            scanlines: Some(true),
-        };
-        let mut attempts = vec![];
-        let result = video.apply_effect(None, |enabled| {
-            attempts.push(enabled);
-            if !enabled {
-                Ok(())
-            } else {
-                Err("unsupported pass".into())
-            }
-        });
-        assert!(result.is_err());
-        assert_eq!(attempts, [true, false]);
-    }
-
-    #[test]
-    fn effect_changes_install_once_and_leave_a_custom_chain_alone() {
-        let on = Video {
-            scale: Scale::Fit,
-            scanlines: Some(true),
-        };
-        let off = Video {
-            scanlines: Some(false),
-            ..on
-        };
-        let custom = Video {
-            scanlines: None,
-            ..on
-        };
-        let mut calls = vec![];
-        for (previous, video) in [
-            (None, on),
-            (Some(on), on),
-            (Some(on), off),
-            (Some(off), custom),
-        ] {
-            video
-                .apply_effect(previous, |enabled| {
-                    calls.push(enabled);
-                    Ok(())
-                })
-                .unwrap();
-        }
-        assert_eq!(calls, [true, false]);
-    }
-
-    #[test]
     fn defaults_and_remaps_apply_to_every_port_without_platform_keys() {
         let mut front = Frontend::default();
         assert_eq!(front.video.scale, Scale::Fit);
-        assert_eq!(front.video.scanlines, Some(false));
         assert_eq!(front.sound, Some(true));
         let mut input = LiveInput::<()>::new(Default::default());
         for port in 0..PLAYERS {

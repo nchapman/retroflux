@@ -6,9 +6,11 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
+use retroflux_frontend::Control;
+#[cfg(target_os = "linux")]
 use retroflux_frontend::playback::NativeDisplay;
 use retroflux_frontend::playback::{Game, Resources};
-use retroflux_frontend::{Backend, Control, Launch, Platform, WgpuDisplay};
+use retroflux_frontend::{Backend, Launch, Platform, WgpuDisplay};
 use retroflux_libretro::{HardwareApi, LibretroCore};
 use retroflux_video::{PassSize, Presenter, Scale, ShaderPass};
 use winit::event_loop::EventLoop;
@@ -215,11 +217,12 @@ impl Host {
         signaled
     }
 
-    fn wait_status(&mut self, game: &mut Game, paused: bool) {
+    #[cfg(target_os = "linux")]
+    fn wait_paused(&mut self, game: &mut Game) {
         loop {
             self.poll(game);
             while let Some(status) = game.screen().unwrap().control.status() {
-                if status.settings.is_some() && (status.indicator == Some("Paused")) == paused {
+                if status.settings.is_some() && status.indicator == Some("Paused") {
                     return;
                 }
             }
@@ -280,9 +283,9 @@ impl Host {
             // menu redraw with saves so a hidden extra step cannot pass.
             game.menu_key(Key::Toggle);
             assert!(game.menu_open());
-            self.wait_status(game, true);
+            self.wait_paused(game);
             game.screen().unwrap().control.command(Command::Save);
-            self.wait_status(game, true);
+            self.wait_paused(game);
             for resize in [false, true] {
                 let size = if resize {
                     self.window
@@ -428,7 +431,7 @@ pub fn play(
             let mut video = Presenter::new(host.window.clone(), Scale::Fit).unwrap();
             #[cfg(target_os = "linux")]
             let effects = Effects::Wgsl(effects);
-            let custom = match effects {
+            match effects {
                 Effects::Wgsl(sources) => {
                     let passes = sources
                         .iter()
@@ -438,12 +441,10 @@ pub fn play(
                         })
                         .collect::<Vec<_>>();
                     video.set_shader_passes(&passes).unwrap();
-                    !passes.is_empty()
                 }
                 #[cfg(target_os = "macos")]
                 Effects::Preset(path) => {
                     video.set_shader_preset(&path).unwrap();
-                    true
                 }
             };
             let resources = if mode == Mode::Gpu {
@@ -452,11 +453,6 @@ pub fn play(
                 resources
             };
             let mut game = start(resources);
-            // An explicit test chain owns the shader setting. Consume the initial
-            // default (scanlines off) rather than clearing those custom passes.
-            if custom {
-                host.wait_status(&mut game, false);
-            }
             presenter = WgpuDisplay::new(video);
             host.wgpu(&mut game, &mut presenter, minimum);
             game

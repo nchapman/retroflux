@@ -110,6 +110,7 @@ struct Launcher {
     frontend: Application<Game>,
     pending: Arc<PendingFrame>,
     presenter: Option<WgpuDisplay>,
+    #[cfg(target_os = "linux")]
     external_shader: bool,
     window: Arc<Window>,
     cursor: Option<(f32, f32)>,
@@ -196,17 +197,19 @@ impl Launcher {
         );
         let mut video =
             Presenter::with_adapter_policy(window.clone(), Scale::Fit, adapter_policy())?;
-        let external_shader = shader.is_some_and(|path| {
+        let shader_loaded = shader.is_some_and(|path| {
             if let Err(error) = video.set_shader_preset(&path) {
                 eprintln!("--shader: {error}");
                 menu.shader_error(format!(
-                    "Cannot load shader {}. Using saved video settings.",
+                    "Cannot load shader {}. Continuing without a shader.",
                     path.display()
                 ));
                 return false;
             }
             true
         });
+        #[cfg(not(target_os = "linux"))]
+        let _ = shader_loaded;
         let presenter = Some(WgpuDisplay::new(video));
         let x11 = matches!(
             events.display_handle().map(|handle| handle.as_raw()),
@@ -218,7 +221,8 @@ impl Launcher {
         let mut launcher = Self {
             window,
             presenter,
-            external_shader,
+            #[cfg(target_os = "linux")]
+            external_shader: shader_loaded,
             #[cfg(target_os = "linux")]
             native: None,
             frontend,
@@ -258,11 +262,6 @@ impl Launcher {
             && let Some(resolver) = &self.resolver
         {
             let result = resolver.plan(launch).and_then(|plan| {
-                let plan = if self.external_shader {
-                    plan.with_external_shader()
-                } else {
-                    plan
-                };
                 // A direct Wayland surface would bypass the window's shader chain.
                 #[cfg(target_os = "linux")]
                 let (plan, handoff) = if !self.external_shader

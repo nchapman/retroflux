@@ -24,8 +24,7 @@ struct State {
 impl State {
     fn take_pending(&mut self) -> Option<(Scale, NativeComposition)> {
         let (scale, mut composition) = self.pending.take()?;
-        // Both queued snapshots and future overlay updates can still carry
-        // the rejected chain; disabling the menu setting alone won't clear it.
+        // Queued snapshots and future overlays can still carry the rejected chain.
         if self.effect_unavailable {
             composition.effects = Arc::default();
         }
@@ -63,16 +62,13 @@ impl Changes {
     ) -> Result<(), String> {
         let active = session.presents_natively();
         if active {
-            let (_, mut composition) = self
+            let (_, composition) = self
                 .0
                 .lock()
                 .unwrap()
                 .pending
                 .take()
                 .expect("initial display state");
-            if video.scanlines == Some(true) {
-                composition.effects = scanlines();
-            }
             session
                 .compose_native(video.scale, composition, false)
                 .map_err(|e| e.to_string())?;
@@ -133,16 +129,11 @@ impl Changes {
     }
 }
 
-fn scanlines() -> Arc<[String]> {
-    Arc::from([include_str!("../../../../../examples/shaders/scanlines.wgsl").to_owned()])
-}
-
 /// One native-capable launch. Pair with `Resources::with_native` before starting the
 /// worker. Submit changes with `Game::redraw_native` after drawing the screen.
 pub struct NativeDisplay {
     pub(crate) changes: Changes,
     scale: Scale,
-    base: Arc<[String]>,
     composition: NativeComposition,
     renderer: SoftwareRenderer,
     skip_transition: bool,
@@ -159,7 +150,6 @@ impl NativeDisplay {
         Self {
             changes,
             scale: Scale::Fit,
-            base: composition.effects.clone(),
             composition,
             renderer: SoftwareRenderer::default(),
             skip_transition: false,
@@ -228,15 +218,6 @@ impl Presentation for NativeDisplay {
 
     fn set_scale(&mut self, scale: Scale) {
         self.scale = scale;
-    }
-
-    fn set_scanlines(&mut self, enabled: bool) -> AppResult<()> {
-        self.composition.effects = if enabled {
-            scanlines()
-        } else {
-            self.base.clone()
-        };
-        Ok(())
     }
 
     fn draw_latest(

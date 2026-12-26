@@ -126,10 +126,10 @@ test("studio screen shortcuts carry the preview palette without launching a game
   assert.equal(move(game, { screen: "Library" }).tab, library.tab);
 });
 test("shoulders wrap categories and picking a tab resets the row, not values", () => {
-  const state = run({ screen: "Game settings" }, "down", "right", "prev");
+  const state = run({ screen: "Game settings" }, "right", "down", "prev");
   assert.equal(state.tab, 4);
   assert.equal(state.row, 0);
-  assert.equal(value(move(state, "next"), 1), 1);
+  assert.equal(value(move(state, "next"), 0), 1);
 });
 test("pause settings return to the invoking row", () => {
   const state = run("down", "down", "down", "select", "next", "back");

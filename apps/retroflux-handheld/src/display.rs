@@ -30,7 +30,6 @@ pub struct Screen {
     showing_video: bool,
     shared: [Texture; 4],
     scale: Scale,
-    scanlines: bool,
     gl: Rc<glow::Context>,
     _context: GLContext,
     window: Window,
@@ -144,7 +143,6 @@ impl Screen {
                 Texture::new(gl.clone())?,
             ],
             scale: Scale::Fit,
-            scanlines: false,
             gl,
             _context: context,
             window,
@@ -203,10 +201,8 @@ impl Screen {
                 .ok_or("Invalid GLES viewport")?;
             self.blitter.draw(
                 glow::NativeTexture(*frame.texture),
-                frame.size.1,
                 size.1,
                 viewport,
-                self.scanlines,
                 (rotation, frame.bottom_left),
             );
             // SAFETY: Complete sampling before releasing the lease back to
@@ -221,14 +217,8 @@ impl Screen {
         let viewport = rotation
             .fit(size, self.frame.size(), geometry, self.scale)
             .ok_or("Invalid video viewport")?;
-        self.blitter.draw(
-            self.frame.id,
-            self.frame.size().1,
-            size.1,
-            viewport,
-            self.scanlines,
-            (rotation, false),
-        );
+        self.blitter
+            .draw(self.frame.id, size.1, viewport, (rotation, false));
         Ok(())
     }
 
@@ -263,17 +253,13 @@ impl Presentation for Screen {
         self.first_frame = true;
         self.showing_video = false;
         self.scale = Scale::Fit;
-        self.scanlines = false;
         self.frame.clear();
     }
 
     fn set_scale(&mut self, scale: Scale) {
         self.scale = scale;
     }
-    fn set_scanlines(&mut self, enabled: bool) -> AppResult<()> {
-        self.scanlines = enabled;
-        Ok(())
-    }
+
     fn draw_latest(
         &mut self,
         size: (u32, u32),

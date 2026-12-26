@@ -254,7 +254,7 @@ pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> Ap
         }
         if let Some(status) = screen.control.status() {
             if let Preview::Image(width, height, pixels) = status.slot.preview {
-                // The paused menu and display effects must not reach the save.
+                // The pause menu must not reach the save.
                 let matches_bar = |column: usize| {
                     let mut row = [[0u8, 0, 0, 255]; 16];
                     row[column] = [0, 255, 0, 255];

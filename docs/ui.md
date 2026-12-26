@@ -95,7 +95,7 @@ Q/E or Page Up / Page Down for tabs, or to page inside a picker.
 B or Backspace returns one level; F1 or both stick clicks return directly
 to play. The library and menu keep using the original controller layout.
 
-- **Frontend** — aspect or integer scaling, scanlines, sound and a speed
+- **Frontend** — aspect or integer scaling, sound and a speed
   limit for user fast-forward. Sound requires an open output device.
 - **Emulator** — visible options from this core. Open a category if the core
   supplies one. The footer explains the highlighted option.

@@ -81,11 +81,10 @@ fn check_fit(screen: &mut Screen, size: (u32, u32)) -> AppResult<()> {
         aspect_ratio: Some(160.0 / 144.0),
     })?;
     // Both panels fit the image by height. Check every pixel against the
-    // center-sampling formula, including after requesting a saved GPU effect.
+    // center-sampling formula on both the first draw and a retained redraw.
     let width = (160 * h + 72) / 144;
     let left = (w - width) / 2;
-    for scanlines in [false, true] {
-        screen.set_scanlines(scanlines)?;
+    for draw in 1..=2 {
         screen.capture.as_mut().unwrap().clear();
         if !screen.draw_latest(size, &mut frames, || {})? {
             return Err("Missing fractional Fit frame".into());
@@ -104,9 +103,7 @@ fn check_fit(screen: &mut Screen, size: (u32, u32)) -> AppResult<()> {
                     0
                 };
                 if pixel != expected {
-                    return Err(
-                        format!("Wrong Fit pixel at ({x}, {y}), scanlines={scanlines}").into(),
-                    );
+                    return Err(format!("Wrong Fit pixel at ({x}, {y}), draw {draw}").into());
                 }
             }
         }

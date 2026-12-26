@@ -11,8 +11,6 @@ struct Surface {
     last_menu_interactive: bool,
     cleared: bool,
     scales: Vec<Scale>,
-    effects: Vec<bool>,
-    reject_scanlines: bool,
     capture: Option<Vec<u16>>,
 }
 
@@ -22,13 +20,6 @@ impl Presentation for Surface {
     }
     fn set_scale(&mut self, scale: Scale) {
         self.scales.push(scale);
-    }
-    fn set_scanlines(&mut self, enabled: bool) -> AppResult<()> {
-        self.effects.push(enabled);
-        if enabled && self.reject_scanlines {
-            return Err("unsupported effect".into());
-        }
-        Ok(())
     }
     fn draw_latest(
         &mut self,
@@ -555,16 +546,12 @@ fn backend_failure_after_first_frame_keeps_the_launch_but_not_playtime() {
 }
 
 #[test]
-fn failed_scanlines_are_cleared_once_without_losing_scale_on_surface_reset() {
+fn surface_reset_reapplies_the_selected_scale() {
     use crate::settings::{Frontend, Snapshot};
     let (mut app, _) = running_game();
-    let mut surface = Surface {
-        reject_scanlines: true,
-        ..Surface::default()
-    };
+    let mut surface = Surface::default();
     let mut front = Frontend::default();
     front.video.scale = Scale::Integer;
-    front.video.scanlines = Some(true);
     let settings = Snapshot {
         front,
         game: true,
@@ -585,11 +572,7 @@ fn failed_scanlines_are_cleared_once_without_losing_scale_on_surface_reset() {
     app.draw(&mut surface, (1024, 768), || {}).unwrap();
 
     assert_eq!(surface.scales, [Scale::Integer, Scale::Integer]);
-    assert_eq!(surface.effects, [true, false]);
-    assert_eq!(
-        app.game().unwrap().control.actions,
-        [Command::EffectUnavailable]
-    );
+    assert!(app.game().unwrap().control.actions.is_empty());
 }
 
 #[test]

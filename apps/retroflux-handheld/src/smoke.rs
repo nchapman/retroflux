@@ -222,9 +222,7 @@ impl Presentation for Headless {
     }
     fn clear_frame(&mut self) {}
     fn set_scale(&mut self, _: Scale) {}
-    fn set_scanlines(&mut self, _: bool) -> AppResult<()> {
-        Ok(())
-    }
+
     fn draw_latest(
         &mut self,
         _: (u32, u32),

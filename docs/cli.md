@@ -31,8 +31,7 @@ mise run ui -- --shader examples/shaders/scanlines.slangp "$HOME/Retroflux"
 **Trust the file and its dependencies.** Presets can reference other files and
 supply GPU code. Relative command-line paths start in the current directory,
 not the library. Use a playable root, not `--browse-only`. If compilation fails,
-the launcher reports the error and keeps your saved video settings. While a shader is active, saved scanlines
-settings are ignored and **Screen Effect** is hidden in the game menu. The library
+the launcher reports the error and continues without a shader. The library
 and pause menu are not filtered. See [game shaders](shaders.md) for compatibility and examples.
 
 ### Windowed shortcuts
@@ -183,7 +182,7 @@ core library path within `--save-dir`, not to an individual game.
 
 ## Video output
 
-For interactive scaling and scanlines, use **Options → Frontend** in the
+For interactive scaling, use **Options → Frontend** in the
 [game menu](ui.md#in-game-options). `ui` negotiates graphics automatically.
 On Linux Wayland, eligible GL Core and Vulkan games use the core device for
 presentation. The Clean menu, paused redraws and unfiltered state previews

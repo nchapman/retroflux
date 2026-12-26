@@ -24,10 +24,7 @@ fn settings() -> Snapshot {
     Snapshot {
         disc: None,
         front: Frontend {
-            video: Video {
-                scale: Scale::Fit,
-                scanlines: Some(false),
-            },
+            video: Video { scale: Scale::Fit },
             sound: Some(true),
             fast: 0,
             pads: [Button::ALL.map(Some); PLAYERS],
@@ -68,15 +65,21 @@ fn options() -> Menu {
 }
 
 #[test]
-fn mini_omits_the_effect_picker_even_with_saved_scanlines() {
-    let mut settings = settings();
-    settings.front.video.scanlines = Some(true);
-    for platform in [Platform::MiyooMini, Platform::TrimuiBrick] {
+fn frontend_offers_scaling_sound_and_speed_on_every_host() {
+    let settings = settings();
+    for platform in [
+        Platform::Desktop,
+        Platform::Android,
+        Platform::TrimuiBrick,
+        Platform::Rg40xxV,
+        Platform::MiyooMini,
+    ] {
         let rows = pages::rows(&Page::Frontend, Some(&settings), 0, platform.capabilities());
-        assert!(rows.iter().any(|row| row.label == "Screen Scaling"));
         assert_eq!(
-            rows.iter().any(|row| row.label == "Screen Effect"),
-            platform == Platform::TrimuiBrick
+            rows.iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Screen Scaling", "Sound", "Fast Forward"]
         );
     }
 }
@@ -411,9 +414,9 @@ fn slot_commands_invalidate_stale_previews_and_reset_requires_confirmation() {
 }
 
 #[test]
-fn sound_is_a_switch_but_other_two_value_choices_still_open_pickers() {
+fn sound_is_a_switch_but_scaling_opens_a_picker() {
     let mut menu = options();
-    enter(&mut menu, &[Down, Accept]);
+    enter(&mut menu, &[Accept]);
     assert_eq!(menu.picker.as_ref().unwrap().selected(), Some(0));
     enter(&mut menu, &[Back, Down]);
     for key in [Accept, Left, Right] {
@@ -526,14 +529,23 @@ fn tap(menu: &mut Menu, hit: Hit) -> (bool, Vec<Command>) {
 #[test]
 fn tapping_a_value_arrow_steps_that_row_without_opening_its_picker() {
     let mut menu = options();
+    let fast = menu
+        .panel
+        .rows
+        .iter()
+        .position(|row| row.label == "Fast Forward")
+        .unwrap();
     assert_eq!(
-        tap(&mut menu, Hit::Step(3, Right)),
+        tap(&mut menu, Hit::Step(fast, Right)),
         (
             false,
             vec![Command::Edit(Edit::Set(Field::Fast, "2".into()))]
         )
     );
-    assert_eq!(menu.frame.as_ref().unwrap().confirm(), Some(&Hit::Row(3)));
+    assert_eq!(
+        menu.frame.as_ref().unwrap().confirm(),
+        Some(&Hit::Row(fast))
+    );
     assert!(menu.picker.is_none());
 }
 

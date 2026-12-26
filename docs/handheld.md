@@ -100,7 +100,7 @@ ends rendering rather than relaunching the core.
 
 For device verification, start normally with a disposable card, check the
 reported renderer, and **look at the panel**. Check library artwork, launch,
-scanlines, pause redraw, save preview, load, return to library and exit.
+video orientation, pause redraw, save preview, load, return to library and exit.
 Compare with `RETROFLUX_RENDERER=gles` on the same workload. A successful
 queue present alone doesn't prove the panel showed it, or measure latency.
 
@@ -146,12 +146,12 @@ backlight settings. Menu + volume is reserved for LessUI brightness control.
 and renderer; a non-Mesa driver may ignore the override. `handheld:test` compares a
 shared menu against a non-sRGB wgpu RGBA8 target (one 8-bit level of blend
 rounding allowed), checks
-video orientation, scanlines and notifications, then runs 180 Pulse publications
+video orientation, retained redraws and notifications, then runs 180 Pulse publications
 with a temporary library, pause, save preview and load. It opens the default
 audio device and may play a quiet tone. Check the audio counters: muted fallback
 is not proof of audio output. SDL owns the window even when the Vulkan worker presents.
 `handheld:vulkan` checks the GPU image copied to the swapchain against
-the same orientation, scanline, overlay and retained-frame assertions.
+the same orientation, overlay and retained-frame assertions.
 It also stages isolated GLES-only, Vulkan-only, dual-API and software Pulse
 builds, verifies both switch directions, tests fallback without an ICD and
 requires the original library renderer after unload. The GLES renderer blends
@@ -285,9 +285,9 @@ on the Brick. Test first with disposable data.
   `--probe-offscreen` simulates missing EGL sharing with a GLES core and
   checks that the host uploads the rendered pixels.
   Headless `--smoke` checks software uploads. All four verify that the
-  saved preview contains the unfiltered game image, without scanlines or
-  menus. Reading the retained texture for a manual save isn't a per-frame
-  display transfer.
+  saved preview contains the original game image without the pause menu.
+  Reading the retained texture for a manual save isn't a per-frame display
+  transfer.
 - `mise run handheld:test` builds the GLES Pulse export and the repository's
   diagnostic core. It checks
   GLES negotiation, callback resolution, depth/stencil, controller setup,

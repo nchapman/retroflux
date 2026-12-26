@@ -28,7 +28,7 @@ reported test executable and matching AArch64 fixtures and run the same test
 filter on the device. Check for the renderer, fixture timing line and expected
 file length: the general parity suite excludes this opt-in benchmark.
 Use widths 640, 1280 and 1920 (480, 720 and 1080 rows). Default is 320×240
-XRGB8888, nearest, 4:3 Fit. Set `RF_BENCH_SCANLINES=1` for each effect case.
+XRGB8888, nearest, 4:3 Fit.
 At 720p also try `sw640.so`, `RF_BENCH_RGB565=1` or `RF_BENCH_REPEATS=1`
 separately. Unset unused flags; presence enables them. Repeats send null on
 alternate frames but both presenters still draw. The [runner](../apps/retroflux-handheld/src/display/bench.rs)
@@ -55,10 +55,8 @@ The following instrumentation was local to that checkout:
    from a fresh directory with the same fixture flags. Set `video_driver = "gl"`,
    `video_context_driver = "pbuffer"`, fullscreen, force aspect, index 0 (4:3),
    null input/audio, no audio, vsync, smoothing, threaded video, frame delay,
-   OSD, integer scaling, throttling, auto shaders or overrides. Use stock nearest
-   or enable shaders with `--set-shader` and the absolute path to the equivalent
-   [single pass](../tools/software-bench.glsl). Reject fallbacks, incorrect
-   renderers, extra passes or missing frames.
+   OSD, integer scaling, throttling, auto shaders or overrides. Use stock nearest.
+   Reject fallbacks, incorrect renderers, extra passes or missing frames.
 
 Alternate execution order across five pairs per case. The [shared timer](../tools/hardware-timing.h)
 measures the same 180 intervals between entries 30 and 210 of `retro_run`,
@@ -69,6 +67,10 @@ to different alpha values. This checks the last image, not a trace of every
 intermediate frame. No readback or extra finish was added to gameplay.
 
 ## Measurements
+
+These historical results predate the removal of the handheld scanline effect.
+The last three rows used a matching [single pass](../tools/software-bench.glsl)
+on RetroArch and cannot be repeated with the current handheld renderer.
 
 Each cell is RetroArch / Retroflux, medians of run means or run statistics.
 Times are milliseconds per frame. CPU is process CPU including driver threads,
@@ -105,8 +107,9 @@ lower Retroflux means.
 - A disabled scanline uniform still cost roughly 10 ms at 1080p. In an
   isolated alternating A/B with 240 timed uploads per run, plain 1080p fell
   from 13.236 and 13.366 ms to 3.328 and 3.292 ms with identical RGBA. The
-  plain fragment now only samples the image. For scanlines, computing strength
-  in the vertex shader preserves GPU rounding without per-pixel smoothstep.
+  plain fragment only samples the image. The former scanline pass computed
+  strength in the vertex shader to preserve GPU rounding without per-pixel
+  smoothstep.
   Computing it on the CPU instead changed four color bytes at 480p.
 - RetroArch's [packed texture path](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl2.c#L3078)
   and [quad order](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl2.c#L273)

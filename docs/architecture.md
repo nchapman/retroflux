@@ -125,7 +125,7 @@ playback use the same device negotiation but own different callbacks.
 A platform can supply a battery reader, but the frontend schedules
 polls and decides how to present the result.
 
-Screens pass layouts, video and effects to a host-owned
+Screens pass layouts, video and scaling preferences to a host-owned
 [`Presentation`](../crates/retroflux-frontend/src/ui/graphics.rs). Desktop
 and Android use `WgpuDisplay`, with [native Wayland presentation](#hardware-transfer-and-effects)
 for eligible desktop games. Handheld uses the same compositor with a
@@ -754,10 +754,10 @@ can test Wayland GL before negotiation. It releases its temporary surface
 before the real device is created.
 
 The [native display adapter](../crates/retroflux-frontend/src/playback/worker/native.rs)
-passes changes to scale, effects and a premultiplied Clean overlay to the
+passes the host's shader chain, scale and premultiplied Clean overlay to the
 worker. Input, layout and menu rasterization stay on the event thread.
 The session keeps one unfiltered, top-down RGBA8 image on the device.
-This extra GPU pass is deliberate: redrawing while paused, changing effects,
+This extra GPU pass is deliberate: redrawing while paused,
 resizing and taking a save preview must work even after the core overwrites
 or destroys its source. Only an explicit capture reads pixels back. Redraws
 wake the owner without running a core step or advancing a sync index.

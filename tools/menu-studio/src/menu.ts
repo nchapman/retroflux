@@ -154,10 +154,6 @@ export const pages: Record<Screen, Category[]> = {
           ...option("Screen Scaling", "Aspect", "Integer"),
           help: "Integer uses whole pixels when the picture fits.",
         },
-        {
-          ...option("Screen Effect", "None", "Scanlines"),
-          help: "Add horizontal lines to the game image.",
-        },
         toggle("Sound", true, "Play game audio at the current volume."),
         {
           ...option("Fast Forward", "2×", "4×", "8×", "Unlimited"),

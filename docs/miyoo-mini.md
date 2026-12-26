@@ -38,8 +38,7 @@ the same root. **Cleaning target removes this card.**
 | Close window | F10 |
 
 The default **Aspect** mode fits the image to the panel with nearest-neighbor
-scaling. **Integer** is also available. The Mini hides Screen Effect and
-ignores scanlines saved on other hosts.
+scaling. **Integer** is also available.
 
 These are the Mini's keyboard events, not the Brick joystick mappings. On
 the original Mini, LessUI uses Start or Select with shoulders to adjust

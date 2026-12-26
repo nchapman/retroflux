@@ -160,8 +160,9 @@ struct Program {
 }
 
 impl Program {
-    fn link(gl: &Rc<glow::Context>, vertex: &Shader<'_>, fragment: &str) -> Result<Self, String> {
-        let fragment = Shader::compile(gl, glow::FRAGMENT_SHADER, fragment)?;
+    fn link(gl: &Rc<glow::Context>) -> Result<Self, String> {
+        let vertex = Shader::compile(gl, glow::VERTEX_SHADER, include_str!("frame.vert"))?;
+        let fragment = Shader::compile(gl, glow::FRAGMENT_SHADER, include_str!("frame.frag"))?;
         // SAFETY: Both shaders belong to this current context and live through link.
         unsafe {
             let id = gl.create_program()?;
@@ -191,32 +192,22 @@ impl Program {
 
 impl Drop for Program {
     fn drop(&mut self) {
-        // SAFETY: Screen drops both programs before releasing the current context.
+        // SAFETY: Screen drops this program before releasing the current context.
         unsafe { self.gl.delete_program(self.id) }
     }
 }
 
-const PLAIN_FRAGMENT: &str = include_str!("frame.frag");
-
 pub(super) struct Blitter {
     gl: Rc<glow::Context>,
-    plain: Program,
-    scanlines: Program,
+    program: Program,
     vertices: glow::Buffer,
-    rows: glow::UniformLocation,
 }
 
 impl Blitter {
     pub fn new(gl: Rc<glow::Context>) -> Result<Self, String> {
-        let vertex = Shader::compile(&gl, glow::VERTEX_SHADER, include_str!("frame.vert"))?;
-        let plain = Program::link(&gl, &vertex, PLAIN_FRAGMENT)?;
-        let scanlines = Program::link(&gl, &vertex, include_str!("scanlines.frag"))?;
-        drop(vertex);
+        let program = Program::link(&gl)?;
         // SAFETY: Current context, linked program. GL copies all eight floats.
         unsafe {
-            let rows = gl
-                .get_uniform_location(scanlines.id, "rows")
-                .ok_or("Video shader missing rows")?;
             let vertices = gl.create_buffer()?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertices));
             // Start at the top left, like RetroArch gl2's vertexes_flipped.
@@ -229,10 +220,8 @@ impl Blitter {
             );
             Ok(Self {
                 gl,
-                plain,
-                scanlines,
+                program,
                 vertices,
-                rows,
             })
         }
     }
@@ -240,10 +229,8 @@ impl Blitter {
     pub fn draw(
         &self,
         texture: glow::Texture,
-        rows: u32,
         height: u32,
         rect: Viewport,
-        scanlines: bool,
         (rotation, bottom_left): (retroflux_video::Rotation, bool),
     ) {
         let gl = &self.gl;
@@ -256,24 +243,14 @@ impl Blitter {
                 rect.width as i32,
                 rect.height as i32,
             );
-            // A uniform switch still pays for the scanline math on Zero.
-            let program = if scanlines {
-                &self.scanlines
-            } else {
-                &self.plain
-            };
-            gl.use_program(Some(program.id));
+            gl.use_program(Some(self.program.id));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             gl.uniform_matrix_2_f32_slice(
-                Some(&program.direction),
+                Some(&self.program.direction),
                 false,
                 &rotation.texture_matrix(bottom_left),
             );
-            if scanlines {
-                let output_rows = rotation.size((rect.width, rect.height)).1;
-                gl.uniform_2_f32(Some(&self.rows), rows as f32, output_rows as f32);
-            }
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vertices));
             gl.enable_vertex_attrib_array(0);
             gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
@@ -290,12 +267,4 @@ impl Drop for Blitter {
             self.gl.delete_buffer(self.vertices);
         }
     }
-}
-
-#[cfg(test)]
-#[test]
-fn plain_fragment_has_no_dormant_scanline_effect() {
-    // Pixel parity alone misses drivers that still execute a disabled effect.
-    assert!(!PLAIN_FRAGMENT.contains("rows"));
-    assert!(!PLAIN_FRAGMENT.contains("sin("));
 }

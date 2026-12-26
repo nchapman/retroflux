@@ -8,7 +8,7 @@ mise run ui -- --shader examples/shaders/scanlines.slangp "$HOME/Retroflux"
 
 The alternating rows should stay one display pixel high as you enlarge the
 window. The library, pause menu, notifications and saved previews should stay
-unfiltered. Omit `--shader` to return to your saved Screen Effect preference.
+unfiltered. Omit `--shader` to play without a shader.
 
 Use a **trusted local** Slang (`.slangp`, `.slang`) or GLSL (`.glslp`, `.glsl`)
 file. For example, try the [GLSL version](../examples/shaders/scanlines.glslp)
@@ -31,7 +31,7 @@ Enable `retroflux-video`'s `slang` feature and call
 `Presenter::set_shader_preset(path)` to use the same runtime in a custom host.
 A successful load replaces any WGSL chain; `set_shader_passes(&[])` removes
 both. A failed load leaves the installed chain intact. The launcher reports
-the error and uses your saved settings.
+the error and continues without a shader.
 
 Lookup textures and render targets share an estimated 512 MiB budget.
 Lookup images are checked at load time. If render targets exceed the

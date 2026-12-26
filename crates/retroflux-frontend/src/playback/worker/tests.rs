@@ -142,16 +142,19 @@ fn desktop_reads_library_defaults_and_game_menu_from_the_save_root() {
         &defaults,
     )
     .unwrap();
-    let settings = settings::Settings::open("Pulse", &game, &saves, Some(&library), false).unwrap();
+    let settings = settings::Settings::open("Pulse", &game, &saves, Some(&library)).unwrap();
     assert_eq!(settings.core["stride"], "2");
     assert_eq!(settings.front.fast, 4);
-    assert_eq!(settings.front.video.scanlines, Some(true));
-    let preset = settings::Settings::open("Pulse", &game, &saves, Some(&library), true).unwrap();
-    assert_eq!(preset.front.fast, 4);
-    assert_eq!(preset.front.video.scanlines, None);
+    // Old menu files can contain the retired prototype alongside live settings.
+    assert!(
+        !settings
+            .front
+            .fields()
+            .iter()
+            .any(|(key, _, _)| key == "scanlines")
+    );
     let other = root.path().join("other.pulse");
-    let settings =
-        settings::Settings::open("Pulse", &other, &saves, Some(&library), false).unwrap();
+    let settings = settings::Settings::open("Pulse", &other, &saves, Some(&library)).unwrap();
     assert_eq!(settings.front.fast, 0);
 }
 

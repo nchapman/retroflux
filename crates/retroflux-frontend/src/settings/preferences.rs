@@ -101,21 +101,6 @@ impl MenuPreferences {
             values.retain(|key, _| !key.starts_with(SYSTEM));
             SYSTEM
         };
-        // An external shader hides scanlines. Keep each scope's own choice,
-        // even when promoting the game's other settings to the system.
-        if !frontend.contains_key("scanlines") {
-            let saved = self.file.values();
-            if let Some(game) = &self.game {
-                let source = game_scope(saved, game, self.legacy_game.as_deref());
-                if let Some(value) = saved.get(&format!("{source}frontend.scanlines")) {
-                    values.insert(format!("{game}frontend.scanlines"), value.clone());
-                }
-            }
-            let system = format!("{SYSTEM}frontend.scanlines");
-            if let Some(value) = saved.get(&system) {
-                values.insert(system, value.clone());
-            }
-        }
         // A controller map is a unit: overlaying a partial permutation on a
         // later system remap can assign one button to two different actions.
         let changed_groups: std::collections::BTreeSet<_> = frontend
@@ -206,18 +191,18 @@ mod tests {
         let path = dir.path().join("game.rom");
         let alternate = dir.path().join("sub/../game.rom");
         // Missing content uses the original absolute (unresolved) key.
-        let scanlines = Choices::from([("scanlines".into(), "true".into())]);
+        let scale = Choices::from([("scale".into(), "Integer".into())]);
         open(&alternate)
-            .save(true, &scanlines, &choice("fast"))
+            .save(true, &scale, &choice("fast"))
             .unwrap();
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         std::fs::write(&path, b"game").unwrap();
         let mut prefs = open(&alternate);
         assert_eq!(prefs.core, choice("fast"));
-        prefs.save(true, &Choices::new(), &choice("slow")).unwrap();
+        prefs.save(true, &scale, &choice("slow")).unwrap();
         let migrated = open(&path);
         assert_eq!(migrated.core, choice("slow"));
-        assert_eq!(migrated.frontend, scanlines);
+        assert_eq!(migrated.frontend, scale);
         assert_eq!(cli.open_menu().unwrap().values().len(), 2);
     }
 

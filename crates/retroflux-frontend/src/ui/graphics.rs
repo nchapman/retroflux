@@ -5,7 +5,7 @@ use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 use crate::AppResult;
 
 /// Surface and device resources belong to the host. Screens hand off the
-/// same layout, video, and effects regardless of the window system.
+/// same layout and video regardless of the window system.
 pub trait Presentation {
     /// A session-owned surface can display an image without publishing CPU pixels.
     fn direct_frame(&self) -> bool {
@@ -23,7 +23,6 @@ pub trait Presentation {
 
     fn clear_frame(&mut self);
     fn set_scale(&mut self, scale: Scale);
-    fn set_scanlines(&mut self, enabled: bool) -> AppResult<()>;
 
     /// Return whether a video publication was presented.
     fn draw_latest(
@@ -122,15 +121,6 @@ impl Presentation for WgpuDisplay {
 
     fn set_scale(&mut self, scale: Scale) {
         self.video.set_scale(scale);
-    }
-
-    fn set_scanlines(&mut self, enabled: bool) -> AppResult<()> {
-        let passes = [retroflux_video::ShaderPass {
-            size: retroflux_video::PassSize::Viewport,
-            wgsl: include_str!("../../../../examples/shaders/scanlines.wgsl"),
-        }];
-        self.video
-            .set_shader_passes(if enabled { &passes } else { &[] })
     }
 
     fn draw_latest(

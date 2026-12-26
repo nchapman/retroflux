@@ -58,7 +58,7 @@ pub fn command() -> Command {
             .help("Start the launcher in borderless fullscreen"))
         .arg(Arg::new("shader").long("shader").value_name("PATH").requires("root").conflicts_with("browse-only")
             .value_parser(PathBufValueParser::new().try_map(shader_path))
-            .help("Apply a trusted .slangp, .slang, .glslp or .glsl file to game video instead of scanlines"))
+            .help("Apply a trusted .slangp, .slang, .glslp or .glsl file to game video"))
         .arg(Arg::new("theme").long("theme").value_name("DIR")
             .value_parser(value_parser!(PathBuf))
             .help("Load a trusted ES-DE theme directory containing capabilities.xml"))

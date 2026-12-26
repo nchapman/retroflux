@@ -41,7 +41,6 @@ fn software_core_to_gles() -> AppResult<()> {
         _ => return Err("expected RF_BENCH_WIDTH=640, 1280 or 1920".into()),
     };
     let mut screen = Screen::with_size(Device::Brick, false, size)?;
-    screen.set_scanlines(std::env::var_os("RF_BENCH_SCANLINES").is_some())?;
     let (mut tx, mut rx) = retroflux_video::frame_channel();
     rx.prefer_rgb565();
     let mut av = Mode::default();

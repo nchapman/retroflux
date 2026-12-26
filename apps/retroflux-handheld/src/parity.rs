@@ -261,17 +261,8 @@ fn check_video<P: Presentation>(screen: &mut P, read: impl Fn(&mut [u8])) {
     );
     assert_eq!(&pixels[pixel(320, 600)..pixel(321, 600)], &[255, 0, 0, 255]);
 
-    // Toggle on the retained frame. Turning off must restore every plain pixel.
-    let plain = pixels.clone();
-    screen.set_scanlines(true).unwrap();
-    draw(screen, &mut frames, &mut pixels);
-    assert!((1..255).contains(&pixels[pixel(512, 600)]));
-    screen.set_scanlines(false).unwrap();
-    draw(screen, &mut frames, &mut pixels);
-    assert!(pixels == plain);
-
     // No new publication: reuse the last image and composite a Clean toast.
-    screen.set_scanlines(true).unwrap();
+    let plain = pixels.clone();
     use retroflux_ui::clean::{Icon, Screen, Style};
     let mut ui = ui::new();
     let viewport = Viewport::new(WIDTH, HEIGHT, 480., 1.).unwrap();
@@ -283,7 +274,7 @@ fn check_video<P: Presentation>(screen: &mut P, read: impl Fn(&mut [u8])) {
             read(&mut pixels)
         })
         .unwrap();
-    assert!((1..255).contains(&pixels[pixel(512, 600)]));
+    assert_eq!(&pixels[pixel(512, 600)..][..4], &[255, 0, 0, 255]);
     let toast_area = pixel(805, 695)..pixel(965, 695);
     assert!(
         pixels[toast_area.clone()]
@@ -292,8 +283,11 @@ fn check_video<P: Presentation>(screen: &mut P, read: impl Fn(&mut [u8])) {
             .iter()
             .any(|p| p[1] > 150)
     );
-    // A subsequent external core supplies no video settings. It must start
-    // with the same defaults as a fresh window, not the last game's effects.
+    // Drawing the retained frame without the toast must restore every pixel.
+    draw(screen, &mut frames, &mut pixels);
+    assert!(pixels == plain);
+
+    // A subsequent external core must start with the default scale.
     screen.set_scale(retroflux_video::Scale::Integer);
     screen.clear_frame();
     draw(screen, &mut frames, &mut pixels);

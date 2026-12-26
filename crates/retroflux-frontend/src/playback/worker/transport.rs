@@ -150,11 +150,7 @@ impl Actions {
                 self.snapshot = self.settings.snapshot(session)?;
                 message
             }
-            Command::EffectUnavailable => {
-                self.settings.disable_effect();
-                self.snapshot = self.settings.snapshot(session)?;
-                "Scanlines unavailable".into()
-            }
+            Command::EffectUnavailable => "Shader unavailable".into(),
             Command::ChangeDisc(_) if !paused => "Pause to change discs".into(),
             Command::ChangeDisc(index) => {
                 // Even a refused selection can have opened the tray.

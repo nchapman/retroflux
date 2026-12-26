@@ -296,9 +296,6 @@ fn paused_reset_and_restore_retire_displayed_frames() {
             self.0 = None;
         }
         fn set_scale(&mut self, _: Scale) {}
-        fn set_scanlines(&mut self, _: bool) -> AppResult<()> {
-            Ok(())
-        }
         fn draw_latest(
             &mut self,
             _: (u32, u32),
