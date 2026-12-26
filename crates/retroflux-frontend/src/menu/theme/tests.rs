@@ -177,6 +177,69 @@ fn software_composition_respects_origin_tint_z_order_visibility_and_default_imag
 }
 
 #[test]
+fn battery_fallback_shows_charge_without_an_icon_and_hides_without_a_reading() {
+    let dir = fixture(
+        r#"<view name="system"><textlist name="list"><size>1 0.25</size></textlist>
+        <systemstatus name="power"><entries>battery</entries><pos>0.5 0.5</pos>
+        <origin>0 0</origin><height>0.1</height><color>ffffff</color>
+        </systemstatus></view>"#,
+    );
+    let mut menu = Menu::default();
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    let mut ui = crate::ui::new();
+    for (percent, charging, expected) in [
+        (Some(50), false, [0xffff, 0]),
+        (Some(100), false, [0xffff; 2]),
+        (Some(100), true, [0; 2]),
+        (None, false, [0; 2]),
+    ] {
+        menu.power.battery = percent.map(|percent| crate::menu::Battery { percent, charging });
+        let frame = settle(&mut menu, &mut ui);
+        let mut pixels = vec![0; 640 * 480];
+        SoftwareRenderer::default()
+            .draw(&mut ui, &frame, &mut pixels, 640)
+            .unwrap();
+        // Sample the left and right halves inside the outline, away from the percentage label.
+        assert_eq!([335, 365].map(|x| pixels[264 * 640 + x]), expected);
+        if charging {
+            // The plus sign replaces the fill, not the outline.
+            assert_eq!(pixels[264 * 640 + 322], 0xffff);
+            assert!(
+                pixels.as_chunks::<640>().0[254..274]
+                    .iter()
+                    .any(|row| row[340..360].iter().any(|&pixel| pixel != 0))
+            );
+        }
+    }
+}
+
+#[test]
+fn malformed_clock_format_still_draws_text_inside_the_padded_panel() {
+    let dir = fixture(
+        r#"<view name="system"><textlist name="list"><size>1 0.25</size></textlist>
+        <clock name="time"><pos>0.5 0.5</pos><size>0.25 0.1</size><format>%</format>
+        <horizontalAlignment>center</horizontalAlignment><verticalAlignment>bottom</verticalAlignment>
+        <backgroundColor>ff0000</backgroundColor><backgroundHorizontalPadding>0.05 0</backgroundHorizontalPadding>
+        <color>ffffff</color></clock></view>"#,
+    );
+    let mut menu = Menu::default();
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    let mut ui = crate::ui::new();
+    let frame = settle(&mut menu, &mut ui);
+    let mut pixels = vec![0; 640 * 480];
+    SoftwareRenderer::default()
+        .draw(&mut ui, &frame, &mut pixels, 640)
+        .unwrap();
+    assert_eq!(pixels[264 * 640 + 287], 0);
+    assert_eq!(pixels[264 * 640 + 288], 0xf800);
+    assert!(
+        pixels.as_chunks::<640>().0[270..288]
+            .iter()
+            .any(|row| row[360..440].iter().any(|pixel| pixel & 0x07e0 != 0))
+    );
+}
+
+#[test]
 fn video_still_uses_its_own_max_size_before_video_geometry() {
     let dir = fixture(
         r#"<view name="system">

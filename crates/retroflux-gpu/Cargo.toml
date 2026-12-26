@@ -12,6 +12,10 @@ pollster.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 ash.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-metal = { version = "0.3", default-features = false, features = ["MTLDevice", "MTLResource", "MTLTexture", "MTLPixelFormat"] }
+
 [dev-dependencies]
 wgpu = { workspace = true, features = ["noop"] }
 

@@ -38,6 +38,50 @@ pub(super) struct Frame {
     rejected: bool,
 }
 
+impl Frame {
+    pub(super) fn has_work(&self) -> bool {
+        !self.commands.is_empty() || !self.waits.is_empty() || self.signal != vk::Semaphore::null()
+    }
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "gpu")))]
+pub(super) fn finish_refresh(
+    result: Result<(), &'static str>,
+    retire: impl FnOnce() -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    // A failed refresh does not publish the next index. Retire the current
+    // one before releasing in_flight, even if it was the next wait that failed.
+    if result.is_err()
+        && let Err(error) = retire()
+    {
+        eprintln!("Retiring failed Vulkan refresh: {error}");
+    }
+    result
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "gpu")))]
+pub(super) fn acquired(
+    result: Result<Option<u32>, Box<dyn std::error::Error>>,
+    frame: Frame,
+    submit: impl FnOnce(Frame) -> Result<(), &'static str>,
+) -> Result<(Option<u32>, Frame), &'static str> {
+    match result {
+        Ok(image) => Ok((image, frame)),
+        Err(error) => {
+            eprintln!("Hardware video: {error}");
+            // The video callback returns void. A failed swapchain doesn't
+            // cancel the core's commands or its one-shot reuse signal.
+            if frame.has_work()
+                && error.downcast_ref::<vk::Result>() != Some(&vk::Result::ERROR_DEVICE_LOST)
+                && let Err(error) = submit(frame)
+            {
+                eprintln!("Retiring core work after Vulkan acquisition failure: {error}");
+            }
+            Err("acquiring Vulkan swapchain image")
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Shared {
     pending: Mutex<Frame>,
@@ -214,7 +258,7 @@ unsafe extern "C" fn get_sync_index_mask(_: *mut c_void) -> u32 {
 
 unsafe extern "C" fn wait_sync_index(handle: *mut c_void) {
     // SAFETY: Callback handle as described above. Refresh holds this lock
-    // through retirement of the next slot and publication of its index.
+    // through publication of a retired slot, or retirement of a failed frame.
     let shared = unsafe { &*handle.cast::<Shared>() };
     drop(lock(&shared.in_flight));
 }
@@ -258,6 +302,8 @@ pub(super) fn interface(
 
 #[cfg(test)]
 mod tests {
+    mod native_failures;
+
     use super::*;
     use ash::vk::Handle;
     use std::ptr;

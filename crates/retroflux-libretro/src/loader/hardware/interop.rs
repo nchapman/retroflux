@@ -6,7 +6,13 @@ use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
 use std::ptr;
 
 use glow::HasContext;
-use khronos_egl::DynamicInstance;
+
+use super::Target;
+
+#[cfg(test)]
+mod tests;
+
+type Lookup<'a> = &'a dyn Fn(&str) -> Option<extern "system" fn()>;
 
 const TEXTURE_TILING_EXT: u32 = 0x9580;
 const DEDICATED_MEMORY_OBJECT_EXT: u32 = 0x9581;
@@ -21,10 +27,8 @@ type Delete = unsafe extern "system" fn(i32, *const u32);
 type Barrier = unsafe extern "system" fn(u32, u32, *const u32, u32, *const u32, *const u32);
 
 macro_rules! load {
-    ($egl:expr, $name:literal, $signature:ty) => {{
-        let address = $egl
-            .get_proc_address($name)
-            .ok_or(concat!("missing ", $name))?;
+    ($lookup:expr, $name:literal, $signature:ty) => {{
+        let address = $lookup($name).ok_or(concat!("missing ", $name))?;
         // SAFETY: Each literal is paired with its GL extension ABI below.
         // Hardware keeps the EGL dispatch library mapped for the session.
         unsafe { std::mem::transmute::<extern "system" fn(), $signature>(address) }
@@ -44,9 +48,8 @@ pub(super) struct Blitter {
     delete_semaphores: Delete,
 }
 
-fn check(gl: &glow::Context, operation: &str) -> Result<(), String> {
-    // SAFETY: Only called during import with the owning context current.
-    let error = unsafe { gl.get_error() };
+fn check(target: &Target, operation: &str) -> Result<(), String> {
+    let error = target.error_code()?;
     if error == glow::NO_ERROR {
         Ok(())
     } else {
@@ -54,12 +57,13 @@ fn check(gl: &glow::Context, operation: &str) -> Result<(), String> {
     }
 }
 
-fn verify_device(
-    gl: &glow::Context,
-    egl: &DynamicInstance,
+unsafe fn verify_device(
+    target: &Target,
+    lookup: Lookup<'_>,
     device_uuid: [u8; 16],
     driver_uuid: [u8; 16],
 ) -> Result<(), String> {
+    let gl = &target.gl;
     for extension in [
         "GL_EXT_memory_object",
         "GL_EXT_memory_object_fd",
@@ -71,12 +75,12 @@ fn verify_device(
         }
     }
     let driver_id = load!(
-        egl,
+        lookup,
         "glGetUnsignedBytevEXT",
         unsafe extern "system" fn(u32, *mut u8)
     );
     let device_id = load!(
-        egl,
+        lookup,
         "glGetUnsignedBytei_vEXT",
         unsafe extern "system" fn(u32, u32, *mut u8)
     );
@@ -84,13 +88,15 @@ fn verify_device(
     let mut device = [0; 16];
     // SAFETY: The context is current and each query writes UUID_SIZE_EXT bytes.
     unsafe {
-        if gl.get_parameter_i32(NUM_DEVICE_UUIDS_EXT) != 1 {
+        let count = gl.get_parameter_i32(NUM_DEVICE_UUIDS_EXT);
+        check(target, "querying GL device count")?;
+        if count != 1 {
             return Err("GL interop requires exactly one physical device".into());
         }
         driver_id(DRIVER_UUID_EXT, driver.as_mut_ptr());
         device_id(DEVICE_UUID_EXT, 0, device.as_mut_ptr());
     }
-    check(gl, "querying GL UUIDs")?;
+    check(target, "querying GL UUIDs")?;
     if driver != driver_uuid || device != device_uuid {
         return Err("GL and Vulkan device or driver UUID mismatch".into());
     }
@@ -98,12 +104,13 @@ fn verify_device(
 }
 
 impl Blitter {
-    /// The current GL context must belong to `egl`. Handles must describe a
-    /// dedicated linear RGBA8 image at offset zero and two binary semaphores.
+    /// `lookup` must return the named GL functions for the current target.
+    /// Handles must describe a dedicated linear RGBA8 image at offset zero
+    /// and two binary semaphores.
     #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn new(
-        gl: &glow::Context,
-        egl: &DynamicInstance,
+        target: &Target,
+        lookup: Lookup<'_>,
         width: u32,
         height: u32,
         memory: OwnedFd,
@@ -113,9 +120,12 @@ impl Blitter {
         device_uuid: [u8; 16],
         driver_uuid: [u8; 16],
     ) -> Result<Self, String> {
-        verify_device(gl, egl, device_uuid, driver_uuid)?;
+        let gl = &target.gl;
+        // SAFETY: The caller supplies the current target's extension dispatch.
+        unsafe { verify_device(target, lookup, device_uuid, driver_uuid)? };
         // SAFETY: Desktop GL is current throughout construction.
         let limit = unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) } as u32;
+        check(target, "querying GL texture limit")?;
         if width == 0
             || height == 0
             || width > limit
@@ -125,40 +135,44 @@ impl Blitter {
             return Err("invalid GL interop image size".into());
         }
         type Generate = unsafe extern "system" fn(i32, *mut u32);
-        let create_memory = load!(egl, "glCreateMemoryObjectsEXT", Generate);
+        let create_memory = load!(lookup, "glCreateMemoryObjectsEXT", Generate);
         let parameter = load!(
-            egl,
+            lookup,
             "glMemoryObjectParameterivEXT",
             unsafe extern "system" fn(u32, u32, *const i32)
         );
         let import_memory = load!(
-            egl,
+            lookup,
             "glImportMemoryFdEXT",
             unsafe extern "system" fn(u32, u64, u32, i32)
         );
         let storage = load!(
-            egl,
+            lookup,
             "glTexStorageMem2DEXT",
             unsafe extern "system" fn(u32, i32, u32, i32, i32, u32, u64)
         );
-        let gen_semaphores = load!(egl, "glGenSemaphoresEXT", Generate);
+        let gen_semaphores = load!(lookup, "glGenSemaphoresEXT", Generate);
         let import_semaphore = load!(
-            egl,
+            lookup,
             "glImportSemaphoreFdEXT",
             unsafe extern "system" fn(u32, u32, i32)
         );
-        let wait = load!(egl, "glWaitSemaphoreEXT", Barrier);
-        let signal = load!(egl, "glSignalSemaphoreEXT", Barrier);
-        let delete_memory = load!(egl, "glDeleteMemoryObjectsEXT", Delete);
-        let delete_semaphores = load!(egl, "glDeleteSemaphoresEXT", Delete);
+        let wait = load!(lookup, "glWaitSemaphoreEXT", Barrier);
+        let signal = load!(lookup, "glSignalSemaphoreEXT", Barrier);
+        let delete_memory = load!(lookup, "glDeleteMemoryObjectsEXT", Delete);
+        let delete_semaphores = load!(lookup, "glDeleteSemaphoresEXT", Delete);
 
         // SAFETY: All dispatch and device checks precede the first import. Zero
         // names are ignored by both EXT deletion functions on partial failure.
         unsafe {
-            let texture = gl.create_texture()?;
-            let framebuffer = gl
-                .create_framebuffer()
-                .inspect_err(|_| gl.delete_texture(texture))?;
+            let texture = gl.create_texture().inspect_err(|_| {
+                let _ = target.error_code();
+            })?;
+            let framebuffer = gl.create_framebuffer().inspect_err(|_| {
+                if target.error_code().is_ok() {
+                    gl.delete_texture(texture);
+                }
+            })?;
             let mut blitter = Self {
                 width: width as i32,
                 height: height as i32,
@@ -177,7 +191,7 @@ impl Blitter {
                 create_memory(1, &mut blitter.memory);
                 gen_semaphores(2, blitter.semaphores.as_mut_ptr());
                 parameter(blitter.memory, DEDICATED_MEMORY_OBJECT_EXT, &1);
-                check(gl, "creating GL external objects")?;
+                check(target, "creating GL external objects")?;
 
                 // Only a successful import consumes its fd. Check each call in
                 // isolation so an unrelated GL error cannot cause a double close.
@@ -187,11 +201,11 @@ impl Blitter {
                     HANDLE_TYPE_OPAQUE_FD_EXT,
                     memory.as_raw_fd(),
                 );
-                check(gl, "importing GL memory")?;
+                check(target, "importing GL memory")?;
                 let _ = memory.into_raw_fd();
                 for (name, fd) in blitter.semaphores.into_iter().zip([ready, done]) {
                     import_semaphore(name, HANDLE_TYPE_OPAQUE_FD_EXT, fd.as_raw_fd());
-                    check(gl, "importing GL semaphore")?;
+                    check(target, "importing GL semaphore")?;
                     let _ = fd.into_raw_fd();
                 }
 
@@ -206,7 +220,7 @@ impl Blitter {
                     blitter.memory,
                     0,
                 );
-                check(gl, "binding external GL texture storage")?;
+                check(target, "binding external GL texture storage")?;
                 gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(framebuffer));
                 gl.framebuffer_texture_2d(
                     glow::DRAW_FRAMEBUFFER,
@@ -216,16 +230,20 @@ impl Blitter {
                     0,
                 );
                 let status = gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER);
-                check(gl, "attaching external GL texture")?;
+                check(target, "attaching external GL texture")?;
                 if status != glow::FRAMEBUFFER_COMPLETE {
                     return Err(format!("incomplete GL interop framebuffer: 0x{status:04x}"));
                 }
                 Ok(())
             })();
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, previous_draw);
-            gl.bind_texture(glow::TEXTURE_2D, previous_texture);
-            if let Err(error) = result.and_then(|()| check(gl, "restoring GL bindings")) {
-                blitter.destroy(gl);
+            // Even a failed import normally restores state. Once loss is
+            // reported, neither restoration nor explicit deletion is valid.
+            if !target.lost.get() {
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, previous_draw);
+                gl.bind_texture(glow::TEXTURE_2D, previous_texture);
+            }
+            if let Err(error) = result.and(check(target, "restoring GL bindings")) {
+                blitter.destroy(target);
                 return Err(error);
             }
             Ok(blitter)
@@ -234,12 +252,9 @@ impl Blitter {
 
     /// Vulkan must have submitted the release and ready signal. On error retire
     /// this pair: never submit a Vulkan wait for an unconfirmed done signal.
-    pub(super) unsafe fn blit(
-        &self,
-        gl: &glow::Context,
-        source: glow::Framebuffer,
-        flip_y: bool,
-    ) -> Result<(), &'static str> {
+    pub(super) unsafe fn blit(&self, target: &Target, flip_y: bool) -> Result<(), &'static str> {
+        let gl = &target.gl;
+        let source = target.framebuffer;
         let texture = self.texture.0.get();
         let [ready, done] = self.semaphores;
         let (y0, y1) = if flip_y {
@@ -250,11 +265,11 @@ impl Blitter {
         // SAFETY: The owning context is current. Each barrier names exactly the
         // imported texture, with no buffer barriers and one matching layout.
         unsafe {
-            if gl.get_error() != glow::NO_ERROR {
+            if !target.no_error()? {
                 return Err("GL error before interop wait");
             }
             (self.wait)(ready, 0, ptr::null(), 1, &texture, &LAYOUT_GENERAL_EXT);
-            if gl.get_error() != glow::NO_ERROR {
+            if !target.no_error()? {
                 return Err("GL interop wait failed");
             }
             let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
@@ -312,14 +327,14 @@ impl Blitter {
                     gl.enable(glow::SCISSOR_TEST);
                 }
             }
-            let error = gl.get_error();
+            let copied = target.no_error()?;
             // Balance a successful wait even when the copy failed.
             // EXT_external_objects §4.2.4: SignalSemaphoreEXT flushes the stream.
             (self.signal)(done, 0, ptr::null(), 1, &texture, &LAYOUT_GENERAL_EXT);
-            if gl.get_error() != glow::NO_ERROR {
+            if !target.no_error()? {
                 return Err("GL interop signal failed");
             }
-            if error != glow::NO_ERROR {
+            if !copied {
                 return Err("GL interop framebuffer blit failed");
             }
         }
@@ -327,7 +342,11 @@ impl Blitter {
     }
 
     /// Call exactly once with the owning context current, after final use.
-    pub(super) unsafe fn destroy(&self, gl: &glow::Context) {
+    pub(super) unsafe fn destroy(&self, target: &Target) {
+        if target.lost.get() {
+            return;
+        }
+        let gl = &target.gl;
         // SAFETY: The caller owns these names and keeps the dispatch table live.
         unsafe {
             gl.delete_framebuffer(self.framebuffer);

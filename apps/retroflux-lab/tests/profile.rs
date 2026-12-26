@@ -361,6 +361,17 @@ fn offline_queries_accept_captures_and_write_only_json_to_stdout() {
     assert_eq!(result["pair"]["faster"]["first"], 10);
     assert_eq!(result["pair"]["slower"]["name"], "demo/second");
     assert_eq!(result["pair"]["gap_ns"], 40.0);
+    assert_eq!(result["pair"]["drilldowns"], other["drilldowns"]);
+    let groups = &result["pair"]["distributions"];
+    assert_eq!(groups["ppu.path"]["faster"]["total"], "3");
+    assert_eq!(
+        groups["ppu.path"]["slower"]["buckets"]["cached"]["pct"],
+        100.
+    );
+    assert_eq!(
+        groups["ppu.miss"],
+        json!({"faster":null,"slower":null,"different_bucket_sets":false})
+    );
     let data = query("opportunities", &["--input", "second.json"]);
     assert!(data.status.success(), "{data:?}");
     let result: Value = serde_json::from_slice(&data.stdout).unwrap();

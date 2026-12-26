@@ -44,8 +44,83 @@ physical input. The automated 30-frame check doesn't drive the menu.
 On macOS with MoltenVK, `mise run sdk:graphics:macos-vulkan` loads a
 Vulkan-only Pulse export in a fresh desktop session with a shader and the
 game menu enabled. Automatic negotiation must deliver the Vulkan interface,
-at least 30 readbacks and a live window. Software fallback does not pass. This test
-does not exercise menu interactions or claim GPU sharing.
+at least 30 GPU frames, zero readbacks and a live window. `mise run sdk:graphics`
+checks OpenGL Core on macOS with the same transfer requirement. These
+tests do not exercise menu interactions.
+
+## When frames cross to the CPU
+
+- Native Linux GL/Vulkan presentation, the Linux GPU bridge and shared
+  handheld GLES keep display frames on the GPU. A GPU blit or mailbox copy
+  is not a host readback. Repeats reuse the last image; Vulkan still retires
+  commands and signals any reuse semaphore.
+- On macOS, GL Core blits to an IOSurface and Vulkan copies into an
+  exportable MoltenVK image. Metal copies either into a retained display
+  texture. This avoids CPU pixel transfers, not synchronization. See
+  [hardware transfer and effects](architecture.md#hardware-transfer-and-effects).
+- Desktop GLES and unshared fallback displays still need
+  CPU pixels. If a sink declines a transferred GPU frame, capture the
+  display lease rather than reading the core image after returning it.
+- Manual state saves can request an unfiltered preview. Opening the menu
+  or reading an existing preview doesn't capture a new frame. Software
+  frames start in CPU memory; uploading them isn't readback.
+- The [libretro callback](../crates/retroflux-libretro/src/loader/callbacks.rs)
+  lets the headless CLI and Lab timing worker count a new frame without
+  fetching pixels. GL finishes rendering; Vulkan validates the image,
+  submits core work and waits on a fence even for direct queue submissions.
+  This isn't a duplicate or a skipped guest step. Pixel sinks, verification,
+  SDK offscreen capture and `--compatibility-report` retain their transfers.
+
+This is host policy. At RetroArch `69a4f0ea`, [GL screenshots](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl3.c#L4152-L4175)
+and [Vulkan readback](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L5089-L5110)
+are also separate from ordinary display. The [Vulkan interface](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/libretro-common/include/libretro_vulkan.h#L442-L479)
+still requires command submission and queue synchronization.
+
+## Frontend regression checks
+
+Use two **trusted Git checkouts** on the same idle machine, with the same
+compiler, release settings, power mode and display settings. Both builds run
+native code. Use an absolute path to the baseline; local edits count. Each checkout
+builds into its own `target/` regardless of `CARGO_TARGET_DIR`. Start
+by comparing the current build against itself to estimate noise.
+
+```sh
+mise run frontend:bench -- --base .
+mise run frontend:bench -- --base /path/to/baseline --json /tmp/frontend-pairs.json
+```
+
+On Linux (GNU `/usr/bin/time`) and macOS, this builds both sides before
+measuring, uses the **same software Pulse core** from the candidate in both
+and needs no ROM, display or sound device. Each row is lower-is-better:
+
+- `pulse.launch_ms`: process launch through one headless frame and exit.
+  Includes loader, report and teardown, **not** time to first visible pixel.
+  `pulse.600000_ms` measures the same unpaced CLI through 600,000 frames.
+  `pulse.peak_bytes` uses a separate long run under the system time utility.
+  Missing presentations, unexpected sample counts, hardware or repeats fail.
+- `audio.*.us_step`: streaming conversion, queue and simulated rendering
+  from [four source rates](audio-quality.md#device-free-comparison) to 48 kHz.
+- `video.*.us_frame`: software XRGB conversion and handoff, or RGB565
+  handoff and Fit scaling to each named size. These isolated stages aren't
+  concurrent with the headless run; don't add their times to it.
+
+For real windowed measurements **instead**, append `--macos-vulkan` with
+the [Vulkan prerequisites](#macos-vulkan-readback-baseline) on both sides.
+Both need the six-case harness introduced in `caad95a`. It checks readback
+counts and measures CPU/frame, p95 frame interval, callback time and peak
+RSS per case. Don't compare readback with a GPU sharing path as if they
+were identical work.
+
+After an unmeasured warmup per side, the driver alternates AB/BA over six
+pairs (override with even `--pairs` ≥ 4). It reports both medians, the
+median **within-pair** percentage change and its median absolute deviation
+(MAD). Exit status is nonzero on execution or evidence errors, or if any
+row slows by at least 5% (`--threshold`), exceeds twice its MAD and is
+slower in at least 75% of pairs. Recheck flags on a quiet host before
+attributing them to code; a noisy run isn't evidence of equivalence.
+The optional new JSON file retains the two revisions, dirty flags and raw
+pairs in baseline/candidate order. Keep results outside the checkout.
+`mise run check` tests the comparison logic, not wall-clock thresholds.
 
 ## GL benchmark
 
@@ -224,6 +299,45 @@ per-run sample-to-present-call p50 in ms, not GPU or display latency.
 
 Compare within rows. The small samples and overlapping GL effects ranges
 don't support claims about shader cost or parity with RetroArch.
+
+## Vulkan host conversion
+
+`mise run vulkan:bench:copy` compares the previous copy-then-convert
+loop with direct conversion into native-endian opaque XRGB. It checks the
+bytes first and alternates order for 11 pairs. On an M4 Max (macOS arm64,
+Rust 1.99.0 release), one run gave these median µs/frame:
+
+| Input | 320×240 | 1280×960 | 2560×1920 |
+| --- | ---: | ---: | ---: |
+| RGBA | 35.2 → 3.9 | 552 → 85 | 2233 → 345 |
+| BGRA | 15.3 → 3.7 | 241 → 76 | 971 → 345 |
+
+This isolates CPU conversion with reused host buffers. Real mapped memory,
+GPU synchronization, texture upload and presentation aren't measured.
+[RetroArch's viewport readback](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L5805-L5930)
+also converts from staging memory. Its [Vulkan presentation path](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L4844-L4865)
+can consume the core's Vulkan view directly. Neither choice is a libretro
+requirement. Retroflux uses a separate Metal mailbox rather than depending
+on the core to create exportable textures.
+
+## macOS Vulkan readback baseline
+
+On a logged-in macOS desktop with MoltenVK, Python 3 and the Vulkan SDK
+headers, set `CPATH` to include both the SDK include directory and
+`libretro-common/include` from RetroArch
+`69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576` (for `libretro_vulkan.h`).
+Run `mise run vulkan:bench:macos`. No ROM is needed.
+
+Each child runs the [synthetic core](../tools/vulkan-bench.c) through the
+windowed player at 320×240, 1280×960 or 2560×1920, with scanlines off or on.
+The task runs the six cases twice: first forcing one readback per frame,
+then requiring one Metal transfer per frame and **zero readbacks**. Both
+require GPU command execution. Compare
+process CPU/frame, paced frame interval p95 and peak process RSS through
+frame 210 (including startup). Timing covers 180 intervals after 30 warmup
+frames, not GPU execution alone or capture-to-display latency. RSS is not
+a GPU allocation count. Repeat on the same idle machine and confirm with
+authorized PSX workloads separately.
 
 ## Vulkan transfer benchmark
 

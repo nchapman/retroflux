@@ -54,6 +54,11 @@ and [state](../apps/retroflux/tests/states.rs) tests and launcher resume tests:
 mise run saves:check
 ```
 
+Both this task and `mise run check` run `saves:recovery` with the debug-only
+storage simulator. It injects failures on either side of rename and truncation
+during staging. These tests check which images survive; they don't simulate
+the durability of a physical storage device after power loss.
+
 Unlike the [Lab battery probe](suites.md), these tests check files across
 processes with local diagnostic cores and temporary directories. They cover
 save restoration, opt-out and failure handling. Persisting RTC bytes doesn't

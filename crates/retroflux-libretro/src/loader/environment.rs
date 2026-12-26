@@ -76,7 +76,7 @@ pub(super) struct Environment {
     pub(super) video_scratch: Vec<u8>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) hardware: Option<super::hardware::Hardware>,
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
     pub(super) require_gpu: bool,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub(super) native: Option<super::NativeWindow>,
@@ -114,7 +114,7 @@ impl Environment {
             path: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             hardware: None,
-            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             require_gpu: false,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             native: None,
@@ -595,7 +595,10 @@ impl Environment {
                     data.cast::<u32>().write(self.target_sample_rate);
                 }
                 RETRO_ENVIRONMENT_GET_CAN_DUPE => {
-                    self.can_dupe = host.is_some_and(|h| h.video.supports_repeat());
+                    // Disc hooks borrow no host, but still query the same sink.
+                    if let Some(host) = host {
+                        self.can_dupe = host.video.supports_repeat();
+                    }
                     data.cast::<bool>().write(self.can_dupe);
                 }
                 RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => {

@@ -19,7 +19,7 @@ const MIN_GAMES: usize = 2;
 
 #[derive(Default)]
 struct Signal {
-    observed: usize,
+    observed: Coverage,
     active: usize,
     positive: Coverage,
     movement: Movement,
@@ -111,7 +111,7 @@ impl Suite {
         link: Option<&Association<'_>>,
     ) {
         let signal = self.signals.entry(key.to_owned()).or_default();
-        signal.observed += 1;
+        signal.observed.add(self.exposure.current);
         signal.active += usize::from(active > 0);
         let Some(link) = link else { return };
         if link.r >= 0.5 && link.slow_mean > link.typical_mean {
@@ -157,7 +157,7 @@ impl Suite {
                     .iter()
                     .map(|(game, r, delta)| json!({"game":game,"r":r,"delta_r":delta}))
                     .collect();
-                json!({"counter":counter,"games":hits.len(),"observed_games":s.observed,
+                json!({"counter":counter,"games":hits.len(),"observed_games":s.observed.games,
                 "example":example,"r":r,"delta_r":delta,"hits":hits})
             })
             .collect();
@@ -168,7 +168,7 @@ impl Suite {
             .collect();
         signals.sort_by_key(|(_, s)| std::cmp::Reverse(s.positive.games.max(s.negative.games)));
         let signals: Vec<_> = signals.into_iter().take(LIMIT).map(|(counter,s)| json!({
-            "counter":counter, "observed_games":s.observed, "active_games":s.active,
+            "counter":counter, "observed_games":s.observed.games, "active_games":s.active,
             "positive_games":s.positive.games, "negative_games":s.negative.games, "example":s.example, "r":s.r
         })).collect();
         let mut leaves: Vec<_> = self.leaves.into_iter().collect();
@@ -234,7 +234,14 @@ mod tests {
             }
             inspect(&mut suite, name, json!([slow, slow]), counters, json!([]));
         }
-        inspect(&mut suite, "missing", json!([[170]]), json!({}), json!([]));
+        inspect(
+            &mut suite,
+            "idle",
+            json!([[70]]),
+            json!({"flip":[0]}),
+            json!([]),
+        );
+        inspect(&mut suite, "missing", json!([[100]]), json!({}), json!([]));
         let result = suite.summary();
         assert_eq!(result["signals"][0]["positive_games"], 3);
         assert!(
@@ -245,16 +252,19 @@ mod tests {
                 .all(|s| s["counter"] != "rare")
         );
         let exp = &result["exposure"];
-        assert_eq!(exp["frames"], 101);
+        assert_eq!(exp["frames"], 102);
         assert_eq!(exp["time_ns"], "5000");
         assert_eq!(exp["signals"].as_array().unwrap().len(), LIMIT);
         assert_eq!(
             exp["signals"][0],
             json!({"counter":"flip", "direction":"negative",
-            "games":2, "observed_games":5, "frames":40, "time_ns":"4200", "time_pct":84.})
+            "games":2, "observed_games":6, "observed_frames":101, "observed_time_ns":"4900",
+            "frames":40, "time_ns":"4200", "time_pct":84.})
         );
         assert_eq!(exp["signals"][1]["counter"], "rare");
         assert_eq!(exp["signals"][1]["direction"], "positive");
+        assert_eq!(exp["signals"][1]["observed_frames"], 40);
+        assert_eq!(exp["signals"][1]["observed_time_ns"], "4200");
         assert_eq!(exp["signals"][2]["time_ns"], "630");
         assert_eq!(exp["self_shares"], json!([]));
         assert_eq!(exp["inclusive_shares"], json!([]));

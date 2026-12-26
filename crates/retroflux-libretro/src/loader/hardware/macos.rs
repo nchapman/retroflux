@@ -89,6 +89,8 @@ impl Gl {
             context: Context { handle, framework },
             request,
             target: None,
+            #[cfg(feature = "gpu")]
+            transfer: None,
         })
     }
 
@@ -125,6 +127,51 @@ impl Gl {
         }
         .ok()
         .map(|f| *f)
+    }
+}
+
+#[cfg(feature = "gpu")]
+impl super::Hardware {
+    pub(in crate::loader) fn connect(
+        &mut self,
+        output: retroflux_gpu::Output,
+    ) -> Result<(), String> {
+        match self {
+            Self::Vulkan { backend, .. } => backend.connect(output),
+            Self::Gl(gl) if gl.transfer.is_none() => {
+                gl.transfer = Some(super::metal::Transfer::new(output));
+                Ok(())
+            }
+            Self::Gl(_) => Err("display already connected".into()),
+        }
+    }
+
+    pub(in crate::loader) fn render(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<retroflux_gpu::Frame>, String> {
+        if !self.fits(width, height) {
+            return Err("invalid hardware frame size".into());
+        }
+        match self {
+            Self::Vulkan {
+                backend, request, ..
+            } => backend.render(width, height, request.bottom_left_origin),
+            Self::Gl(gl) => {
+                let Some(mut transfer) = gl.transfer.take() else {
+                    return Ok(None);
+                };
+                // A transient binding error must leave the mailbox intact for
+                // the next call under the owning context. Transfer handles
+                // cleanup of failed blits while that context is current.
+                let result = gl.read_target().map_err(String::from).and_then(|target| {
+                    transfer.render(target, width, height, gl.request.bottom_left_origin)
+                });
+                gl.transfer = Some(transfer);
+                result.map(Some)
+            }
+        }
     }
 }
 

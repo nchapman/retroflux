@@ -279,8 +279,9 @@ uses 3.2 and 4.1 Core profiles and can share contexts with the display.
 requests Core on Apple, normally 3.2 but 4.3 for its optional order-independent
 transparency renderer. Neither profile selection nor display sharing is a
 libretro requirement. Retroflux chooses CGL 4.1 for the common framebuffer
-path, rejects higher requests and reads back without a shared display.
-This also works in a Lab worker without a Cocoa window.
+path and rejects higher requests. A Metal display can share an IOSurface
+with CGL without sharing a GL context. CPU readback still works in a Lab
+worker without a Cocoa window.
 
 ### Linux hardware playback
 
@@ -349,16 +350,21 @@ comparison. See [hardware transfer](architecture.md#hardware-transfer-and-effect
   Our display device can't sample that view directly. A format-converting
   blit uses the image, not the view, and can decode sRGB midtones. We copy
   compatible 32-bit color texels and interpret channel order per refresh.
-  For bottom-up images, we copy into a reusable private image first and flip
+  On Linux, for bottom-up images we copy into a reusable private image and flip
   with one nearest blit between matching optimal RGBA8 UNORM images. This
   avoids per-row copies without blitting from a core-defined format.
   RetroArch [rotates frame fences](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L1306-L1333);
   libretro requires [safe sync-index reuse](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro_vulkan.h#L400-L451),
-  not a CPU stall on every new frame. We rotate three producer slots and
+  not a CPU stall on every new frame. On Linux we rotate three producer slots and
   wait before publishing the next index. A transfer barrier orders reuse
   of the shared mailbox and scratch image on the producer queue; external
   semaphores order access by the two devices. The [Vulkan benchmark](hardware-bench.md#vulkan-transfer-benchmark)
   reports the slot wait separately.
+  On macOS, [MoltenVK 1.4.2](https://github.com/KhronosGroup/MoltenVK/blob/v1.4.2/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm#L5043-L5075)
+  returns the underlying Metal texture for a requested image. We explicitly
+  opt our mailbox into export at creation and retain that texture, not a
+  core-owned view. Bottom-up transfers reverse destination rows in the copy.
+  A Vulkan fence precedes the Metal copy, whose completion gates mailbox reuse.
   [Device tests](../crates/retroflux-libretro/src/loader/vulkan/tests.rs)
   change views on one image; [presentation tests](../crates/retroflux-video/src/presenter/tests.rs)
   check midtones and shader input for linear and sRGB targets.

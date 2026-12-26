@@ -261,24 +261,38 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                 r.env.has_video = true;
                 return Ok(());
             }
-            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            #[cfg(feature = "gpu")]
             let external = hw.render(width, height).unwrap_or_else(|error| {
                 eprintln!("Hardware video: {error}");
                 None
             });
-            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            #[cfg(feature = "gpu")]
             let shared = external
                 .as_ref()
                 .is_some_and(|frame| host.video.submit_external(frame));
-            #[cfg(not(all(target_os = "linux", feature = "gpu")))]
+            #[cfg(not(feature = "gpu"))]
             let shared = false;
-            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            #[cfg(feature = "gpu")]
             if !shared && r.env.require_gpu {
                 return Err("required GPU frame transfer unavailable");
             }
+            // Only untransferred frames can finish here. Even a declined
+            // display lease has queued the source work; never resubmit it or
+            // treat that asynchronous handoff as synchronous completion.
+            #[cfg(feature = "gpu")]
+            let untransferred = external.is_none();
+            #[cfg(not(feature = "gpu"))]
+            let untransferred = true;
+            // Compatibility probes intentionally exercise the full transfer.
+            if untransferred && r.env.report.is_none() && host.video.accepts_without_pixels() {
+                hw.finish_without_pixels(width, height)?;
+                host.video.submit_without_pixels();
+                r.env.has_video = true;
+                return Ok(());
+            }
             if !shared {
                 let scratch = &mut r.env.video_scratch;
-                #[cfg(all(target_os = "linux", feature = "gpu"))]
+                #[cfg(feature = "gpu")]
                 if let Some(frame) = external {
                     // The Vulkan source may have returned to the core already.
                     // A declining sink must read the display lease, not the source.
@@ -291,7 +305,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                 } else {
                     hw.read(width, height, scratch)?;
                 }
-                #[cfg(not(all(target_os = "linux", feature = "gpu")))]
+                #[cfg(not(feature = "gpu"))]
                 hw.read(width, height, scratch)?;
                 host.video.submit_frame(VideoFrame {
                     data: &r.env.video_scratch,

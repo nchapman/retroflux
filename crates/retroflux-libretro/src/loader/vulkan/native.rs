@@ -9,7 +9,7 @@ use retroflux_video::surface::{Rebuild, Recovery, Redraw, vulkan, vulkan_error};
 
 use super::super::NativeWindow;
 use super::context::Context;
-use super::frame::{Frame, SLOTS, Shared, Source};
+use super::frame::{Frame, SLOTS, Shared, Source, acquired, finish_refresh};
 use super::readback::Readback;
 
 use pipeline::Pipeline;
@@ -147,7 +147,11 @@ impl Presenter {
             .wait(&self.shared)
     }
 
-    fn acquire(&mut self, ctx: &Context, slot: usize) -> Result<Option<u32>, &'static str> {
+    fn acquire(
+        &mut self,
+        ctx: &Context,
+        slot: usize,
+    ) -> Result<Option<u32>, Box<dyn std::error::Error>> {
         let Some(size) = self.window.drawable_size() else {
             // Still submit core work and retain the frame for restoration.
             return Ok(None);
@@ -158,10 +162,7 @@ impl Presenter {
             |error| vulkan_error(error.as_ref()),
         );
         self.recovery = recovery;
-        result.map(Option::flatten).map_err(|error| {
-            eprintln!("Hardware video: {error}");
-            "acquiring Vulkan swapchain image"
-        })
+        result.map(Option::flatten)
     }
 
     fn try_acquire(
@@ -172,7 +173,12 @@ impl Presenter {
         work: Rebuild,
     ) -> Result<Option<u32>, Box<dyn std::error::Error>> {
         if work != Rebuild::None || self.chain.as_ref().is_none_or(|chain| chain.size != size) {
-            self.drain()?;
+            if let Err(error) = self.drain() {
+                if error == super::context::DEVICE_LOST {
+                    return Err(vk::Result::ERROR_DEVICE_LOST.into());
+                }
+                return Err(error.into());
+            }
             // A resize can happen while paused. Don't keep superseded targets
             // alive in dormant core slots; the current scene stays independent.
             for slot in &mut self.slots {
@@ -183,7 +189,20 @@ impl Presenter {
             if work == Rebuild::Surface {
                 ctx.recreate_surface(self.entry)?;
             }
-            self.chain = Swapchain::try_create(self.entry, ctx, size)?;
+            self.chain = Swapchain::try_create(self.entry, ctx, size).map_err(|error| {
+                // Pipeline/target creation can erase the raw result. The old
+                // chain is drained; check for loss before recovering core work.
+                if !error.is::<vk::Result>()
+                    && self.shared.with_queue(|| {
+                        // SAFETY: The negotiated queue is externally synchronized.
+                        unsafe { self.device.queue_wait_idle(self.queue) }
+                    }) == Err(vk::Result::ERROR_DEVICE_LOST)
+                {
+                    eprintln!("Rebuilding Vulkan swapchain: {error}");
+                    return Box::new(vk::Result::ERROR_DEVICE_LOST) as Box<dyn std::error::Error>;
+                }
+                error
+            })?;
         }
         let Some(chain) = self.chain.as_ref() else {
             return Ok(None);
@@ -267,20 +286,22 @@ impl Presenter {
         aspect: Option<f32>,
     ) -> Result<(), &'static str> {
         let index = self.shared.index() as usize;
-        self.render(
-            ctx,
-            index,
-            frame,
-            Some(Fresh {
-                extent: vk::Extent2D {
-                    width: size.0,
-                    height: size.1,
-                },
-                flip,
-                aspect,
-            }),
-        )?;
-        self.retire_next()
+        let result = self
+            .render(
+                ctx,
+                index,
+                frame,
+                Some(Fresh {
+                    extent: vk::Extent2D {
+                        width: size.0,
+                        height: size.1,
+                    },
+                    flip,
+                    aspect,
+                }),
+            )
+            .and_then(|_| self.retire_next());
+        finish_refresh(result, || self.slots[index].commands.wait(&self.shared))
     }
 
     // True only if presentation lost a race with swapchain invalidation.
@@ -288,15 +309,16 @@ impl Presenter {
         &mut self,
         ctx: &Context,
         index: usize,
-        mut frame: Frame,
+        frame: Frame,
         fresh: Option<Fresh>,
     ) -> Result<bool, &'static str> {
-        // Normally already retired by retire_next. Redraw uses its own slot;
-        // also cover a retry after queue_present failed before index advance.
+        // Core slots retire before publication. Redraw uses its own slot.
         self.slots[index].commands.wait(&self.shared)?;
-        // Fatal acquisition errors (including device loss) must not take the
-        // recording-error path and submit more work on a failed device.
-        let image = self.acquire(ctx, index)?;
+        let (image, mut frame) = acquired(self.acquire(ctx, index), frame, |frame| {
+            self.slots[index]
+                .commands
+                .submit_native(ctx, &self.shared, frame, None)
+        })?;
         self.missed = true;
         if image.is_some() {
             frame.waits.push(self.slots[index].available);
@@ -307,21 +329,33 @@ impl Presenter {
             // Consume any acquisition, valid core commands and signals even
             // on rejection. Recreate before reusing an unpresented image.
             self.recovery.abandon();
-            self.slots[index]
-                .commands
-                .submit(ctx, &self.shared, frame)?;
+            if let Err(failure) =
+                self.slots[index]
+                    .commands
+                    .submit_native(ctx, &self.shared, frame, None)
+            {
+                eprintln!("Retiring rejected Vulkan frame: {failure}");
+            }
             return Err(error);
         }
         let slot = &self.slots[index];
         // Only reacquiring THIS image lets us signal this semaphore again.
         let finished = image.map(|i| self.chain.as_ref().unwrap().targets[i as usize].finished);
-        slot.commands
-            .submit_signaling(ctx, &self.shared, frame, finished)?;
+        if let Err(error) = slot
+            .commands
+            .submit_native(ctx, &self.shared, frame, finished)
+        {
+            self.recovery.abandon();
+            return Err(error);
+        }
         self.scene = slot.scene.clone();
         let (Some(image), Some(finished)) = (image, finished) else {
             return Ok(false);
         };
-        self.present_image(image, finished)
+        self.present_image(image, finished).inspect_err(|_| {
+            // A rejected present may not have consumed the finished signal.
+            self.recovery.abandon();
+        })
     }
 
     fn record(

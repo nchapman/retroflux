@@ -167,14 +167,21 @@ pub(super) fn bucket(key: &str) -> Option<(&str, &str)> {
     (!group.is_empty() && !name.is_empty()).then_some((group, name))
 }
 
-fn distributions(case: &Case, suite: &mut Suite) -> Value {
+pub(super) fn distributions(
+    case: &Case,
+    range: std::ops::Range<usize>,
+    include: impl Fn(&str) -> bool,
+    mut suite: Option<&mut Suite>,
+) -> Value {
     let mut groups: BTreeMap<_, BTreeMap<_, u128>> = BTreeMap::new();
     for (key, series) in &case.counters {
-        if let Some((group, name)) = bucket(key) {
-            groups
-                .entry(group)
-                .or_default()
-                .insert(name, series.iter().copied().map(u128::from).sum());
+        if let Some((group, name)) = bucket(key)
+            && include(group)
+        {
+            groups.entry(group).or_default().insert(
+                name,
+                series[range.clone()].iter().copied().map(u128::from).sum(),
+            );
         }
     }
     let mut result = json!({});
@@ -183,7 +190,9 @@ fn distributions(case: &Case, suite: &mut Suite) -> Value {
         let mut buckets = json!({});
         for (name, count) in entries {
             let pct = (total > 0).then(|| 100. * count as f64 / total as f64);
-            suite.bucket(&case.name, group, name, pct);
+            if let Some(suite) = suite.as_deref_mut() {
+                suite.bucket(&case.name, group, name, pct);
+            }
             // Even individually JS-safe counts can overflow a u64 in aggregate.
             buckets[name] = json!({"count": count.to_string(), "pct": pct});
         }
@@ -202,7 +211,7 @@ pub(super) fn inspect(case: &Case, times: &[u64], suite: &mut Suite, focus: Opti
             "No work counters. Recapture with instrumentation before inferring guest behavior.",
         );
     }
-    let groups = distributions(case, suite);
+    let groups = distributions(case, 0..times.len(), |_| true, Some(suite));
     if groups == json!({}) && !case.counters.is_empty() {
         warnings.push(
             "No contextual distributions. Totals can hide short runs or concentrated activity.",

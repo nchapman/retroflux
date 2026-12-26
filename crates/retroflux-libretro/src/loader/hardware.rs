@@ -14,13 +14,15 @@ use super::vulkan::Vulkan;
 use super::{HardwareApi, callbacks};
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(target_os = "macos", feature = "gpu"))]
+mod metal;
 use crate::CoreError;
 #[cfg(target_os = "macos")]
 use macos::Current;
 
 #[cfg(all(target_os = "linux", feature = "gles"))]
 pub(crate) mod gles;
-#[cfg(all(target_os = "linux", feature = "gpu"))]
+#[cfg(any(test, all(target_os = "linux", feature = "gpu")))]
 mod interop;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod native;
@@ -66,6 +68,8 @@ pub(super) struct Gl {
     target: Option<Box<Target>>,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     transfer: Option<transfer::Transfer>,
+    #[cfg(all(target_os = "macos", feature = "gpu"))]
+    transfer: Option<metal::Transfer>,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     native: Option<native::Surface>,
 }
@@ -187,6 +191,10 @@ impl Drop for Gl {
                 Ok(_current) => {
                     #[cfg(all(target_os = "linux", feature = "gpu"))]
                     self.disconnect();
+                    #[cfg(all(target_os = "macos", feature = "gpu"))]
+                    if let (Some(transfer), Some(target)) = (&mut self.transfer, &self.target) {
+                        transfer.clear(target);
+                    }
                     if let Some(target) = self.target.take() {
                         // SAFETY: The target belongs to this current context.
                         unsafe { target.destroy() };
@@ -327,8 +335,7 @@ impl Hardware {
             Self::Gl(gl) => gl
                 .target
                 .as_ref()
-                .filter(|t| !t.lost.get())
-                .and(gl.request.context_destroy),
+                .and_then(|t| t.destroy_callback(gl.request.context_destroy)),
             Self::Vulkan { request, ready, .. } => {
                 ready.then_some(request.context_destroy).flatten()
             }
@@ -364,6 +371,36 @@ impl Hardware {
         Ok(())
     }
 
+    /// Keep timing sinks synchronous without staging or mapping an image.
+    pub(super) fn finish_without_pixels(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> Result<(), &'static str> {
+        if !self.fits(width, height) {
+            return Err("invalid hardware frame dimensions");
+        }
+        match self {
+            Self::Gl(gl) => {
+                let target = gl.read_target()?;
+                target.clear_errors()?;
+                // SAFETY: The owning context is current. Finish core rendering
+                // before returning its target, as synchronous readback would.
+                unsafe { target.gl.finish() };
+                target
+                    .no_error()?
+                    .then_some(())
+                    .ok_or("GL frame completion failed")
+            }
+            Self::Vulkan {
+                backend,
+                ready: true,
+                ..
+            } => backend.finish(width, height, None),
+            _ => Err("hardware frame before reset"),
+        }
+    }
+
     pub(super) fn read(
         &self,
         width: u32,
@@ -377,14 +414,7 @@ impl Hardware {
         pixels.resize(pitch * height as usize, 0);
         let flip = match self {
             Self::Gl(gl) => {
-                let target = gl.target.as_ref().ok_or("hardware frame before reset")?;
-                if !gl.is_current() {
-                    return Err("invalid GL context");
-                }
-                #[cfg(all(target_os = "linux", feature = "gles"))]
-                if gl.gles.as_ref().is_some_and(gles::Surface::shared) {
-                    return Err("GLES requires shared texture presentation");
-                }
+                let target = gl.read_target()?;
                 let flip = gl.request.bottom_left_origin;
                 #[cfg(all(target_os = "linux", feature = "gles"))]
                 if gl.embedded() {
@@ -534,6 +564,18 @@ impl Gl {
             return Some(surface.pbuffer);
         }
         None
+    }
+
+    fn read_target(&self) -> Result<&Target, &'static str> {
+        let target = self.target.as_ref().ok_or("hardware frame before reset")?;
+        if !self.is_current() {
+            return Err("invalid GL context");
+        }
+        #[cfg(all(target_os = "linux", feature = "gles"))]
+        if self.gles.as_ref().is_some_and(gles::Surface::shared) {
+            return Err("GLES requires shared texture presentation");
+        }
+        Ok(target)
     }
 
     fn lost(&self) -> bool {
@@ -747,9 +789,13 @@ impl Target {
         }
     }
 
+    fn destroy_callback(&self, callback: retro_hw_context_reset_t) -> retro_hw_context_reset_t {
+        callback.filter(|_| !self.lost.get())
+    }
+
     // Loss can be reported only once. Never retry a fallback transfer or
     // delete names on a context already known to be lost.
-    fn no_error(&self) -> Result<bool, &'static str> {
+    fn error_code(&self) -> Result<u32, &'static str> {
         if self.lost.get() {
             return Err("GL context lost");
         }
@@ -759,7 +805,11 @@ impl Target {
             self.lost.set(true);
             return Err("GL context lost");
         }
-        Ok(error == glow::NO_ERROR)
+        Ok(error)
+    }
+
+    fn no_error(&self) -> Result<bool, &'static str> {
+        Ok(self.error_code()? == glow::NO_ERROR)
     }
 
     fn clear_errors(&self) -> Result<(), &'static str> {

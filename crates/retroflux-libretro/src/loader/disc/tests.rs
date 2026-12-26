@@ -19,6 +19,7 @@ struct Drive {
     refuse: Option<Action>,
     misdirect: Option<u32>,
     on_count: Option<u32>,
+    can_dupe: Option<bool>,
     on_label: Option<u32>,
     response: Option<(&'static [u8], bool)>,
     queries: Vec<u32>,
@@ -62,6 +63,10 @@ extern "C" fn current() -> u32 {
 
 extern "C" fn count() -> u32 {
     if let Some(cmd) = DRIVE.with_borrow(|d| d.on_count) {
+        if cmd == RETRO_ENVIRONMENT_GET_CAN_DUPE {
+            DRIVE.with_borrow_mut(|d| d.can_dupe = query_dupe());
+            return DRIVE.with_borrow(|d| d.images);
+        }
         // SAFETY: The fixture only requests shutdown or deregistration.
         unsafe { callbacks::environment(cmd, ptr::null_mut()) };
     }
@@ -426,4 +431,84 @@ fn image_text_checks_registration_and_routes_each_callback() {
     })
     .unwrap();
     assert!(matches!(result, Err(CoreError::Callback(_))));
+}
+
+fn query_dupe() -> Option<bool> {
+    let mut supported = false;
+    // SAFETY: The query writes one boolean during the callback.
+    unsafe { callbacks::environment(RETRO_ENVIRONMENT_GET_CAN_DUPE, (&raw mut supported).cast()) }
+        .then_some(supported)
+}
+
+#[test]
+fn hostless_disc_status_preserves_negotiated_frame_duplication() {
+    use retroflux_core::{
+        AudioSink, AvInfo, AvSink, Control, Host, InputSource, StereoSample, VideoFrame, VideoSink,
+    };
+
+    #[derive(Default)]
+    struct Sink {
+        supported: bool,
+        frames: usize,
+        repeats: usize,
+    }
+    impl VideoSink for Sink {
+        fn submit_frame(&mut self, _: VideoFrame<'_>) {
+            self.frames += 1;
+        }
+        fn supports_repeat(&self) -> bool {
+            self.supported
+        }
+        fn repeat_frame(&mut self) -> bool {
+            self.repeats += 1;
+            self.supported && self.frames > 0
+        }
+    }
+    impl AudioSink for Sink {
+        fn write_samples(&mut self, _: &[StereoSample]) -> usize {
+            unreachable!()
+        }
+    }
+    impl AvSink for Sink {
+        fn configure(&mut self, _: AvInfo) -> bool {
+            unreachable!()
+        }
+    }
+    impl InputSource for Sink {
+        fn poll(&mut self) {
+            unreachable!()
+        }
+        fn state(&self, _: u32, _: Control) -> i16 {
+            unreachable!()
+        }
+    }
+    for supported in [false, true] {
+        let mut env = register(EXT);
+        let mut video = Sink {
+            supported,
+            ..Sink::default()
+        };
+        let mut host = Host {
+            video: &mut video,
+            audio: &mut Sink::default(),
+            input: &mut Sink::default(),
+            av: &mut Sink::default(),
+        };
+        invoke(&mut env, Some(&mut host), true, || {
+            assert_eq!(query_dupe(), Some(supported));
+            static PIXEL: u16 = 0;
+            // SAFETY: One packed 16-bit pixel in the default format.
+            unsafe { callbacks::video((&raw const PIXEL).cast(), 1, 1, 2) };
+        })
+        .unwrap();
+        DRIVE.with_borrow_mut(|d| d.on_count = Some(RETRO_ENVIRONMENT_GET_CAN_DUPE));
+        assert_eq!(status(&mut env).unwrap().unwrap().count, 3);
+        let repeat = invoke(&mut env, Some(&mut host), true, || {
+            // SAFETY: Null requests duplication and has no readable payload.
+            unsafe { callbacks::video(ptr::null(), 1, 1, 2) };
+        });
+        assert_eq!(DRIVE.with_borrow(|d| d.can_dupe), Some(supported));
+        assert_eq!(repeat.is_ok(), supported);
+        assert_eq!((video.frames, video.repeats), (1, usize::from(supported)));
+    }
 }

@@ -8,6 +8,11 @@ use super::frame::{Frame, Shared, Source};
 
 enum Destination {
     Host(vk::Buffer),
+    #[cfg(all(target_os = "macos", feature = "gpu"))]
+    Metal {
+        image: vk::Image,
+        flip: bool,
+    },
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     External {
         image: vk::Image,
@@ -43,15 +48,15 @@ fn finish_submission(
 ) -> Result<(), &'static str> {
     match wait {
         Ok(()) => return Ok(()),
-        Err(vk::Result::ERROR_DEVICE_LOST) => return Err("Vulkan device lost"),
+        Err(vk::Result::ERROR_DEVICE_LOST) => return Err(super::context::DEVICE_LOST),
         Err(_) => {}
     }
     match idle() {
         Ok(()) => Err("waiting for Vulkan frame"),
-        Err(vk::Result::ERROR_DEVICE_LOST) => Err("Vulkan device lost"),
+        Err(vk::Result::ERROR_DEVICE_LOST) => Err(super::context::DEVICE_LOST),
         Err(_) => match signaled() {
             Ok(true) => Err("waiting for Vulkan queue"),
-            Err(vk::Result::ERROR_DEVICE_LOST) => Err("Vulkan device lost"),
+            Err(vk::Result::ERROR_DEVICE_LOST) => Err(super::context::DEVICE_LOST),
             // Returning to native code or unwinding through Drop could free
             // live core resources. Neither device loss nor completion is known.
             _ => {
@@ -62,6 +67,44 @@ fn finish_submission(
             }
         },
     }
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "gpu")))]
+fn native_submission(
+    mut frame: Frame,
+    done: Option<vk::Semaphore>,
+    reset: impl FnOnce() -> Result<(), vk::Result>,
+    mut submit: impl FnMut(&Frame, Option<vk::Semaphore>, bool) -> Result<(), vk::Result>,
+    idle: impl FnMut() -> Result<(), vk::Result>,
+) -> Result<(), &'static str> {
+    let (message, error) = match reset() {
+        Err(error) => ("resetting Vulkan fence", error),
+        Ok(()) => match submit(&frame, done, true) {
+            Ok(()) => return Ok(()),
+            Err(error) => ("submitting Vulkan frame", error),
+        },
+    };
+    eprintln!("{message}: {error}");
+    if error != vk::Result::ERROR_DEVICE_LOST {
+        // No wait was accepted. Drop the appended presentation command and
+        // signal, but consume the WSI acquisition and core work together.
+        // Bypass the failed fence; once accepted only the idle wait may retry.
+        if done.is_some() {
+            frame.commands.pop();
+        }
+        match submit(&frame, None, false) {
+            Ok(()) => {
+                let _ = super::context::retire(idle);
+            }
+            Err(vk::Result::ERROR_DEVICE_LOST) => {}
+            Err(error) => {
+                // Idle alone cannot retire a WSI signal without a queue wait.
+                eprintln!("Cannot safely retire Vulkan frame: {error}");
+                std::process::abort();
+            }
+        }
+    }
+    Err(message)
 }
 
 impl Drop for Readback {
@@ -215,13 +258,25 @@ impl Readback {
         // SAFETY: The transfer wrote exactly size bytes into coherent mapped
         // memory. The host barrier and fence completed before this read, and
         // the next transfer cannot start until this owner-thread call returns.
-        unsafe {
-            staging
-                .mapped
-                .copy_to_nonoverlapping(pixels.as_mut_ptr(), size)
-        };
-        order.convert(pixels);
+        let mapped = unsafe { std::slice::from_raw_parts(staging.mapped, size) };
+        order.copy_xrgb(mapped, pixels);
         Ok(())
+    }
+
+    pub(super) fn finish_without_pixels(
+        &self,
+        ctx: &Context,
+        shared: &Shared,
+        frame: Frame,
+    ) -> Result<(), &'static str> {
+        // Validate even discarded images, but retire the core's commands and
+        // one-shot sync objects before returning any image error.
+        let valid = frame
+            .source
+            .ok_or("Vulkan frame without set_image")
+            .and_then(|source| source.validate(ctx.family));
+        self.submit(ctx, shared, frame)?;
+        valid.map(|_| ())
     }
 
     pub fn submit(&self, ctx: &Context, shared: &Shared, frame: Frame) -> Result<(), &'static str> {
@@ -267,6 +322,32 @@ impl Readback {
         )
     }
 
+    #[cfg(all(target_os = "macos", feature = "gpu"))]
+    pub(super) fn copy_to_metal(
+        &self,
+        ctx: &Context,
+        shared: &Shared,
+        size: (u32, u32),
+        flip: bool,
+        consumed: &mut bool,
+        prepare: impl FnOnce(bool) -> Result<vk::Image, &'static str>,
+    ) -> Result<(), &'static str> {
+        shared.refresh_checked(
+            false,
+            |source| {
+                let source = source.ok_or("Vulkan frame without set_image")?;
+                let image = prepare(matches!(source.validate(ctx.family)?, Order::Bgra))?;
+                self.record(source, size.0, size.1, Destination::Metal { image, flip })?;
+                *consumed = true;
+                Ok(())
+            },
+            |mut frame| {
+                frame.commands.push(self.command);
+                self.submit(ctx, shared, frame)
+            },
+        )
+    }
+
     pub(super) fn submit_signaling(
         &self,
         ctx: &Context,
@@ -275,6 +356,60 @@ impl Readback {
         done: Option<vk::Semaphore>,
     ) -> Result<(), &'static str> {
         debug_assert!(!self.pending.get());
+        // An image alone can follow a direct submission by the core on our
+        // queue. Fence that work too; only a work-free duplicate can skip it.
+        if frame.source.is_none() && !frame.has_work() && done.is_none() {
+            return Ok(());
+        }
+        // SAFETY: This slot has no pending submission.
+        unsafe { self.device.reset_fences(&[self.fence]) }.map_err(|_| "resetting Vulkan fence")?;
+        Self::enqueue(ctx, shared, &frame, done, self.fence)
+            .map_err(|_| "submitting Vulkan frame")?;
+        self.submitted(shared, done)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    pub(super) fn submit_native(
+        &self,
+        ctx: &Context,
+        shared: &Shared,
+        frame: Frame,
+        done: Option<vk::Semaphore>,
+    ) -> Result<(), &'static str> {
+        debug_assert!(!self.pending.get());
+        if !frame.has_work() && done.is_none() {
+            return Ok(());
+        }
+        native_submission(
+            frame,
+            done,
+            // SAFETY: This slot has no pending submission.
+            || unsafe { self.device.reset_fences(&[self.fence]) },
+            |frame, done, fenced| {
+                let fence = if fenced {
+                    self.fence
+                } else {
+                    vk::Fence::null()
+                };
+                Self::enqueue(ctx, shared, frame, done, fence)
+            },
+            || {
+                shared.with_queue(|| {
+                    // SAFETY: The queue lock covers the entire retirement wait.
+                    unsafe { self.device.queue_wait_idle(self.queue) }
+                })
+            },
+        )?;
+        self.submitted(shared, done)
+    }
+
+    fn enqueue(
+        ctx: &Context,
+        shared: &Shared,
+        frame: &Frame,
+        done: Option<vk::Semaphore>,
+        fence: vk::Fence,
+    ) -> Result<(), vk::Result> {
         let signals = [frame.signal, done.unwrap_or_default()];
         let signals = match (frame.signal == vk::Semaphore::null(), done.is_some()) {
             (false, true) => &signals[..],
@@ -282,26 +417,18 @@ impl Readback {
             (true, true) => &signals[1..],
             (true, false) => &[],
         };
-        if frame.commands.is_empty() && signals.is_empty() && frame.waits.is_empty() {
-            return Ok(());
-        }
         let stages = vec![vk::PipelineStageFlags::ALL_COMMANDS; frame.waits.len()];
         let submit = vk::SubmitInfo::default()
             .wait_semaphores(&frame.waits)
             .wait_dst_stage_mask(&stages)
             .command_buffers(&frame.commands)
             .signal_semaphores(signals);
-        // SAFETY: The core guarantees live, submit-ready commands and binary
-        // semaphores. Submission is externally synchronized with core threads;
-        // don't hold the queue lock while waiting for the GPU.
-        unsafe {
-            self.device
-                .reset_fences(&[self.fence])
-                .map_err(|_| "resetting Vulkan fence")?;
-            shared
-                .with_queue(|| self.device.queue_submit(ctx.queue, &[submit], self.fence))
-                .map_err(|_| "submitting Vulkan frame")?;
-        }
+        // SAFETY: Live, submit-ready commands and binary semaphores. Only
+        // submit under the core queue lock, with a reset or null fence.
+        shared.with_queue(|| unsafe { ctx.device.queue_submit(ctx.queue, &[submit], fence) })
+    }
+
+    fn submitted(&self, shared: &Shared, done: Option<vk::Semaphore>) -> Result<(), &'static str> {
         self.pending.set(true);
         // Only external transfers have a matching display-side semaphore
         // wait. CPU reads and core-only submissions still finish here.
@@ -414,6 +541,10 @@ impl Readback {
                 Destination::Host(buffer) => {
                     device.cmd_copy_image_to_buffer(command, source.image, layout, buffer, &[copy])
                 }
+                #[cfg(all(target_os = "macos", feature = "gpu"))]
+                Destination::Metal { image, flip } => {
+                    super::gpu::copy(device, command, (source.image, layout), copy, image, flip);
+                }
                 #[cfg(all(target_os = "linux", feature = "gpu"))]
                 Destination::External {
                     image,
@@ -506,20 +637,30 @@ impl Source {
 }
 
 impl Order {
-    fn convert(self, pixels: &mut [u8]) {
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            if matches!(self, Self::Rgba) {
-                pixel.swap(0, 2);
-            }
-            pixel[3] = 0xff;
-            #[cfg(target_endian = "big")]
-            pixel.reverse();
+    fn copy_xrgb(self, mapped: &[u8], pixels: &mut [u8]) {
+        debug_assert_eq!(mapped.len(), pixels.len());
+        debug_assert_eq!(mapped.len() % 4, 0);
+        for (&src, dst) in mapped
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(pixels.as_chunks_mut::<4>().0)
+        {
+            // Assemble 0xXXRRGGBB before forcing opaque alpha in native byte order.
+            let rgb = match self {
+                Self::Rgba => u32::from_be_bytes(src) >> 8,
+                Self::Bgra => u32::from_le_bytes(src),
+            };
+            *dst = (rgb | 0xff00_0000).to_ne_bytes();
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    mod conversion;
+    mod native_failures;
+
     use super::*;
     use ash::vk::Handle;
 
@@ -546,6 +687,14 @@ mod tests {
 
     #[test]
     fn readback_validates_source_and_produces_native_xrgb() {
+        let converted = |source: Source| {
+            let mut pixel = [0; 4];
+            source
+                .validate(1)
+                .unwrap()
+                .copy_xrgb(&[1, 2, 3, 4], &mut pixel);
+            pixel
+        };
         let mut source = Source {
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             view: vk::ImageView::from_raw(2),
@@ -561,21 +710,15 @@ mod tests {
                 .layer_count(1),
             family: vk::QUEUE_FAMILY_IGNORED,
         };
-        let mut pixel = [1, 2, 3, 4];
-        source.validate(1).unwrap().convert(&mut pixel);
-        assert_eq!(pixel, 0xff010203_u32.to_ne_bytes());
+        assert_eq!(converted(source), 0xff010203_u32.to_ne_bytes());
         source.format = vk::Format::B8G8R8A8_UNORM;
         source.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         source.family = 1;
-        let mut pixel = [1, 2, 3, 4];
-        source.validate(1).unwrap().convert(&mut pixel);
-        assert_eq!(pixel, 0xff030201_u32.to_ne_bytes());
+        assert_eq!(converted(source), 0xff030201_u32.to_ne_bytes());
         source.components.r = vk::ComponentSwizzle::B;
         assert!(source.validate(1).is_err(), "replicated blue isn't a swap");
         source.components.b = vk::ComponentSwizzle::R;
-        let mut pixel = [1, 2, 3, 4];
-        source.validate(1).unwrap().convert(&mut pixel);
-        assert_eq!(pixel, 0xff010203_u32.to_ne_bytes());
+        assert_eq!(converted(source), 0xff010203_u32.to_ne_bytes());
         assert!(source.validate(2).is_err());
         source.layout = vk::ImageLayout::UNDEFINED;
         assert!(source.validate(1).is_err());

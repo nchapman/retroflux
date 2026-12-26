@@ -15,7 +15,7 @@ For public API examples and host responsibilities, see [Build your own frontend]
 `retroflux-frontend`. Each platform hosts it; each supporting package provides
 one capability. Lab, SDK consumers and explicit CLI tools can use the packages
 independently. They don't define a second set of interactive launch rules.
-See the [consolidation checklist](frontend-plan.md) for decisions and evidence.
+The [completed consolidation checklist](frontend-plan.md) records the audit and verification evidence.
 When adding an interactive app, register it in [the boundary check](../tools/check_frontend.py).
 New hosts and cross-host actions must extend the
 [application matrix](../crates/retroflux-frontend/src/application/tests.rs) and
@@ -72,21 +72,26 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-state](state-codecs.md) | Optional fixed-width state codecs |
 | [retroflux-time](time.md) | Clock conversion and external inputs |
 | [retroflux-signal](signal.md) | Emulator-side level integration |
+| [retroflux-cpu](../crates/retroflux-cpu/src/lib.rs) | Shared CPU implementation toolkit and [performance gate](cpu-performance.md) |
+| [retroflux-cpu-macros](../crates/retroflux-cpu-macros/src/lib.rs) | Compile-time expansion for CPU decoders |
 | [retroflux-dsp](dsp.md) | Fixed-point audio arithmetic, Q16 low-pass filtering and bounded stereo staging |
 | [retroflux-sdk](../crates/retroflux-sdk/src/lib.rs) | Safe `Emulator` API and `NativeSession` |
 | [retroflux-graphics](../crates/retroflux-graphics/src/lib.rs) | Optional GL Core, GLES and Vulkan context and frame bindings for [direct renderers](sdk-video.md) |
 | [retroflux-libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | SDK-to-C bridge and `export_core!` macro, independent of the loader |
 | [retroflux-test-host](../crates/retroflux-test-host/src/lib.rs) | Bounded native SDK harness with scripted input and capture |
+| [retroflux-gpu](../crates/retroflux-gpu/src/lib.rs) | GPU frame transport between producers and presenters |
 | [retroflux-video](../crates/retroflux-video/src/lib.rs) | Capture, software conversion, latest-frame exchange and optional GPU presentation |
 | [retroflux-audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture, streaming resampling, bounded queue and device output |
 | [retroflux-input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, bindings, polled snapshots and scripted input |
 | [retroflux-library](library.md) | ES-DE system registry, on-demand discovery, shared metadata edits, collections and media; no UI or player dependency |
 | [retroflux-browser](../crates/retroflux-browser/src/lib.rs) | Asynchronous library navigation, shared play history, favorites and artwork without a UI or player |
+| [retroflux-theme](emulationstation-themes.md) | Compile ES-DE themes into typed views |
 | [retroflux-ui](ui.md) | Scalable controller-first elements, virtual lists, activation and optional GPU drawing; no window or core dependency |
 | [retroflux-frontend](../crates/retroflux-frontend/src/lib.rs) | Application composition, library browsing, emulator selection, playback, input policy, settings and presentation |
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
 | [retroflux-recording](../crates/retroflux-recording/src/lib.rs) | Shared [`.rfr` format](recordings.md), controller `Frame`, recording and replay |
 | [retroflux-trace](../crates/retroflux-trace/src/lib.rs) | [Ordered hardware, mapping and coverage events](timelines.md) and [SM83 instruction and CPU bus traces](traces.md) |
+| [retroflux-profile](profiling.md) | Native profile analysis for emulator development |
 | [retroflux-compare](../crates/retroflux-compare/src/lib.rs) | [Native differential tests](native-comparison.md) and shared Lab output normalization |
 | [retroflux-seek](../crates/retroflux-seek/src/lib.rs) | [Verified diagnostic seeks](seeking.md) in a native recording |
 
@@ -413,12 +418,21 @@ reads the retained texture, not the composited window. See the
 
 The [Vulkan backend](../crates/retroflux-libretro/src/loader/vulkan.rs)
 supports v1/v2 device negotiation and render interface v5 on Linux and macOS.
-On macOS the host negotiates portability extensions for MoltenVK and uses
-the synchronous readback path, not Linux external FDs or Wayland surfaces. Offscreen rendering uses
-separate core and display devices, unlike [native Wayland presentation](#hardware-transfer-and-effects).
+On macOS the host negotiates portability extensions for MoltenVK. When
+available, [VK_EXT_metal_objects](../crates/retroflux-libretro/src/loader/vulkan/metal.rs)
+exports a frontend-owned transfer image, never the core's image. A Vulkan
+fence covers the copy and layout restoration. The [CGL path](../crates/retroflux-libretro/src/loader/hardware/metal.rs)
+instead blits to an IOSurface and finishes GL work. Both paths use a
+[Metal copy](../crates/retroflux-gpu/src/metal.rs) into a separate display
+texture so a paused frame or preview can outlive the mailbox. Before
+overwriting or releasing the mailbox, the producer waits for that copy,
+not for the window to present. These are GPU copies, not zero-copy rendering.
+
+Offscreen rendering uses separate core and display devices, unlike
+[native Wayland presentation](#hardware-transfer-and-effects).
 The frontend owns the negotiated
 instance and device; the interface and worker handle stay stable through
-cleanup. A queue lock serializes core and frontend submits. GPU output rotates
+cleanup. A queue lock serializes core and frontend submits. Linux GPU output rotates
 three command pools and fences. Before publishing the next sync index, the
 frontend waits for any previous submission at **that index**, including on
 duplicates. Reset, restore, target replacement and teardown drain outstanding
@@ -431,7 +445,7 @@ accepted. Legacy device dispatch adds requested Linux FD extensions or the manda
 Vulkan portability subset during creation if a v1 core omits those names.
 
 Hardware negotiation enables repeats on capable sinks, since Flycast sends
-null frames without asking `GET_CAN_DUPE` first. Headless hosts and unsupported
+null frames without asking `GET_CAN_DUPE` first. Headless pixel consumers and unsupported
 sharing configurations use native XRGB8888 readback, flipping bottom-left
 images. Worker rumble uses [atomic per-motor slots](../crates/retroflux-libretro/src/loader/rumble.rs),
 not the owner thread's borrowed callback route. Workers return false because

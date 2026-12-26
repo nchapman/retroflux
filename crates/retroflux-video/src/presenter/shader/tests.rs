@@ -87,3 +87,59 @@ fn shader_replacement_is_atomic_even_when_a_later_pass_fails() -> Result<()> {
     assert!(renderer.shaders.viewport.targets.is_empty());
     Ok(())
 }
+
+#[test]
+fn paused_rotated_frame_rescales_without_replacing_the_upload() -> Result<()> {
+    use crate::presenter::{Presenter, Scale, SoftwareVideo};
+    use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
+
+    let size = (8, 11);
+    let (mut presenter, _) = Presenter::offscreen(
+        &crate::presenter::tests::noop_adapter()?,
+        wgpu::TextureFormat::Rgba8Unorm,
+        size,
+    )?;
+    presenter.set_shader_passes(&[INVERT, INVERT])?;
+    let geometry = Geometry {
+        width: 3,
+        height: 2,
+        aspect_ratio: None,
+    };
+    let mut video = SoftwareVideo::default();
+    assert!(video.set_rotation(1));
+    video.submit_frame(VideoFrame {
+        data: &[0; 12],
+        width: 3,
+        height: 2,
+        pitch: 6,
+        format: PixelFormat::Rgb565,
+    });
+    assert!(!presenter.draw((0, 11), &mut video, geometry, || panic!())?);
+    assert!(video.clone().take_upload()?.is_some());
+    assert!(presenter.draw(size, &mut video, geometry, || {})?);
+    assert!(video.take_upload()?.is_none());
+    let binding = presenter
+        .renderer
+        .frame
+        .as_ref()
+        .unwrap()
+        .image
+        .binding
+        .clone();
+    // Shader targets use source orientation, before the final quarter turn.
+    assert_eq!(
+        presenter.renderer.shaders.viewport.targets[0].size(),
+        (11, 7)
+    );
+    presenter.set_scale(Scale::Integer);
+    assert!(presenter.draw(size, &mut video, geometry, || {})?);
+    assert_eq!(
+        presenter.renderer.shaders.viewport.targets[0].size(),
+        (9, 6)
+    );
+    assert_eq!(
+        presenter.renderer.frame.as_ref().unwrap().image.binding,
+        binding
+    );
+    Ok(())
+}

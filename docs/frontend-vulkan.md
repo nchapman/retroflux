@@ -53,6 +53,13 @@ A handheld acquisition abandoned before submission needs a wait-only queue
 submission to consume its signal; the fence wait gets two 2.5 s attempts, not
 two submissions. Device idle alone cannot consume that pending signal.
 
+For native libretro presentation, a failed acquisition does not cancel
+[core commands or reuse signals](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/libretro-common/include/libretro_vulkan.h#L443-L490).
+Submit that work without presenting unless the device was lost. If acquisition
+succeeded but submission was rejected, the recovery submission also consumes
+the acquisition signal. Never submit an accepted wait twice. A failed refresh
+keeps the current sync index, so retire its work before returning it to the core.
+
 The [native slot fence](../crates/retroflux-libretro/src/loader/vulkan/readback.rs)
 uses `u64::MAX`. It guards command pools, retained images and the next core
 slot, **not** the presentation engine's wait on a finished semaphore. Drain
@@ -65,8 +72,10 @@ returns. Timing out a helper thread would leave it racing destruction of
 borrowed core, queue and window resources.
 
 `DEVICE_LOST` permits destruction, never reuse. The [context](../crates/retroflux-libretro/src/loader/vulkan/context.rs)
-invokes negotiated cleanup once before destroying device and instance. An
-inconclusive idle error gets one retry. Failed submission waits use queue
+invokes negotiated cleanup once before destroying device and instance.
+Negotiation and cleanup run on the session callback route, including cleanup
+after partial initialization. An inconclusive idle error gets one retry, also
+before releasing offscreen SDK render targets. Failed submission waits use queue
 idle or a signaled fence as independent completion evidence. If retirement
 still cannot be established, abort rather than unwind through live GPU objects.
 A finite shutdown guarantee would need stronger platform retirement evidence

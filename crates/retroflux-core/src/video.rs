@@ -38,6 +38,16 @@ pub trait VideoSink {
     /// Consume the pixels now or copy them before returning.
     fn submit_frame(&mut self, frame: VideoFrame<'_>);
 
+    /// Opt into notifications instead of downloading hardware frames.
+    /// Only for sinks that never need the image, e.g. presentation counters.
+    fn accepts_without_pixels(&self) -> bool {
+        false
+    }
+
+    /// Notify an opted-in sink of a new frame (not a repeat) after the
+    /// producer has successfully completed required GPU synchronization.
+    fn submit_without_pixels(&mut self) {}
+
     /// Offer an owned resource from a mutually supported graphics backend.
     /// Clone the resource before returning true. A sink that needs CPU pixels
     /// returns false and receives `submit_frame` instead. Keeping this boundary

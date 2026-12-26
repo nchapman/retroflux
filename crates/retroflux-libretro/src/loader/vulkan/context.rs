@@ -53,6 +53,8 @@ impl Drop for InstanceOwner {
     }
 }
 
+pub(super) const DEVICE_LOST: &str = "Vulkan device lost";
+
 // Lost devices count as retired for destruction, not for future work.
 // Retry a failed idle query once. Unwinding through Drop without proof of
 // retirement would allow live core resources to be freed.
@@ -60,7 +62,7 @@ pub(super) fn retire(mut idle: impl FnMut() -> Result<(), vk::Result>) -> Result
     for _ in 0..2 {
         match idle() {
             Ok(()) => return Ok(()),
-            Err(vk::Result::ERROR_DEVICE_LOST) => return Err("Vulkan device lost"),
+            Err(vk::Result::ERROR_DEVICE_LOST) => return Err(DEVICE_LOST),
             Err(error) => eprintln!("waiting for Vulkan retirement: {error}"),
         }
     }
@@ -648,13 +650,20 @@ impl DeviceRequest {
             // SAFETY: The physical device belongs to this instance.
             let offered = unsafe { self.instance.enumerate_device_extension_properties(gpu)? };
             const NAME: &CStr = ash::khr::portability_subset::NAME;
-            if offered
-                .iter()
-                .any(|e| e.extension_name_as_c_str() == Ok(NAME))
-            {
-                return Ok(&[NAME]);
-            }
-            Ok(&[])
+            let supports = |name| {
+                offered
+                    .iter()
+                    .any(|e| e.extension_name_as_c_str() == Ok(name))
+            };
+            const METAL: &CStr = ash::ext::metal_objects::NAME;
+            Ok(
+                match (supports(NAME), cfg!(feature = "gpu") && supports(METAL)) {
+                    (true, true) => &[NAME, METAL],
+                    (true, false) => &[NAME],
+                    (false, true) => &[METAL],
+                    (false, false) => &[],
+                },
+            )
         }
         #[cfg(target_os = "linux")]
         {
@@ -684,6 +693,20 @@ impl DeviceRequest {
             )?;
             let extended = (*info).enabled_extension_names(&names);
             let device = self.instance.create_device(gpu, &extended, None);
+            #[cfg(all(target_os = "macos", feature = "gpu"))]
+            if device.is_err() && required.last() == Some(&ash::ext::metal_objects::NAME) {
+                // Sharing is optional; retain portability and every core request.
+                let fallback = extend_names(
+                    info.pp_enabled_extension_names,
+                    info.enabled_extension_count,
+                    &required[..required.len() - 1],
+                )?;
+                return self.instance.create_device(
+                    gpu,
+                    &(*info).enabled_extension_names(&fallback),
+                    None,
+                );
+            }
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             if let Some(created) = &self.native {
                 let device = device?;

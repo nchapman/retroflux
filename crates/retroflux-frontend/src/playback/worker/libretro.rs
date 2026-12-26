@@ -72,7 +72,11 @@ impl Playback {
                 .map_err(|e| e.to_string())
                 .and_then(|mut menu| {
                     #[cfg(all(target_os = "linux", feature = "gpu"))]
-                    if !session.presents_natively()
+                    let offscreen = !session.presents_natively();
+                    #[cfg(all(target_os = "macos", feature = "gpu"))]
+                    let offscreen = true;
+                    #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
+                    if offscreen
                         && (session.uses_hardware() || resources.require_gpu)
                         && let Some(request) = resources.gpu
                     {
@@ -148,9 +152,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (opened, owner) = mpsc::channel();
         let (wake, wakes) = mpsc::channel();
+        let resources = Resources::from(dir.path());
+        #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
+        let resources = resources.with_gpu_fallback(|| panic!("GPU requested before core startup"));
         let (playback, mut frames) = Playback::start_libretro(
             dir.path().join("missing.chd"),
-            dir.path().into(),
+            resources,
             false,
             move || {
                 opened.send(thread::current().id()).unwrap();

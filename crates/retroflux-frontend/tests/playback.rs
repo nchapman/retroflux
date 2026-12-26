@@ -123,24 +123,26 @@ fn menu_binding_from_worker_survives_focus_changes_and_quit() {
 }
 
 #[test]
-fn custom_audio_survives_the_menu_but_closes_on_focus_loss_and_game_drop() {
+fn menu_retains_healthy_audio_but_resume_replaces_a_lost_device() {
     use retroflux_audio::{Output, Sound};
+    use retroflux_frontend::pause::Key;
 
     let (_guard, dir) = fixture();
     let rom = dir.0.join("Tone.pulse");
     std::fs::write(&rom, [3]).unwrap();
+    let (wake, wakes) = mpsc::channel();
     let (opened, devices) = mpsc::channel();
     let mut game = Game::start_libretro_with_audio(
         launch(&rom),
         &dir.0,
         open,
-        || {},
+        move || wake.send(()).unwrap(),
         move |mode, volume| {
             assert_eq!(volume, 100);
             let output = Output::custom(mode.sample_rate_hz, 48_000, 32, volume, 512, |reader| {
                 let (stream, closed) = mpsc::channel::<()>();
-                opened.send(closed).unwrap();
-                (stream, reader)
+                opened.send((closed, reader)).unwrap();
+                stream
             })
             .unwrap();
             Some(Sound::new(output, mode))
@@ -149,19 +151,42 @@ fn custom_audio_survives_the_menu_but_closes_on_focus_loss_and_game_drop() {
     .unwrap();
     assert!(matches!(devices.try_recv(), Err(mpsc::TryRecvError::Empty)));
     game.set_active(true);
-    let first = devices.recv_timeout(TIMEOUT).unwrap();
-    game.screen().unwrap().control.set_paused(true);
+    let (first, reader) = devices.recv_timeout(TIMEOUT).unwrap();
+    next(&mut game, &wakes);
+    for _ in 0..3 {
+        game.menu_key(Key::Toggle);
+        assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+        assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Empty));
+        game.menu_key(Key::Toggle);
+        next(&mut game, &wakes);
+        assert!(matches!(devices.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+    // Abandon the callback while no steps can observe the failure.
+    game.menu_key(Key::Toggle);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+    drop(reader);
+    game.menu_key(Key::Toggle);
+    next(&mut game, &wakes);
+    assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    let (second, _second_reader) = devices.try_recv().unwrap();
+
+    game.menu_key(Key::Toggle);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
     game.set_active(false);
     assert_eq!(
-        first.recv_timeout(TIMEOUT),
+        second.recv_timeout(TIMEOUT),
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
     game.set_active(true);
     assert!(!game.running());
-    game.screen().unwrap().control.set_paused(false);
-    let second = devices.recv_timeout(TIMEOUT).unwrap();
+    // Synchronize with the worker: restoring a visible menu isn't a resume.
+    game.screen().unwrap().control.command(Command::Preview);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+    assert!(matches!(devices.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    game.menu_key(Key::Toggle);
+    let (third, _third_reader) = devices.recv_timeout(TIMEOUT).unwrap();
     drop(game);
-    assert_eq!(second.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(third.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 }
 
 fn next(game: &mut Game, wakes: &mpsc::Receiver<()>) -> Status {

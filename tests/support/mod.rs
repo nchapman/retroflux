@@ -38,6 +38,21 @@ pub fn build_cdylib(package: &str, example: Option<&str>) -> PathBuf {
 }
 
 pub fn build_cdylib_profile(package: &str, example: Option<&str>, release: bool) -> PathBuf {
+    // Even a fresh Cargo build can unlink and recreate the top-level cdylib
+    // while another test is opening it. Build each fixture once per binary.
+    use std::sync::{Arc, Mutex, OnceLock};
+    type Fixture = (String, Option<String>, bool);
+    type Build = Arc<OnceLock<PathBuf>>;
+    static CORES: Mutex<std::collections::BTreeMap<Fixture, Build>> =
+        Mutex::new(std::collections::BTreeMap::new());
+    let key = (package.to_owned(), example.map(str::to_owned), release);
+    let build = CORES.lock().unwrap().entry(key).or_default().clone();
+    build
+        .get_or_init(|| compile_cdylib(package, example, release))
+        .clone()
+}
+
+fn compile_cdylib(package: &str, example: Option<&str>, release: bool) -> PathBuf {
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cores");
     let mut build = Command::new(env!("CARGO"));
     build

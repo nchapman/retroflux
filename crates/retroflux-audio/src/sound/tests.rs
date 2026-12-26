@@ -275,6 +275,32 @@ fn pausing_discards_buffered_sound_before_the_next_callback() {
 }
 
 #[test]
+fn final_close_requests_a_tail_but_does_not_require_another_callback() {
+    let (done, closed) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let (output, mut render) = Output::simulated(MODE.sample_rate_hz, 8000, 32).unwrap();
+        let mut sound = Sound::new(output, MODE);
+        sound.prepare(MODE, false).unwrap();
+        let tone = [StereoSample {
+            left: 8192,
+            right: 0,
+        }; 1600];
+        sound.output.write(MODE.sample_rate_hz, &tone).unwrap();
+        let mut block = [0.0; 256];
+        render(&mut block);
+        assert!(sound.stats().output.running && block[254] > 0.24);
+        // Keep the reader alive but make no further progress during close.
+        sound.close();
+        done.send(()).unwrap();
+        render(&mut block);
+        assert!(block[0] > 0.23 && block[0] < 0.25);
+        assert_eq!(&block[78..], &[0.0; 178]);
+    });
+    closed.recv_timeout(Duration::from_secs(1)).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
 fn rapid_pause_releases_pressure_and_ramps_only_fresh_audio() {
     for rate in [8_000, 48_000] {
         let (output, mut render) = Output::simulated(rate as f64, rate, 16).unwrap();

@@ -331,6 +331,9 @@ impl FrameContext<'_> {
         Ok(())
     }
 
+    /// Submit a packed pixel array. A format or output mismatch fails the
+    /// session step at commit, even though this method returns no result.
+    /// For an immediate error, use the format-specific slice methods.
     pub fn present<const W: usize, const H: usize>(&mut self, pixels: Pixels<'_, W, H>) {
         const { assert!(W > 0 && H > 0 && W <= u32::MAX as usize && H <= u32::MAX as usize) };
         let (format, data): (_, &[u8]) = match pixels {

@@ -84,7 +84,7 @@ impl Transfer {
         if let Some(mailbox) = self.mailbox.take() {
             // SAFETY: Only called while the owning GL context is current.
             unsafe {
-                mailbox.blitter.destroy(&target.gl);
+                mailbox.blitter.destroy(target);
             }
         }
     }
@@ -104,8 +104,8 @@ impl Transfer {
             // mailbox; Blitter verifies the GL driver and physical device.
             let blitter = unsafe {
                 Blitter::new(
-                    &target.gl,
-                    egl,
+                    target,
+                    &|name| egl.get_proc_address(name),
                     size.0,
                     size.1,
                     handles.memory,
@@ -126,7 +126,7 @@ impl Transfer {
         // SAFETY: GL is current, dimensions fit the source and the mailbox
         // matches exactly. Only wait for done after a successful flushed blit.
         unsafe {
-            mailbox.blitter.blit(&target.gl, target.framebuffer, flip)?;
+            mailbox.blitter.blit(target, flip)?;
             mailbox.bridge.receive(retroflux_gpu::ChannelOrder::Rgba)
         }
     }

@@ -132,12 +132,12 @@ impl Device for Offscreen {
         Ok(())
     }
 
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(feature = "gpu")]
     fn connect(&mut self, output: retroflux_gpu::Output) -> Result<(), String> {
         self.backend.connect(output)
     }
 
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(feature = "gpu")]
     fn transfer(
         &mut self,
         (width, height): (u32, u32),
@@ -161,16 +161,36 @@ impl Device for Offscreen {
     }
 }
 
+fn destroy_when_idle(idle: impl FnMut() -> Result<(), vk::Result>, destroy: impl FnOnce()) {
+    if super::context::retire(idle).is_ok() {
+        destroy();
+    }
+}
+
+#[test]
+fn offscreen_cleanup_retries_allocation_failure_but_abandons_a_lost_device() {
+    for (retry, expected) in [(Ok(()), true), (Err(vk::Result::ERROR_DEVICE_LOST), false)] {
+        let mut waits = [Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY), retry].into_iter();
+        let mut destroyed = false;
+        destroy_when_idle(|| waits.next().unwrap(), || destroyed = true);
+        assert_eq!(destroyed, expected);
+        assert!(waits.next().is_none());
+    }
+}
+
 impl Drop for Offscreen {
     fn drop(&mut self) {
         let mut driver = self.driver.take().unwrap();
         let context = &self.backend.active.as_ref().unwrap().context;
         // SAFETY: Retire all in-flight transfers before releasing their source
         // images and command pools. Abandon handles on device loss.
-        if unsafe { context.device.device_wait_idle() }.is_ok() {
-            // SAFETY: Device idle, no other leases, owner still alive.
-            unsafe { driver.context_mut().release() };
-            driver.destroy();
-        }
+        destroy_when_idle(
+            || unsafe { context.device.device_wait_idle() },
+            || {
+                // SAFETY: Device idle, no other leases, owner still alive.
+                unsafe { driver.context_mut().release() };
+                driver.destroy();
+            },
+        );
     }
 }

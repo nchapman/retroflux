@@ -16,6 +16,9 @@ mod context;
 mod frame;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod gpu;
+#[cfg(all(target_os = "macos", feature = "gpu"))]
+#[path = "vulkan/metal.rs"]
+mod gpu;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod native;
 #[cfg(feature = "vulkan")]
@@ -56,7 +59,7 @@ static ENTRY: LazyLock<Result<Entry, String>> = LazyLock::new(|| {
 pub(super) struct Vulkan {
     entry: &'static Entry,
     // Imported device children must drop before the session's device.
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(feature = "gpu")]
     output: RefCell<gpu::State>,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     window: Option<super::NativeWindow>,
@@ -83,7 +86,7 @@ impl Vulkan {
     pub(super) fn new() -> Result<Self, String> {
         Ok(Self {
             entry: ENTRY.as_ref().map_err(Clone::clone)?,
-            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            #[cfg(feature = "gpu")]
             output: RefCell::default(),
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             window: None,
@@ -223,12 +226,12 @@ impl Vulkan {
         true
     }
 
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(feature = "gpu")]
     pub(super) fn connect(&mut self, output: retroflux_gpu::Output) -> Result<(), String> {
         self.output.get_mut().connect(output)
     }
 
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(feature = "gpu")]
     pub(super) fn render(
         &self,
         width: u32,
@@ -246,12 +249,25 @@ impl Vulkan {
         height: u32,
         pixels: &mut Vec<u8>,
     ) -> Result<(), &'static str> {
-        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        self.finish(width, height, Some(pixels))
+    }
+
+    pub(super) fn finish(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: Option<&mut Vec<u8>>,
+    ) -> Result<(), &'static str> {
+        #[cfg(feature = "gpu")]
         self.output.borrow().check_read()?;
         let active = self.active.as_ref().ok_or("Vulkan frame before reset")?;
         check_dimensions(width, height)?;
         active.shared.refresh(false, |frame| {
-            active.readback.borrow_mut().read(
+            let mut readback = active.readback.borrow_mut();
+            let Some(pixels) = pixels else {
+                return readback.finish_without_pixels(&active.context, &active.shared, frame);
+            };
+            readback.read(
                 &active.context,
                 &active.shared,
                 frame,
@@ -271,7 +287,7 @@ impl Vulkan {
     }
 
     pub(super) fn repeat(&self) -> Result<(), &'static str> {
-        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        #[cfg(feature = "gpu")]
         self.output.borrow().check()?;
         let active = self
             .active

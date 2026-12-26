@@ -26,6 +26,8 @@ wgpu.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 retroflux-audio.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 retroflux-gpu.workspace = true
 pollster.workspace = true
 

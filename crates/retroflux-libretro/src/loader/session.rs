@@ -210,14 +210,14 @@ impl LibretroSession {
     }
 
     /// A software core needs no offscreen presentation device.
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
     pub fn uses_hardware(&self) -> bool {
         self.env.hardware.is_some()
     }
 
     /// Attach the presentation device after window creation, before stepping.
     /// A required transfer fails rather than silently benchmarking readback.
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
     pub fn connect_gpu(
         &mut self,
         context: (wgpu::Device, wgpu::Queue, wgpu::TextureFormat),
@@ -357,19 +357,19 @@ impl LibretroSession {
         }
         self.configure(host)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if let Some(hardware) = &mut self.env.hardware {
+        if let Some(hardware) = self.env.hardware.take() {
             let geometry = self.env.av.expect("configured AV").geometry;
-            let reset = hardware.prepare(
-                geometry.max_width,
-                geometry.max_height,
-                self.env.negotiation,
-            )?;
+            let negotiation = self.env.negotiation;
+            let (hardware, reset) = prepare_hardware(&mut self.env, Some(host), hardware, |hw| {
+                hw.prepare(geometry.max_width, geometry.max_height, negotiation)
+            })?;
             #[cfg(all(target_os = "linux", feature = "gpu"))]
-            if let super::hardware::Hardware::Vulkan { backend, .. } = hardware
+            if let super::hardware::Hardware::Vulkan { backend, .. } = &hardware
                 && !backend.presents_natively()
             {
                 self.env.native = None;
             }
+            self.env.hardware = Some(hardware);
             invoke(&mut self.env, Some(host), false, || {
                 // SAFETY: The loaded core supplied this callback, and invoke
                 // binds its context with a complete framebuffer.
@@ -917,7 +917,13 @@ impl LibretroSession {
                     unsafe { destroy() }
                 }));
             }
-            self.env.hardware = None;
+            if let Some(hardware) = self.env.hardware.take() {
+                result = result.and(release_hardware(
+                    &mut self.env,
+                    host.as_deref_mut(),
+                    hardware,
+                ));
+            }
         }
         if std::mem::take(&mut self.loaded) {
             result = result.and(invoke(&mut self.env, host.as_deref_mut(), false, || {
@@ -971,6 +977,36 @@ impl LibretroSession {
         }
         Ok(())
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn prepare_hardware<H, T>(
+    env: &mut Environment,
+    mut host: Option<&mut Host<'_>>,
+    mut hardware: H,
+    prepare: impl FnOnce(&mut H) -> Result<T, CoreError>,
+) -> Result<(H, T), CoreError> {
+    // Vulkan negotiation can call the core. Keep the context being built out
+    // of the borrowed route until it is ready for context_reset.
+    match invoke(env, host.as_deref_mut(), false, || prepare(&mut hardware)).flatten() {
+        Ok(reset) => Ok((hardware, reset)),
+        Err(error) => {
+            // Even a successful device creation can have a callback failure.
+            // Release it on a fresh route without a matching context_reset.
+            let _ = release_hardware(env, host, hardware);
+            Err(error)
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn release_hardware<H>(
+    env: &mut Environment,
+    host: Option<&mut Host<'_>>,
+    hardware: H,
+) -> Result<(), CoreError> {
+    // Dropping the Vulkan context calls the core's destroy_device hook.
+    invoke(env, host, false, || drop(hardware))
 }
 
 fn frame_interval(
@@ -1177,6 +1213,60 @@ impl Drop for LibretroSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn hardware_hooks_route_queries_during_prepare_and_cleanup() {
+        use std::cell::Cell;
+        fn query() -> bool {
+            let mut path: *const std::ffi::c_char = ptr::null();
+            // SAFETY: The environment writes one borrowed directory pointer.
+            let accepted = unsafe {
+                callbacks::environment(
+                    retroflux_libretro_sys::RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY,
+                    (&raw mut path).cast(),
+                )
+            };
+            accepted && !path.is_null()
+        }
+        struct Device<'a>(&'a Cell<bool>);
+        impl Drop for Device<'_> {
+            fn drop(&mut self) {
+                self.0.set(query());
+            }
+        }
+        let mut env = Environment::new(
+            Directories {
+                system: ".".into(),
+                save: ".".into(),
+            },
+            Default::default(),
+        )
+        .unwrap();
+        for fail in [false, true] {
+            let cleaned = Cell::new(false);
+            let partial = Cell::new(false);
+            let prepared = prepare_hardware(&mut env, None, Device(&cleaned), |_| {
+                assert!(query());
+                if fail {
+                    let _partial = Device(&partial);
+                    return Err(CoreError::Hardware("failed negotiation".into()));
+                }
+                Ok(())
+            });
+            assert_eq!(partial.get(), fail);
+            if fail {
+                assert!(matches!(prepared, Err(CoreError::Hardware(_))));
+            } else {
+                let (device, ()) = prepared.unwrap();
+                assert!(!cleaned.get());
+                release_hardware(&mut env, None, device).unwrap();
+            }
+            let next = invoke(&mut env, None, false, query);
+            assert!(cleaned.get());
+            assert!(next.unwrap());
+        }
+    }
 
     #[test]
     fn stepped_frames_and_first_resume_use_the_reference_interval() {

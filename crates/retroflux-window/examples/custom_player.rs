@@ -59,13 +59,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                 feature = "sdk-graphics",
                 any(target_os = "linux", target_os = "macos")
             ))]
-            let player = player.map_video(Video::new);
+            let player = {
+                let mut player = player.map_video(Video::new);
+                player
+                    .video_sink_mut()
+                    .connect_gpu(presenter.gpu_context(), smoke)
+                    .map_err(|e| e.to_string())?;
+                player
+            };
             let mut player = player;
-            #[cfg(all(feature = "sdk-graphics", target_os = "linux"))]
-            player
-                .video_sink_mut()
-                .connect_gpu(presenter.gpu_context(), smoke)
-                .map_err(|e| e.to_string())?;
             if !player.configure(session.av_info()) {
                 return Err("invalid Pulse mode".into());
             }

@@ -161,6 +161,20 @@ fn rejected_inputs_preserve_the_last_presentable_frame() -> Result<()> {
     Ok(())
 }
 
+fn surface_config() -> wgpu::SurfaceConfiguration {
+    wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format: Bgra8Unorm,
+        color_space: wgpu::SurfaceColorSpace::Auto,
+        width: 4,
+        height: 4,
+        desired_maximum_frame_latency: 2,
+        present_mode: wgpu::PresentMode::Fifo,
+        alpha_mode: wgpu::CompositeAlphaMode::Auto,
+        view_formats: vec![],
+    }
+}
+
 #[test]
 fn failed_surface_rebuild_stops_before_acquiring_or_consuming_a_frame() -> Result<()> {
     let renderer = noop_renderer(Bgra8Unorm)?;
@@ -173,17 +187,7 @@ fn failed_surface_rebuild_stops_before_acquiring_or_consuming_a_frame() -> Resul
         format: PixelFormat::Xrgb8888,
     });
     tx.publish(SQUARE)?;
-    let mut config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        format: Bgra8Unorm,
-        color_space: wgpu::SurfaceColorSpace::Auto,
-        width: 4,
-        height: 4,
-        desired_maximum_frame_latency: 2,
-        present_mode: wgpu::PresentMode::Fifo,
-        alpha_mode: wgpu::CompositeAlphaMode::Auto,
-        view_formats: vec![],
-    };
+    let mut config = surface_config();
     for (work, size) in [(Rebuild::None, (8, 8)), (Rebuild::Surface, (4, 4))] {
         let result = select_latest(&mut rx, || {
             acquire_image(
@@ -346,5 +350,169 @@ fn incompatible_producer_textures_never_enter_the_cache() -> Result<()> {
         assert!(renderer.texture_cache.is_empty());
         assert!(renderer.frame.is_none());
     }
+    Ok(())
+}
+
+#[test]
+fn offscreen_checks_compositor_and_target_limits_before_allocation() -> Result<()> {
+    let (_, adapter) = noop_gpu(wgpu::Limits {
+        max_bind_groups: 1,
+        ..Default::default()
+    })?;
+    let error = Presenter::offscreen(&adapter, Rgba8Unorm, (4, 4))
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "adapter below minimum compositor limits");
+
+    let adapter = noop_adapter()?;
+    let limit = adapter.limits().max_texture_dimension_2d;
+    let height = limit + 1;
+    let error = Presenter::offscreen(&adapter, Rgba8Unorm, (1, height))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        format!("1x{height} exceeds GPU dimension limit {limit}")
+    );
+    Ok(())
+}
+
+#[test]
+fn custom_draw_uses_the_host_target_and_only_presents_after_success() -> Result<()> {
+    let size = (8, 6);
+    let (mut presenter, target) = Presenter::offscreen(&noop_adapter()?, Bgra8Unorm, size)?;
+    let (device, queue, source) = presenter.gpu_context();
+    assert_eq!(source, Rgba8Unorm);
+    assert!(!presenter.draw_custom((8, 0), |_, _, _, _| panic!(), || panic!())?);
+    let error = presenter
+        .draw_custom(size, |_, _, _, _| Err("overlay failed".into()), || panic!())
+        .unwrap_err();
+    assert_eq!(error.to_string(), "overlay failed");
+
+    let events = std::cell::RefCell::new(Vec::new());
+    assert!(presenter.draw_custom(
+        size,
+        |gpu, submissions, format, view| {
+            assert_eq!(gpu, &device);
+            assert_eq!(submissions, &queue);
+            assert_eq!(format, Bgra8Unorm);
+            assert_eq!(view.texture(), &target);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            drop(render_pass(&mut encoder, view));
+            assert!(queue.submit([encoder.finish()]).is_some());
+            events.borrow_mut().push("submitted");
+            Ok(())
+        },
+        || events.borrow_mut().push("pre_present")
+    )?);
+    assert_eq!(events.into_inner(), ["submitted", "pre_present"]);
+    Ok(())
+}
+
+#[test]
+fn invalidation_waits_for_a_drawable_then_presents_only_the_overlay() -> Result<()> {
+    let size = (8, 6);
+    let (mut presenter, _) = Presenter::offscreen(&noop_adapter()?, Rgba8Unorm, size)?;
+    let (mut tx, mut rx) = crate::frame_channel();
+    tx.submit_frame(VideoFrame {
+        data: &[0; 2],
+        width: 1,
+        height: 1,
+        pitch: 2,
+        format: PixelFormat::Rgb565,
+    });
+    assert!(tx.publish_sampled(SQUARE, std::time::Instant::now())?);
+    assert!(presenter.draw_latest(size, &mut rx, || {})?);
+    tx.invalidate();
+    presenter.set_notification(Some("reset"));
+    assert!(!presenter.draw_latest((0, 6), &mut rx, || panic!())?);
+    assert_eq!(rx.timing().unwrap().sequence, 1);
+    assert!(presenter.renderer.frame.is_some());
+    assert!(presenter.renderer.notification.is_none());
+
+    let mut presented = false;
+    assert!(!presenter.draw_latest(size, &mut rx, || presented = true)?);
+    assert!(presented);
+    assert!(rx.timing().is_none());
+    assert!(presenter.renderer.frame.is_none());
+    assert!(presenter.renderer.notification.is_some());
+    Ok(())
+}
+
+#[test]
+fn resize_commits_before_timeout_and_retries_without_reconfiguring() -> Result<()> {
+    let renderer = noop_renderer(Bgra8Unorm)?;
+    let mut config = surface_config();
+    let size = (8, 6);
+    let mut configurations = 0;
+    for work in [Rebuild::None, Rebuild::None, Rebuild::Chain] {
+        let (failure, _) = acquire_image(
+            &renderer,
+            &mut config,
+            size,
+            work,
+            |next| {
+                assert_eq!((next.width, next.height), size);
+                configurations += 1;
+            },
+            || CurrentSurfaceTexture::Timeout,
+        )
+        .unwrap_err();
+        assert_eq!(failure, Failure::Busy);
+        assert_eq!((config.width, config.height), size);
+        assert_eq!(configurations, if work == Rebuild::Chain { 2 } else { 1 });
+    }
+    let oversized = (1, renderer.device.limits().max_texture_dimension_2d + 1);
+    let (failure, _) = acquire_image(
+        &renderer,
+        &mut config,
+        oversized,
+        Rebuild::None,
+        |_| panic!(),
+        || panic!(),
+    )
+    .unwrap_err();
+    assert_eq!(failure, Failure::Fatal);
+    assert_eq!((config.width, config.height), size);
+    Ok(())
+}
+
+#[test]
+fn lost_device_takes_priority_over_pending_surface_replacement() -> Result<()> {
+    let (instance, adapter) = noop_gpu(Default::default())?;
+    let renderer = Renderer::new(&adapter, Bgra8Unorm)?;
+    let mut recovery = Recovery::default();
+    assert!(
+        !recovery
+            .presented(Err(Failure::Lost), |failure| *failure)
+            .unwrap()
+    );
+    let window = Window {
+        surface: None,
+        config: surface_config(),
+        instance,
+        adapter,
+        source: None,
+        lost: Default::default(),
+        recovery,
+    };
+    let lost = window.lost.clone();
+    let mut presenter = Presenter {
+        target: Target::Window(Box::new(window)),
+        renderer,
+        scale: Scale::Fit,
+    };
+    let draw = |presenter: &mut Presenter| {
+        presenter
+            .draw_custom((4, 4), |_, _, _, _| panic!(), || panic!())
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        draw(&mut presenter),
+        "cannot recreate this GPU window surface"
+    );
+    lost.set("disconnected".into()).unwrap();
+    assert_eq!(draw(&mut presenter), "GPU device lost: disconnected");
     Ok(())
 }

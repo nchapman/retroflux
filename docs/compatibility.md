@@ -127,8 +127,8 @@ with Vulkan loader 1.4.370. The player opens a single instance.
 ### OpenGL Core on macOS
 
 The desktop player and Lab can host libretro OpenGL Core requests through
-4.1 on Macs with a compatible CGL renderer. Frames use CPU readback, even
-in a window. Vulkan uses a separate [MoltenVK path](cli.md#video-output).
+4.1 on Macs with a compatible CGL renderer. Windowed playback uses an IOSurface
+shared with Metal when available and falls back to CPU readback. Vulkan uses a separate [MoltenVK path](cli.md#video-output).
 GLES and legacy OpenGL are unsupported.
 The [synthetic core](../tests/test-core/src/hardware.rs) exercises headless
 readback, orientation, repeats, context teardown, comparison in two Lab
@@ -166,7 +166,9 @@ The offscreen [Linux GL path](architecture.md) requires EGL 1.5 with
 `EGL_MESA_platform_surfaceless` and desktop GL 3.3 or newer, even headless.
 Linux and macOS support libretro Vulkan with a graphics/compute queue.
 On macOS, [MoltenVK](cli.md#video-output) runs the core's GPU work on Metal;
-the frontend reads the finished frames back into its ordinary display path.
+the frontend shares a texture with the Metal presenter when the device
+supports `VK_EXT_metal_objects` and both use the same Metal device.
+Otherwise the frontend reads frames back for presentation.
 Linux desktop and Lab also accept GLES 2.0, 3.0, 3.1 and 3.2 with
 surfaceless Mesa EGL and a GLES pbuffer. These frames use CPU readback,
 not the Wayland or external-FD fast paths. Desktop GL compatibility

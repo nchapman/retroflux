@@ -48,8 +48,9 @@ impl LaunchPlan {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "gpu"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
 impl LaunchPlan {
+    #[cfg(target_os = "linux")]
     pub fn with_native(mut self, display: &super::NativeDisplay) -> Self {
         self.resources = self.resources.with_native(display);
         self
