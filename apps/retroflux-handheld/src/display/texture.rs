@@ -43,11 +43,7 @@ impl Texture {
         self.size = (0, 0);
     }
 
-    pub fn upload(
-        &mut self,
-        size: (u32, u32),
-        image: SoftwareImage<'_>,
-    ) -> Result<(), &'static str> {
+    pub fn upload(&mut self, size: (u32, u32), image: SoftwareImage<'_>) -> Result<(), String> {
         let (w, h) = size;
         let (format, ty, count, bytes) = match image {
             SoftwareImage::Rgb565(pixels) => (
@@ -64,7 +60,7 @@ impl Texture {
             ),
         };
         if w == 0 || h == 0 || w.checked_mul(h).map(|n| n as usize) != Some(count) {
-            return Err("Invalid video upload");
+            return Err("Invalid video upload".into());
         }
         let data = PixelUnpackData::Slice(Some(bytes));
         let gl = &self.gl;
@@ -106,10 +102,10 @@ impl Texture {
             if halfword_rows {
                 gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
             }
-            if gl.get_error() != glow::NO_ERROR {
-                self.clear();
-                return Err("GLES video texture upload failed");
-            }
+        }
+        if let Err(error) = super::check_gl(gl, "during video texture upload") {
+            self.clear();
+            return Err(error);
         }
         self.size = size;
         self.format = format;

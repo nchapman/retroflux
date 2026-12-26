@@ -56,6 +56,25 @@ fn millihertz(hertz: i32) -> Option<u32> {
         .filter(|&rate| rate > 0)
 }
 
+fn check_gl(gl: &glow::Context, phase: &str) -> Result<(), String> {
+    // SAFETY: The window thread owns the current context. Drain all error
+    // flags so a failed operation cannot poison the next draw.
+    unsafe {
+        let first = gl.get_error();
+        if first == glow::NO_ERROR {
+            return Ok(());
+        }
+        let mut errors = vec![first];
+        loop {
+            let error = gl.get_error();
+            if error == glow::NO_ERROR {
+                return Err(format!("GLES errors {phase}: {errors:#x?}"));
+            }
+            errors.push(error);
+        }
+    }
+}
+
 impl Screen {
     pub fn new(device: Device, fullscreen: bool) -> AppResult<Self> {
         Self::with_size(device, fullscreen, device.size())
@@ -175,6 +194,8 @@ impl Screen {
         if self.first_frame {
             log_launch("first frame acquired");
         }
+        // Don't consume a pending image if an earlier operation failed.
+        check_gl(&self.gl, "before video draw")?;
         let rotation = video.rotation();
         if let Some(frame) = video.gles_frame() {
             let viewport = rotation
@@ -215,11 +236,7 @@ impl Screen {
         if has_video && self.first_frame {
             log_launch("first frame drawn, swapping");
         }
-        // SAFETY: Query errors before swapping the current SDL drawable.
-        let error = unsafe { self.gl.get_error() };
-        if error != glow::NO_ERROR {
-            return Err(format!("GLES presentation error: {error:#x}").into());
-        }
+        check_gl(&self.gl, "before presentation")?;
         before_present();
         self.window.gl_swap_window();
         self.showing_video = has_video;
@@ -307,6 +324,59 @@ fn sdl_refresh_is_whole_hertz_or_unknown() {
     assert_eq!(millihertz(0), None);
     assert_eq!(millihertz(-1), None);
     assert_eq!(millihertz(i32::MAX), None);
+}
+
+#[cfg(all(test, feature = "parity"))]
+#[test]
+#[ignore = "requires a 1024x768 GLES 2 display"]
+fn stale_error_preserves_retained_texture_and_pending_upload() {
+    use retroflux_core::{PixelFormat, VideoFrame, VideoSink};
+
+    let size = Device::Brick.size();
+    let mut screen = Screen::new(Device::Brick, false).unwrap();
+    let gl = screen.context();
+    let (mut tx, mut rx) = retroflux_video::frame_channel();
+    let mut publish = |color: u32| {
+        tx.submit_frame(VideoFrame {
+            data: &color.to_ne_bytes(),
+            width: 1,
+            height: 1,
+            pitch: 4,
+            format: PixelFormat::Xrgb8888,
+        });
+        tx.publish(Geometry {
+            width: 1,
+            height: 1,
+            aspect_ratio: None,
+        })
+        .unwrap();
+    };
+    publish(0xff0000);
+    screen.draw_latest(size, &mut rx, || {}).unwrap();
+    publish(0x0000ff);
+    // SAFETY: Invalid capability on the current GLES context; sets INVALID_ENUM.
+    unsafe { gl.enable(glow::TEXTURE_2D) };
+    let error = screen.draw_latest(size, &mut rx, || {}).unwrap_err();
+    assert!(error.to_string().contains("before video draw"), "{error}");
+    assert!(screen.showing_uploaded_frame());
+    screen
+        .draw_latest(size, &mut rx, || {
+            let mut pixel = [0; 4];
+            // SAFETY: Read one RGBA8 pixel from the current drawable before swap.
+            unsafe {
+                gl.read_pixels(
+                    512,
+                    384,
+                    1,
+                    1,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(&mut pixel)),
+                );
+            }
+            assert_eq!(pixel, [0, 0, 255, 255]);
+        })
+        .unwrap();
 }
 
 #[cfg(all(test, feature = "parity"))]
