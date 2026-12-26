@@ -1,23 +1,43 @@
 # Game aspect and scaling
 
-**Design proposal, not a list of available settings.** Retroflux currently
+**Design target, not the current menu.** Retroflux currently
 [offers Aspect and Integer](../crates/retroflux-frontend/src/pause/pages.rs#L210-L223).
-Both use the core's display aspect. The ordinary game draw uses nearest
-sampling. This note defines pictures to compare before choosing renderers,
-menu labels or new settings.
+Both use the core's display aspect and the ordinary game draw uses nearest
+sampling. Today's Integer guarantees whole rows, not square blocks. The
+proposal below reserves **Integer** for the same whole multiplier on both
+axes and **Native** for exactly 1:1.
 
-Consider a 256×224 game intended for a 4:3 TV on a 640×480 display:
+## Two player choices
 
-| Shape | Show the whole game as large as possible | Keep whole multiples of the source rows |
-|---|---:|---:|
-| Core (4:3) | 640×480 | 597×448 |
-| Base grid (8:7) | 549×480 | 512×448 |
+1. **Aspect Ratio** — what shape should the picture have? Default to **Core**.
+   Offer the **Base grid** ratio when it differs. Show the actual ratios,
+   for example **Core (4:3)** and **Base grid (8:7)**.
+2. **Scaling** — how should the picture use the screen? Default to **Fit**.
+   Also offer **Native**, **Integer**, **Cropped** and **Fullscreen**.
 
-Moving **down** changes the shape of the artwork. Moving **across** changes
-how much screen it uses. Both pictures on the right have exactly two display
-rows per source row. Only the lower right also has two columns per source
-column. A filter can't choose the right shape for the player, and choosing
-Integer doesn't tell the renderer whether it needs a filter.
+Keep Pastime's distinction between shape and size, but use two short lists
+rather than one list of combinations. Fit and Cropped honor Aspect Ratio.
+Native and Integer lock the shape to the submitted pixels; Fullscreen locks
+it to the surface. Show why the aspect control is inactive in those modes.
+Remember the player's choice when it doesn't apply or the two ratios coincide.
+Switching back to Fit should restore it.
+
+For a 256×224 game intended for a 4:3 TV on a 640×480 display:
+
+| Scaling | Picture | What it means |
+|---|---:|---|
+| Native | 256×224 | One display pixel per submitted pixel, centered. |
+| Integer | 512×448 | Every pixel is a 2×2 block. |
+| Fit, Core (4:3) | 640×480 | The complete picture at TV proportions. |
+| Fit, Base grid (8:7) | 549×480 | The complete picture at nominal grid proportions. |
+| Cropped, Core (4:3) | 640×480 | The overscale guard rejects excessive loss and uses Fit. |
+| Cropped, Base grid (8:7) | 768×672 before clipping | The guard accepts 3×; only the central 640×480 is visible. |
+| Fullscreen | 640×480 | Stretch the entire frame, even on a differently shaped display. |
+
+The current 597×448 result has two output rows per input row but about 2.33
+columns per input column. That's a useful **whole rows** layout, not Integer
+under this definition. Before changing the existing setting, decide how to
+preserve that behavior for saved preferences. Don't silently reinterpret them.
 
 ## Which shape?
 
@@ -30,99 +50,115 @@ Integer doesn't tell the renderer whether it needs a filter.
   In the example above the grid is 8:7, not the shape of one pixel. The
   implied pixel aspect ratio at 4:3 is `(4/3) / (8/7) = 7/6`: each nominal
   pixel is wider than it is tall.
-- **Stretch** ignores both and uses the shape of the available game surface.
-  It need not be a third aspect preference; it has only one useful size.
 
-Keep **base geometry**, **submitted frame** and **surface** distinct. If the
-core sends 512×224 instead of 256×224 without changing geometry, neither row
-of the table should suddenly become twice as wide. The samples have changed,
-not the shape. A preference for literally square *submitted* pixels would do
-something different. Don't silently substitute it for the base grid.
+Keep **base geometry**, **submitted frame** and **surface** distinct. Following
+RetroArch, derive the core and base ratios from geometry, and use the current
+frame dimensions for pixel counts. If a game switches from 256×224 to 512×224
+without reporting a geometry change on the display above:
 
-Resolve the shape in source coordinates. On a [quarter turn](frontend-rotation.md),
+- Fit stays 640×480 at 4:3 or 549×480 at 8:7. Recompute the sampling, not the
+  shape. A doubled row width doesn't mean a TV twice as wide.
+- Native changes to 512×224. Integer also becomes 512×224 because only 1×
+  fits. These modes intentionally follow the actual grid, even when that
+  changes the picture's proportions.
+- Re-evaluate Cropped using the current frame height. If the core actually
+  changes base dimensions or aspect, refresh the aspect choices and layout.
+  Don't reset the player's preferences.
+
+Resolve the shape in source coordinates. On [rotation](frontend-rotation.md),
 swap the submitted dimensions and invert the aspect once for 90° or 270°.
-Use the turned dimensions below. Reconsider the shape and available choices
-when the core changes geometry, not every time a frame changes resolution.
+Use the turned dimensions below.
 
 ## How large?
 
-These are working names. The first three rules work with **either** shape.
+For a submitted frame `w × h` and available game surface `W × H`:
 
-| Rule | Intended picture | What the player gives up |
-|---|---|---|
-| **Aspect** (fit, default) | Largest complete picture of the chosen shape. Fractional sizes relative to the source are fine. | Some pixels may need blending. |
-| **Integer** (Pastime's Native) | Largest complete picture with a whole number of display rows per submitted row. | More unused screen; columns may still be fractional. |
-| **Cropped** | Round the fit up to an integer row multiple and clip the excess at the edges. | Parts of the game, possibly including text or the HUD. |
-| **Fullscreen** (stretch) | Show the complete frame across the entire available surface. | Proportions can change. No clipping. |
+- **Fit** shows the largest complete picture at the selected display aspect.
+  Constrain the limiting dimension and round the other to the nearest pixel
+  (at least one). Fractional enlargement and reduction are both allowed.
+- **Native** is exactly `w × h`. **Integer** is `n × w` by `n × h`, where
+  `n = min(floor(W / w), floor(H / h))`. Never stretch one axis, interpolate
+  or crop to satisfy either label. If 1× won't fit, propose indicating that
+  exact display is unavailable and using Fit temporarily. Restore the requested
+  mode as soon as it fits.
+- **Cropped** follows RetroArch's vertical-axis overscale rule below. It can
+  remove text or HUD elements. It does not promise to cover the whole screen.
+- **Fullscreen** maps the entire frame to `W × H`. No bars or clipping;
+  proportions may change.
 
-For fit, constrain the limiting dimension to the surface and round the other
-to the nearest pixel (at least one). For an integer step `n` and submitted
-height `h`, the picture is `round(n × h × DAR)` by `n × h`. Round the final
-width only: `round(448 × 4/3)` is 597, not `2 × round(224 × 4/3)` = 598.
-Use the largest fitting step for Integer. For Cropped, keep that step if it
-already touches either edge pair; otherwise try the next step. If even 1×
-doesn't fit, propose fit for both rather than losing content on a small screen.
+### Cropped: follow RetroArch's guard
+
+Use an aspect-corrected step `c = round(h × DAR)` pixels wide and `h` high.
+If the step is too large to fit at 1×, use Fit. Otherwise choose
+`n = min(ceil(W / c), ceil(H / h))`. The candidate is `n × c` by `n × h`.
+This rounds the width **before** multiplication, unlike today's Retroflux
+Integer. If the excess width is at least the base width **or** the excess
+height is at least the base height, use Fit at the selected aspect instead.
+The guard compares against the reported base dimensions, not a percentage.
+
+In the opening example, the core step is 299×224. At 3× the candidate is
+897×672; the excess width is 257, just over the 256 threshold. At 8:7 the
+excess is 128×192, below both thresholds. The guard is not a guarantee that
+every accepted crop is small.
 
 Center the **full picture** first. Put an odd extra pixel of border or crop
 on the right or bottom. Paint unused space black. Clip without rescaling the
 visible part or resetting the sampling grid at the clip edge. These are
 picture dimensions **before** clipping, not GPU allocation sizes:
 
-| Submitted frame and shape | Surface | Aspect | Integer | Cropped candidate |
+| Submitted frame and selected shape | Surface | Fit | Integer | Cropped |
 |---|---|---|---|---|
 | 240×160, 3:2 | 640×480 | 640×427 | 480×320 | 720×480 |
 | 160×144, 10:9 | 720×720 | 720×648 | 640×576 | 800×720 |
 | 160×144, 10:9 | 1280×800 | 889×800 | 800×720 | 960×864 |
-| 256×240, 4:3 | 640×480 | 640×480 | 640×480 | 640×480 |
-| 256×224, 4:3, turned 90° | 640×480 | 360×480 | 192×256 | 384×512 |
+| 256×240, 4:3 | 640×480 | 640×480 | 512×480 | 640×480 |
+| 256×224, 4:3, turned 90° | 640×480 | 360×480 | 224×256 | 384×512 |
 
-Cropped is **not** a promise to cover the screen. On the square display it
-loses 40 display pixels per side. On 1280×800 it loses 32 at top and bottom
-and still leaves 160 on either side. A fill-at-any-cost rule would crop much
-more. Fullscreen always uses the surface dimensions in the second column.
-
-**Open decision: how much loss is acceptable?** In the opening 4:3 example
-the next step is 896×672. Over a quarter of the picture disappears on each
-axis in total. Pastime's inherited guard falls back to fit here (see below).
-Compare that with omitting an excessive crop from the picker. Don't silently
-turn Cropped into stretch or change the game's aspect to make it fit.
-
-## What should the player see in the menu?
-
-Pastime's useful insight is that the dimensions of the decision need not be
-separate controls. One picker can offer Aspect, Integer, Cropped and Fullscreen
-for a 3:2 GBA game. For the 4:3 example it can additionally offer **Aspect
-(8:7)**, **Integer (8:7)** and **Cropped (8:7)**. Show the effective ratio in
-the description of the core choices too. Never offer a second Fullscreen.
-
-Treat shape and sizing as independent intent even if we show a single list.
-If the two ratios coincide, show one set without overwriting a saved base-grid
-preference. Don't collapse distinct preferences just because they happen to
-produce the same rectangle on this display. Compare a combined picker with
-separate shape and size controls before settling the UI. Neither requires a
-choice of interpolation algorithm.
+On the square display Cropped loses 40 display pixels per side. On 1280×800
+it loses 32 at top and bottom and still leaves 160 on either side. A rule
+that always filled the screen would crop much more.
 
 ## What should the pixels look like?
 
-Judge the ordinary game draw against the **actual oriented frame and full
-picture**, axis by axis, not the name of the mode or the clipped rectangle.
+**Use integer enlargement followed by interpolated reduction as the visual
+reference for fractional enlargement.** The goal is balanced pixel widths
+and heights, sharp interiors and stable thin features in motion. This is a
+sampling decision, not another size or a requirement to allocate a large image.
 
-- At 1× or exact enlargement, reproduce the source values in uniform blocks.
-  Never soften an exact axis to correct a fractional one. The 256×240 case
-  above needs help horizontally (2.5×) but not vertically (2×).
-- For fractional enlargement, aim for flat interiors and stable thin features
-  in motion. As a reference, an output pixel entirely inside one source pixel
-  keeps its value; one straddling a boundary mixes by coverage. At 3 → 8,
-  `A B C` becomes `A A (2A+B)/3 B B (B+2C)/3 C C` along that row.
-- For reduction, account for the whole source footprint. Alternating black
-  and white lines shouldn't vanish or flash as they scroll. Test mixed
-  enlargement and reduction too; an enlargement shortcut isn't a general
-  downsampler.
+For example, consider the 240×160 GBA frame above. Three ways to use 3×:
 
-These are visual targets, not a required kernel. Compare one-pixel scrolling
-stripes, checkerboards, text, diagonals and edge markers as well as stills.
-[Custom shaders](shaders.md) keep control of their input and sampling. Don't
-insert a rescaled image ahead of a preset that expects original source rows.
+- **Cropped:** center 720×480 and discard 40 columns at each edge.
+- **Fit:** imagine a 720×480 image made of exact 3×3 blocks, then interpolate
+  the **entire** image down to 640×427. No game content is lost.
+- **Fullscreen:** reduce that same image to 640×480. Only the horizontal
+  axis needs interpolation; leave the three identical rows intact.
+
+For repeatable comparisons, use the smallest whole enlargement that reaches
+the target on each enlarged axis, followed by pixel-center aligned linear
+sampling of that expanded grid. Compare against the **full picture** before
+clipping. A direct sampler can reproduce the result without storing the grid.
+
+For example, horizontally the GBA case repeats every three source pixels.
+With the reference above, `A B C` expands to `AAA BBB CCC`, then reduces to
+these eight output samples:
+
+```text
+A  A  (11A + 5B)/16  B  B  (5B + 11C)/16  C  C
+```
+
+Only two of the eight need a horizontal blend. That's worth testing on the
+Mini before paying for a full intermediate image. Coverage-based blending is
+another candidate, but gives different weights (⅔ and ⅓ here).
+
+At 1× or exact enlargement, reproduce the source values in uniform blocks.
+Never soften an exact axis to correct a fractional one. When actually shrinking
+a source below 1×, account for its footprint: alternating black and white
+lines shouldn't vanish or flash as they scroll. Test mixed axes too.
+
+Compare one-pixel scrolling stripes, checkerboards, text, diagonals and edge
+markers as well as stills. [Custom shaders](shaders.md) keep control of their
+input and sampling. Don't insert a rescaled image ahead of a preset that
+expects original source rows.
 
 ## Implementation and verification order
 
@@ -143,6 +179,11 @@ insert a rescaled image ahead of a preset that expects original source rows.
    and adjusted texture coordinates in the existing final draw on GLES, wgpu
    and native GL/Vulkan. Measure rather than assume parity. Avoid extra full
    frames, GPU readbacks or steady-state allocations for ordinary enlargement.
+   On constrained devices compare the reference with cheaper approximations,
+   nearest and plain linear sampling. If the reference costs emulation time,
+   prefer a stable cheaper path that preserves geometry. Consider a quality
+   choice only if measurements show a tradeoff players need to make; don't
+   assume the Mini can afford two passes or needs a switch.
 4. **Verify the player experience.** Compare visible output separately from
    Lab's unscaled `SCREEN` and replay digests. Keep menus, notifications and
    [save previews](frontend-rotation.md#ownership-and-capture) independent of
@@ -168,7 +209,17 @@ These are source observations, not measurements on the devices.
   and [Pastime's driver](https://github.com/nchapman/Pastime/blob/1350fa06ef939fcfdf76e6a48b1344e5b6a35317/gfx/video_driver.c#L2458-L2769)
   round the aspect-corrected width at 1×. With the default vertical integer
   axis, overscale takes the smaller of the two ceiling factors. Excess at
-  least as large as the corresponding base dimension triggers fit. In the
-  opening example their 3× width is 897, so the excess is 257 ≥ 256.
-  The proposed final-width rounding preserves Retroflux's existing Integer
-  behavior rather than reproducing that intermediate rounding.
+  least as large as the corresponding base dimension triggers fit.
+- At the same RetroArch revision, [frame refresh](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/video_driver.c#L3779-L3784)
+  updates cached dimensions. [Geometry changes](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L2934-L2962)
+  refresh the [aspect selection](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/video_driver.c#L2058-L2073);
+  [square](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/video_driver.c#L1703-L1735)
+  and [core](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/video_driver.c#L1946-L1974)
+  derive from nominal geometry. Strict Native and Integer are our choices,
+  not claims about RetroArch's default integer behavior.
+- [LessUI's GL path](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/common/gl_video.c#L1389-L1459)
+  distinguishes Sharp (nearest), Crisp (integer nearest then linear) and
+  Soft (linear). Its [prescale](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/all/common/gl_video.c#L709-L726)
+  uses 4× or 1×, not the per-axis reference above. At this revision the
+  [Mini's sharpness hook](https://github.com/lessui-hq/LessUI/blob/0a55d5c1f1235572426329d68437fb7da944d24b/workspace/miyoomini/platform/platform.c#L619-L623)
+  does nothing. The GL implementation is not evidence of Mini performance.
