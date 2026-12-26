@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, CString, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::thread::{self, LocalKey, ThreadId};
@@ -77,7 +77,12 @@ struct Machine<E> {
 }
 
 impl<E: Emulator> Machine<E> {
-    fn load(content: Load<'_>, callbacks: &Callbacks, geometry: VideoGeometry) -> Option<Self> {
+    fn load(
+        content: Load<'_>,
+        beside: Option<&Path>,
+        callbacks: &Callbacks,
+        geometry: VideoGeometry,
+    ) -> Option<Self> {
         let mut choices = Vec::new();
         callbacks
             .read_options::<E>(|key, value| {
@@ -85,7 +90,7 @@ impl<E: Emulator> Machine<E> {
                 Ok(())
             })
             .ok()?;
-        let session = callbacks.load_session::<E>(content, &choices)?;
+        let session = callbacks.load_session::<E>(content, beside, &choices)?;
         let av = session.av_info();
         if !geometry.accepts(av) {
             return None;
@@ -353,8 +358,8 @@ impl<E: Emulator> Export<E> {
     }
 
     /// # Safety
-    /// `game` must be null or point to readable, aligned game info. In full-path
-    /// mode a non-null path must be a live C string. Otherwise nonempty data
+    /// `game` must be null or point to readable, aligned game info. A non-null
+    /// path must be a live C string. Outside full-path mode, nonempty data
     /// must be one immutable allocation readable for `size` bytes during load.
     pub unsafe fn load(&self, game: *const sys::retro_game_info) -> bool {
         trace!("load");
@@ -362,6 +367,15 @@ impl<E: Emulator> Export<E> {
             if !state.initialized || state.machine.is_some() {
                 return false;
             }
+            // SAFETY: as below. A null path is allowed and disables the lookup.
+            let beside = unsafe { game.as_ref() }
+                .filter(|game| E::FIRMWARE_BESIDE_CONTENT && !game.path.is_null())
+                .and_then(|game| {
+                    // SAFETY: the libretro ABI makes a non-null path a live C string.
+                    let path = unsafe { CStr::from_ptr(game.path) }.to_str().ok()?;
+                    let root = Path::new(path).parent()?;
+                    root.is_absolute().then(|| root.to_path_buf())
+                });
             // SAFETY: game info is readable for this call if non-null.
             let content = match unsafe { game.as_ref() } {
                 None if state.no_content => Load::Memory(Content::None),
@@ -387,7 +401,9 @@ impl<E: Emulator> Export<E> {
                 }
                 _ => return false,
             };
-            let Some(mut machine) = Machine::load(content, &state.callbacks, self.geometry) else {
+            let Some(mut machine) =
+                Machine::load(content, beside.as_deref(), &state.callbacks, self.geometry)
+            else {
                 return false;
             };
             if !state.callbacks.negotiate(self.format) || self.failed.load(Relaxed) {

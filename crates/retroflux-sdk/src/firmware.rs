@@ -34,13 +34,28 @@ pub fn valid_firmware_name(name: &str) -> bool {
 pub struct FirmwareRequirement {
     /// Exact, case-sensitive filename satisfying [`valid_firmware_name`].
     pub name: &'static str,
-    /// Exact nonzero length. Size validation does not authenticate the bytes.
+    /// Exact nonzero length, or the largest accepted one for files listed in
+    /// [`Emulator::FIRMWARE_ARCHIVES`](crate::Emulator::FIRMWARE_ARCHIVES).
+    /// Size validation does not authenticate the bytes.
     pub size: usize,
     /// Optional files may be absent, but must still validate when supplied.
     pub required: bool,
 }
 
 impl FirmwareRequirement {
+    /// Check a supplied file's length. Hosts call this before reading the file.
+    pub fn check_size(&self, archives: &[&str], length: u64) -> Result<(), CoreError> {
+        let size = self.size as u64;
+        if !archives.contains(&self.name) {
+            if length != size {
+                return Err(format!("expected {size} bytes, got {length}").into());
+            }
+        } else if length == 0 || length > size {
+            return Err(format!("expected 1 to {size} bytes, got {length}").into());
+        }
+        Ok(())
+    }
+
     /// Hosts resolving files must validate the entire list before joining paths.
     pub fn validate_all(requirements: &[Self]) -> Result<(), CoreError> {
         let mut remaining = MAX_FIRMWARE_BYTES;
@@ -80,10 +95,16 @@ impl<'a> Firmware<'a> {
 
     pub(crate) fn validate(
         requirements: &[FirmwareRequirement],
+        archives: &[&str],
         pins: &[(&str, [u8; 32])],
         files: &'a [(&'a str, &'a [u8])],
     ) -> Result<Self, CoreError> {
         FirmwareRequirement::validate_all(requirements)?;
+        for name in archives {
+            if !requirements.iter().any(|file| file.name == *name) {
+                return Err("undeclared firmware archive".into());
+            }
+        }
         let mut seen = HashSet::new();
         for &(name, bytes) in files {
             let Some(file) = requirements.iter().find(|file| file.name == name) else {
@@ -92,14 +113,8 @@ impl<'a> Firmware<'a> {
             if !seen.insert(name) {
                 return Err(format!("duplicate firmware: {name}").into());
             }
-            if bytes.len() != file.size {
-                return Err(format!(
-                    "firmware {name}: expected {} bytes, got {}",
-                    file.size,
-                    bytes.len()
-                )
-                .into());
-            }
+            file.check_size(archives, bytes.len() as u64)
+                .map_err(|error| format!("firmware {name}: {error}"))?;
         }
         for file in requirements {
             if file.required && !seen.contains(file.name) {
@@ -137,10 +152,46 @@ mod tests {
             required: false,
         }];
         let pin = ("boot", [0; 32]);
-        assert!(Firmware::validate(&requirements, &[pin], &[]).is_ok());
-        assert!(Firmware::validate(&requirements, &[pin, pin], &[]).is_err());
-        assert!(Firmware::validate(&requirements, &[("BOOT", pin.1)], &[]).is_err());
-        assert!(Firmware::validate(&requirements, &[pin], &[("boot", &[0])]).is_err());
+        assert!(Firmware::validate(&requirements, &[], &[pin], &[]).is_ok());
+        assert!(Firmware::validate(&requirements, &[], &[pin, pin], &[]).is_err());
+        assert!(Firmware::validate(&requirements, &[], &[("BOOT", pin.1)], &[]).is_err());
+        assert!(Firmware::validate(&requirements, &[], &[pin], &[("boot", &[0])]).is_err());
+    }
+
+    #[test]
+    fn archives_accept_any_nonempty_length_up_to_their_size() {
+        let requirements = [("roms.zip", 3), ("boot", 3)].map(|(name, size)| FirmwareRequirement {
+            name,
+            size,
+            required: false,
+        });
+        let load = |name, bytes: &[u8]| {
+            Firmware::validate(&requirements, &["roms.zip"], &[], &[(name, bytes)]).is_ok()
+        };
+        assert_eq!(
+            [0, 1, 3, 4].map(|n| load("roms.zip", &[0; 4][..n])),
+            [false, true, true, false]
+        );
+        assert_eq!(
+            [1, 3, 4].map(|n| load("boot", &[0; 4][..n])),
+            [false, true, false]
+        );
+    }
+
+    #[test]
+    fn archives_must_be_declared_and_still_honor_pins() {
+        let requirements = [FirmwareRequirement {
+            name: "roms.zip",
+            size: 3,
+            required: false,
+        }];
+        assert!(Firmware::validate(&requirements, &["other.zip"], &[], &[]).is_err());
+        let pin = ("roms.zip", *blake3::hash(&[1]).as_bytes());
+        let load = |bytes: &[u8]| {
+            Firmware::validate(&requirements, &["roms.zip"], &[pin], &[(pin.0, bytes)]).is_ok()
+        };
+        assert!(load(&[1]));
+        assert!(!load(&[2]));
     }
 
     #[test]

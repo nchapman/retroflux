@@ -7,9 +7,11 @@
 //!
 //! Cores declaring [`retroflux_sdk::Emulator::FIRMWARE`] query `GET_SYSTEM_DIRECTORY`
 //! once per load. Supply a trusted, stable, absolute UTF-8 directory containing
-//! the exact declared filenames (regular files only, no symlinks). No other
-//! directory is searched. An unsupported query, null or empty path means no
-//! firmware. Absent optional files are skipped; malformed files and missing
+//! the exact declared filenames (regular files only, no symlinks). Cores that set
+//! [`retroflux_sdk::Emulator::FIRMWARE_BESIDE_CONTENT`] search the directory of an
+//! absolute content path first. No other directory is searched. An unsupported
+//! query, null or empty path means no system directory. Absent optional files
+//! are skipped; malformed files and missing
 //! required files fail load and report through `GET_LOG_INTERFACE` or stderr.
 //!
 //! At load, cores whose input descriptors exclusively name standard joypad

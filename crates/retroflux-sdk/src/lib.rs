@@ -75,6 +75,13 @@ pub trait Emulator: Sized {
     /// Named files for [`Self::load_with_firmware`] or [`Self::load_path`]. Names must be unique even
     /// ignoring ASCII case. Hosts supply bytes explicitly; there is no SDK search path.
     const FIRMWARE: &'static [FirmwareRequirement] = &[];
+    /// Declared files whose length varies, such as a ZIP of system ROMs. Their
+    /// `size` is the largest accepted length. The core must check the contents.
+    const FIRMWARE_ARCHIVES: &'static [&'static str] = &[];
+    /// Look for firmware in the content's directory before the system directory,
+    /// as arcade emulators do for shared ROM sets. Requires an absolute content
+    /// path.
+    const FIRMWARE_BESIDE_CONTENT: bool = false;
     /// Startup choices for [`Self::load_configured`]. Unspecified choices use their defaults.
     const OPTIONS: &'static [CoreOption] = &[];
 

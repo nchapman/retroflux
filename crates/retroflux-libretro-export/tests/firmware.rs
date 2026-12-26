@@ -6,7 +6,7 @@
 mod support;
 
 use std::cell::Cell;
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::{fs, ptr};
 
 use retroflux_core::{
@@ -38,7 +38,14 @@ impl Emulator for Tone {
             size: 1,
             required: false,
         },
+        FirmwareRequirement {
+            name: "pack",
+            size: 3,
+            required: false,
+        },
     ];
+    const FIRMWARE_ARCHIVES: &'static [&'static str] = &["pack"];
+    const FIRMWARE_BESIDE_CONTENT: bool = true;
     fn load(_: Content<'_>) -> Result<Self, CoreError> {
         Err("missing firmware".into())
     }
@@ -51,7 +58,14 @@ impl Emulator for Tone {
             return Err("unsupported revision".into());
         };
         Ok(Self(
-            i16::from(*base) + i16::from(firmware.get("extra").unwrap_or(&[0])[0]),
+            i16::from(*base)
+                + i16::from(firmware.get("extra").unwrap_or(&[0])[0])
+                + firmware
+                    .get("pack")
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|&byte| i16::from(byte))
+                    .sum::<i16>(),
         ))
     }
     fn av_info(&self) -> AvInfo {
@@ -122,6 +136,28 @@ impl InputSource for Sink {
     fn state(&self, _: u32, _: Control) -> i16 {
         0
     }
+}
+
+fn game(path: Option<&CStr>) -> sys::retro_game_info {
+    sys::retro_game_info {
+        path: path.map_or(ptr::null(), CStr::as_ptr),
+        data: ptr::null(),
+        size: 0,
+        meta: ptr::null(),
+    }
+}
+
+/// Load a game from this path, returning the exported core's first sample.
+fn exported(path: Option<&CStr>) -> Option<i16> {
+    // SAFETY: single owner, initialized core, live callbacks and path.
+    unsafe {
+        if !retro_load_game(&game(path)) {
+            return None;
+        }
+        retro_run();
+        retro_unload_game();
+    }
+    SAMPLE.take().map(|sample| sample.left)
 }
 
 fn parity(files: &[(&str, &[u8])], expected: i16) {
@@ -228,6 +264,43 @@ fn export_reloads_only_declared_regular_files_and_does_not_cache_failures_or_byt
         assert!(!retro_load_game(ptr::null()));
         fs::write(&tone, [6, 1]).unwrap();
         parity(&[("tone", &[6, 1])], 6);
+
+        // An archive may have any length up to its declared size.
+        let pack = root.join("pack");
+        for (bytes, expected) in [(&[1][..], 7), (&[1, 2], 9), (&[1, 2, 3], 12)] {
+            fs::write(&pack, bytes).unwrap();
+            parity(&[("tone", &[6, 1]), ("pack", bytes)], expected);
+        }
+        for invalid in [&[][..], &[1, 2, 3, 4]] {
+            fs::write(&pack, invalid).unwrap();
+            assert!(!retro_load_game(ptr::null()));
+        }
+        fs::remove_file(&pack).unwrap();
+
+        // Each file is taken from beside the content if it is there.
+        let games = support::TestDir::new("firmware-games");
+        let path_in = |name: &str| CString::new(games.0.join(name).to_str().unwrap()).unwrap();
+        let content = path_in("game.zip");
+        fs::write(games.0.join("pack"), [10]).unwrap();
+        assert_eq!(exported(Some(&content)), Some(16));
+        assert_eq!(exported(None), Some(6));
+        assert_eq!(exported(Some(c"game.zip")), Some(6));
+        assert_eq!(exported(Some(c"")), Some(6));
+        // It wins over the system directory, and is an error if it is unusable.
+        fs::write(&pack, [2]).unwrap();
+        assert_eq!(exported(Some(&content)), Some(16));
+        fs::write(games.0.join("pack"), [0; 4]).unwrap();
+        assert_eq!(exported(Some(&content)), None);
+        fs::remove_file(games.0.join("pack")).unwrap();
+        assert_eq!(exported(Some(&content)), Some(8));
+        fs::write(games.0.join("pack"), [10]).unwrap();
+        fs::remove_file(&pack).unwrap();
+        // Without a system directory the content's directory is enough.
+        fs::write(games.0.join("tone"), [1, 1]).unwrap();
+        SUPPORTED.set(false);
+        assert_eq!(exported(Some(&content)), Some(11));
+        assert_eq!(exported(None), None);
+        SUPPORTED.set(true);
         retro_deinit();
     }
 }

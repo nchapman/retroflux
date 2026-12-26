@@ -159,7 +159,9 @@ of required and optional declarations cannot exceed 64 MiB. Implement
 `load_with_firmware(content, options, firmware)` to use the resolved startup
 options and borrow bytes with `firmware.get("boot.bin")`. Copy any bytes
 needed after load. Optional absence returns `None`; missing required files
-and wrong lengths fail before construction. To require a particular revision,
+and wrong lengths fail before construction. `FIRMWARE_ARCHIVES` names files
+whose `size` is a limit instead, for ROM sets that are repacked freely. The
+core must then identify what it needs inside, normally by CRC. To require a particular revision,
 set `Emulator::FIRMWARE_BLAKE3` to a slice of `(filename, digest)` pairs.
 The SDK checks these pins for byte loads and [full-path loads](../CORE_SDK.md#full-path-content-and-firmware)
 before calling the core. Firmware-free cores need no changes.
@@ -170,8 +172,9 @@ The [test host example](../crates/retroflux-test-host/tests/firmware.rs)
 shows startup choices and per-machine isolation. The libretro export asks
 the frontend for its [system directory](../crates/retroflux-libretro-sys/libretro.h#L866)
 on each load. Provide a stable absolute UTF-8 path with regular files
-under their exact declared names, not links. No working-directory fallback
-is used. [Lab suites](suites.md#pin-firmware) verify and stage those files.
+under their exact declared names, not links. With `FIRMWARE_BESIDE_CONTENT`
+the export searches the directory of an absolute content path first, then the
+system directory. No working-directory fallback is used. [Lab suites](suites.md#pin-firmware) verify and stage those files.
 
 ## Discover and inspect a loaded machine
 

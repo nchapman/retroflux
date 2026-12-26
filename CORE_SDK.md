@@ -126,9 +126,12 @@ not freeze it.
 
 Declare exact names, sizes and required flags in `Emulator::FIRMWARE`. For a
 specific revision, add `(filename, [u8; 32])` entries to `FIRMWARE_BLAKE3`
-using the raw file digest (no prefix). Both load modes check supplied pins
+using the raw file digest (no prefix). List files of varying length, such as
+ZIPs of system ROMs, in `FIRMWARE_ARCHIVES`; `size` is then their limit and the
+core must check the contents. Both load modes check supplied pins
 before construction. The export reads only declared files from the frontend's
-absolute system directory. Consume the bytes via `firmware.get(name)` and
+absolute system directory. If the core sets `FIRMWARE_BESIDE_CONTENT`, a file
+beside the content comes first. Native callers supply the files themselves. Consume the bytes via `firmware.get(name)` and
 copy what the machine needs after load. See the
 [synthetic native/export parity test](crates/retroflux-libretro-export/tests/fullpath.rs).
 

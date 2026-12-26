@@ -1,5 +1,11 @@
 # Retroflux changelog
 
+## Unreleased
+
+- Let cores accept firmware archives of varying length (`FIRMWARE_ARCHIVES`)
+  and look for firmware beside the content first (`FIRMWARE_BESIDE_CONTENT`). Existing
+  declarations keep their exact sizes and system directory lookup.
+
 ## 0.2.0 — 2026-12-21
 
 - Play supported cartridges with built-in cores on desktop and Android.

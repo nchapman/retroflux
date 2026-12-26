@@ -159,7 +159,8 @@ impl<E: Emulator> NativeSession<E> {
     ) -> Result<Self, CoreError> {
         crate::options::validate_definitions::<E>()?;
         let options = crate::options::resolve::<E>(choices)?;
-        let firmware = Firmware::validate(E::FIRMWARE, E::FIRMWARE_BLAKE3, files)?;
+        let firmware =
+            Firmware::validate(E::FIRMWARE, E::FIRMWARE_ARCHIVES, E::FIRMWARE_BLAKE3, files)?;
         let emulator = load(&options, firmware)?;
         let mode = emulator.av_info();
         let save_ram_bytes = emulator.save_ram_bytes();

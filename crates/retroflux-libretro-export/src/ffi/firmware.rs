@@ -13,12 +13,13 @@ impl Callbacks {
     pub(super) fn load_session<E: Emulator>(
         &self,
         content: Load<'_>,
+        beside: Option<&Path>,
         choices: &[(&str, &str)],
     ) -> Option<NativeSession<E>> {
         let files = if E::FIRMWARE.is_empty() {
             Vec::new()
         } else {
-            self.resolve(E::FIRMWARE)
+            self.resolve(E::FIRMWARE, E::FIRMWARE_ARCHIVES, beside)
                 .inspect_err(|error| self.report(&error.to_string()))
                 .ok()?
         };
@@ -40,20 +41,26 @@ impl Callbacks {
     fn resolve(
         &self,
         requirements: &[FirmwareRequirement],
+        archives: &[&str],
+        beside: Option<&Path>,
     ) -> Result<Vec<(&'static str, Vec<u8>)>, CoreError> {
         FirmwareRequirement::validate_all(requirements)?;
-        let directory = self.system_directory()?;
+        let system = self.system_directory()?;
+        let roots: Vec<_> = beside.into_iter().chain(system.as_deref()).collect();
         let mut files = Vec::new();
         for file in requirements {
-            let bytes = match &directory {
-                Some(root) => read_file(root, file)
-                    .map_err(|error| format!("firmware {}: {error}", file.name))?,
-                None => None,
-            };
+            let mut bytes = None;
+            for root in &roots {
+                bytes = read_file(root, file, archives)
+                    .map_err(|error| format!("firmware {}: {error}", file.name))?;
+                if bytes.is_some() {
+                    break;
+                }
+            }
             if let Some(bytes) = bytes {
                 files.push((file.name, bytes));
             } else if file.required {
-                let reason = if directory.is_some() {
+                let reason = if system.is_some() {
                     "file not found"
                 } else {
                     "no frontend system directory"
@@ -117,7 +124,11 @@ impl Callbacks {
     }
 }
 
-fn read_file(root: &Path, file: &FirmwareRequirement) -> io::Result<Option<Vec<u8>>> {
+fn read_file(
+    root: &Path,
+    file: &FirmwareRequirement,
+    archives: &[&str],
+) -> io::Result<Option<Vec<u8>>> {
     let path = root.join(file.name);
     let before = match path.symlink_metadata() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -148,19 +159,16 @@ fn read_file(root: &Path, file: &FirmwareRequirement) -> io::Result<Option<Vec<u
             return Err(io::Error::other("file changed during load"));
         }
     }
-    if !metadata.is_file() || metadata.len() != file.size as u64 {
-        return Err(io::Error::other(format!(
-            "expected {} bytes, got {}",
-            file.size,
-            metadata.len()
-        )));
+    if !metadata.is_file() {
+        return Err(io::Error::other("expected a regular file"));
     }
+    file.check_size(archives, metadata.len())
+        .map_err(io::Error::other)?;
+    let size = usize::try_from(metadata.len()).map_err(io::Error::other)?;
     // Bound the read even if the file grows after stat.
     let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(file.size)
-        .map_err(io::Error::other)?;
-    bytes.resize(file.size, 0);
+    bytes.try_reserve_exact(size).map_err(io::Error::other)?;
+    bytes.resize(size, 0);
     input.read_exact(&mut bytes)?;
     if input.read(&mut [0])? != 0 {
         return Err(io::Error::other("file grew during load"));
@@ -180,9 +188,9 @@ mod tests {
             size: 2,
             required: false,
         };
-        assert!(callbacks.resolve(&[file]).unwrap().is_empty());
+        assert!(callbacks.resolve(&[file], &[], None).unwrap().is_empty());
         file.required = true;
-        let error = callbacks.resolve(&[file]).unwrap_err();
+        let error = callbacks.resolve(&[file], &[], None).unwrap_err();
         assert_eq!(
             error.to_string(),
             "missing required firmware boot.bin: no frontend system directory"

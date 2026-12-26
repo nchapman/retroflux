@@ -57,6 +57,8 @@ impl<E: Emulator> Emulator for Probe<E> {
     const NEED_FULLPATH: bool = E::NEED_FULLPATH;
     const FIRMWARE_BLAKE3: &'static [(&'static str, [u8; 32])] = E::FIRMWARE_BLAKE3;
     const FIRMWARE: &'static [FirmwareRequirement] = E::FIRMWARE;
+    const FIRMWARE_ARCHIVES: &'static [&'static str] = E::FIRMWARE_ARCHIVES;
+    const FIRMWARE_BESIDE_CONTENT: bool = E::FIRMWARE_BESIDE_CONTENT;
     const OPTIONS: &'static [CoreOption] = E::OPTIONS;
     const STARTUP_ONLY_OPTIONS: &'static [&'static str] = E::STARTUP_ONLY_OPTIONS;
     const OPTION_CATEGORIES: &'static [OptionCategory] = E::OPTION_CATEGORIES;
