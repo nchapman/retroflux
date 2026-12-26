@@ -201,7 +201,7 @@ cargo build --frozen --release -p retroflux -p retroflux-lab -p retroflux-pulse-
     if profiled:
         # The recipe's build tool goes with the source that needs it.
         build = "python3 pgo/pgo.py build"
-        intro += """The release is compiled around libretro/pgo.txt.gz, a recording of which functions
+        intro += """The release is compiled around libretro/pgo*.txt.gz, recordings of which functions
 run most. This needs Python 3.12+ and `rustup component add llvm-tools`.
 Each command prints where it leaves the library.
 
@@ -229,7 +229,7 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
 
 
 def add_instructions(root, product):
-    profiled = (root / pgo.PROFILE).exists()
+    profiled = pgo.profiled(root)
     if profiled:
         (root / "pgo").mkdir()
         for tool in ("pgo.py", "rust_symbols.py"):

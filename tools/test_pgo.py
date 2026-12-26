@@ -7,6 +7,7 @@ import io
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -143,6 +144,25 @@ class Core(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "out of date"):
             self.run_quietly(pgo.check)
         self.assertIn("0.0%", self.run_quietly(pgo.check, required=False))
+
+    def test_a_target_can_have_its_own_profile(self):
+        host = pgo.rust()[1]
+        shared, own = self.src / pgo.PROFILE, self.src / pgo.own_profile(host)
+        self.assertEqual(pgo.profile_path(self.src, host), shared)
+        core = Path(self.run_quietly(lambda *a: print(pgo.instrumented(a[0], host, *a[1:]))).strip())
+        raw = self.src / "play.profraw"
+        subprocess.run([sys.executable, "-c", f"import ctypes; ctypes.CDLL({str(core)!r}).retro_run()"],
+                       check=True, env=dict(self.env, LLVM_PROFILE_FILE=str(raw)))
+        with contextlib.redirect_stdout(io.StringIO()):
+            pgo.store(own, [raw], host)
+        self.assertEqual(pgo.profile_path(self.src, host), own)
+        self.assertEqual(pgo.profile_path(self.src, "other-unknown-none"), shared)
+        self.assertIn("100.0%", self.run_quietly(pgo.check))
+        with self.assertRaisesRegex(ValueError, "remove it to record"):
+            self.run_quietly(pgo.record, "local.toml", [])
+        self.source("match n % 7 { 0 => n / 3, 1 | 2 if n > 9 => n * 2, _ => n + 1 }")
+        with self.assertRaisesRegex(ValueError, "instrument"):
+            self.run_quietly(pgo.check, required=False)
 
     def test_flags_in_a_cargo_config_are_never_dropped(self):
         self.write(".cargo/config.toml", '[build]\nrustflags = ["--cfg", "needed"]\n')

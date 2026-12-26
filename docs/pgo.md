@@ -58,6 +58,21 @@ On ARMv7 the skipped functions include pixel drawing and sound mixing.
 Leaving the same functions out of a Cortex-A53 ARM64 build cut the average
 gain from 12.6% to 6.4%. ARMv7 itself hasn't been timed.
 
+**Such a target can have its own profile**, which replaces the shared one:
+
+```sh
+sh tools/pgo.sh instrument --target armv7-unknown-linux-gnueabihf
+# Replay the suites with that core on the target, or in an emulator, with
+# LLVM_PROFILE_FILE=/some/folder/%4m.profraw set.
+sh tools/pgo.sh import --target armv7-unknown-linux-gnueabihf /some/folder/*.profraw
+```
+
+This writes `libretro/pgo-armv7-unknown-linux-gnueabihf.txt.gz`, which only
+that target uses. Build with the same linker and CPU settings as a release;
+the source archive's `REBUILD.txt` lists them. Emulation is fine for recording,
+because a profile counts branches rather than time. Record both again when
+hot code changes: packaging also stops if a target's own profile is stale.
+
 The core's `Cargo.toml` must set `lto = "fat"` and `codegen-units = 1` in
 `[profile.release]`. Otherwise names depend on how the compiler splits a crate.
 Set extra compiler flags in the environment, not in a Cargo config file: a

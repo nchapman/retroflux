@@ -128,7 +128,7 @@ class SourceTests(unittest.TestCase):
         recipe.add_instructions(self.src, "retroflux-psx")
         self.assertIn("cargo build", (self.src / "REBUILD.txt").read_text())
         self.assertFalse((self.src / "pgo").exists())
-        self.write("libretro/pgo.txt.gz", "profile")
+        self.write("libretro/pgo-armv7-unknown-linux-gnueabihf.txt.gz", "profile")
         recipe.add_instructions(self.src, "retroflux-psx")
         self.assertIn("python3 pgo/pgo.py build", (self.src / "REBUILD.txt").read_text())
         help_text = subprocess.check_output([sys.executable, "-B", "pgo/pgo.py", "--help"], cwd=self.src, text=True)

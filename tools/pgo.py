@@ -35,6 +35,9 @@ NAMED = 0.9
 # profile recorded on ARM, because vector code differs.
 CURRENT = {"aarch64": 0.9}
 CURRENT_ELSEWHERE = 0.75
+CURRENT_OWN = 0.9
+# Releases check the shared profile here, so this target always uses it.
+SHARED_ONLY = "x86_64-unknown-linux-gnu"
 # What stands in for an ID in the stored profile. The standard library has its
 # own copies of some crates that cores also use, such as hashbrown.
 DEPENDENCY, STANDARD = 0, 1
@@ -241,20 +244,40 @@ def crate_ids(src, triple, env, work):
     return {crate: next(iter(found)) for crate, found in seen.items() if len(found) == 1}
 
 
+def profile_path(src, triple):
+    """A target's own profile if it has one, or else the shared one."""
+    own = src / own_profile(triple)
+    return own if own.exists() else src / PROFILE
+
+
+def own_profile(triple):
+    return PROFILE.with_name(f"pgo-{triple}.txt.gz")
+
+
+def profiled(src):
+    return any(src.glob("libretro/pgo*.txt.gz"))
+
+
+def renew(src, triple):
+    if (src / own_profile(triple)).exists():
+        return f"replace {own_profile(triple)} with `pgo.sh instrument` and `import`"
+    return "run `mise run pgo:record`"
+
+
 def stored(src, triple, env, work):
     """The core's profile in one target's names, and the share that has one."""
-    text = gzip.decompress((src / PROFILE).read_bytes()).decode()
+    text = gzip.decompress(profile_path(src, triple).read_bytes()).decode()
     return translate(text, crate_ids(src, triple, env, work))
 
 
 def rustflags(src, triple, env, work):
     """Compiler flags that apply the core's profile, or none without one."""
-    if not (src / PROFILE).exists():
+    if not profile_path(src, triple).exists():
         return []
     text, kept = stored(src, triple, env, work)
     if kept < NAMED:
         raise ValueError(f"only {kept:.0%} of the play profile's work is named in {triple}: "
-                         "run `mise run pgo:record`")
+                         + renew(src, triple))
     source, merged = work / f"{triple}.txt", work / f"{triple}.profdata"
     source.write_text(text, encoding="utf-8", newline="\n")
     subprocess.run([llvm("llvm-profdata"), "merge", source, "-o", merged], check=True, timeout=120)
@@ -290,24 +313,30 @@ def build(src, env, work, triple=None):
 
 
 def instrumented(src, triple, env, work):
-    flags = [f"-Cprofile-generate={work / 'raw'}"]
-    if triple.endswith("-msvc"):
-        flags.append("-Clink-arg=/OPT:NOREF")  # Otherwise it drops records that `share` reads.
+    """Build a core that records its play. Its object file is kept for `check`."""
+    flags = [f"-Cprofile-generate={work / 'raw'}", "--emit=obj"]
     return library(cargo(src, triple, env, flags, work / "record"), src)
 
 
 def check(src, env, work, triple=None, required=True):
-    """Report how much of the profile a target uses. Fail on a stale one if required."""
-    if not (src / PROFILE).exists():
+    """Report how much of the profile a target uses. Fail on a stale one if required.
+
+    A target's own profile must always fit, since it was recorded there.
+    """
+    if not profile_path(src, triple or rust()[1]).exists():
         print("no play profile recorded")
         return
     triple = triple or rust()[1]
     core = instrumented(src, triple, env, work)
-    kept = share(stored(src, triple, env, work)[0], core.read_bytes())
+    # Read the core before linking: Windows' linker leaves out most of these records.
+    linked = core.parent / "deps" / (core.stem.removeprefix("lib") + ".o")
+    kept = share(stored(src, triple, env, work)[0], linked.read_bytes())
     notice = "::notice::" if env.get("GITHUB_ACTIONS") else ""
     print(f"{notice}play profile: {kept:.1%} of its work matches the source for {triple}", flush=True)
-    if required and kept < CURRENT.get(triple.split("-")[0], CURRENT_ELSEWHERE):
-        raise ValueError("the play profile is out of date: run `mise run pgo:record`")
+    own = (src / own_profile(triple)).exists()
+    enough = CURRENT_OWN if own else CURRENT.get(triple.split("-")[0], CURRENT_ELSEWHERE)
+    if (required or own) and kept < enough:
+        raise ValueError(f"the play profile is out of date: {renew(src, triple)}")
 
 
 def local_config(paths, core):
@@ -322,6 +351,8 @@ def local_config(paths, core):
 
 
 def record(src, env, work, local, cases):
+    if (src / own_profile(rust()[1])).exists():
+        raise ValueError(f"this computer uses {own_profile(rust()[1])}: remove it to record the shared profile here")
     paths = tomllib.loads((src / local).read_text(encoding="utf-8"))["paths"]
     core = instrumented(src, rust()[1], env, work)
     with tempfile.TemporaryDirectory(dir=work) as tmp:
@@ -332,9 +363,13 @@ def record(src, env, work, local, cases):
         raw = sorted(Path(tmp).glob("*.profraw"))
         if not raw:
             raise ValueError("Lab recorded nothing from the candidate")
-        text = neutral(as_text(raw), standard_crates(rust()[1]))
-    (src / PROFILE).write_bytes(gzip.compress(text.encode(), 9, mtime=0))
-    print(f"{PROFILE}: {len(functions(text))} functions, {(src / PROFILE).stat().st_size} bytes")
+        store(src / PROFILE, raw, rust()[1])
+
+
+def store(path, raw, triple):
+    text = neutral(as_text(raw), standard_crates(triple))
+    path.write_bytes(gzip.compress(text.encode(), 9, mtime=0))
+    print(f"{path.name}: {len(functions(text))} functions, {path.stat().st_size} bytes")
 
 
 def main():
@@ -350,6 +385,11 @@ def main():
     record_args.add_argument("--local", default="retroflux.local.toml")
     record_args.add_argument("cases", nargs="*", help="Lab `suite run` options; "
                              "the default is every acceptance case")
+    mode = modes.add_parser("instrument", help="build a core that records its play, to run elsewhere")
+    mode.add_argument("--target", required=True)
+    mode = modes.add_parser("import", help="give one target its own profile, recorded elsewhere")
+    mode.add_argument("--target", required=True)
+    mode.add_argument("raw", nargs="+", type=Path, help=".profraw files")
     # `mise run pgo:record -- --suite NAME` reaches us without its `--`.
     args, extra = parser.parse_known_args()
     if extra and args.mode != "record":
@@ -365,6 +405,12 @@ def main():
             build(src, env, work, args.target)
         elif args.mode == "check":
             check(src, env, work, args.target)
+        elif args.mode == "instrument":
+            print(instrumented(src, args.target, env, work))
+        elif args.mode == "import":
+            if args.target == SHARED_ONLY:
+                raise ValueError(f"{SHARED_ONLY} always uses the shared profile")
+            store(src / own_profile(args.target), args.raw, args.target)
         else:
             record(src, env, work, args.local, [*args.cases, *extra] or cases)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
