@@ -162,11 +162,14 @@ impl super::Hardware {
                 let Some(mut transfer) = gl.transfer.take() else {
                     return Ok(None);
                 };
-                let target = gl.read_target()?;
-                let frame =
-                    transfer.render(target, width, height, gl.request.bottom_left_origin)?;
+                // A transient binding error must leave the mailbox intact for
+                // the next call under the owning context. Transfer handles
+                // cleanup of failed blits while that context is current.
+                let result = gl.read_target().map_err(String::from).and_then(|target| {
+                    transfer.render(target, width, height, gl.request.bottom_left_origin)
+                });
                 gl.transfer = Some(transfer);
-                Ok(Some(frame))
+                result.map(Some)
             }
         }
     }

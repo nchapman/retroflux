@@ -72,7 +72,7 @@ if test "$(uname -s)" = Linux; then
     cargo test --release --locked -p retroflux --test hardware_bench compiled_pulse_desktop -- --ignored --exact --nocapture
     sh tools/sdk-gles.sh
 else
-    cargo test --release --locked -p retroflux-libretro --features gl,gpu --lib -- --ignored display_lease_survives_resize metal_preserves_gl_state
+    cargo test --release --locked -p retroflux-libretro --features gl,gpu --lib -- --ignored display_lease_survives_resize metal_preserves_gl_
     cargo test --release --locked -p retroflux --test hardware_macos compiled_pulse_macos_gl -- --ignored --exact --nocapture
 fi
 '''

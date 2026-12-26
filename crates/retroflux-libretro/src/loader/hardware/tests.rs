@@ -129,6 +129,40 @@ fn readback_is_tightly_packed_and_restores_core_state() {
 #[cfg(all(target_os = "macos", feature = "gpu"))]
 #[test]
 #[ignore = "requires CGL and Metal on the same GPU"]
+fn metal_preserves_gl_connection_across_invalid_context() {
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = retroflux_gpu::open_device(&adapter, &Default::default()).unwrap();
+    let output =
+        retroflux_gpu::Output::new(device, queue, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+    unsafe extern "C" fn reset() {}
+    // SAFETY: Only integers, bools and optional callbacks.
+    let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+    request.context_reset = Some(reset);
+    let mut core = Gl::create(request).unwrap();
+    let _ = core.prepare(2, 2).unwrap();
+    let mut hardware = Hardware::Gl(Box::new(core));
+    hardware.connect(output).unwrap();
+    let _current = hardware.bind().unwrap();
+    let first = hardware.render(2, 2).unwrap().unwrap();
+    {
+        let other = Gl::create(request).unwrap();
+        let _foreign = other.bind().unwrap();
+        assert_eq!(
+            hardware.render(2, 2).err().as_deref(),
+            Some("invalid GL context")
+        );
+    }
+    let next = hardware
+        .render(2, 2)
+        .unwrap()
+        .expect("Metal still connected");
+    assert_eq!(next.pixels().unwrap(), first.pixels().unwrap());
+}
+
+#[cfg(all(target_os = "macos", feature = "gpu"))]
+#[test]
+#[ignore = "requires CGL and Metal on the same GPU"]
 fn metal_preserves_gl_state_and_retained_rows_across_flips() {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
