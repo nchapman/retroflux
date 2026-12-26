@@ -24,7 +24,9 @@ install or sibling checkout is needed. For a trusted development build, set
 The first check resolves dependencies. Commit the resulting `Cargo.lock`.
 See [quality checks](docs/quality.md) for coverage, dependency audits,
 advisory lints and ROM-free benchmark comparisons.
-`mise run build:export` builds the locked workspace in release mode. Try the
+`mise run build:export` builds the libretro library in release mode. Once you
+have frozen suites, `mise run pgo:record` stores a [play profile](https://github.com/nchapman/retroflux/blob/{{retroflux_rev}}/docs/pgo.md)
+that later builds use to run faster. Try the
 export with the Retroflux frontend on PATH (Linux: use `.so`):
 
 ```sh

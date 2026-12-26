@@ -51,7 +51,9 @@ class ReleaseTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def build_psx(self, symbols):
+    def build_psx(self, symbols, profile=()):
+        profile = list(profile)
+
         # Simulate only external commands, including the native ABI worker. Exercise
         # real header checks, staging, cross-target export checks and archive handling.
         def command(args, **kwargs):
@@ -61,6 +63,9 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn("--frozen", args)
                 self.assertIn("retroflux-psx-libretro", args)
                 env = kwargs["env"]
+                used = [flag for flag in env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
+                        if flag.startswith("-Cprofile-use")]
+                self.assertEqual(used, profile)
                 self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
                 triple = args[args.index("--target") + 1]
                 output = Path(env["CARGO_TARGET_DIR"]) / triple / "release"
@@ -258,6 +263,27 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn(rb".\retroflux.exe run --core .\Cores/retroflux_pulse_libretro.dll --headless --frames 60", install)
             self.assertNotIn(b"Omit --headless", install)
             self.assertNotIn("retroflux.pdb", archive.namelist())
+
+    def test_every_target_is_built_with_the_play_profile(self):
+        triples = []
+
+        def flags(_, triple, env, work):
+            triples.append(triple)
+            return ["-Cprofile-use=play"]
+
+        symbols = "".join(f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS)
+        with patch.object(release.pgo, "rustflags", flags), patch.object(release.pgo, "check") as check:
+            self.build_psx(symbols, ["-Cprofile-use=play"])
+        self.assertEqual(sorted(triples), ["aarch64-linux-android", "armv7-unknown-linux-gnueabihf",
+                                           "x86_64-unknown-linux-gnu"])
+        check.assert_called_once()
+
+    def test_stale_play_profile_stops_the_release(self):
+        with patch.object(release.pgo, "rustflags", return_value=["-Cprofile-use=play"]), \
+                patch.object(release.pgo, "check", side_effect=ValueError("out of date")):
+            with self.assertRaisesRegex(ValueError, "out of date"):
+                self.build_psx("", ["-Cprofile-use=play"])
+        self.assertEqual(list(self.out.iterdir()), [])
 
     def test_bad_android_exports_roll_back_native_zip(self):
         with self.assertRaisesRegex(ValueError, "retro_run"):

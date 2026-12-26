@@ -14,6 +14,7 @@ import tomllib
 import zipfile
 
 import build_binaries as desktop
+import pgo
 import release_notices
 from package_core import NUMBER, regular
 
@@ -333,6 +334,12 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None):
         elif triple == desktop.ANDROID:
             build_env = dict(env, CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc,
                              CC_aarch64_linux_android=cc, AR_aarch64_linux_android=str(tools / "llvm-ar"))
+        profile = pgo.rustflags(src, triple, build_env, work) if product != FRONTEND else []
+        if profile and target == "linux-x86_64":
+            pgo.check(src, build_env, work)  # One host is enough: the source is the same.
+        if profile:
+            flags = "\x1f".join([build_env["CARGO_ENCODED_RUSTFLAGS"], *profile])
+            build_env = dict(build_env, CARGO_ENCODED_RUSTFLAGS=flags)
         desktop.run("cargo", "build", "--frozen", "--release", "--target", triple,
                     *packages, env=build_env, cwd=src)
         release = work / "target" / triple / "release"

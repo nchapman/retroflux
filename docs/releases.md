@@ -235,6 +235,9 @@ Retroflux commit. Update both references together when changing the recipe.
    not x86 or Android. The Linux runner uses the [handheld SDK](miyoo-mini.md)
    for this target and the NDK for Android ARM64. These checks do not establish
    hardware compatibility or substitute for real-device qualification.
+   Cores with a [play profile](pgo.md) are built with it on every target. The
+   Linux job fails if it no longer matches the source, so run
+   `mise run pgo:check` before tagging.
 3. Verify the complete set and create `SHA256SUMS`. For publication,
    check the tag again and upload source before
    binaries. Check GitHub's asset digests before

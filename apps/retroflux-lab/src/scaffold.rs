@@ -44,6 +44,7 @@ const FILES: &[(&str, &str)] = templates![
     "tools/bench_compare.py",
     "tools/complexity/clippy.toml",
     "tools/lab.sh",
+    "tools/pgo.sh",
 ];
 
 pub(crate) fn command() -> Command {

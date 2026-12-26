@@ -1,0 +1,372 @@
+# SPDX-License-Identifier: MIT
+"""Build a libretro core around a recorded play profile.
+
+`record` replays the core's frozen suites and writes libretro/pgo.txt.gz.
+`build` uses it for any target, and `check` measures how much of it still
+matches the source. Release packaging calls `rustflags`.
+
+Run from a core's checkout. See docs/pgo.md in the Retroflux repository.
+"""
+
+import argparse
+from collections import defaultdict
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+import rust_symbols
+
+
+PROFILE = Path("libretro/pgo.txt.gz")
+HEADER = "# IR level Instrumentation Flag\n:ir\n"
+# Local functions carry their module: the crate and its ID in hexadecimal.
+MODULE = re.compile(r"([A-Za-z0-9_]+)\.([0-9a-f]{1,16})(-cgu\.0;)")
+# Nearly every crate in the profile should be in the build that uses it.
+NAMED = 0.9
+# Below this the source has changed too much. x86-64 builds start from 85% of a
+# profile recorded on ARM, because vector code differs.
+CURRENT = {"aarch64": 0.9}
+CURRENT_ELSEWHERE = 0.75
+# What stands in for an ID in the stored profile. The standard library has its
+# own copies of some crates that cores also use, such as hashbrown.
+DEPENDENCY, STANDARD = 0, 1
+
+
+def rename(line, crate_id):
+    """Replace every crate ID in one line of a text profile."""
+    line = MODULE.sub(lambda m: f"{m[1]}.{crate_id(m[1], int(m[2], 16)):016x}{m[3]}", line)
+    return rust_symbols.SYMBOL.sub(lambda m: rust_symbols.rename(m[0], crate_id), line)
+
+
+def crates(line):
+    found = {(m[1], int(m[2], 16)) for m in MODULE.finditer(line)}
+    for match in rust_symbols.SYMBOL.finditer(line):
+        found |= rust_symbols.crates(match[0])
+    return found
+
+
+def functions(text):
+    """Split a text profile into {name: lines after the name}."""
+    if not text.startswith(HEADER):
+        raise ValueError("expected an LLVM IR text profile")
+    found = {}
+    for block in text.removeprefix(HEADER).split("\n\n"):
+        name, _, body = block.strip("\n").partition("\n")
+        if name:
+            if name in found:
+                raise ValueError(f"profile lists a function twice: {name}")
+            found[name] = body
+    return found
+
+
+def identity(body):
+    """The hash of a function's branches, and how often they ran."""
+    lines = body.split("\n")
+    if lines[0] != "# Func Hash:" or lines[2] != "# Num Counters:" or lines[4] != "# Counter Values:":
+        raise ValueError("unexpected text profile layout")
+    return lines[1], sum(map(int, lines[5:5 + int(lines[3])]))
+
+
+def neutral(text, standard):
+    """Remove crate IDs. Leave out what can't be matched to a later build.
+
+    `standard` holds the (name, ID) pairs of the standard library's crates.
+    """
+    def origin(name, number):
+        return STANDARD if (name, number) in standard else DEPENDENCY
+
+    ids = defaultdict(set)
+    parsed = {}
+    for name, body in functions(text).items():
+        try:
+            for crate in set().union(*map(crates, [name, *body.split("\n")])):
+                ids[crate[0], origin(*crate)].add(crate[1])
+            parsed[name] = body
+        except ValueError:
+            continue
+    # Two versions of a crate have the same name, so neither can be told apart.
+    repeated = {crate for crate, found in ids.items() if len(found) > 1}
+
+    def strip(name, number):
+        crate = name, origin(name, number)
+        if crate in repeated:
+            raise ValueError("ambiguous crate")
+        return crate[1]
+
+    blocks = {}
+    for name, body in parsed.items():
+        try:
+            blocks[rename(name, strip)] = "\n".join(rename(line, strip) for line in body.split("\n"))
+        except ValueError:
+            continue
+    found = "".join(f"{name}\n{blocks[name]}\n\n" for name in sorted(blocks))
+    if "/" in found or "\\" in found:
+        raise ValueError("profile contains a path")
+    return HEADER + found
+
+
+def translate(text, ids):
+    """Give a neutral profile one build's crate IDs; return it and its share."""
+    def look_up(name, origin):
+        if (name, origin) not in ids:
+            raise ValueError(f"crate not in this build: {name}")
+        return ids[name, origin]
+
+    blocks, kept, total = [], 0, 0
+    for name, body in functions(text).items():
+        count = identity(body)[1]
+        total += count
+        try:
+            blocks.append("\n".join(rename(line, look_up) for line in [name, *body.split("\n")]))
+            kept += count
+        except ValueError:
+            continue
+    return HEADER + "".join(block + "\n\n" for block in blocks), kept / total if total else 0
+
+
+def share(profile, library):
+    """How much of a translated profile's work an instrumented library accepts.
+
+    LLVM stores each function's name hash and branch hash side by side.
+    """
+    kept = total = 0
+    for name, body in functions(profile).items():
+        branches, count = identity(body)
+        total += count
+        key = hashlib.md5(name.encode(), usedforsecurity=False).digest()[:8]
+        kept += count if key + int(branches).to_bytes(8, "little") in library else 0
+    return kept / total if total else 0
+
+
+def llvm(tool):
+    root, host = rust()
+    path = root / "lib/rustlib" / host / "bin" / (tool + (".exe" if os.name == "nt" else ""))
+    if not path.is_file():
+        raise ValueError("missing LLVM tools: run `rustup component add llvm-tools`")
+    return path
+
+
+def rust():
+    root = subprocess.check_output(["rustc", "--print", "sysroot"], text=True, timeout=30).strip()
+    info = subprocess.check_output(["rustc", "-vV"], text=True, timeout=30)
+    return Path(root), next(line[6:] for line in info.splitlines() if line.startswith("host: "))
+
+
+def product(src):
+    manifest = tomllib.loads((src / "Cargo.toml").read_text(encoding="utf-8"))
+    settings = manifest.get("profile", {}).get("release", {})
+    # One module per crate keeps function names stable as the source changes.
+    if settings.get("codegen-units") != 1 or settings.get("lto") not in ("fat", True):
+        raise ValueError('set lto = "fat" and codegen-units = 1 in [profile.release]')
+    return manifest["package"]["name"]
+
+
+def configured(src, env, triple):
+    """The flags Cargo would take from the environment, in its own order."""
+    if "CARGO_ENCODED_RUSTFLAGS" in env:
+        return env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
+    target = f"CARGO_TARGET_{triple.upper().replace('-', '_')}_RUSTFLAGS"
+    if "RUSTFLAGS" in env or target in env:
+        return env.get("RUSTFLAGS", env.get(target, "")).split()
+    # Ours would replace these. Cargo has no stable way to ask for them.
+    home = Path(env.get("CARGO_HOME", Path.home() / ".cargo"))
+    for folder in [*(parent / ".cargo" for parent in (src, *src.parents)), home]:
+        for file in (folder / "config.toml", folder / "config"):
+            if file.is_file() and "rustflags" in file.read_text(encoding="utf-8"):
+                raise ValueError(f"a play profile can't use the rustflags in {file}: set RUSTFLAGS instead")
+    return []
+
+
+def cargo(src, triple, env, flags, target_dir):
+    """Build the core's export; return the files that Cargo reports."""
+    if flags:
+        encoded = [flag for flag in (*configured(src, env, triple), *flags) if flag]
+        env = dict(env, CARGO_ENCODED_RUSTFLAGS="\x1f".join(encoded))
+    command = ["cargo", "build", "--locked", "--release", "--lib", "-p", product(src) + "-libretro",
+               "--target", triple, "--message-format=json-render-diagnostics"]
+    output = subprocess.run(command, cwd=src, check=True, timeout=2700, stdout=subprocess.PIPE, text=True,
+                            env=dict(env, CARGO_TARGET_DIR=str(target_dir))).stdout
+    messages = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+    return [Path(file) for m in messages if m["reason"] == "compiler-artifact" for file in m["filenames"]]
+
+
+def library(files, src):
+    stem = product(src).replace("-", "_") + "_libretro"
+    names = {f"lib{stem}.so", f"lib{stem}.dylib", f"{stem}.dll"}
+    found = [file for file in files if file.name in names]
+    if len(found) != 1:
+        raise ValueError(f"expected one library for {stem}")
+    return found[0]
+
+
+def symbol_crates(files):
+    """Every (name, ID) pair in the symbols of some libraries."""
+    found = set()
+    for file in files:
+        symbols = subprocess.run([llvm("llvm-nm"), "--just-symbol-name", file], timeout=120, text=True,
+                                 check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+        for symbol in rust_symbols.SYMBOL.findall(symbols):
+            try:
+                found |= rust_symbols.crates(symbol)
+            except ValueError:
+                continue
+    return found
+
+
+def standard_crates(triple):
+    folder = subprocess.check_output(["rustc", "--print", "target-libdir", "--target", triple],
+                                     text=True, timeout=30).strip()
+    return symbol_crates(Path(folder).glob("*.rlib"))
+
+
+def crate_ids(src, triple, env, work):
+    """Read one target's crate IDs from a quick build without optimization."""
+    # Keep the symbols: the core's own library is the only file with its ID.
+    files = cargo(src, triple, env, ["-Copt-level=0", "-Cstrip=none"], work / "ids")
+    standard = standard_crates(triple)
+    built = symbol_crates([*(file for file in files if file.suffix == ".rlib"), library(files, src)])
+    seen = defaultdict(set)
+    for name, number in standard:
+        seen[name, STANDARD].add(number)
+    for name, number in built - standard:
+        seen[name, DEPENDENCY].add(number)
+    return {crate: next(iter(found)) for crate, found in seen.items() if len(found) == 1}
+
+
+def stored(src, triple, env, work):
+    """The core's profile in one target's names, and the share that has one."""
+    text = gzip.decompress((src / PROFILE).read_bytes()).decode()
+    return translate(text, crate_ids(src, triple, env, work))
+
+
+def rustflags(src, triple, env, work):
+    """Compiler flags that apply the core's profile, or none without one."""
+    if not (src / PROFILE).exists():
+        return []
+    text, kept = stored(src, triple, env, work)
+    if kept < NAMED:
+        raise ValueError(f"only {kept:.0%} of the play profile's work is named in {triple}: "
+                         "run `mise run pgo:record`")
+    source, merged = work / f"{triple}.txt", work / f"{triple}.profdata"
+    source.write_text(text, encoding="utf-8", newline="\n")
+    subprocess.run([llvm("llvm-profdata"), "merge", source, "-o", merged], check=True, timeout=120)
+    # A few functions differ by platform. `check` reports a profile that is stale.
+    return [f"-Cprofile-use={merged}", "-Cllvm-args=-no-pgo-warn-mismatch"]
+
+
+def as_text(files):
+    command = [llvm("llvm-profdata"), "merge", "-text", "-sparse", *files]
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "profile.txt"
+        subprocess.run([*command, "-o", out], check=True, timeout=300)
+        return out.read_text(encoding="utf-8")
+
+
+def install(built, dest):
+    # Replace, never write through: macOS caches a loaded library's signature.
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    staged = dest.with_name(dest.name + ".new")
+    shutil.copy2(built, staged)
+    staged.replace(dest)
+
+
+def build(src, env, work, triple=None):
+    host = rust()[1]
+    triple = triple or host
+    flags = rustflags(src, triple, env, work)
+    built = library(cargo(src, triple, env, flags, work / "build"), src)
+    folder = "release" if triple == host else f"{triple}/release"
+    dest = src / "target" / folder / built.name
+    install(built, dest)
+    print(dest)
+
+
+def instrumented(src, triple, env, work):
+    flags = [f"-Cprofile-generate={work / 'raw'}"]
+    return library(cargo(src, triple, env, flags, work / "record"), src)
+
+
+def check(src, env, work, triple=None):
+    """Fail if the source has changed too much for the stored profile."""
+    if not (src / PROFILE).exists():
+        print("no play profile recorded")
+        return
+    triple = triple or rust()[1]
+    core = instrumented(src, triple, env, work)
+    kept = share(stored(src, triple, env, work)[0], core.read_bytes())
+    print(f"play profile: {kept:.1%} of its work matches the source for {triple}")
+    if kept < CURRENT.get(triple.split("-")[0], CURRENT_ELSEWHERE):
+        raise ValueError("the play profile is out of date: run `mise run pgo:record`")
+
+
+def local_config(paths, core):
+    """Lab's trusted local paths with `core` as the candidate."""
+    paths = dict(paths, candidate=str(core))
+    firmware = paths.pop("firmware", {})
+    # JSON strings are also TOML strings.
+    lines = ["[paths]", *(f"{key} = {json.dumps(value, ensure_ascii=False)}" for key, value in paths.items()),
+             "[paths.firmware]", *(f"{json.dumps(key)} = {json.dumps(value, ensure_ascii=False)}"
+                                   for key, value in firmware.items())]
+    return "\n".join(lines) + "\n"
+
+
+def record(src, env, work, local, cases):
+    paths = tomllib.loads((src / local).read_text(encoding="utf-8"))["paths"]
+    core = instrumented(src, rust()[1], env, work)
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        config = Path(tmp) / "local.toml"
+        config.write_text(local_config(paths, core), encoding="utf-8")
+        subprocess.run(["sh", "tools/lab.sh", "--local", config, "suite", "run", *cases], cwd=src,
+                       check=True, env=dict(os.environ, LLVM_PROFILE_FILE=f"{tmp}/%4m.profraw"))
+        raw = sorted(Path(tmp).glob("*.profraw"))
+        if not raw:
+            raise ValueError("Lab recorded nothing from the candidate")
+        text = neutral(as_text(raw), standard_crates(rust()[1]))
+    (src / PROFILE).write_bytes(gzip.compress(text.encode(), 9, mtime=0))
+    print(f"{PROFILE}: {len(functions(text))} functions, {(src / PROFILE).stat().st_size} bytes")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    for name, text in (("build", "build the core with its profile, into target/"),
+                       ("check", "fail if the profile no longer matches the source")):
+        mode = modes.add_parser(name, help=text)
+        mode.add_argument("--target", help="Rust target triple; the default is this computer")
+    record_args = modes.add_parser("record", help="replay trusted local suites and replace the profile",
+                                   allow_abbrev=False)
+    record_args.add_argument("--local", default="retroflux.local.toml")
+    record_args.add_argument("cases", nargs="*", help="Lab `suite run` options; "
+                             "the default is every acceptance case")
+    # `mise run pgo:record -- --suite NAME` reaches us without its `--`.
+    args, extra = parser.parse_known_args()
+    if extra and args.mode != "record":
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
+    cases = ["--group", "acceptance", "--jobs", str(max(1, (os.cpu_count() or 1) // 4))]
+    src = Path.cwd()
+    work = src / "target/pgo"
+    work.mkdir(parents=True, exist_ok=True)
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("CARGO_BUILD_TARGET", "CARGO_TARGET_DIR")}
+    try:
+        if args.mode == "build":
+            build(src, env, work, args.target)
+        elif args.mode == "check":
+            check(src, env, work, args.target)
+        else:
+            record(src, env, work, args.local, [*args.cases, *extra] or cases)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"pgo: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

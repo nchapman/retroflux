@@ -31,8 +31,9 @@ mise run build:export
 
 The first build needs the pinned public SDK revision and Cargo dependencies
 online or cached. Keep the generated `Cargo.lock`. `check` tests a synthetic
-Pulse-style bar and tone. `build:export` builds the locked workspace in
-release mode, including the libretro candidate under `target/release/`.
+Pulse-style bar and tone. `build:export` builds the
+libretro candidate in release mode under `target/release/`, with the port's
+[play profile](pgo.md) once it has one.
 `src/machine.rs` owns the machine, `src/lib.rs` adapts it to the SDK and
 `libretro/` exports it. No system has been emulated yet.
 The starter notice does not choose an emulator license.

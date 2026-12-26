@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import tomllib
 
+import pgo
 import release_notices
 
 
@@ -50,7 +51,7 @@ def export(source, root, version):
     with tarfile.open(archive) as tar:
         for item in tar:
             path = Path(item.name.lower())
-            if (not (item.isfile() or item.isdir()) or path.parts[0] in {"vendor", "target", "notices", "revision", "rebuild.txt"}
+            if (not (item.isfile() or item.isdir()) or path.parts[0] in {"vendor", "target", "notices", "revision", "rebuild.txt", "pgo"}
                     or set(path.parts) & {".cargo", ".gitmodules", ".retroflux", "firmware", "roms", "saves", "recordings"}
                     or path.name.startswith(".env") and path.name != ".env.example"
                     or path.name.endswith(".local.toml") or path.suffix in PRIVATE_SUFFIXES):
@@ -186,7 +187,7 @@ def vendor(source, root, product, version, revision):
     notices(root, packages)
 
 
-def rebuild(product):
+def rebuild(product, profiled=False):
     intro = """From this directory with Rust 1.99.0 and a native C/C++ toolchain installed.
 Use a clean Cargo environment. No network or Git checkout is needed.
 The public commit is in REVISION; see notices/DEPENDENCIES.txt and vendor/ for terms.
@@ -197,6 +198,14 @@ The public commit is in REVISION; see notices/DEPENDENCIES.txt and vendor/ for t
 cargo build --frozen --release -p retroflux -p retroflux-lab -p retroflux-pulse-libretro
 """
     build = f"cargo build --frozen --release --lib -p {product}-libretro"
+    if profiled:
+        # The recipe's build tool goes with the source that needs it.
+        build = "python3 pgo/pgo.py build"
+        intro += """The release is compiled around libretro/pgo.txt.gz, a recording of which functions
+run most. This needs Python 3.12+ and `rustup component add llvm-tools`.
+Each command prints where it leaves the library.
+
+"""
     return intro + f"""Desktop:
 {build}
 
@@ -217,6 +226,15 @@ export AR_aarch64_linux_android="$tools/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
 {build} --target aarch64-linux-android
 """
+
+
+def add_instructions(root, product):
+    profiled = (root / pgo.PROFILE).exists()
+    if profiled:
+        (root / "pgo").mkdir()
+        for tool in ("pgo.py", "rust_symbols.py"):
+            (root / "pgo" / tool).write_bytes(Path(__file__).with_name(tool).read_bytes())
+    (root / "REBUILD.txt").write_text(rebuild(product, profiled), encoding="utf-8")
 
 
 def pack(root, archive, source):
@@ -260,7 +278,7 @@ def build(source, output, product, version):
             raise ValueError("missing product notice")
         vendor(source, root, product, version, revision)
         release_notices.collect(root, product)
-        (root / "REBUILD.txt").write_text(rebuild(product), encoding="utf-8")
+        add_instructions(root, product)
         with tempfile.TemporaryDirectory(dir=output) as staging:
             candidate = Path(staging) / archive.name
             pack(root, candidate, source)

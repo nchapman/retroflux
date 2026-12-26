@@ -136,7 +136,7 @@ fn generated_tasks_only_authorize_local_paths_for_acceptance() {
     assert_eq!(tasks["verify"]["depends"][0].as_str(), Some("build:export"));
     assert_eq!(
         tasks["build:export"]["run"].as_str(),
-        Some("cargo build --release --locked --workspace")
+        Some("sh tools/pgo.sh build")
     );
     for (task, args) in [
         ("doctor:public", "doctor --public"),
@@ -287,18 +287,25 @@ fn check_generated_workspace(use_checkout: bool) {
     cargo(&["test", "--locked", "--workspace", "--all-features"]);
     cargo(&["run", "--release", "--locked", "--example", "bench"]);
     check_profile(&root, &target, use_checkout);
-    cargo(&["build", "--release", "--locked", "--workspace"]);
     let library = format!(
         "{}test_port_libretro{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     );
-    for profile in ["debug", "release"] {
-        assert!(target.join(profile).join(&library).is_file());
+    assert!(target.join("debug").join(&library).is_file());
+    // The task finds the SDK's build tool through the locked dependencies.
+    let mut export = Command::new("sh");
+    export
+        .current_dir(&root)
+        .env_remove("RETROFLUX_PGO")
+        .args(["tools/pgo.sh", "build"]);
+    if use_checkout {
+        export.env("CARGO_NET_OFFLINE", "true");
     }
+    assert!(export.status().unwrap().success());
     // Exercise the actual release artifact with this Lab, including when the
     // starter itself uses the published SDK and Lab pin.
-    let export = target.join("release").join(library);
+    let export = root.join("target/release").join(library);
     let path = export.to_str().unwrap();
     let result = lab(&root, &["conformance", "--core", path]);
     assert!(result.status.success(), "{result:?}");
