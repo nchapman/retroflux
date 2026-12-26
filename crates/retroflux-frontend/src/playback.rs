@@ -56,7 +56,7 @@ pub fn log_launch(stage: &'static str) {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "gpu"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
 pub type GpuContext = (wgpu::Device, wgpu::Queue, wgpu::TextureFormat);
 
 /// Host resources for one library launch. Managed installs keep core-owned files
@@ -66,9 +66,9 @@ pub struct Resources {
     system: PathBuf,
     core_save: PathBuf,
     library: Option<PathBuf>,
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
     gpu: Option<Box<dyn FnOnce() -> Result<GpuContext, String> + Send>>,
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
     require_gpu: bool,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     native: Option<worker::native::Changes>,
@@ -82,9 +82,9 @@ impl From<&Path> for Resources {
             system: root.join("system"),
             core_save: root.join("save"),
             library: None,
-            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             gpu: None,
-            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             require_gpu: false,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             native: None,
@@ -116,9 +116,9 @@ impl Resources {
             system: system.to_owned(),
             core_save: save.to_owned(),
             library: Some(core.to_owned()),
-            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             gpu: None,
-            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             require_gpu: false,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             native: None,
@@ -126,13 +126,14 @@ impl Resources {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "gpu"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
 impl Resources {
     pub fn with_gpu(self, context: GpuContext) -> Self {
         self.with_gpu_fallback(move || Ok(context))
     }
 
-    /// Request the offscreen bridge only after native surface negotiation.
+    /// Request the display GPU only for hardware sessions without a native surface.
+    /// Incompatible hardware can still use CPU readback.
     /// The host must cancel any outstanding request before joining the game.
     pub fn with_gpu_fallback(
         mut self,
@@ -151,6 +152,7 @@ impl Resources {
     }
 
     /// Pair a session requesting a dedicated native surface with its UI.
+    #[cfg(target_os = "linux")]
     pub fn with_native(mut self, display: &NativeDisplay) -> Self {
         self.native = Some(display.changes.clone());
         self

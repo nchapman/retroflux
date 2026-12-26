@@ -262,15 +262,16 @@ Device creation is lazy. Without a GPU connection, hardware frames are read
 back as XRGB8888. Inspect
 `backend()` and `readbacks()` so a software fallback cannot masquerade as
 GPU evidence. For playback, wrap the publisher with
-`player.map_video(OffscreenVideo::new)`. On Linux enable `gpu` on the
+`player.map_video(OffscreenVideo::new)`. On Linux and macOS enable `gpu` on the
 adapter and `retroflux-video`, then call
 `player.video_sink_mut().connect_gpu(presenter.gpu_context(), false)?`
 before stepping. Use `true` in tests to require GPU transfer for hardware
 cores. A declined
 lease can be read back in automatic mode; this is not a switch to software
 rendering. On macOS both native SDK sessions and imported libretro cores can
-render with Vulkan through [MoltenVK](cli.md#video-output). The host reads
-the finished image back for presentation. The [window example](../crates/retroflux-window/examples/custom_player.rs)
+render with Vulkan through [MoltenVK](cli.md#video-output). With a connected display,
+the host uses [Metal sharing](hardware-bench.md#when-frames-cross-to-the-cpu)
+for OpenGL and Vulkan when available. The [window example](../crates/retroflux-window/examples/custom_player.rs)
 is a native SDK embedder, not the Retroflux launcher.
 
 For interactive play, package the **export**. Desktop, Android and handheld
@@ -368,9 +369,9 @@ Use the [pinned Vulkan ABI and independent probes](clean-room.md#linux-hardware-
   external GPU transfer. [Handheld tests](handheld.md) cover texture sharing
   and explicit preview capture.
 - On macOS, `mise run sdk:graphics` covers GL Core. With MoltenVK, also run
-  `mise run sdk:graphics:macos-vulkan`. It repeats the comparison with a
-  Vulkan-only export, exercises device negotiation and runs the
-  [desktop presentation test](hardware-bench.md#presentation-gate) in automatic mode.
+  `mise run sdk:graphics:macos-vulkan`. Both tasks require zero window
+  readbacks. The latter checks Vulkan negotiation and the Vulkan-only
+  export, plus native SDK GPU delivery and capture for both APIs.
 - Keep the independent [GL](../tools/hardware-bench.c) and [Vulkan](../tools/vulkan-bench.c)
   C fixtures and [presentation gate](hardware-bench.md#presentation-gate).
   Pulse's full-height column alone cannot detect a vertical flip. Use the

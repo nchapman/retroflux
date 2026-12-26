@@ -166,7 +166,11 @@ unsafe extern "C" fn create_instance(
 }
 
 #[cfg(target_os = "macos")]
-const LEGACY_EXTENSIONS: &[&std::ffi::CStr] = &[ash::khr::portability_subset::NAME];
+const LEGACY_EXTENSIONS: &[&std::ffi::CStr] = &[
+    ash::khr::portability_subset::NAME,
+    #[cfg(feature = "gpu")]
+    ash::ext::metal_objects::NAME,
+];
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 const LEGACY_EXTENSIONS: &[&std::ffi::CStr] = &[
     ash::khr::external_memory_fd::NAME,
@@ -378,8 +382,8 @@ fn vulkan_negotiation_and_gpu_round_trip() {
 }
 
 // Models a v1 core which uses the supplied dispatch but neglects to
-// propagate the requested FD extensions to vkCreateDevice.
-#[cfg(all(target_os = "linux", feature = "gpu"))]
+// propagate the requested sharing extensions to vkCreateDevice.
+#[cfg(feature = "gpu")]
 unsafe extern "C" fn legacy_device(
     out: *mut DeviceContext,
     handle: vk::Instance,
@@ -434,9 +438,9 @@ unsafe extern "C" fn legacy_device(
     true
 }
 
-#[cfg(all(target_os = "linux", feature = "gpu"))]
+#[cfg(feature = "gpu")]
 #[test]
-#[ignore = "requires Vulkan external FDs on the first enumerated device"]
+#[ignore = "requires Vulkan sharing with the display GPU"]
 fn legacy_vulkan_mailbox() {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
@@ -735,7 +739,7 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
         assert_eq!(pixels, 0xff0080ff_u32.to_ne_bytes().repeat(2));
         (api.set_image)(api.handle, &descriptor, 0, ptr::null(), api.family);
 
-        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        #[cfg(feature = "gpu")]
         if _external {
             for width in [2, 2, 2, 1] {
                 let frame = backend.render(width, 1, false).unwrap().unwrap();
@@ -761,7 +765,7 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
             info: info.format(vk::Format::UNDEFINED),
         };
         (api.set_image)(api.handle, &bad, 0, ptr::null(), api.family);
-        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        #[cfg(feature = "gpu")]
         if _external {
             // Pre-submit validation must leave the source available for CPU fallback.
             assert!(backend.render(2, 1, false).is_err());
@@ -773,6 +777,33 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
         );
         (api.set_image)(api.handle, &descriptor, 1, &signal, api.family);
         backend.read(2, 1, &mut pixels).unwrap();
+        #[cfg(all(target_os = "macos", feature = "gpu"))]
+        if _external {
+            // Reconnect after the rejected descriptor and pin every display
+            // lease. Backpressure must not consume the next core submission.
+            let instance = wgpu::Instance::default();
+            let adapter =
+                pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+            let (device, queue) =
+                retroflux_gpu::open_device(&adapter, &Default::default()).unwrap();
+            backend
+                .output
+                .borrow_mut()
+                .connect(
+                    retroflux_gpu::Output::new(device, queue, wgpu::TextureFormat::Rgba8Unorm)
+                        .unwrap(),
+                )
+                .unwrap();
+            let held: Vec<_> = (0..5)
+                .map(|_| backend.render(2, 1, false).unwrap().unwrap())
+                .collect();
+            let before = (api.get_sync_index)(api.handle);
+            assert!(backend.render(2, 1, false).is_err());
+            assert_eq!((api.get_sync_index)(api.handle), before);
+            backend.read(2, 1, &mut pixels).unwrap();
+            assert_eq!(pixels, 0xffff8000_u32.to_ne_bytes().repeat(2));
+            assert_eq!(held[0].pixels().unwrap(), [255, 128, 0, 255].repeat(2));
+        }
         (api.wait_sync_index)(api.handle);
         device.destroy_semaphore(signal, None);
         device.destroy_command_pool(pool, None);

@@ -19,6 +19,8 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use super::Resolver;
 use retroflux_frontend::playback::Game;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use retroflux_frontend::playback::LaunchPlan;
 #[cfg(target_os = "linux")]
 use retroflux_frontend::playback::{GpuContext, NativeDisplay};
 use retroflux_libretro::LibretroCore;
@@ -215,6 +217,17 @@ impl Launcher {
         self.window.request_redraw();
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn with_display_gpu(&self, plan: LaunchPlan) -> LaunchPlan {
+        let context = self
+            .presenter
+            .as_ref()
+            .expect("library presenter")
+            .video()
+            .gpu_context();
+        plan.with_gpu_fallback(move || Ok(context))
+    }
+
     fn input(&mut self, event: Event) {
         if let Some(launch) = self.frontend.input(event)
             && let Some(resolver) = &self.resolver
@@ -246,14 +259,10 @@ impl Launcher {
                     self.native = Some(NativeLaunch { request, display });
                     (plan, Some((send, self.proxy.clone())))
                 } else {
-                    let context = self
-                        .presenter
-                        .as_ref()
-                        .expect("library presenter")
-                        .video()
-                        .gpu_context();
-                    (plan.with_gpu_fallback(move || Ok(context)), None)
+                    (self.with_display_gpu(plan), None)
                 };
+                #[cfg(target_os = "macos")]
+                let plan = self.with_display_gpu(plan);
                 let proxy = self.proxy.clone();
                 let pending = self.pending.clone();
                 plan.start(

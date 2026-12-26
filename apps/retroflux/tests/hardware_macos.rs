@@ -4,12 +4,12 @@
 mod window;
 
 #[cfg(target_os = "macos")]
-fn compiled_pulse_macos_vulkan() {
-    window::isolated("compiled_pulse_macos_vulkan", "Pulse Vulkan", || {
+fn compiled_pulse(test: &str, api: retroflux_libretro::HardwareApi) {
+    window::isolated(test, "Pulse Metal", || {
         window::play(
             window::pulse(),
-            retroflux_libretro::HardwareApi::Auto,
-            window::Mode::Cpu,
+            api,
+            window::Mode::Gpu,
             vec![window::SCANLINES.into()],
             30,
             false,
@@ -18,12 +18,12 @@ fn compiled_pulse_macos_vulkan() {
 }
 
 #[cfg(target_os = "macos")]
-fn vulkan_readback_baseline() {
+fn vulkan_benchmark(test: &str, mode: window::Mode) {
     for factor in [1, 4, 8] {
         let (width, height) = (320 * factor, 240 * factor);
         for shader in [false, true] {
             let case = format!("Vulkan {width}x{height} scanlines={shader}");
-            window::isolated("vulkan_readback_baseline", &case, || {
+            window::isolated(test, &case, || {
                 let build = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
                 let core = build.path().join("bench.dylib");
                 let status = std::process::Command::new("cc")
@@ -52,7 +52,7 @@ fn vulkan_readback_baseline() {
                 window::play(
                     core,
                     retroflux_libretro::HardwareApi::Auto,
-                    window::Mode::Cpu,
+                    mode,
                     effects,
                     210,
                     false,
@@ -72,8 +72,14 @@ fn main() {
             "select exactly one macOS graphics test"
         );
         match name.as_deref() {
-            Some("compiled_pulse_macos_vulkan") => compiled_pulse_macos_vulkan(),
-            Some("vulkan_readback_baseline") => vulkan_readback_baseline(),
+            Some(test @ "compiled_pulse_macos_vulkan") => {
+                compiled_pulse(test, retroflux_libretro::HardwareApi::Auto)
+            }
+            Some(test @ "compiled_pulse_macos_gl") => {
+                compiled_pulse(test, retroflux_libretro::HardwareApi::GlCore)
+            }
+            Some(test @ "vulkan_readback_baseline") => vulkan_benchmark(test, window::Mode::Cpu),
+            Some(test @ "vulkan_metal") => vulkan_benchmark(test, window::Mode::Gpu),
             _ => panic!("missing or unknown macOS graphics test: {name:?}"),
         }
     }

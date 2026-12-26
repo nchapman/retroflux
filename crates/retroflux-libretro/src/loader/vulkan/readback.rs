@@ -8,6 +8,11 @@ use super::frame::{Frame, Shared, Source};
 
 enum Destination {
     Host(vk::Buffer),
+    #[cfg(all(target_os = "macos", feature = "gpu"))]
+    Metal {
+        image: vk::Image,
+        flip: bool,
+    },
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     External {
         image: vk::Image,
@@ -317,6 +322,32 @@ impl Readback {
         )
     }
 
+    #[cfg(all(target_os = "macos", feature = "gpu"))]
+    pub(super) fn copy_to_metal(
+        &self,
+        ctx: &Context,
+        shared: &Shared,
+        size: (u32, u32),
+        flip: bool,
+        consumed: &mut bool,
+        prepare: impl FnOnce(bool) -> Result<vk::Image, &'static str>,
+    ) -> Result<(), &'static str> {
+        shared.refresh_checked(
+            false,
+            |source| {
+                let source = source.ok_or("Vulkan frame without set_image")?;
+                let image = prepare(matches!(source.validate(ctx.family)?, Order::Bgra))?;
+                self.record(source, size.0, size.1, Destination::Metal { image, flip })?;
+                *consumed = true;
+                Ok(())
+            },
+            |mut frame| {
+                frame.commands.push(self.command);
+                self.submit(ctx, shared, frame)
+            },
+        )
+    }
+
     pub(super) fn submit_signaling(
         &self,
         ctx: &Context,
@@ -509,6 +540,10 @@ impl Readback {
             match destination {
                 Destination::Host(buffer) => {
                     device.cmd_copy_image_to_buffer(command, source.image, layout, buffer, &[copy])
+                }
+                #[cfg(all(target_os = "macos", feature = "gpu"))]
+                Destination::Metal { image, flip } => {
+                    super::gpu::copy(device, command, (source.image, layout), copy, image, flip);
                 }
                 #[cfg(all(target_os = "linux", feature = "gpu"))]
                 Destination::External {

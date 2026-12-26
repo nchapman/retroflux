@@ -14,6 +14,8 @@ use super::vulkan::Vulkan;
 use super::{HardwareApi, callbacks};
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(target_os = "macos", feature = "gpu"))]
+mod metal;
 use crate::CoreError;
 #[cfg(target_os = "macos")]
 use macos::Current;
@@ -66,6 +68,8 @@ pub(super) struct Gl {
     target: Option<Box<Target>>,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     transfer: Option<transfer::Transfer>,
+    #[cfg(all(target_os = "macos", feature = "gpu"))]
+    transfer: Option<metal::Transfer>,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     native: Option<native::Surface>,
 }
@@ -187,6 +191,10 @@ impl Drop for Gl {
                 Ok(_current) => {
                     #[cfg(all(target_os = "linux", feature = "gpu"))]
                     self.disconnect();
+                    #[cfg(all(target_os = "macos", feature = "gpu"))]
+                    if let (Some(transfer), Some(target)) = (&mut self.transfer, &self.target) {
+                        transfer.clear(target);
+                    }
                     if let Some(target) = self.target.take() {
                         // SAFETY: The target belongs to this current context.
                         unsafe { target.destroy() };

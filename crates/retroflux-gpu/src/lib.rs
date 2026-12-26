@@ -9,7 +9,12 @@ mod tests;
 #[cfg(target_os = "linux")]
 pub use bridge::{Bridge, ChannelOrder, Handles, mailbox_barriers};
 
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "macos")]
+mod metal;
+#[cfg(target_os = "macos")]
+pub use metal::MetalSource;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 /// Destination for the hardware producer. Queue and device must be paired.
 #[derive(Clone)]
 pub struct Output {
@@ -18,7 +23,7 @@ pub struct Output {
     format: wgpu::TextureFormat,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Output {
     pub fn new(
         device: wgpu::Device,

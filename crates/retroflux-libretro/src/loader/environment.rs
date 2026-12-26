@@ -76,7 +76,7 @@ pub(super) struct Environment {
     pub(super) video_scratch: Vec<u8>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) hardware: Option<super::hardware::Hardware>,
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
     pub(super) require_gpu: bool,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub(super) native: Option<super::NativeWindow>,
@@ -114,7 +114,7 @@ impl Environment {
             path: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             hardware: None,
-            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             require_gpu: false,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             native: None,

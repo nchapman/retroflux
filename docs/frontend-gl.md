@@ -107,7 +107,7 @@ cargo build --release --locked -p retroflux-pulse-libretro --features gl
 cargo test --release --locked -p retroflux-pulse-libretro --features gl --test graphics -- --ignored --nocapture --test-threads=1
 ```
 
-For the Linux-only GPU path use a matching GL/Vulkan device with external
+For the Linux GPU path use a matching GL/Vulkan device with external
 memory and semaphore FD support, not software GL:
 
 ```sh

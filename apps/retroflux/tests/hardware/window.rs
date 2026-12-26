@@ -75,7 +75,7 @@ pub fn isolated(test: &str, case: &str, run: impl FnOnce()) {
         "{case} ({}): {stdout}{stderr}",
         output.status
     );
-    if test == "vulkan_readback_baseline" {
+    if matches!(test, "vulkan_readback_baseline" | "vulkan_metal") {
         assert!(
             stderr.contains("GPU command executed (sync index ")
                 && stderr.contains("180 frames after 30 warmup:")
@@ -89,7 +89,6 @@ pub fn isolated(test: &str, case: &str, run: impl FnOnce()) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Cpu,
-    #[cfg(target_os = "linux")]
     Gpu,
     #[cfg(target_os = "linux")]
     Fallback,
@@ -428,7 +427,6 @@ pub fn play(
                 })
                 .collect::<Vec<_>>();
             video.set_shader_passes(&passes).unwrap();
-            #[cfg(target_os = "linux")]
             let resources = if mode == Mode::Gpu {
                 resources.require_gpu(video.gpu_context())
             } else {
@@ -449,7 +447,8 @@ pub fn play(
     let report = REPORT
         .get()
         .expect("no compatibility report after teardown");
-    let vulkan = api == HardwareApi::Vulkan || cfg!(target_os = "macos");
+    let vulkan =
+        api == HardwareApi::Vulkan || (cfg!(target_os = "macos") && api == HardwareApi::Auto);
     let frames = verified_frames(report, vulkan, mode == Mode::Cpu)
         .unwrap_or_else(|| panic!("wrong API or frame transfer: {report}"));
     assert!(frames >= minimum, "incomplete run: {report}");

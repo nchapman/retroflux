@@ -126,6 +126,62 @@ fn readback_is_tightly_packed_and_restores_core_state() {
     }
 }
 
+#[cfg(all(target_os = "macos", feature = "gpu"))]
+#[test]
+#[ignore = "requires CGL and Metal on the same GPU"]
+fn metal_preserves_gl_state_and_retained_rows_across_flips() {
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = retroflux_gpu::open_device(&adapter, &Default::default()).unwrap();
+    let output =
+        retroflux_gpu::Output::new(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb).unwrap();
+    // SAFETY: Only integers, bools and optional callbacks.
+    let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+    unsafe extern "C" fn reset() {}
+    request.context_reset = Some(reset);
+    let mut core = Gl::create(request).unwrap();
+    let _ = core.prepare(3, 2).unwrap();
+    let _current = core.bind().unwrap();
+    let target = core.target.as_ref().unwrap();
+    let gl = &target.gl;
+    let mut transfer = metal::Transfer::new(output);
+    // SAFETY: The context is bound and owns the target and temporary names.
+    unsafe {
+        gl.enable(glow::SCISSOR_TEST);
+        for (row, red) in [0.0, 1.0].into_iter().enumerate() {
+            gl.scissor(0, row as i32, 3, 1);
+            gl.clear_color(red, 0.5, 0.0, 0.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        gl.enable(glow::FRAMEBUFFER_SRGB);
+        gl.read_buffer(glow::NONE);
+        let other = gl.create_framebuffer().unwrap();
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(other));
+        let first = transfer.render(target, 3, 2, false).unwrap();
+        let flipped = transfer.render(target, 3, 2, true).unwrap();
+        assert!(gl.is_enabled(glow::SCISSOR_TEST));
+        assert!(gl.is_enabled(glow::FRAMEBUFFER_SRGB));
+        assert_eq!(
+            gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING),
+            Some(other)
+        );
+        assert_eq!(
+            gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING),
+            Some(target.framebuffer)
+        );
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.framebuffer));
+        assert_eq!(gl.get_parameter_i32(glow::READ_BUFFER), glow::NONE as i32);
+        gl.delete_framebuffer(other);
+        transfer.clear(target);
+        for (frame, reds) in [(first, [0, 255]), (flipped, [255, 0])] {
+            let pixels = frame.pixels().unwrap();
+            for (row, red) in pixels.as_chunks::<12>().0.iter().zip(reds) {
+                assert_eq!(row.as_slice(), [red, 128, 0, 255].repeat(3));
+            }
+        }
+    }
+}
+
 #[test]
 #[cfg_attr(target_os = "linux", ignore = "requires desktop EGL")]
 fn count_only_refresh_skips_pixels_but_probes_and_pixel_sinks_still_read() {

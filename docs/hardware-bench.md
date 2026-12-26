@@ -44,8 +44,9 @@ physical input. The automated 30-frame check doesn't drive the menu.
 On macOS with MoltenVK, `mise run sdk:graphics:macos-vulkan` loads a
 Vulkan-only Pulse export in a fresh desktop session with a shader and the
 game menu enabled. Automatic negotiation must deliver the Vulkan interface,
-at least 30 readbacks and a live window. Software fallback does not pass. This test
-does not exercise menu interactions or claim GPU sharing.
+at least 30 GPU frames, zero readbacks and a live window. `mise run sdk:graphics`
+checks OpenGL Core on macOS with the same transfer requirement. These
+tests do not exercise menu interactions.
 
 ## When frames cross to the CPU
 
@@ -53,7 +54,11 @@ does not exercise menu interactions or claim GPU sharing.
   handheld GLES keep display frames on the GPU. A GPU blit or mailbox copy
   is not a host readback. Repeats reuse the last image; Vulkan still retires
   commands and signals any reuse semaphore.
-- macOS GL/Vulkan, desktop GLES and unshared fallback displays still need
+- On macOS, GL Core blits to an IOSurface and Vulkan copies into an
+  exportable MoltenVK image. Metal copies either into a retained display
+  texture. This avoids CPU pixel transfers, not synchronization. See
+  [hardware transfer and effects](architecture.md#hardware-transfer-and-effects).
+- Desktop GLES and unshared fallback displays still need
   CPU pixels. If a sink declines a transferred GPU frame, capture the
   display lease rather than reading the core image after returning it.
 - Manual state saves can request an unfiltered preview. Opening the menu
@@ -312,7 +317,8 @@ GPU synchronization, texture upload and presentation aren't measured.
 [RetroArch's viewport readback](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L5805-L5930)
 also converts from staging memory. Its [Vulkan presentation path](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L4844-L4865)
 can consume the core's Vulkan view directly. Neither choice is a libretro
-requirement. Retroflux still reads back for its macOS Metal presenter.
+requirement. Retroflux uses a separate Metal mailbox rather than depending
+on the core to create exportable textures.
 
 ## macOS Vulkan readback baseline
 
@@ -324,12 +330,14 @@ Run `mise run vulkan:bench:macos`. No ROM is needed.
 
 Each child runs the [synthetic core](../tools/vulkan-bench.c) through the
 windowed player at 320×240, 1280×960 or 2560×1920, with scanlines off or on.
-Require GPU command execution and one readback per output frame. Compare
+The task runs the six cases twice: first forcing one readback per frame,
+then requiring one Metal transfer per frame and **zero readbacks**. Both
+require GPU command execution. Compare
 process CPU/frame, paced frame interval p95 and peak process RSS through
 frame 210 (including startup). Timing covers 180 intervals after 30 warmup
 frames, not GPU execution alone or capture-to-display latency. RSS is not
-a GPU allocation count. Repeat on the same idle machine before comparing a
-sharing prototype; confirm with authorized PSX workloads separately.
+a GPU allocation count. Repeat on the same idle machine and confirm with
+authorized PSX workloads separately.
 
 ## Vulkan transfer benchmark
 

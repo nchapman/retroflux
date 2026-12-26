@@ -163,12 +163,12 @@ impl<B: DrawContext> Device for GlDevice<B> {
         driver.render(picture, extent, invalidated)
     }
 
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(feature = "gpu")]
     fn connect(&mut self, output: retroflux_gpu::Output) -> Result<(), String> {
         self.hardware.connect(output)
     }
 
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(feature = "gpu")]
     fn transfer(
         &mut self,
         (width, height): (u32, u32),
@@ -307,9 +307,9 @@ mod tests {
         assert_ne!(first, second);
     }
 
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(feature = "gpu")]
     #[test]
-    #[ignore = "requires matching Vulkan and desktop GL devices with external FD support"]
+    #[ignore = "requires desktop GL and GPU sharing with the display"]
     fn display_lease_survives_resize_and_declining_sink_obeys_required() {
         #[derive(Default)]
         struct Sink {

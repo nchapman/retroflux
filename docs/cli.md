@@ -181,7 +181,9 @@ option disables software rendering. Leave the default `auto` for Linux
 GLES. See the [Linux graphics requirements](compatibility.md#flycast-on-linux).
 On macOS, OpenGL Core goes up to 4.1 and Vulkan requires a Vulkan loader
 with a driver or MoltenVK directly (`brew install molten-vk`). Windowed
-macOS playback reads hardware frames back to the CPU for presentation.
+macOS playback shares OpenGL frames through IOSurface and Vulkan frames
+through `VK_EXT_metal_objects` with the Metal presenter. If sharing isn't
+available, the frontend falls back to CPU readback.
 
 Ordinary headless runs count hardware frames and wait for rendering without
 copying pixels. Add `--compatibility-report` to exercise and measure the

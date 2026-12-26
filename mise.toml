@@ -71,6 +71,9 @@ if test "$(uname -s)" = Linux; then
     WGPU_BACKEND=vulkan cargo test --release --locked -p retroflux-window --features sdk-graphics --test sdk_graphics -- --ignored --nocapture
     cargo test --release --locked -p retroflux --test hardware_bench compiled_pulse_desktop -- --ignored --exact --nocapture
     sh tools/sdk-gles.sh
+else
+    cargo test --release --locked -p retroflux-libretro --features gl,gpu --lib -- --ignored display_lease_survives_resize metal_preserves_gl_state
+    cargo test --release --locked -p retroflux --test hardware_macos compiled_pulse_macos_gl -- --ignored --exact --nocapture
 fi
 '''
 
@@ -91,16 +94,18 @@ set -eu
 test "$(uname -s)" = Darwin || { echo 'Requires macOS and MoltenVK' >&2; exit 1; }
 cargo build --release --locked -p retroflux-pulse-libretro --features vulkan
 cargo test --release --locked -p retroflux-pulse-libretro --features vulkan --test graphics -- --ignored --nocapture
-cargo test --release --locked -p retroflux-libretro --features vulkan --lib loader::vulkan:: -- --include-ignored --test-threads=1
+cargo test --release --locked -p retroflux-libretro --features vulkan,gpu --lib loader::vulkan:: -- --include-ignored --test-threads=1
+cargo test --release --locked -p retroflux-window --features sdk-graphics --test sdk_graphics -- --ignored --nocapture
 cargo test --release --locked -p retroflux --test hardware_macos compiled_pulse_macos_vulkan -- --ignored --exact --nocapture
 '''
 
 [tasks."vulkan:bench:macos"]
-description = "Measure windowed Vulkan readback with the C fixture on macOS"
+description = "Compare windowed Vulkan readback and Metal sharing with the C fixture on macOS"
 run = '''
 set -eu
 test "$(uname -s)" = Darwin || { echo 'Requires macOS and MoltenVK' >&2; exit 1; }
 cargo test --release --locked -p retroflux --test hardware_macos vulkan_readback_baseline -- --ignored --exact --nocapture
+cargo test --release --locked -p retroflux --test hardware_macos vulkan_metal -- --ignored --exact --nocapture
 '''
 
 [tasks.check]
