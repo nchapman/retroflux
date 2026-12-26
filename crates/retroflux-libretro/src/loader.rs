@@ -64,7 +64,8 @@ struct Libraries {
 
 static LIBRARIES: LazyLock<Mutex<Libraries>> = LazyLock::new(Mutex::default);
 
-/// Automatic selection prefers desktop GL and also accepts Vulkan on Linux and macOS.
+/// Linux desktop auto with GLES enabled probes Vulkan, GL Core, then GLES.
+/// Other desktop builds advertise GL Core and also accept Vulkan.
 /// Explicit selections restrict hardware negotiation, not software rendering.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HardwareApi {

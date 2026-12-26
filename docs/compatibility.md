@@ -174,8 +174,8 @@ surfaceless Mesa EGL and a GLES pbuffer. These frames use CPU readback,
 not the Wayland or external-FD fast paths. Desktop GL compatibility
 profiles and GLES on macOS aren't supported. The
 [handheld host](handheld.md#trusted-libretro-core) requires a working
-share group for GLES. Automatic selection on Linux prefers desktop GL Core,
-then Vulkan, then the highest verified GLES tag.
+share group for GLES. Automatic Linux desktop selection prefers Vulkan,
+then GL Core, then the highest verified GLES tag.
 For Linux [offscreen GPU transfer](architecture.md#hardware-transfer-and-effects)
 the display must use Vulkan 1.1+ with external memory and semaphore FD
 extensions on the same device and driver as the core. GL also requires the

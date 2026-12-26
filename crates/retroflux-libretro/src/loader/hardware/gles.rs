@@ -92,6 +92,12 @@ pub(in crate::loader) fn desktop_preference(
     reject_software: bool,
     #[cfg(feature = "gpu")] window: impl FnOnce() -> Option<crate::NativeWindow>,
 ) -> u32 {
+    if super::Vulkan::for_request(reject_software)
+        .and_then(|mut vk| vk.prepare(Default::default()))
+        .is_ok()
+    {
+        return retroflux_libretro_sys::RETRO_HW_CONTEXT_VULKAN;
+    }
     let desktop = retro_hw_render_callback {
         context_type: retroflux_libretro_sys::RETRO_HW_CONTEXT_OPENGL_CORE,
         version_major: 3,
@@ -127,12 +133,6 @@ pub(super) fn without_headless_gl(
             .is_ok()
     {
         return desktop.context_type;
-    }
-    if super::Vulkan::for_request(reject_software)
-        .and_then(|mut vk| vk.prepare(Default::default()))
-        .is_ok()
-    {
-        return retroflux_libretro_sys::RETRO_HW_CONTEXT_VULKAN;
     }
     preference(HardwareApi::Auto, reject_software).0
 }

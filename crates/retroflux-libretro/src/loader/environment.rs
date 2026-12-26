@@ -1327,7 +1327,7 @@ mod tests {
     #[cfg(all(target_os = "linux", feature = "gles"))]
     #[test]
     #[ignore = "requires Mesa software GL/GLES and a CPU-only Vulkan ICD"]
-    fn software_devices_are_opt_in_for_gameplay_but_available_headlessly() {
+    fn software_devices_are_opt_in_and_preserve_vulkan_first_order() {
         unsafe extern "C" fn reset() {}
         for kind in [
             RETRO_HW_CONTEXT_VULKAN,
@@ -1356,6 +1356,12 @@ mod tests {
                 assert_eq!(req.get_proc_address.is_some(), accepted);
             }
         }
+        let mut env = environment();
+        // With both APIs available under the software override, exercise
+        // the same Vulkan-first ordering as a hardware desktop.
+        env.probe_preference(None);
+        assert_eq!(env.preference, Some((RETRO_HW_CONTEXT_VULKAN, true)));
+
         let mut env = environment();
         env.reject_software_gpu = true;
         env.probe_preference(None);

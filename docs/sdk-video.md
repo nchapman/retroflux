@@ -249,7 +249,7 @@ machines. To opt into the desktop policy, use `Presenter::with_adapter_policy`
 with `AdapterPolicy::PreferAccelerated`. This controls the window, not the
 core's renderer.
 
-The [desktop launcher](cli.md#video-output) can decline software devices
+The [desktop UI and headless CLI](cli.md#video-output) decline known software devices
 *before* accepting a request. Exports must honor the external frontend's
 choice. RetroArch 1.22.2 can [retry with a null GPU or use default creation](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L631-L690);
 declining device creation isn't a way to renegotiate the video API.
@@ -257,7 +257,7 @@ declining device creation isn't a way to renegotiate the video API.
 To reproduce the pre-acceptance check on Linux with Mesa and lavapipe,
 set `VK_DRIVER_FILES` to the installed lavapipe ICD manifest (the filename
 can include an architecture suffix). The test checks both refusal before
-commitment and acceptance by the default headless host:
+commitment and Vulkan-first selection when software drivers are allowed:
 
 ```sh
 LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless \

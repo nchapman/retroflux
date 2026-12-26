@@ -143,7 +143,7 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   and [repeat fixtures](../tests/test-core/src/lib.rs).
 - **`GET_PREFERRED_HW_RENDER`.** RetroArch follows the active driver and
   allows switching by setting (`runloop.c:2226–2272`). On Linux desktop we prefer
-  available GL Core, then Vulkan, then the highest verified GLES tag.
+  available Vulkan, then GL Core, then the highest verified GLES tag.
   [Handheld GLES](sdk-gles-plan.md#preferences-in-both-directions) probes
   the share group instead. A forced API reports its type but returns
   false to disallow switching. Revisit with a new backend or driver fallback;

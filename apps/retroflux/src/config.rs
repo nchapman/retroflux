@@ -4,7 +4,23 @@ use std::path::PathBuf;
 use clap::ArgMatches;
 use retroflux_libretro::{Directories, HardwareApi, parse_option_overrides};
 
+use retroflux_video::AdapterPolicy;
+
 use crate::{AppResult, controls};
+
+pub fn adapter_policy() -> AdapterPolicy {
+    if std::env::var("RETROFLUX_ALLOW_SOFTWARE_GPU").as_deref() == Ok("1") {
+        AdapterPolicy::Compatible
+    } else {
+        AdapterPolicy::PreferAccelerated
+    }
+}
+
+pub fn configure_graphics(core: &mut retroflux_libretro::LibretroCore, api: HardwareApi) {
+    core.set_hardware_api(api);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    core.set_reject_software_gpu(adapter_policy() == AdapterPolicy::PreferAccelerated);
+}
 
 pub const SYSTEM_DIR: &str = ".retroflux/system";
 pub const SAVE_DIR: &str = ".retroflux/saves";

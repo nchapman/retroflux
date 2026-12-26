@@ -51,7 +51,7 @@ pub(super) fn start(
 ) -> AppResult<(LibretroSession, Preferences)> {
     let mut controllers = args.controllers.clone();
     let mut core = open(&args.core)?;
-    core.set_hardware_api(args.hardware_api);
+    super::config::configure_graphics(&mut core, args.hardware_api);
     core.set_pacing(retroflux_libretro::Pacing::Unblocked);
     if args.compatibility_report {
         core.on_compatibility_report(|report| eprint!("{report}"));

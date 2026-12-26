@@ -134,7 +134,7 @@ alongside the request handler. Use the same host capabilities for both:
 | --- | --- |
 | ES 2-only handheld | Keep fixed `OPENGLES2` (false). |
 | Multi-tier handheld | Prefer the highest verified tag (explicit version, then ES 3, then ES 2); return true when other tags are welcome. Validate each requested minor separately. |
-| Linux desktop automatic | Preserve the flexible GL Core preference when available, otherwise prefer Vulkan, then the highest verified GLES tag. Accept other enabled APIs independently of transport. |
+| Linux desktop automatic | Prefer Vulkan when available, then GL Core, then the highest verified GLES tag. Accept other enabled APIs independently of transport. |
 | Headless tier tests | Use a test-only provider restricted to the requested tag and exact minimum, including discrimination between 3.1 and 3.2. No display required. |
 
 This ordering affects foreign requests, not native SDK registration order.

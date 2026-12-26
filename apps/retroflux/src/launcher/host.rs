@@ -9,7 +9,7 @@ use retroflux_frontend::WgpuDisplay;
 use retroflux_frontend::keyboard::{Code, Response};
 use retroflux_frontend::{Activity, Application, Event, Platform, WakeSources, menu::Menu};
 use retroflux_input::Gamepads;
-use retroflux_video::{AdapterPolicy, Presenter, Scale};
+use retroflux_video::{Presenter, Scale};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
@@ -19,6 +19,7 @@ use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use super::Resolver;
+use crate::config::{adapter_policy, configure_graphics};
 use retroflux_frontend::playback::Game;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use retroflux_frontend::playback::LaunchPlan;
@@ -30,14 +31,6 @@ use retroflux_window::PendingFrame;
 use std::sync::mpsc;
 
 const TITLE: &str = "Retroflux · Library";
-
-fn adapter_policy() -> AdapterPolicy {
-    if std::env::var("RETROFLUX_ALLOW_SOFTWARE_GPU").as_deref() == Ok("1") {
-        AdapterPolicy::Compatible
-    } else {
-        AdapterPolicy::PreferAccelerated
-    }
-}
 
 pub fn run(
     menu: Menu,
@@ -309,18 +302,9 @@ impl Launcher {
                         #[allow(unsafe_code)]
                         // SAFETY: UI playback explicitly trusts the installation and
                         // library Cores directories. Application joins before relaunch.
-                        let core = unsafe { LibretroCore::open_reusable(core) }
+                        let mut core = unsafe { LibretroCore::open_reusable(core) }
                             .map_err(|e| e.to_string())?;
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        let core = {
-                            let mut core = core;
-                            core.set_reject_software_gpu(
-                                adapter_policy() == AdapterPolicy::PreferAccelerated,
-                            );
-                            core
-                        };
-                        #[cfg(target_os = "linux")]
-                        let mut core = core;
+                        configure_graphics(&mut core, retroflux_libretro::HardwareApi::Auto);
                         #[cfg(target_os = "linux")]
                         if let Some((request, proxy)) = handoff {
                             #[allow(unsafe_code)]
