@@ -66,6 +66,7 @@ pub struct Resources {
     system: PathBuf,
     core_save: PathBuf,
     library: Option<PathBuf>,
+    external_shader: bool,
     #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
     gpu: Option<Box<dyn FnOnce() -> Result<GpuContext, String> + Send>>,
     #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
@@ -82,6 +83,7 @@ impl From<&Path> for Resources {
             system: root.join("system"),
             core_save: root.join("save"),
             library: None,
+            external_shader: false,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             gpu: None,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
@@ -116,6 +118,7 @@ impl Resources {
             system: system.to_owned(),
             core_save: save.to_owned(),
             library: Some(core.to_owned()),
+            external_shader: false,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             gpu: None,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]

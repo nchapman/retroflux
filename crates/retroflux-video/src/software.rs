@@ -24,6 +24,9 @@ pub struct GlesFrame {
 enum External {
     #[cfg(feature = "gpu")]
     Gpu(retroflux_gpu::Frame),
+    // Exercise lease delivery without a platform-specific GPU bridge.
+    #[cfg(all(test, feature = "gpu"))]
+    TestTexture(Arc<wgpu::Texture>),
     #[cfg(feature = "gles")]
     Gles(GlesFrame),
 }
@@ -34,6 +37,10 @@ impl External {
         #[cfg(feature = "gpu")]
         if let Some(frame) = resource.downcast_ref::<retroflux_gpu::Frame>() {
             return Some(Self::Gpu(frame.clone()));
+        }
+        #[cfg(all(test, feature = "gpu"))]
+        if let Some(texture) = resource.downcast_ref::<Arc<wgpu::Texture>>() {
+            return Some(Self::TestTexture(texture.clone()));
         }
         #[cfg(feature = "gles")]
         if let Some(frame) = resource.downcast_ref::<GlesFrame>() {
@@ -74,9 +81,39 @@ pub(crate) enum Image<'a> {
     Rgba(&'a [[u8; 4]]),
 }
 
+// Clones share an image until the next submission. Neither a recycled buffer
+// nor a presentation counter (which includes repeats) identifies its contents.
+#[cfg(feature = "gpu")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FrameIdentity {
+    pub(crate) timeline: u64,
+    content: u64,
+}
+
+#[cfg(feature = "gpu")]
+impl FrameIdentity {
+    fn next() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+#[cfg(feature = "gpu")]
+impl Default for FrameIdentity {
+    fn default() -> Self {
+        Self {
+            timeline: Self::next(),
+            content: 0,
+        }
+    }
+}
+
 /// Retains only the latest software frame, copying borrowed pixels on submission.
 #[derive(Clone, Default)]
 pub struct SoftwareVideo {
+    #[cfg(feature = "gpu")]
+    pub(crate) identity: FrameIdentity,
     rotation: crate::Rotation,
     external: Option<External>,
     pixels: Arc<Pixels>,
@@ -140,6 +177,8 @@ impl SoftwareVideo {
     pub fn take_texture(&mut self) -> Option<Arc<wgpu::Texture>> {
         match self.external.take() {
             Some(External::Gpu(frame)) => Some(frame.texture),
+            #[cfg(test)]
+            Some(External::TestTexture(texture)) => Some(texture),
             other => {
                 self.external = other;
                 None
@@ -238,6 +277,10 @@ impl SoftwareVideo {
         }
         self.dimensions = Some((frame.width, frame.height));
         self.pending = true;
+        #[cfg(feature = "gpu")]
+        {
+            self.identity.content = FrameIdentity::next();
+        }
         Ok(())
     }
 }

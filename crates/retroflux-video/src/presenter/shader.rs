@@ -98,6 +98,10 @@ impl Renderer {
                 PassSize::Viewport => chain.viewport.pipelines.push(pipeline),
             }
         }
+        #[cfg(feature = "slang")]
+        {
+            self.slang = None;
+        }
         self.shaders = chain;
         Ok(())
     }

@@ -5,7 +5,12 @@ use retroflux_core::{PixelFormat, VideoFrame, VideoSink};
 
 use super::*;
 
+#[cfg(feature = "slang")]
+mod glsl;
+mod identity;
 mod noop;
+#[cfg(feature = "slang")]
+mod slang;
 
 // Concurrent instance creation can crash the Linux Vulkan loader during
 // extension enumeration. Exercise one GPU lifetime at a time, like the player.

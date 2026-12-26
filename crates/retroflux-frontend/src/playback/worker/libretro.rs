@@ -35,6 +35,7 @@ impl Playback {
                     &path,
                     &resources.saves,
                     resources.library.as_deref(),
+                    resources.external_shader,
                 )
                 .map_err(|e| format!("Opening preferences: {e}"))?;
                 #[cfg(all(target_os = "linux", feature = "gpu"))]

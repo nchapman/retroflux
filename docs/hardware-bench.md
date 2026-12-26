@@ -120,6 +120,12 @@ slower in at least 75% of pairs. Recheck flags on a quiet host before
 attributing them to code; a noisy run isn't evidence of equivalence.
 The optional new JSON file retains the two revisions, dirty flags and raw
 pairs in baseline/candidate order. Keep results outside the checkout.
+The Apple Silicon desktop executable uses chained fixups to reduce the
+resident memory cost of linking the shader compiler even in headless runs.
+The [Big Sur loader](https://github.com/apple-oss-distributions/dyld/blob/dyld-832.7.1/src/ImageLoaderMachOCompressed.cpp)
+handles these relocations. The linker option is scoped to the app binary,
+not to cores, SDK consumers or other platforms.
+
 `mise run check` tests the comparison logic, not wall-clock thresholds.
 
 ## GL benchmark

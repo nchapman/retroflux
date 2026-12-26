@@ -318,11 +318,18 @@ impl Host {
     }
 }
 
+pub enum Effects {
+    Wgsl(Vec<String>),
+    #[cfg(target_os = "macos")]
+    Preset(PathBuf),
+}
+
 pub fn play(
     core: PathBuf,
     api: HardwareApi,
     mode: Mode,
-    effects: Vec<String>,
+    #[cfg(target_os = "linux")] effects: Vec<String>,
+    #[cfg(target_os = "macos")] effects: Effects,
     minimum: usize,
     pause: bool,
 ) {
@@ -419,14 +426,26 @@ pub fn play(
         }
         _ => {
             let mut video = Presenter::new(host.window.clone(), Scale::Fit).unwrap();
-            let passes = effects
-                .iter()
-                .map(|wgsl| ShaderPass {
-                    size: PassSize::Viewport,
-                    wgsl,
-                })
-                .collect::<Vec<_>>();
-            video.set_shader_passes(&passes).unwrap();
+            #[cfg(target_os = "linux")]
+            let effects = Effects::Wgsl(effects);
+            let custom = match effects {
+                Effects::Wgsl(sources) => {
+                    let passes = sources
+                        .iter()
+                        .map(|wgsl| ShaderPass {
+                            size: PassSize::Viewport,
+                            wgsl,
+                        })
+                        .collect::<Vec<_>>();
+                    video.set_shader_passes(&passes).unwrap();
+                    !passes.is_empty()
+                }
+                #[cfg(target_os = "macos")]
+                Effects::Preset(path) => {
+                    video.set_shader_preset(&path).unwrap();
+                    true
+                }
+            };
             let resources = if mode == Mode::Gpu {
                 resources.require_gpu(video.gpu_context())
             } else {
@@ -435,7 +454,7 @@ pub fn play(
             let mut game = start(resources);
             // An explicit test chain owns the shader setting. Consume the initial
             // default (scanlines off) rather than clearing those custom passes.
-            if !effects.is_empty() {
+            if custom {
                 host.wait_status(&mut game, false);
             }
             presenter = WgpuDisplay::new(video);

@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use std::time::Duration;
@@ -30,12 +31,18 @@ use std::sync::mpsc;
 
 const TITLE: &str = "Retroflux · Library";
 
-pub fn run(menu: Menu, resolver: Option<Resolver>, fullscreen: bool) -> Result<(), Box<dyn Error>> {
+pub fn run(
+    menu: Menu,
+    resolver: Option<Resolver>,
+    fullscreen: bool,
+    shader: Option<PathBuf>,
+) -> Result<(), Box<dyn Error>> {
     let events = EventLoop::<()>::with_user_event().build()?;
     let mut app = App {
         menu: Some(menu),
         resolver,
         fullscreen,
+        shader,
         proxy: events.create_proxy(),
         launcher: None,
         error: None,
@@ -76,6 +83,7 @@ struct App {
     menu: Option<Menu>,
     resolver: Option<Resolver>,
     fullscreen: bool,
+    shader: Option<PathBuf>,
     launcher: Option<Launcher>,
     error: Option<Box<dyn Error>>,
 }
@@ -101,6 +109,7 @@ struct Launcher {
     frontend: Application<Game>,
     pending: Arc<PendingFrame>,
     presenter: Option<WgpuDisplay>,
+    external_shader: bool,
     window: Arc<Window>,
     cursor: Option<(f32, f32)>,
     occluded: bool,
@@ -171,9 +180,10 @@ impl Launcher {
     fn new(
         events: &ActiveEventLoop,
         proxy: EventLoopProxy<()>,
-        menu: Menu,
+        mut menu: Menu,
         resolver: Option<Resolver>,
         fullscreen: bool,
+        shader: Option<PathBuf>,
     ) -> Result<Self, Box<dyn Error>> {
         let window = Arc::new(
             events.create_window(
@@ -183,7 +193,19 @@ impl Launcher {
                     .with_inner_size(PhysicalSize::new(640, 480)),
             )?,
         );
-        let presenter = WgpuDisplay::new(Presenter::new(window.clone(), Scale::Fit)?);
+        let mut video = Presenter::new(window.clone(), Scale::Fit)?;
+        let external_shader = shader.is_some_and(|path| {
+            if let Err(error) = video.set_shader_preset(&path) {
+                eprintln!("--shader: {error}");
+                menu.shader_error(format!(
+                    "Cannot load shader {}. Using saved video settings.",
+                    path.display()
+                ));
+                return false;
+            }
+            true
+        });
+        let presenter = Some(WgpuDisplay::new(video));
         let x11 = matches!(
             events.display_handle().map(|handle| handle.as_raw()),
             Ok(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_))
@@ -193,7 +215,8 @@ impl Launcher {
         frontend.set_display_refresh_millihertz(refresh_millihertz);
         let mut launcher = Self {
             window,
-            presenter: Some(presenter),
+            presenter,
+            external_shader,
             #[cfg(target_os = "linux")]
             native: None,
             frontend,
@@ -233,11 +256,18 @@ impl Launcher {
             && let Some(resolver) = &self.resolver
         {
             let result = resolver.plan(launch).and_then(|plan| {
+                let plan = if self.external_shader {
+                    plan.with_external_shader()
+                } else {
+                    plan
+                };
+                // A direct Wayland surface would bypass the window's shader chain.
                 #[cfg(target_os = "linux")]
-                let (plan, handoff) = if matches!(
-                    self.window.display_handle().map(|h| h.as_raw()),
-                    Ok(RawDisplayHandle::Wayland(_))
-                ) {
+                let (plan, handoff) = if !self.external_shader
+                    && matches!(
+                        self.window.display_handle().map(|h| h.as_raw()),
+                        Ok(RawDisplayHandle::Wayland(_))
+                    ) {
                     // Do not tear down the library's wgpu surface on software launches.
                     // Only a hardware request needs the window during negotiation.
                     let (send, request) = mpsc::channel();
@@ -354,10 +384,10 @@ impl Launcher {
     ) -> crate::AppResult<&'a mut WgpuDisplay> {
         Ok(match slot {
             Some(presenter) => presenter,
-            None => slot.insert(WgpuDisplay::new(Presenter::new(
-                window.clone(),
-                Scale::Fit,
-            )?)),
+            None => {
+                let presenter = Presenter::new(window.clone(), Scale::Fit)?;
+                slot.insert(WgpuDisplay::new(presenter))
+            }
         })
     }
 
@@ -427,6 +457,7 @@ impl ApplicationHandler<()> for App {
                 self.menu.take().expect("first resume"),
                 self.resolver.take(),
                 self.fullscreen,
+                self.shader.take(),
             ) {
                 Ok(launcher) => self.launcher = Some(launcher),
                 Err(error) => {

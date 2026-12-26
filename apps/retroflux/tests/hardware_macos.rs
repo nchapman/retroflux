@@ -5,16 +5,26 @@ mod window;
 
 #[cfg(target_os = "macos")]
 fn compiled_pulse(test: &str, api: retroflux_libretro::HardwareApi) {
-    window::isolated(test, "Pulse Metal", || {
-        window::play(
-            window::pulse(),
-            api,
-            window::Mode::Gpu,
-            vec![window::SCANLINES.into()],
-            30,
-            false,
-        );
-    });
+    let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/shaders/scanlines.slangp");
+    for (case, effects) in [
+        (
+            "Pulse Metal WGSL",
+            window::Effects::Wgsl(vec![window::SCANLINES.into()]),
+        ),
+        (
+            "Pulse Metal scanlines.slangp",
+            window::Effects::Preset(preset.clone()),
+        ),
+        (
+            "Pulse Metal scanlines.glslp",
+            window::Effects::Preset(preset.with_extension("glslp")),
+        ),
+    ] {
+        window::isolated(test, case, || {
+            window::play(window::pulse(), api, window::Mode::Gpu, effects, 30, false);
+        });
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -53,7 +63,7 @@ fn vulkan_benchmark(test: &str, mode: window::Mode) {
                     core,
                     retroflux_libretro::HardwareApi::Auto,
                     mode,
-                    effects,
+                    window::Effects::Wgsl(effects),
                     210,
                     false,
                 );

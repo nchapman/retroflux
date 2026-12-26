@@ -130,6 +130,11 @@ impl FramePublisher {
     /// Retire the previous timeline after a successful reset or restore.
     /// Do not count this as a core frame or allow it to be repeated or saved.
     pub fn invalidate(&mut self) {
+        // A later publication can overtake the empty slot before selection.
+        #[cfg(feature = "gpu")]
+        {
+            self.latest.identity = FrameIdentity::default();
+        }
         self.latest.dimensions = None;
         self.latest.external = None;
         self.latest.pending = false;
@@ -221,6 +226,10 @@ impl VideoSink for FramePublisher {
             return false;
         };
         self.latest.external = Some(frame);
+        #[cfg(feature = "gpu")]
+        {
+            self.latest.identity.content = FrameIdentity::next();
+        }
         self.latest.dimensions = None;
         self.latest.pending = false;
         self.latest.presentations += 1;

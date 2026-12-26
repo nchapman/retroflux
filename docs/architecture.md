@@ -802,6 +802,7 @@ frame must never be consumed twice.
 
 In wgpu, software uploads and imported hardware textures enter the same
 [effect chain](../crates/retroflux-video/src/presenter/shader.rs).
+The optional [Slang and GLSL runtime](shaders.md) replaces the WGSL chain for a loaded preset.
 `Presenter::set_shader_passes` accepts stateless WGSL effects at source size
 followed by viewport size. Each stage reuses at most two intermediate images
 and skips unchanged intermediates on repeats. The final viewport effect draws
