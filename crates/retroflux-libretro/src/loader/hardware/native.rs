@@ -220,7 +220,9 @@ impl Gl {
                     return Ok(());
                 };
                 let window = &native.window;
-                let viewport = renderer.frame.map(|f| window.viewport(size, f.size));
+                let viewport = renderer
+                    .frame
+                    .map(|f| window.viewport(size, f.size, renderer.limits));
                 if renderer.draw(
                     &target.gl,
                     size,

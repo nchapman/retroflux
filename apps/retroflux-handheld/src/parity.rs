@@ -130,7 +130,7 @@ fn gles_matches_wgpu_and_composites_frame_uploads() {
 }
 
 // At 3:2 scale every third output center falls on a source row boundary.
-// The nearest sample there is the next row in top-down image coordinates.
+// The center row must contain equal contributions from both source rows.
 fn check_fractional_rows(screen: &mut crate::display::Screen, read: impl Fn(&mut [u8])) {
     use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
     let (mut sender, mut frames) = retroflux_video::frame_channel();
@@ -157,8 +157,11 @@ fn check_fractional_rows(screen: &mut crate::display::Screen, read: impl Fn(&mut
         .unwrap();
     for y in 0..720 {
         let index = ((HEIGHT - 1 - 24 - y) * WIDTH + WIDTH / 2) * 4;
-        let expected = if y % 3 == 0 { 255 } else { 0 };
-        assert_eq!(pixels[index as usize], expected, "output row {y}");
+        let expected = [255, 128, 0][y as usize % 3];
+        assert!(
+            pixels[index as usize].abs_diff(expected) <= 1,
+            "output row {y}"
+        );
     }
 }
 
@@ -333,6 +336,25 @@ fn check_video<P: Presentation>(screen: &mut P, read: impl Fn(&mut [u8])) {
     assert!(swapped);
     assert_eq!(&pixels[pixel(512, 0)..][..4], &[0, 0, 0, 255]);
     assert!(frames.timing().is_none());
+
+    // A later notification can cover the cleared timeline before the next
+    // game frame. Dismissing it must also swap black, not leave a stale UI.
+    screen
+        .draw_overlay((WIDTH, HEIGHT), &mut ui, &toast, &mut frames, || {})
+        .unwrap();
+    pixels.fill(255);
+    assert!(
+        !screen
+            .draw_latest((WIDTH, HEIGHT), &mut frames, || read(&mut pixels))
+            .unwrap()
+    );
+    assert!(
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&pixel| pixel == [0, 0, 0, 255])
+    );
 }
 
 fn wgpu_pixels(ui: &mut Ui, frame: &Frame<()>) -> Vec<u8> {

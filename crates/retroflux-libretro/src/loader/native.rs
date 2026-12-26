@@ -24,6 +24,13 @@ pub struct NativeComposition {
     pub overlay: Option<Arc<NativeOverlay>>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ViewportLimits {
+    pub output: [u32; 2],
+    /// Offscreen passes run in source axes, before the final rotation.
+    pub intermediate: [u32; 2],
+}
+
 /// A top-down, premultiplied UNORM layer in physical window coordinates.
 pub struct NativeOverlay {
     pub(super) rect: (u32, u32, u32, u32),
@@ -101,10 +108,11 @@ enum Display {
 }
 
 // Retained textures keep their submitted size, but even a Vulkan retry
-// during a duplicate refresh must see the latest accepted base geometry.
+// during a duplicate refresh must see the latest accepted geometry and rotation.
 #[derive(Default)]
 struct Layout {
     rotation: Cell<Rotation>,
+    synced_rotation: Cell<Rotation>,
     geometry: Cell<Option<Geometry>>,
     geometry_changed: Cell<bool>,
 }
@@ -243,23 +251,43 @@ impl NativeWindow {
         }
     }
 
+    pub(super) fn set_rotation(&self, turns: u32) {
+        self.layout.rotation.set(Rotation::new(turns));
+    }
+
     // A new frame or an explicit redraw consumes any pending relayout.
     // Otherwise the session repaints the retained image at the end of step.
     pub(super) fn sync_layout(&self, turns: u32) -> bool {
-        let rotation = Rotation::new(turns);
+        self.set_rotation(turns);
+        self.consume_layout()
+    }
+
+    fn consume_layout(&self) -> bool {
+        let rotation = self.rotation();
         let changed = self.layout.geometry_changed.take();
-        self.layout.rotation.replace(rotation) != rotation || changed
+        self.layout.synced_rotation.replace(rotation) != rotation || changed
     }
 
     pub(super) fn rotation(&self) -> Rotation {
         self.layout.rotation.get()
     }
 
-    pub(super) fn viewport(&self, output: (u32, u32), source: (u32, u32)) -> (i32, i32, u32, u32) {
+    pub(super) fn viewport(
+        &self,
+        output: (u32, u32),
+        source: (u32, u32),
+        limits: ViewportLimits,
+    ) -> (i32, i32, u32, u32) {
         let geometry = self.layout.geometry.get().expect("configured native frame");
+        let mut limit = limits.output;
+        if self.composition.borrow().effects.len() > 1 {
+            let [w, h] = limits.intermediate;
+            let (w, h) = self.rotation().size((w, h));
+            limit = [limit[0].min(w), limit[1].min(h)];
+        }
         let v = self
             .rotation()
-            .fit(output, source, geometry, self.scale.get())
+            .fit_with_limit(output, source, geometry, self.scale.get(), limit)
             .expect("nonempty native frame");
         (v.x, v.y, v.width, v.height)
     }
@@ -267,6 +295,9 @@ impl NativeWindow {
     // No pre_present_notify: on Wayland it schedules a compositor frame
     // callback to pace RedrawRequested. Core frames use the playback clock.
     pub(super) fn presented(&self, call: Instant) {
+        // A Vulkan duplicate may retry before step-end sync_layout. Only a
+        // successful swap satisfies the pending retained redraw in that path.
+        self.consume_layout();
         let mut feedback = self.feedback.get();
         feedback.draws += 1;
         feedback.last_call = Some(call);
@@ -380,13 +411,27 @@ fn retained_native_frame_tracks_base_geometry_independently_of_source_and_aspect
         aspect_ratio: Some(4. / 3.),
     };
     let retained = (512, 224);
-    let viewport = || presenter.viewport((640, 480), retained);
+    let limits = ViewportLimits {
+        output: [1024; 2],
+        intermediate: [1024; 2],
+    };
+    let viewport = || presenter.viewport((640, 480), retained, limits);
     window.set_geometry(geometry);
     assert!(window.sync_layout(0));
     window.set_geometry(geometry);
     assert!(!window.sync_layout(0));
     assert_eq!(viewport(), (45, 0, 549, 480));
     window.update(Scale::CroppedBase, NativeComposition::default());
+    assert_eq!(viewport(), (-64, -96, 768, 672));
+    // A temporary limit must not change the saved choice or lose the base aspect.
+    let constrained = ViewportLimits {
+        output: [720, 720],
+        ..limits
+    };
+    assert_eq!(
+        presenter.viewport((640, 480), retained, constrained),
+        (45, 0, 549, 480)
+    );
     assert_eq!(viewport(), (-64, -96, 768, 672));
     geometry.width = 320;
     geometry.height = 240;
@@ -395,4 +440,20 @@ fn retained_native_frame_tracks_base_geometry_independently_of_source_and_aspect
     assert_eq!(viewport(), (-128, -96, 897, 672));
     assert!(window.sync_layout(1));
     assert_eq!(presenter.rotation(), Rotation::new(1));
+
+    // Intermediate passes need 896x672 before rotating the final draw.
+    let offscreen = ViewportLimits {
+        intermediate: [880, 1024],
+        ..limits
+    };
+    let turned = || presenter.viewport((640, 720), (448, 336), offscreen);
+    assert_eq!(turned(), (-16, -88, 672, 896));
+    window.update(
+        Scale::CroppedBase,
+        NativeComposition {
+            effects: Arc::from(["first".into(), "second".into()]),
+            overlay: None,
+        },
+    );
+    assert_eq!(turned(), (50, 0, 540, 720));
 }

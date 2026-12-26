@@ -3,15 +3,29 @@
 
 use glow::HasContext;
 use naga::back::glsl;
-use naga::valid::Capabilities;
+use naga::valid::{Capabilities, ModuleInfo};
 use naga::{ShaderStage, proc};
+use retroflux_video::frame_shader;
 
 use crate::loader::native::effect::{self, Error};
-pub(super) use retroflux_video::frame_shader::NEAREST;
+pub(super) use frame_shader::NEAREST;
 
 fn sources(effect: &str, intermediate: bool) -> Result<[String; 2], String> {
-    let text = retroflux_video::frame_shader::source(effect);
+    let text = frame_shader::source(effect);
     let (module, info) = effect::validate(&text, Capabilities::empty())?;
+    lower(&module, &info, intermediate)
+}
+
+fn coverage_sources() -> Result<[String; 2], String> {
+    let (module, info) = effect::coverage()?;
+    lower(&module, &info, false)
+}
+
+fn lower(
+    module: &naga::Module,
+    info: &ModuleInfo,
+    intermediate: bool,
+) -> Result<[String; 2], String> {
     // GL texture row zero is at the bottom of an FBO. Flip the vertex Y
     // only when the next pass will read the output as a top-down texture.
     let options = glsl::Options {
@@ -36,7 +50,7 @@ fn sources(effect: &str, intermediate: bool) -> Result<[String; 2], String> {
             ..Default::default()
         };
         let mut source = String::new();
-        glsl::Writer::new(&mut source, &module, &info, &options, &pipeline, policies)
+        glsl::Writer::new(&mut source, module, info, &options, &pipeline, policies)
             .and_then(|mut writer| writer.write())
             .map_err(|e| format!("GLSL {entry}: {e}"))?;
         Ok(source)
@@ -52,7 +66,14 @@ pub(super) fn program(
     effect: &str,
     intermediate: bool,
 ) -> Result<glow::Program, Error> {
-    let [vertex, fragment] = sources(effect, intermediate).map_err(Error::Rejected)?;
+    link(gl, sources(effect, intermediate).map_err(Error::Rejected)?)
+}
+
+pub(super) fn coverage(gl: &glow::Context) -> Result<glow::Program, Error> {
+    link(gl, coverage_sources().map_err(Error::Rejected)?)
+}
+
+fn link(gl: &glow::Context, [vertex, fragment]: [String; 2]) -> Result<glow::Program, Error> {
     // SAFETY: The compositor's desktop GL context is current. Mark each
     // shader for deletion after attachment, including on link failure.
     unsafe {
@@ -95,4 +116,11 @@ fn effects_cannot_alias_the_frame_texture() {
     let effect = "@group(0) @binding(0) var<uniform> extra: vec4f;
                   fn effect(uv: vec2f) -> vec4f { return extra; }";
     assert!(sources(effect, false).is_err());
+}
+
+#[test]
+fn only_stock_coverage_can_use_the_linear_sampler() {
+    let [_, fragment] = coverage_sources().unwrap();
+    assert_eq!(fragment.matches("uniform sampler2D").count(), 1);
+    assert!(sources(frame_shader::COVERAGE, false).is_err());
 }

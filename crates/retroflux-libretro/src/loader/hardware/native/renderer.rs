@@ -3,7 +3,7 @@ use std::sync::Arc;
 use glow::HasContext;
 
 use super::{Frame, Rect, Size, dimensions, shader};
-use crate::loader::native::{Capture, NativeComposition, NativeOverlay, effect};
+use crate::loader::native::{Capture, NativeComposition, NativeOverlay, ViewportLimits, effect};
 
 struct Image {
     texture: glow::Texture,
@@ -78,12 +78,13 @@ impl Image {
 }
 
 pub(super) struct Renderer {
-    max_viewport: [i32; 2],
+    pub(super) limits: ViewportLimits,
     source: glow::Framebuffer,
     output: glow::Framebuffer,
     retained: Image,
     pub(super) frame: Option<Frame>,
     nearest: glow::Program,
+    coverage: Option<(glow::Program, glow::Sampler)>,
     effects: Arc<[String]>,
     programs: Vec<glow::Program>,
     scratch: [Image; 2],
@@ -114,13 +115,33 @@ impl Renderer {
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             let mut max_viewport = [0; 2];
             gl.get_parameter_i32_slice(glow::MAX_VIEWPORT_DIMS, &mut max_viewport);
+            let output = max_viewport.map(|n| n as u32);
+            let texture = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) as u32;
+            let coverage = if let Some(program) =
+                effect::optional_coverage(shader::coverage(gl)).map_err(|e| e.to_string())?
+            {
+                let linear = gl.create_sampler()?;
+                for filter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                    gl.sampler_parameter_i32(linear, filter, glow::LINEAR as i32);
+                }
+                for wrap in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+                    gl.sampler_parameter_i32(linear, wrap, glow::CLAMP_TO_EDGE as i32);
+                }
+                Some((program, linear))
+            } else {
+                None
+            };
             let renderer = Self {
-                max_viewport,
+                limits: ViewportLimits {
+                    output,
+                    intermediate: output.map(|n| n.min(texture)),
+                },
                 source,
                 output: gl.create_framebuffer()?,
                 retained: Image::new(gl)?,
                 frame: None,
                 nearest: shader::program(gl, shader::NEAREST, false).map_err(|e| e.to_string())?,
+                coverage,
                 effects: Arc::default(),
                 programs: Vec::new(),
                 scratch: [Image::new(gl)?, Image::new(gl)?],
@@ -247,7 +268,7 @@ impl Renderer {
             if let Some((x, y, w, h)) = viewport {
                 // GL silently clamps oversized viewports, distorting a crop.
                 let (width, height) = dimensions((w, h))?;
-                if width > self.max_viewport[0] || height > self.max_viewport[1] {
+                if w > self.limits.output[0] || h > self.limits.output[1] {
                     return Err("unsupported GL viewport dimensions".into());
                 }
                 let filtered = rotation.size((w, h));
@@ -272,7 +293,17 @@ impl Renderer {
                 // from the bottom, so odd crops need not have the same origin.
                 let bottom = size.1 as i32 - height - y;
                 gl.viewport(x, bottom, width, height);
-                triangle(gl, last, input, rotation);
+                // Decide after installing effects: a rejected chain also draws stock.
+                if let Some((program, linear)) = self.coverage
+                    && self.programs.is_empty()
+                    && retroflux_video::frame_shader::fractional(self.retained.size, filtered)
+                {
+                    gl.bind_sampler(0, Some(linear));
+                    triangle(gl, program, input, rotation);
+                    gl.bind_sampler(0, None);
+                } else {
+                    triangle(gl, last, input, rotation);
+                }
             }
         }
         if let Some(overlay) = &composition.overlay {

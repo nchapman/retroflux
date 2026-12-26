@@ -545,6 +545,10 @@ impl Environment {
                         return false;
                     }
                     self.rotation = turns;
+                    #[cfg(all(target_os = "linux", feature = "gpu"))]
+                    if let Some(window) = &self.native {
+                        window.set_rotation(turns);
+                    }
                 }
                 RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION => data.cast::<u32>().write(1),
                 RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK => {
@@ -1222,8 +1226,7 @@ mod tests {
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]
-    #[test]
-    fn handheld_rejects_an_unusable_library_target_before_accepting_vulkan() {
+    fn window_without_surface() -> crate::NativeWindow {
         struct MissingSurface;
         // SAFETY: Missing required extensions prevent any native calls.
         unsafe impl crate::HandheldSurface for MissingSurface {
@@ -1242,10 +1245,40 @@ mod tests {
                 panic!("missing VK_KHR_surface")
             }
         }
+        crate::NativeWindow::handheld(std::sync::Arc::new(MissingSurface))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[test]
+    fn duplicate_retry_sees_rotation_before_step_end_and_only_a_swap_consumes_it() {
         let mut env = environment();
-        env.native = Some(crate::NativeWindow::handheld(std::sync::Arc::new(
-            MissingSurface,
-        )));
+        let window = window_without_surface();
+        env.native = Some(window.clone());
+        for (mut turns, swapped) in [(1_u32, true), (2, false)] {
+            // SAFETY: SET_ROTATION borrows one live unsigned integer.
+            assert!(unsafe {
+                env.command(
+                    None,
+                    true,
+                    RETRO_ENVIRONMENT_SET_ROTATION,
+                    (&raw mut turns).cast(),
+                )
+            });
+            // A missed Vulkan frame can retry inside the NULL refresh.
+            assert_eq!(window.rotation().turns(), turns);
+            if swapped {
+                window.presented(Instant::now());
+            }
+            assert_eq!(window.sync_layout(env.rotation), !swapped);
+            assert!(!window.sync_layout(env.rotation));
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[test]
+    fn handheld_rejects_an_unusable_library_target_before_accepting_vulkan() {
+        let mut env = environment();
+        env.native = Some(window_without_surface());
         assert_eq!(env.handheld_driver(RETRO_HW_CONTEXT_VULKAN), None);
         assert!(env.native.is_none());
         assert!(env.hardware.is_none());

@@ -36,6 +36,15 @@ pub(super) fn pipeline(
     format: wgpu::TextureFormat,
     effect: &str,
 ) -> Result<wgpu::RenderPipeline> {
+    Ok(compile(device, layout, format, effect)?)
+}
+
+fn compile(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    effect: &str,
+) -> std::result::Result<wgpu::RenderPipeline, wgpu::Error> {
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -65,7 +74,7 @@ pub(super) fn pipeline(
     });
     let error = pollster::block_on(validation.pop()).or(pollster::block_on(internal.pop()));
     if let Some(error) = error {
-        return Err(error.into());
+        return Err(error);
     }
     Ok(pipeline)
 }
@@ -81,7 +90,8 @@ impl Coverage {
         device: &wgpu::Device,
         image_layout: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
-    ) -> Result<Self> {
+        effect: &str,
+    ) -> std::result::Result<Self, wgpu::Error> {
         let sampler_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Area coverage"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -109,7 +119,7 @@ impl Coverage {
             }],
         });
         Ok(Self {
-            pipeline: pipeline(device, &layout, format, include_str!("coverage.wgsl"))?,
+            pipeline: compile(device, &layout, format, effect)?,
             sampler,
         })
     }

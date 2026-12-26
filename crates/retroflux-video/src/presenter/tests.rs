@@ -571,6 +571,59 @@ fn readback(renderer: &Renderer, target: &wgpu::Texture) -> Result<wgpu::Buffer>
     Ok(buffer)
 }
 
+fn rejected_coverage(adapter: &wgpu::Adapter) -> Result<Renderer> {
+    // Valid WGSL, but the extra binding is absent from the coverage layout.
+    Renderer::with_descriptor(
+        adapter,
+        wgpu::TextureFormat::Rgba8Unorm,
+        &Default::default(),
+        "@group(1) @binding(1) var<uniform> extra: vec4f;
+         fn effect(uv: vec2f) -> vec4f { return extra; }",
+    )
+}
+
+#[test]
+fn coverage_fallback_does_not_hide_device_or_nearest_failures() -> Result<()> {
+    let (_, adapter) = noop_gpu(wgpu::Limits {
+        max_bind_groups: 1,
+        ..Default::default()
+    })?;
+    assert!(rejected_coverage(&adapter).is_err());
+    // The mandatory nearest shader cannot write its float output to a uint target.
+    assert!(noop_renderer(wgpu::TextureFormat::Rgba8Uint).is_err());
+    Ok(())
+}
+
+#[test]
+fn rejected_coverage_keeps_the_renderer_usable() -> Result<()> {
+    let mut renderer = rejected_coverage(&noop_adapter()?)?;
+    assert!(renderer.coverage.is_none());
+    renderer.upload((3, 1, [BLACK, RED, BLACK].as_flattened()))?;
+    draw(&mut renderer, (5, 5))?;
+    renderer.set_shader_passes(&[SWAP, INVERT])?;
+    draw(&mut renderer, (7, 7))
+}
+
+#[test]
+#[ignore = "requires a GPU; run mise run video:check"]
+fn gpu_rejected_coverage_uses_nearest_on_retained_redraws() -> Result<()> {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let mut renderer = rejected_coverage(&adapter)?;
+    renderer.upload((3, 1, [BLACK, RED, BLACK].as_flattened()))?;
+    let nearest = [BLACK, BLACK, BLACK, RED, BLACK, BLACK, BLACK];
+    assert_eq!(draw_row(&mut renderer, 5)?, nearest);
+    renderer.set_shader_passes(&[SWAP])?;
+    assert_eq!(
+        draw_row(&mut renderer, 5)?,
+        [BLACK, BLACK, BLACK, BLUE, BLACK, BLACK, BLACK]
+    );
+    renderer.set_shader_passes(&[])?;
+    assert_eq!(draw_row(&mut renderer, 5)?, nearest);
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires a GPU; run mise run video:check"]
 fn gpu_fractional_coverage_preserves_exact_axes_and_custom_passes() -> Result<()> {

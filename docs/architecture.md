@@ -746,8 +746,10 @@ frames are limited to 256 MiB and textures to the device's dimension limit.
 The [presenter](../crates/retroflux-video/src/presenter.rs) uploads only fresh
 images, recreating the source texture when dimensions change. The default
 [layout](frontend-scaling.md) fits the core's intended aspect inside the window.
-Native and Integer use the submitted pixel grid. The stock wgpu draw uses
-nearest for exact multiples and area coverage for fractional enlargement.
+Native and Integer use the submitted pixel grid. Stock GPU draws use nearest
+for exact multiples and area coverage for fractional enlargement. Native GL
+and Vulkan share wgpu's coverage shader; handheld GLES uses the same weights
+with a [coordinate cache](frontend-scaling.md#implementation-and-verification) on GLES 3.
 Custom shaders keep their original inputs and sampling. Empty or occluded surfaces can skip a draw. A lost surface ends the
 run.
 

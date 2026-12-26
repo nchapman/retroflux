@@ -11,7 +11,7 @@ fn draw_active_rows_through_srgb_swizzle_to_unorm() {
     let api = &session.interface;
     let format = vk::Format::R8G8B8A8_UNORM;
     let layout = vk::ImageLayout::GENERAL;
-    let pipeline = Pipeline::new(device, format, layout, BLIT, false).unwrap();
+    let pipeline = Pipeline::new(device, format, layout, Shader::Normalize).unwrap();
     let commands = Readback::new(&session.context).unwrap();
     bench::with_image(
         &backend,

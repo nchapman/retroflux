@@ -30,7 +30,7 @@ fn redraw(
     composition: &NativeComposition,
     width: u32,
 ) -> Vec<[u8; 4]> {
-    redraw_in(session, scene, composition, width, 0, inset(width))
+    redraw_in(session, scene, composition, (width, 6), 0, inset(width))
 }
 
 fn inset(width: u32) -> vk::Rect2D {
@@ -47,7 +47,7 @@ fn redraw_in(
     session: &Session,
     scene: &mut Scene,
     composition: &NativeComposition,
-    width: u32,
+    (width, height): (u32, u32),
     turns: u32,
     viewport: vk::Rect2D,
 ) -> Vec<[u8; 4]> {
@@ -55,7 +55,7 @@ fn redraw_in(
     let before = session.shared.index();
     let layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
     let overlay = Pipeline::overlay(&ctx.device, RGBA, layout).unwrap();
-    let extent = vk::Extent2D { width, height: 6 };
+    let extent = vk::Extent2D { width, height };
     let image = Texture::new(ctx, extent, Some(overlay.render_pass())).unwrap();
     let output = Output {
         rotation: retroflux_video::Rotation::new(turns),
@@ -191,7 +191,7 @@ fn retained_active_frame_survives_core_teardown_resize_multipass_and_overlay() {
             session,
             &mut scene,
             &NativeComposition::default(),
-            6,
+            (6, 6),
             turns,
             inset(6),
         );
@@ -218,7 +218,7 @@ fn retained_active_frame_survives_core_teardown_resize_multipass_and_overlay() {
         session,
         &mut scene,
         &NativeComposition::default(),
-        4,
+        (4, 6),
         0,
         cropped,
     );
@@ -286,4 +286,130 @@ fn retained_active_frame_survives_core_teardown_resize_multipass_and_overlay() {
             .is_none()
     );
     assert_eq!(session.shared.index(), 1);
+}
+
+#[test]
+#[ignore = "requires a Vulkan device; serialize with flock /tmp/retroflux-gpu.lock"]
+fn retained_stripes_use_coverage_only_on_fractional_stock_axes() {
+    let mut backend = Vulkan::new().unwrap();
+    backend.prepare(Negotiation::default()).unwrap();
+    let session = backend.active.as_ref().unwrap();
+    let ctx = &session.context;
+    let extent = vk::Extent2D {
+        width: 240,
+        height: 160,
+    };
+    let mut scene = Scene::default();
+    let commands = Readback::new(ctx).unwrap();
+    {
+        // Independent one-pixel stripes exercise both axes, including sharp
+        // edges along the axis enlarged by an exact multiple.
+        let mut pixels = Vec::new();
+        for y in 0..extent.height {
+            for x in 0..extent.width {
+                pixels.extend([u8::from(x % 3 == 1) * 255, (y % 2) as u8 * 255, 0, 255]);
+            }
+        }
+        let source = Texture::new(ctx, extent, None).unwrap();
+        let normalize = Pipeline::normalize(&ctx.device).unwrap();
+        let mut upload = None;
+        let cmd = commands.begin().unwrap();
+        // SAFETY: The upload publishes fragment reads, then synchronous
+        // submission retires normalization before dropping the source.
+        unsafe {
+            Upload::record(&mut upload, ctx, cmd, &source, &pixels).unwrap();
+            scene
+                .normalize(
+                    ctx,
+                    cmd,
+                    0,
+                    &normalize,
+                    source.source,
+                    Fresh {
+                        extent,
+                        flip: false,
+                    },
+                )
+                .unwrap();
+            ctx.device.end_command_buffer(cmd).unwrap();
+        }
+        let mut frame = Frame::default();
+        frame.commands.push(cmd);
+        commands.submit(ctx, &session.shared, frame).unwrap();
+    }
+
+    let stock = NativeComposition::default();
+    let full = |width, height| vk::Rect2D::from(vk::Extent2D { width, height });
+    let wide = redraw_in(session, &mut scene, &stock, (640, 480), 0, full(640, 480));
+    let effects = scene.effects.clone().unwrap();
+    // Allow one sampler weight step (Vulkan permits just four fractional
+    // bits), or one UNORM code value on higher precision devices.
+    // SAFETY: The session's live instance owns this physical device.
+    let limits = unsafe { ctx.instance().get_physical_device_properties(ctx.gpu) }.limits;
+    let tolerance = (256_u16 >> limits.sub_texel_precision_bits.min(8)) as u8;
+    // At 8/3 scale, the middle stripe covers one third of each boundary pixel.
+    for (i, &[r, g, b, a]) in wide.iter().enumerate() {
+        let red = [0, 0, 85, 255, 255, 85, 0, 0][i % 8];
+        assert!(r.abs_diff(red) <= tolerance, "pixel {i}: {r} vs {red}");
+        assert_eq!([g, b, a], [((i / 640 / 3) % 2) as u8 * 255, 0, 255]);
+    }
+    // Fit blends both axes: row one starts 107/160 into output row two.
+    let fit = redraw_in(session, &mut scene, &stock, (640, 427), 0, full(640, 427));
+    let [r, g, _, _] = fit[2 * 640 + 2];
+    assert!(
+        r.abs_diff(85) <= tolerance && g.abs_diff(84) <= tolerance,
+        "{r}, {g}"
+    );
+    // At half size each sample lies midway between alternating green rows.
+    let small = redraw_in(session, &mut scene, &stock, (120, 80), 0, full(120, 80));
+    assert!(
+        small
+            .iter()
+            .all(|pixel| pixel[1].abs_diff(128) <= tolerance)
+    );
+    let exact = redraw_in(session, &mut scene, &stock, (480, 320), 0, full(480, 320));
+    assert_eq!(
+        &exact[..6],
+        &[
+            BLACK,
+            BLACK,
+            [255, 0, 0, 255],
+            [255, 0, 0, 255],
+            BLACK,
+            BLACK
+        ]
+    );
+
+    // Both 480x640 before undoing rotation and the visible 480x480 look
+    // integral. Only the full, unturned viewport reveals fractional scaling.
+    let mut crop = full(480, 640);
+    crop.offset.y = -79;
+    let turned = redraw_in(session, &mut scene, &stock, (480, 480), 1, crop);
+    for (i, pixel) in turned.iter().enumerate() {
+        let source = (i % 480) * 640 + 639 - (79 + i / 480);
+        assert!(
+            pixel
+                .iter()
+                .zip(wide[source])
+                .all(|(a, b)| a.abs_diff(b) <= tolerance),
+            "rotated pixel {i}"
+        );
+    }
+    assert!(Rc::ptr_eq(&effects, scene.effects.as_ref().unwrap()));
+    let custom = NativeComposition {
+        effects: Arc::from([NEAREST.into()]),
+        ..Default::default()
+    };
+    let nearest = redraw_in(session, &mut scene, &custom, (640, 480), 0, full(640, 480));
+    assert_eq!(nearest[2], BLACK);
+    assert_eq!(nearest[3], [255, 0, 0, 255]);
+
+    // Reject the whole replacement on this draw, including the valid first
+    // pass. Falling back to nearest instead of fractional stock is visible.
+    let invalid = NativeComposition {
+        effects: Arc::from([NEAREST.into(), "not WGSL".into()]),
+        ..Default::default()
+    };
+    let fallback = redraw_in(session, &mut scene, &invalid, (640, 480), 0, full(640, 480));
+    assert_eq!(fallback, wide);
 }

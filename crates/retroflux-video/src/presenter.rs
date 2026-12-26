@@ -335,6 +335,7 @@ impl Presenter {
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
             },
+            crate::frame_shader::COVERAGE,
         )?;
         renderer.check_size((width, height))?;
         let allocation = renderer
@@ -391,7 +392,7 @@ impl Presenter {
     }
 
     /// Replace the effects applied before notifications and application graphics.
-    /// Source passes precede viewport passes. An empty slice restores nearest
+    /// Source passes precede viewport passes. An empty slice restores stock
     /// presentation. Compilation errors leave the current chain intact.
     pub fn set_shader_passes(&mut self, passes: &[ShaderPass<'_>]) -> Result<()> {
         self.renderer.set_shader_passes(passes)
@@ -550,6 +551,7 @@ struct Frame {
 
 struct Renderer {
     rotation: crate::Rotation,
+    max_dimension: u32,
     device: wgpu::Device,
     queue: wgpu::Queue,
     source_format: wgpu::TextureFormat,
@@ -557,7 +559,7 @@ struct Renderer {
     image_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     blit: wgpu::RenderPipeline,
-    coverage: shader::Coverage,
+    coverage: Option<shader::Coverage>,
     shaders: shader::Chain,
     #[cfg(feature = "slang")]
     slang: Option<Box<slang::Chain>>,
@@ -580,6 +582,7 @@ impl Renderer {
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
             },
+            crate::frame_shader::COVERAGE,
         )
     }
 
@@ -587,6 +590,7 @@ impl Renderer {
         adapter: &wgpu::Adapter,
         format: wgpu::TextureFormat,
         descriptor: &wgpu::DeviceDescriptor<'_>,
+        coverage_effect: &str,
     ) -> Result<Self> {
         #[cfg(feature = "slang")]
         let descriptor = &wgpu::DeviceDescriptor {
@@ -596,16 +600,34 @@ impl Renderer {
         };
         let (device, queue) = crate::open_device(adapter, descriptor)?;
         let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let image_layout = Image::layout(&device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             bind_group_layouts: &[Some(&image_layout)],
             ..Default::default()
         });
-        let blit = shader::pipeline(&device, &pipeline_layout, format, shader::NEAREST)?;
-        let coverage = shader::Coverage::new(&device, &image_layout, format)?;
-        if let Some(error) = pollster::block_on(allocation.pop()) {
+        let blit = shader::pipeline(&device, &pipeline_layout, format, shader::NEAREST);
+        let coverage = shader::Coverage::new(&device, &image_layout, format, coverage_effect);
+        // Pipeline compilation has its own validation and linkage scopes. Check
+        // resource creation and allocation first, even if compilation failed.
+        let validation = pollster::block_on(validation.pop());
+        let internal = pollster::block_on(internal.pop());
+        let allocation = pollster::block_on(allocation.pop());
+        if let Some(error) = allocation.or(internal).or(validation) {
             return Err(error.into());
         }
+        let blit = blit?;
+        let coverage = match coverage {
+            Ok(coverage) => Some(coverage),
+            // wgpu 31 reports shader generation and linkage failures as
+            // Internal. Device loss is delivered separately via callback.
+            Err(error @ (wgpu::Error::Validation { .. } | wgpu::Error::Internal { .. })) => {
+                eprintln!("Area coverage rejected; using nearest scaling: {error}");
+                None
+            }
+            Err(error) => return Err(error.into()),
+        };
         // Match the surface transfer function so sRGB output doesn't apply
         // a second gamma correction to the core's already encoded colors.
         let source_format = if format.has_srgb_suffix() {
@@ -615,6 +637,7 @@ impl Renderer {
         };
         Ok(Self {
             rotation: Default::default(),
+            max_dimension: device.limits().max_texture_dimension_2d,
             device,
             queue,
             source_format,
@@ -635,7 +658,7 @@ impl Renderer {
     }
 
     fn check_size(&self, (width, height): (u32, u32)) -> Result<()> {
-        let limit = self.device.limits().max_texture_dimension_2d;
+        let limit = self.max_dimension;
         if width.max(height) > limit {
             return Err(format!("{width}x{height} exceeds GPU dimension limit {limit}").into());
         }
@@ -802,24 +825,14 @@ impl Renderer {
             let output = if let Some(frame) = &self.frame {
                 let rect = self
                     .rotation
-                    .fit(size, frame.image.size(), geometry, scale)
+                    .fit_with_limit(
+                        size,
+                        frame.image.size(),
+                        geometry,
+                        scale,
+                        [self.max_dimension; 2],
+                    )
                     .ok_or("invalid viewport")?;
-                // A valid surface can still be too large for an overscaled
-                // viewport or a viewport-sized shader intermediate.
-                let rect = if (rect.width > size.0 || rect.height > size.1)
-                    && self.check_size((rect.width, rect.height)).is_err()
-                {
-                    let fallback = if scale == Scale::CroppedBase {
-                        Scale::FitBase
-                    } else {
-                        Scale::Fit
-                    };
-                    self.rotation
-                        .fit(size, frame.image.size(), geometry, fallback)
-                        .ok_or("invalid viewport")?
-                } else {
-                    rect
-                };
                 // The fit is in display axes. Undo the swap for shader inputs
                 // and divisibility checks against the unrotated source texture.
                 let viewport = self.rotation.size((rect.width, rect.height));
@@ -846,10 +859,11 @@ impl Renderer {
                     };
                 #[cfg(not(feature = "slang"))]
                 let preset = None;
-                let (w, h) = frame.image.size();
-                let coverage = preset.is_none()
-                    && self.shaders.is_empty()
-                    && (!viewport.0.is_multiple_of(w) || !viewport.1.is_multiple_of(h));
+                let coverage = self.coverage.as_ref().filter(|_| {
+                    preset.is_none()
+                        && self.shaders.is_empty()
+                        && crate::frame_shader::fractional(frame.image.size(), viewport)
+                });
                 let (image, pipeline) = match preset {
                     Some(output) => output,
                     None => self.shaders.apply(&mut encoder, frame, viewport, |size| {
@@ -869,9 +883,9 @@ impl Renderer {
             };
             let mut pass = render_pass(&mut encoder, target);
             if let Some((image, pipeline, rect, coverage)) = output {
-                let pipeline = if coverage {
-                    pass.set_bind_group(1, &self.coverage.sampler, &[]);
-                    &self.coverage.pipeline
+                let pipeline = if let Some(coverage) = coverage {
+                    pass.set_bind_group(1, &coverage.sampler, &[]);
+                    &coverage.pipeline
                 } else {
                     pipeline
                 };

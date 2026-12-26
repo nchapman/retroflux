@@ -11,7 +11,7 @@ use super::texture::{Texture, Upload};
 use super::{Context, Frame, Fresh, RGBA, Readback, Shared, Source};
 use crate::loader::native::{Capture, NativeComposition, NativeOverlay, effect};
 
-use retroflux_video::frame_shader::NEAREST;
+use retroflux_video::frame_shader::{NEAREST, fractional};
 
 #[derive(Clone, Default)]
 pub(super) struct Scene {
@@ -28,6 +28,7 @@ struct Effects {
     format: vk::Format,
     offscreen: Vec<Pipeline>,
     output: Pipeline,
+    coverage: Option<Pipeline>,
 }
 
 pub(super) struct Output<'a> {
@@ -66,6 +67,17 @@ impl Effects {
             texts: texts.clone(),
             format: output.format,
             offscreen,
+            // Keep both stock draws with the scene. Resizing a paused frame
+            // across an integer boundary only changes the pipeline selection.
+            coverage: if texts.is_empty() {
+                effect::optional_coverage(Pipeline::coverage(
+                    &ctx.device,
+                    output.format,
+                    output.layout,
+                ))?
+            } else {
+                None
+            },
             output: Pipeline::effect(&ctx.device, output.format, output.layout, last)
                 .map_err(|error| error.pass(passes.len()))?,
         })
@@ -258,7 +270,12 @@ impl Scene {
                 input = image;
             }
             self.dirty = false;
-            Some((&effects.output, &input.source))
+            let pipeline = effects
+                .coverage
+                .as_ref()
+                .filter(|_| fractional((input.extent.width, input.extent.height), (width, height)))
+                .unwrap_or(&effects.output);
+            Some((pipeline, &input.source))
         } else {
             None
         };

@@ -4,6 +4,34 @@ use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 
 use crate::AppResult;
 
+/// Last successful swap on a display that reuses the library surface for games.
+/// A missing publication must retire gameplay and its UI, but not the library.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PresentedScene {
+    Library,
+    Video,
+    Overlay,
+    Black,
+}
+
+impl PresentedScene {
+    /// Background-free UI can be the library or a menu over an invalidated
+    /// frame. Only clearing the session returns a game to the library.
+    pub fn with_ui(self, has_video: bool) -> Self {
+        if has_video {
+            Self::Video
+        } else if self == Self::Library {
+            Self::Library
+        } else {
+            Self::Overlay
+        }
+    }
+
+    pub fn needs_clear(self) -> bool {
+        matches!(self, Self::Video | Self::Overlay)
+    }
+}
+
 /// Surface and device resources belong to the host. Screens hand off the
 /// same layout and video regardless of the window system.
 pub trait Presentation {

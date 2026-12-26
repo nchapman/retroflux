@@ -377,7 +377,7 @@ impl Viewport {
         geometry: Geometry,
         scale: Scale,
     ) -> Option<Self> {
-        Self::oriented(surface, frame, geometry, scale, false)
+        Self::oriented(surface, frame, geometry, scale, false, [u32::MAX; 2])
     }
 
     pub(crate) fn oriented(
@@ -386,6 +386,7 @@ impl Viewport {
         geometry: Geometry,
         scale: Scale,
         invert: bool,
+        limit: [u32; 2],
     ) -> Option<Self> {
         let (sw, sh) = surface;
         if [sw, sh, frame.0, frame.1, geometry.width, geometry.height].contains(&0) {
@@ -427,12 +428,20 @@ impl Viewport {
                 if frame.1 <= sh && width_at(frame.1) <= f64::from(sw) =>
             {
                 // RetroArch 69a4f0e gfx/video_driver.c: round the 1x step before
-                // overscaling. Reject a crop that loses a whole base dimension.
+                // overscaling. Unlike RetroArch, turn the base thresholds too:
+                // the excess and the allowed loss must be in the same axes.
+                let (base_w, base_h) = if invert {
+                    (geometry.height, geometry.width)
+                } else {
+                    (geometry.width, geometry.height)
+                };
                 let w = width_at(frame.1) as u32;
                 let n = sw.div_ceil(w).min(sh.div_ceil(frame.1));
                 if let (Some(width), Some(height)) = (w.checked_mul(n), frame.1.checked_mul(n))
-                    && width.saturating_sub(sw) < geometry.width
-                    && height.saturating_sub(sh) < geometry.height
+                    && width <= limit[0]
+                    && height <= limit[1]
+                    && width.saturating_sub(sw) < base_w
+                    && height.saturating_sub(sh) < base_h
                 {
                     return center(width, height);
                 }

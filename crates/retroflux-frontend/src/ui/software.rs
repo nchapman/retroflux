@@ -6,6 +6,7 @@ use retroflux_video::{
     FrameReceiver, FrameTiming, Rgb565, Rgb565Scaler, RotatedXrgb8888, Scale, SoftwareVideo,
 };
 
+use super::PresentedScene;
 use crate::{AppResult, Draw, Presentation};
 
 #[cfg(test)]
@@ -25,7 +26,7 @@ pub struct SoftwareDisplay<O> {
     renderer: SoftwareRenderer,
     scale: Scale,
     scaler: Rgb565Scaler,
-    showing_video: bool,
+    scene: PresentedScene,
 }
 
 struct Game<'a> {
@@ -126,7 +127,7 @@ impl<O: SoftwareOutput> SoftwareDisplay<O> {
             renderer: SoftwareRenderer::default(),
             scale: Scale::Fit,
             scaler: Rgb565Scaler::default(),
-            showing_video: false,
+            scene: PresentedScene::Library,
         }
     }
 
@@ -138,7 +139,13 @@ impl<O: SoftwareOutput> SoftwareDisplay<O> {
         overlay: Option<(&mut Ui, &Frame<M>)>,
         before: impl FnOnce(),
     ) -> AppResult<()> {
-        let showing_video = background.is_some();
+        let scene = if overlay.is_some() {
+            self.scene.with_ui(background.is_some())
+        } else if background.is_some() {
+            PresentedScene::Video
+        } else {
+            PresentedScene::Black
+        };
         let frame = SoftwareFrame {
             size,
             timing,
@@ -152,7 +159,7 @@ impl<O: SoftwareOutput> SoftwareDisplay<O> {
             capture: self.capture.as_mut(),
         };
         self.output.present(frame, before)?;
-        self.showing_video = showing_video;
+        self.scene = scene;
         Ok(())
     }
 }
@@ -160,7 +167,7 @@ impl<O: SoftwareOutput> SoftwareDisplay<O> {
 impl<O: SoftwareOutput> Presentation for SoftwareDisplay<O> {
     fn clear_frame(&mut self) {
         self.scale = Scale::Fit;
-        self.showing_video = false;
+        self.scene = PresentedScene::Library;
     }
 
     fn set_scale(&mut self, scale: Scale) {
@@ -195,7 +202,7 @@ impl<O: SoftwareOutput> Presentation for SoftwareDisplay<O> {
         let Some((video, geometry, timing)) = frames.latest_timed() else {
             // Leave the library visible before launch. An invalidated timeline,
             // however, must retire the displayed game without counting a frame.
-            if self.showing_video {
+            if self.scene.needs_clear() {
                 self.present::<()>(size, None, None, None, before)?;
             }
             return Ok(false);

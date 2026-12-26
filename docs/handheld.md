@@ -147,7 +147,14 @@ and renderer; a non-Mesa driver may ignore the override. `handheld:test` compare
 shared menu against a non-sRGB wgpu RGBA8 target (one 8-bit level of blend
 rounding allowed), checks
 video orientation, retained redraws and notifications, then runs 180 Pulse publications
-with a temporary library, pause, save preview and load. It opens the default
+with a temporary library, pause, save preview and load. The [scaling test](../apps/retroflux-handheld/src/display/scaling.rs)
+runs once on GLES 2 and again with the Mesa override set to 3.0 for the
+coordinate cache. It checks the actual context version, compares every RGB
+pixel against an integer reference across five output sizes and all four
+turns, and exercises retained redraws, source changes and scrolling stripes.
+Exact enlargements must match byte for byte. Other draws allow two levels
+for sampler rounding. A separate test simulates a GLES 2 driver without
+fragment high precision and checks the nearest fallback. The probe opens the default
 audio device and may play a quiet tone. Check the audio counters: muted fallback
 is not proof of audio output. SDL owns the window even when the Vulkan worker presents.
 `handheld:vulkan` checks the GPU image copied to the swapchain against

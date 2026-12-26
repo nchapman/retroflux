@@ -1,3 +1,6 @@
+#[path = "coverage.rs"]
+mod coverage;
+
 use std::rc::Rc;
 
 use glow::{HasContext, PixelUnpackData};
@@ -157,12 +160,13 @@ struct Program {
     gl: Rc<glow::Context>,
     id: glow::Program,
     direction: glow::UniformLocation,
+    grid: Option<glow::UniformLocation>,
 }
 
 impl Program {
-    fn link(gl: &Rc<glow::Context>) -> Result<Self, String> {
+    fn link(gl: &Rc<glow::Context>, fragment: &str) -> Result<Self, String> {
         let vertex = Shader::compile(gl, glow::VERTEX_SHADER, include_str!("frame.vert"))?;
-        let fragment = Shader::compile(gl, glow::FRAGMENT_SHADER, include_str!("frame.frag"))?;
+        let fragment = Shader::compile(gl, glow::FRAGMENT_SHADER, fragment)?;
         // SAFETY: Both shaders belong to this current context and live through link.
         unsafe {
             let id = gl.create_program()?;
@@ -181,11 +185,25 @@ impl Program {
                 gl.delete_program(id);
                 return Err("Video shader missing direction".into());
             };
+            if let Some(unit) = gl.get_uniform_location(id, "coordinates") {
+                gl.use_program(Some(id));
+                gl.uniform_1_i32(Some(&unit), 1);
+                gl.use_program(None);
+            }
             Ok(Self {
                 gl: gl.clone(),
                 id,
                 direction,
+                grid: gl.get_uniform_location(id, "grid"),
             })
+        }
+    }
+
+    fn grid(&self, [x, y, z, w]: [f32; 4]) {
+        // SAFETY: The uniform belongs to this linked coverage program.
+        unsafe {
+            self.gl.use_program(Some(self.id));
+            self.gl.uniform_4_f32(self.grid.as_ref(), x, y, z, w);
         }
     }
 }
@@ -199,13 +217,24 @@ impl Drop for Program {
 
 pub(super) struct Blitter {
     gl: Rc<glow::Context>,
-    program: Program,
+    nearest: Program,
+    coverage: Option<coverage::Coverage>,
     vertices: glow::Buffer,
 }
 
 impl Blitter {
     pub fn new(gl: Rc<glow::Context>) -> Result<Self, String> {
-        let program = Program::link(&gl)?;
+        Self::with_coverage_shader(gl, include_str!("coverage.frag"))
+    }
+
+    pub(super) fn with_coverage_shader(
+        gl: Rc<glow::Context>,
+        fragment: &str,
+    ) -> Result<Self, String> {
+        let nearest = Program::link(&gl, include_str!("frame.frag"))?;
+        let coverage = coverage::Coverage::new(&gl, fragment)
+            .inspect_err(|error| eprintln!("GLES: {error}; using nearest scaling"))
+            .ok();
         // SAFETY: Current context, linked program. GL copies all eight floats.
         unsafe {
             let vertices = gl.create_buffer()?;
@@ -220,20 +249,30 @@ impl Blitter {
             );
             Ok(Self {
                 gl,
-                program,
+                nearest,
+                coverage,
                 vertices,
             })
         }
     }
 
     pub fn draw(
-        &self,
+        &mut self,
         texture: glow::Texture,
+        source: (u32, u32),
         height: u32,
         rect: Viewport,
         (rotation, bottom_left): (retroflux_video::Rotation, bool),
-    ) {
+    ) -> Result<(), String> {
         let gl = &self.gl;
+        let extent = rotation.size((rect.width, rect.height));
+        let (program, filter) = if let Some(coverage) = &mut self.coverage
+            && retroflux_video::frame_shader::fractional(source, extent)
+        {
+            (coverage.prepare(source, extent)?, glow::LINEAR)
+        } else {
+            (&self.nearest, glow::NEAREST)
+        };
         // SAFETY: All resources belong to the current context. Attribute 0
         // reads four tightly packed vec2 positions from the immutable VBO.
         unsafe {
@@ -243,11 +282,16 @@ impl Blitter {
                 rect.width as i32,
                 rect.height as i32,
             );
-            gl.use_program(Some(self.program.id));
+            gl.use_program(Some(program.id));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            // A retained texture can change scale without another upload.
+            // Shared textures are only bound and sampled during their lease.
+            for parameter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, filter as i32);
+            }
             gl.uniform_matrix_2_f32_slice(
-                Some(&self.program.direction),
+                Some(&program.direction),
                 false,
                 &rotation.texture_matrix(bottom_left),
             );
@@ -257,6 +301,7 @@ impl Blitter {
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             gl.disable_vertex_attrib_array(0);
         }
+        Ok(())
     }
 }
 

@@ -7,6 +7,7 @@ use std::rc::Rc;
 use glow::HasContext;
 use retroflux_core::Geometry;
 use retroflux_frontend::playback::log_launch;
+use retroflux_frontend::ui::PresentedScene;
 use retroflux_frontend::{AppResult, Presentation};
 use retroflux_libretro::GlesOutput;
 use retroflux_ui::{Frame, GlesRenderer, Ui};
@@ -15,6 +16,8 @@ use sdl2::video::{GLContext, GLProfile, SwapInterval, Window};
 
 #[cfg(all(test, feature = "parity"))]
 mod bench;
+#[cfg(all(test, feature = "parity"))]
+mod scaling;
 mod texture;
 use texture::{Blitter, Texture};
 
@@ -26,10 +29,10 @@ pub struct Screen {
     ui: GlesRenderer,
     blitter: Blitter,
     frame: Texture,
-    first_frame: bool,
-    showing_video: bool,
+    scene: PresentedScene,
     shared: [Texture; 4],
     scale: Scale,
+    max_viewport: [u32; 2],
     gl: Rc<glow::Context>,
     _context: GLContext,
     window: Window,
@@ -116,8 +119,11 @@ impl Screen {
         if !version.is_embedded || version.major < 2 {
             return Err(format!("Expected GLES 2 or newer, got {version:?}").into());
         }
-        // SAFETY: Both names are valid string queries on the current GLES context.
+        // GLES can silently clamp a viewport larger than the drawable.
+        let mut max_viewport = [0; 2];
+        // SAFETY: The current context returns two dimensions and both strings.
         let (renderer, driver) = unsafe {
+            gl.get_parameter_i32_slice(glow::MAX_VIEWPORT_DIMS, &mut max_viewport);
             (
                 gl.get_parameter_string(glow::RENDERER),
                 gl.get_parameter_string(glow::VERSION),
@@ -134,8 +140,7 @@ impl Screen {
             ui: unsafe { GlesRenderer::new(gl.clone())? },
             blitter: Blitter::new(gl.clone())?,
             frame: Texture::new(gl.clone())?,
-            first_frame: true,
-            showing_video: false,
+            scene: PresentedScene::Library,
             shared: [
                 Texture::new(gl.clone())?,
                 Texture::new(gl.clone())?,
@@ -143,6 +148,7 @@ impl Screen {
                 Texture::new(gl.clone())?,
             ],
             scale: Scale::Fit,
+            max_viewport: max_viewport.map(|n| n as u32),
             gl,
             _context: context,
             window,
@@ -168,11 +174,11 @@ impl Screen {
     /// Include launch transitions and pause, which draw through the UI path.
     pub fn showing_shared_frame(&self) -> bool {
         // Only a shared draw retires the cached software upload in video().
-        self.showing_video && self.frame.empty()
+        self.scene == PresentedScene::Video && self.frame.empty()
     }
 
     pub fn showing_uploaded_frame(&self) -> bool {
-        self.showing_video && !self.frame.empty()
+        self.scene == PresentedScene::Video && !self.frame.empty()
     }
 
     fn begin(&self) {
@@ -189,7 +195,7 @@ impl Screen {
         video: &mut SoftwareVideo,
         geometry: Geometry,
     ) -> AppResult<()> {
-        if self.first_frame {
+        if self.scene == PresentedScene::Library {
             log_launch("first frame acquired");
         }
         // Don't consume a pending image if an earlier operation failed.
@@ -197,14 +203,15 @@ impl Screen {
         let rotation = video.rotation();
         if let Some(frame) = video.gles_frame() {
             let viewport = rotation
-                .fit(size, frame.size, geometry, self.scale)
+                .fit_with_limit(size, frame.size, geometry, self.scale, self.max_viewport)
                 .ok_or("Invalid GLES viewport")?;
             self.blitter.draw(
                 glow::NativeTexture(*frame.texture),
+                frame.size,
                 size.1,
                 viewport,
                 (rotation, frame.bottom_left),
-            );
+            )?;
             // SAFETY: Complete sampling before releasing the lease back to
             // the worker. The GLES 2 baseline doesn't include fence sync.
             unsafe { self.gl.finish() };
@@ -215,24 +222,35 @@ impl Screen {
             self.frame.upload((w, h), image)?;
         }
         let viewport = rotation
-            .fit(size, self.frame.size(), geometry, self.scale)
+            .fit_with_limit(
+                size,
+                self.frame.size(),
+                geometry,
+                self.scale,
+                self.max_viewport,
+            )
             .ok_or("Invalid video viewport")?;
-        self.blitter
-            .draw(self.frame.id, size.1, viewport, (rotation, false));
+        self.blitter.draw(
+            self.frame.id,
+            self.frame.size(),
+            size.1,
+            viewport,
+            (rotation, false),
+        )?;
         Ok(())
     }
 
-    fn present(&mut self, has_video: bool, before_present: impl FnOnce()) -> AppResult<()> {
-        if has_video && self.first_frame {
+    fn present(&mut self, scene: PresentedScene, before_present: impl FnOnce()) -> AppResult<()> {
+        let first = scene == PresentedScene::Video && self.scene == PresentedScene::Library;
+        if first {
             log_launch("first frame drawn, swapping");
         }
         check_gl(&self.gl, "before presentation")?;
         before_present();
         self.window.gl_swap_window();
-        self.showing_video = has_video;
-        if has_video && self.first_frame {
+        self.scene = scene;
+        if first {
             log_launch("first swap returned");
-            self.first_frame = false;
         }
         Ok(())
     }
@@ -250,8 +268,7 @@ impl crate::renderer::Panel for Screen {
 
 impl Presentation for Screen {
     fn clear_frame(&mut self) {
-        self.first_frame = true;
-        self.showing_video = false;
+        self.scene = PresentedScene::Library;
         self.scale = Scale::Fit;
         self.frame.clear();
     }
@@ -272,17 +289,16 @@ impl Presentation for Screen {
         let Some((video, geometry)) = frames.latest() else {
             // Keep the library until the first publication. An empty selection
             // after a frame, however, retires the previous timeline.
-            if !self.first_frame {
+            if self.scene.needs_clear() {
                 self.frame.clear();
                 self.begin();
-                self.present(false, before_present)?;
-                self.first_frame = true;
+                self.present(PresentedScene::Black, before_present)?;
             }
             return Ok(false);
         };
         self.begin();
         self.video(size, video, geometry)?;
-        self.present(true, before_present)?;
+        self.present(PresentedScene::Video, before_present)?;
         Ok(true)
     }
 
@@ -300,7 +316,7 @@ impl Presentation for Screen {
             self.video(size, video, geometry)?;
         }
         self.ui.draw(ui, frame)?;
-        self.present(has_video, before_present)?;
+        self.present(self.scene.with_ui(has_video), before_present)?;
         Ok(false)
     }
 }

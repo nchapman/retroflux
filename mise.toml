@@ -155,7 +155,7 @@ run = "cargo run --locked --release -p retroflux-handheld --features handheld --
 
 [tasks."handheld:test"]
 depends = ["pulse:stage-gles"]
-description = "Test handheld controls, Mesa GLES 2 rendering and a three-second Pulse session"
+description = "Test handheld controls, Mesa GLES 2/3 rendering and a three-second Pulse session"
 env = { MESA_GLES_VERSION_OVERRIDE = "2.0" }
 run = [
     "cargo clippy --locked -p retroflux-handheld --features parity --all-targets -- -D warnings",
@@ -164,7 +164,8 @@ run = [
     "cargo test --locked -p retroflux-frontend --no-default-features --features device-audio --test playback",
     "cargo build --locked -p retroflux-pulse-libretro --features gles",
     "cargo test --locked -p retroflux-video --no-default-features --features gles",
-    "cargo test --locked -p retroflux-handheld --features parity -- --include-ignored --skip software_core_to_gles --skip vulkan_composes_and_presents_retained_video --skip fallback_updates_launch_preference --skip restore_prefers_the_actual_library --test-threads=1",
+    "cargo test --locked -p retroflux-handheld --features parity -- --include-ignored --skip display::scaling::cached_stripes --skip software_core_to_gles --skip vulkan_composes_and_presents_retained_video --skip fallback_updates_launch_preference --skip restore_prefers_the_actual_library --test-threads=1",
+    "MESA_GLES_VERSION_OVERRIDE=3.0 cargo test --locked -p retroflux-handheld --features parity --bin retroflux-handheld display::scaling::cached_stripes -- --ignored --exact --nocapture",
     "RETROFLUX_RENDERER=gles cargo run --locked --release -p retroflux-handheld --features handheld -- --probe",
 ]
 
@@ -395,7 +396,7 @@ test "$(uname -s)" = Linux || { echo 'hardware:check requires Linux Wayland' >&2
 exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
 flock -w 120 9
 cargo test --locked --release -p retroflux-libretro --features gpu,gles --lib native -- --ignored --nocapture --test-threads=1
-cargo test --locked --release -p retroflux --test hardware_bench ordinary_playback -- --ignored --nocapture
+cargo test --locked --release -p retroflux --test hardware_bench ordinary_playback -- --ignored --nocapture --test-threads=1
 """
 
 [tasks."hardware:bench"]

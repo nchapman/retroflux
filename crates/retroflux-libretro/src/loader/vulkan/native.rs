@@ -11,6 +11,7 @@ use super::super::NativeWindow;
 use super::context::Context;
 use super::frame::{Frame, SLOTS, Shared, Source, acquired, finish_refresh};
 use super::readback::Readback;
+use crate::loader::native::ViewportLimits;
 
 use pipeline::Pipeline;
 use scene::{Output, Scene};
@@ -48,7 +49,7 @@ pub(super) struct Presenter {
     window: NativeWindow,
     scene: Scene,
     normalize: Pipeline,
-    max_viewport: [u32; 2],
+    limits: ViewportLimits,
     slots: Vec<Slot>,
     chain: Option<Swapchain>,
     recovery: Recovery,
@@ -96,7 +97,18 @@ impl Presenter {
         // SAFETY: Query the physical device selected by this live context.
         let limits = unsafe { ctx.instance().get_physical_device_properties(ctx.gpu) }.limits;
         let mut output = Self {
-            max_viewport: limits.max_viewport_dimensions,
+            limits: ViewportLimits {
+                output: limits.max_viewport_dimensions,
+                intermediate: [
+                    limits
+                        .max_framebuffer_width
+                        .min(limits.max_viewport_dimensions[0]),
+                    limits
+                        .max_framebuffer_height
+                        .min(limits.max_viewport_dimensions[1]),
+                ]
+                .map(|n| n.min(limits.max_image_dimension2_d)),
+            },
             entry,
             device: ctx.device.clone(),
             queue: ctx.queue,
@@ -398,15 +410,16 @@ impl Presenter {
             let extent = chain.extent;
             let viewport = slot.scene.frame_size().map_or(extent.into(), |size| {
                 let (x, y, width, height) =
-                    self.window.viewport((extent.width, extent.height), size);
+                    self.window
+                        .viewport((extent.width, extent.height), size, self.limits);
                 vk::Rect2D {
                     offset: vk::Offset2D { x, y },
                     extent: vk::Extent2D { width, height },
                 }
             });
             // A valid swapchain can still be smaller than the logical picture.
-            if viewport.extent.width > self.max_viewport[0]
-                || viewport.extent.height > self.max_viewport[1]
+            if viewport.extent.width > self.limits.output[0]
+                || viewport.extent.height > self.limits.output[1]
             {
                 return Err("unsupported Vulkan viewport dimensions");
             }

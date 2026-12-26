@@ -593,9 +593,21 @@ pub(in crate::loader) fn wayland_frame(
             backend.present_native(8, 6, true).unwrap();
             assert_eq!(target.take_feedback().draws, 0);
             let retained = backend.capture_native().unwrap().unwrap();
+            target.set_rotation(1);
             backend.repeat().unwrap();
             assert_eq!(target.take_feedback().draws, 1);
+            assert!(!target.sync_layout(1), "retry already drew the new layout");
             assert_eq!(backend.capture_native().unwrap().unwrap(), retained);
+
+            // An ordinary duplicate doesn't swap. Step-end must still paint
+            // the new rotation from the retained image exactly once.
+            target.set_rotation(2);
+            backend.repeat().unwrap();
+            assert_eq!(target.take_feedback().draws, 0);
+            assert!(target.sync_layout(2));
+            backend.redraw_native().unwrap();
+            assert_eq!(target.take_feedback().draws, 1);
+            assert!(!target.sync_layout(2));
         },
     );
 }

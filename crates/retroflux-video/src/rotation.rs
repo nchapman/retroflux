@@ -26,7 +26,27 @@ impl Rotation {
         geometry: Geometry,
         scale: Scale,
     ) -> Option<Viewport> {
-        Viewport::oriented(surface, self.size(frame), geometry, scale, self.0 % 2 == 1)
+        self.fit_with_limit(surface, frame, geometry, scale, [u32::MAX; 2])
+    }
+
+    /// Like fit, but fall back to the selected aspect's Fit mode when the
+    /// full crop would exceed a device limit. The drawable itself must fit.
+    pub fn fit_with_limit(
+        self,
+        surface: (u32, u32),
+        frame: (u32, u32),
+        geometry: Geometry,
+        scale: Scale,
+        limit: [u32; 2],
+    ) -> Option<Viewport> {
+        Viewport::oriented(
+            surface,
+            self.size(frame),
+            geometry,
+            scale,
+            self.0 % 2 == 1,
+            limit,
+        )
     }
 
     /// Map an in-bounds displayed pixel back to its index in a packed source.
@@ -148,6 +168,110 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn crop_guard_compares_excess_in_display_axes() {
+        let geometry = Geometry {
+            width: 320,
+            height: 240,
+            aspect_ratio: None,
+        };
+        for turns in [1, 3] {
+            let rotate = Rotation::new(turns);
+            for scale in [Scale::Cropped, Scale::CroppedBase] {
+                // Lose 240 rows, less than the turned base height (320).
+                assert_eq!(
+                    rotate.fit((720, 720), (320, 240), geometry, scale),
+                    Some(Viewport {
+                        x: 0,
+                        y: -120,
+                        width: 720,
+                        height: 960
+                    })
+                );
+                // A higher resolution frame doesn't change the base guard:
+                // losing 240 columns now removes the entire turned base width.
+                assert_eq!(
+                    rotate.fit((720, 1080), (640, 480), geometry, scale),
+                    Some(Viewport {
+                        x: 0,
+                        y: 60,
+                        width: 720,
+                        height: 960
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn crop_limits_preserve_aspect_and_apply_only_to_the_current_draw() {
+        let geometry = Geometry {
+            width: 240,
+            height: 160,
+            aspect_ratio: Some(4. / 3.),
+        };
+        let picture = |scale, limit| {
+            Rotation::default()
+                .fit_with_limit((640, 480), (240, 160), geometry, scale, limit)
+                .unwrap()
+        };
+        // Base grid: the 720-wide crop is just beyond this device's limit.
+        assert_eq!(
+            picture(Scale::CroppedBase, [719, 480]),
+            Viewport {
+                x: 0,
+                y: 26,
+                width: 640,
+                height: 427
+            }
+        );
+        assert_eq!(
+            picture(Scale::CroppedBase, [720, 480]),
+            Viewport {
+                x: -40,
+                y: 0,
+                width: 720,
+                height: 480
+            }
+        );
+        // The same bound must apply to the vertical axis after a quarter turn.
+        let turned = Rotation::new(1);
+        assert_eq!(
+            turned.fit_with_limit(
+                (480, 640),
+                (240, 160),
+                geometry,
+                Scale::CroppedBase,
+                [480, 719]
+            ),
+            Some(Viewport {
+                x: 26,
+                y: 0,
+                width: 427,
+                height: 640
+            })
+        );
+        let core = Geometry {
+            aspect_ratio: Some(1.6),
+            ..geometry
+        };
+        assert_eq!(
+            Rotation::default().fit_with_limit(
+                (640, 480),
+                (240, 160),
+                core,
+                Scale::Cropped,
+                [720, 480]
+            ),
+            Some(Viewport {
+                x: 0,
+                y: 40,
+                width: 640,
+                height: 400
+            })
+        );
     }
 
     #[test]

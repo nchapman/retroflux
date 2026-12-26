@@ -69,6 +69,67 @@ fn publish(sender: &mut retroflux_video::FramePublisher) {
         .unwrap();
 }
 
+fn marker(ui: &mut Ui) -> Frame<()> {
+    let mut canvas = ui.canvas::<()>(Viewport::new(6, 4, 4., 1.).unwrap());
+    canvas.fill(
+        Rect {
+            width: 1.,
+            height: 1.,
+            ..Default::default()
+        },
+        Color([0, 255, 0, 255]),
+        0.,
+    );
+    canvas.finish()
+}
+
+#[test]
+fn direct_retires_pause_and_notification_after_invalidation() {
+    retire_overlays(false);
+}
+
+#[test]
+fn converted_retires_pause_and_notification_after_invalidation() {
+    retire_overlays(true);
+}
+
+fn retire_overlays(rotated: bool) {
+    let mut screen = Panel::display(rotated);
+    let (mut sender, mut frames) = frame_channel();
+    let mut ui = crate::ui::new();
+    let overlay = marker(&mut ui);
+    for pause in [true, false] {
+        publish(&mut sender);
+        assert!(screen.draw_latest(SIZE, &mut frames, || {}).unwrap());
+        sender.invalidate();
+        // A second overlay can arrive after the first clear, still without video.
+        for _ in 0..2 {
+            if pause {
+                screen
+                    .draw_ui(SIZE, &mut ui, &overlay, frames.latest(), || {})
+                    .unwrap();
+            } else {
+                let draw = screen
+                    .draw_overlay(SIZE, &mut ui, &overlay, &mut frames, || {})
+                    .unwrap();
+                assert!(draw.presented.is_none());
+            }
+            assert_eq!(screen.output.sequence, None);
+            if rotated {
+                assert_eq!(screen.output.physical[29], 0xff00ff00);
+            } else {
+                assert_eq!(screen.output.logical[0], 0x07e0);
+            }
+            assert_cleared_once(&mut screen, &mut frames);
+        }
+    }
+    screen.clear_frame();
+    screen
+        .draw_ui(SIZE, &mut ui, &overlay, None, || {})
+        .unwrap();
+    assert!(!screen.draw_latest(SIZE, &mut frames, || panic!()).unwrap());
+}
+
 #[test]
 fn preserve_library_then_clear_retired_picture_once_even_after_a_failed_lock() {
     for rotated in [false, true] {
@@ -80,27 +141,27 @@ fn preserve_library_then_clear_retired_picture_once_even_after_a_failed_lock() {
         assert!(screen.draw_latest(SIZE, &mut frames, || {}).unwrap());
         assert_eq!(screen.output.sequence, Some(1));
         sender.invalidate();
-        screen.output.fail = true;
-        assert!(screen.draw_latest(SIZE, &mut frames, || panic!()).is_err());
-        screen.output.fail = false;
-        let mut cleared = false;
-        assert!(
-            !screen
-                .draw_latest(SIZE, &mut frames, || cleared = true)
-                .unwrap()
-        );
-        assert!(cleared);
-        assert_eq!(screen.output.sequence, None);
-        if rotated {
-            assert_eq!(screen.output.physical[0], 0xff000000);
-            assert_eq!(screen.output.physical[29], 0xff000000);
-        } else {
-            for row in screen.output.logical.chunks(PITCH) {
-                assert_eq!(row, [0, 0, 0, 0, 0, 0, PAD, PAD]);
-            }
-        }
-        assert!(!screen.draw_latest(SIZE, &mut frames, || panic!()).unwrap());
+        assert_cleared_once(&mut screen, &mut frames);
     }
+}
+
+fn assert_cleared_once(screen: &mut SoftwareDisplay<Panel>, frames: &mut FrameReceiver) {
+    screen.output.fail = true;
+    assert!(screen.draw_latest(SIZE, frames, || panic!()).is_err());
+    screen.output.fail = false;
+    let mut cleared = false;
+    assert!(!screen.draw_latest(SIZE, frames, || cleared = true).unwrap());
+    assert!(cleared);
+    assert_eq!(screen.output.sequence, None);
+    if screen.output.scanout.is_some() {
+        assert_eq!(screen.output.physical[0], 0xff000000);
+        assert_eq!(screen.output.physical[29], 0xff000000);
+    } else {
+        for row in screen.output.logical.chunks(PITCH) {
+            assert_eq!(row, [0, 0, 0, 0, 0, 0, PAD, PAD]);
+        }
+    }
+    assert!(!screen.draw_latest(SIZE, frames, || panic!()).unwrap());
 }
 
 #[test]
@@ -124,17 +185,7 @@ fn retained_game_streams_but_capture_and_transitions_composite_before_panel_rota
     assert_eq!((capture[0], capture[23]), (0xf800, 0x001f));
 
     let mut ui = crate::ui::new();
-    let mut canvas = ui.canvas::<()>(Viewport::new(6, 4, 4., 1.).unwrap());
-    canvas.fill(
-        Rect {
-            width: 1.,
-            height: 1.,
-            ..Default::default()
-        },
-        Color([0, 255, 0, 255]),
-        0.,
-    );
-    let overlay = canvas.finish();
+    let overlay = marker(&mut ui);
     for direction in [Direction::Launch, Direction::Quit] {
         let draw = screen
             .draw_transition(SIZE, &mut ui, &overlay, &mut frames, direction, || {})

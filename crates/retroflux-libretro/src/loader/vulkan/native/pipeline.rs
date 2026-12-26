@@ -14,13 +14,22 @@ use super::{RGBA, SLOT_COUNT};
 
 const BLIT: &str = include_str!("pipeline.wgsl");
 
-fn shader(text: &str) -> Result<Vec<u32>, String> {
-    let capabilities = if text == BLIT {
-        Capabilities::IMMEDIATES
-    } else {
-        Capabilities::empty()
+#[derive(Clone, Copy)]
+enum Shader<'a> {
+    Normalize,
+    Overlay,
+    Effect(&'a str),
+    Coverage,
+}
+
+fn shader(kind: Shader<'_>) -> Result<Vec<u32>, String> {
+    let (module, info) = match kind {
+        Shader::Normalize | Shader::Overlay => effect::validate(BLIT, Capabilities::IMMEDIATES)?,
+        Shader::Effect(text) => {
+            effect::validate(&frame_shader::source(text), Capabilities::empty())?
+        }
+        Shader::Coverage => effect::coverage()?,
     };
-    let (module, info) = effect::validate(text, capabilities)?;
     let mut options = spv::Options {
         lang_version: (1, 0), // Also valid on a Vulkan 1.0 device.
         flags: spv::WriterFlags::ADJUST_COORDINATE_SPACE,
@@ -37,13 +46,15 @@ fn shader(text: &str) -> Result<Vec<u32>, String> {
         fake_missing_bindings: false,
         ..Default::default()
     };
-    options.binding_map.insert(
-        naga::ResourceBinding {
-            group: 0,
-            binding: 0,
-        },
-        spv::BindingInfo::default(),
-    );
+    for group in 0..=u32::from(matches!(kind, Shader::Coverage)) {
+        options.binding_map.insert(
+            naga::ResourceBinding { group, binding: 0 },
+            spv::BindingInfo {
+                descriptor_set: group,
+                ..Default::default()
+            },
+        );
+    }
     spv::write_vec(&module, &info, &options, None)
         .map_err(|e| format!("Vulkan presentation shader: {e}"))
 }
@@ -66,6 +77,9 @@ pub(super) struct Pipeline {
     device: Device,
     pass: vk::RenderPass,
     set_layout: vk::DescriptorSetLayout,
+    sampler: vk::Sampler,
+    sampler_layout: vk::DescriptorSetLayout,
+    sampler_set: vk::DescriptorSet,
     pool: vk::DescriptorPool,
     sets: Vec<vk::DescriptorSet>,
     layout: vk::PipelineLayout,
@@ -83,6 +97,9 @@ impl Drop for Pipeline {
             self.device.destroy_descriptor_pool(self.pool, None);
             self.device
                 .destroy_descriptor_set_layout(self.set_layout, None);
+            self.device
+                .destroy_descriptor_set_layout(self.sampler_layout, None);
+            self.device.destroy_sampler(self.sampler, None);
             self.device.destroy_render_pass(self.pass, None);
         }
     }
@@ -102,8 +119,7 @@ impl Pipeline {
             device,
             RGBA,
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            BLIT,
-            false,
+            Shader::Normalize,
         )
         .map_err(|e| e.to_string())
     }
@@ -113,7 +129,7 @@ impl Pipeline {
         format: vk::Format,
         layout: vk::ImageLayout,
     ) -> Result<Self, String> {
-        Self::new(device, format, layout, BLIT, true).map_err(|e| e.to_string())
+        Self::new(device, format, layout, Shader::Overlay).map_err(|e| e.to_string())
     }
 
     pub(super) fn effect(
@@ -122,28 +138,38 @@ impl Pipeline {
         layout: vk::ImageLayout,
         effect: &str,
     ) -> Result<Self, Error> {
-        Self::new(device, format, layout, &frame_shader::source(effect), false)
+        Self::new(device, format, layout, Shader::Effect(effect))
+    }
+
+    pub(super) fn coverage(
+        device: &Device,
+        format: vk::Format,
+        layout: vk::ImageLayout,
+    ) -> Result<Self, Error> {
+        Self::new(device, format, layout, Shader::Coverage)
     }
 
     fn new(
         device: &Device,
         format: vk::Format,
         layout: vk::ImageLayout,
-        text: &str,
-        overlay: bool,
+        kind: Shader<'_>,
     ) -> Result<Self, Error> {
-        let code = shader(text).map_err(Error::Rejected)?;
+        let code = shader(kind).map_err(Error::Rejected)?;
         let mut result = Self {
             device: device.clone(),
             pass: vk::RenderPass::null(),
             set_layout: vk::DescriptorSetLayout::null(),
+            sampler: vk::Sampler::null(),
+            sampler_layout: vk::DescriptorSetLayout::null(),
+            sampler_set: vk::DescriptorSet::null(),
             pool: vk::DescriptorPool::null(),
             sets: Vec::new(),
             layout: vk::PipelineLayout::null(),
             pipeline: vk::Pipeline::null(),
         };
         result
-            .create(format, SLOT_COUNT as u32, &code, layout, overlay)
+            .create(format, &code, layout, kind)
             .map_err(pipeline_error)?;
         Ok(result)
     }
@@ -151,10 +177,9 @@ impl Pipeline {
     fn create(
         &mut self,
         format: vk::Format,
-        count: u32,
         code: &[u32],
         layout: vk::ImageLayout,
-        overlay: bool,
+        kind: Shader<'_>,
     ) -> Result<(), vk::Result> {
         let device = &self.device;
         let attachments = [vk::AttachmentDescription::default()
@@ -213,27 +238,57 @@ impl Pipeline {
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
         let set_layout = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
-        let sizes = [vk::DescriptorPoolSize::default()
-            .ty(vk::DescriptorType::SAMPLED_IMAGE)
-            .descriptor_count(count)];
-        let pool = vk::DescriptorPoolCreateInfo::default()
-            .max_sets(count)
-            .pool_sizes(&sizes);
+        let filtered = matches!(kind, Shader::Coverage);
+        let groups = 1 + usize::from(filtered);
+        let sizes = [
+            vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::SAMPLED_IMAGE)
+                .descriptor_count(SLOT_COUNT as u32),
+            vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::SAMPLER)
+                .descriptor_count(1),
+        ];
         let ranges = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::FRAGMENT)
             .size(size_of::<[u32; 4]>() as u32)];
-        // SAFETY: One sampled image per set, matching the shader and pool
-        // capacity. The single push range covers Frame and fits core limits.
+        // SAFETY: One sampled image per slot. Only coverage appends a single
+        // immutable sampler set, initialized on allocation and shared across
+        // submissions. Drop keeps the sampler live through pool/layout teardown.
         unsafe {
             self.set_layout = device.create_descriptor_set_layout(&set_layout, None)?;
+            let mut layouts = vec![self.set_layout; SLOT_COUNT];
+            if filtered {
+                let sampler = vk::SamplerCreateInfo::default()
+                    .mag_filter(vk::Filter::LINEAR)
+                    .min_filter(vk::Filter::LINEAR)
+                    .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE);
+                self.sampler = device.create_sampler(&sampler, None)?;
+                let samplers = [self.sampler];
+                let bindings = [vk::DescriptorSetLayoutBinding::default()
+                    .binding(0)
+                    .descriptor_type(vk::DescriptorType::SAMPLER)
+                    .immutable_samplers(&samplers)
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
+                let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+                self.sampler_layout = device.create_descriptor_set_layout(&info, None)?;
+                layouts.push(self.sampler_layout);
+            }
+            let pool = vk::DescriptorPoolCreateInfo::default()
+                .max_sets(layouts.len() as u32)
+                .pool_sizes(&sizes[..groups]);
             self.pool = device.create_descriptor_pool(&pool, None)?;
-            let layouts = vec![self.set_layout; count as usize];
             let alloc = vk::DescriptorSetAllocateInfo::default()
                 .descriptor_pool(self.pool)
                 .set_layouts(&layouts);
             self.sets = device.allocate_descriptor_sets(&alloc)?;
+            if filtered {
+                self.sampler_set = self.sets.pop().unwrap();
+            }
+            let layouts = [self.set_layout, self.sampler_layout];
             let layout = vk::PipelineLayoutCreateInfo::default()
-                .set_layouts(&layouts[..1])
+                .set_layouts(&layouts[..groups])
                 .push_constant_ranges(&ranges);
             self.layout = device.create_pipeline_layout(&layout, None)?;
         }
@@ -243,7 +298,7 @@ impl Pipeline {
         // Pipeline creation borrows the module only for the duration of the call.
         unsafe {
             let module = device.create_shader_module(&module, None)?;
-            let pipeline = self.graphics(module, overlay);
+            let pipeline = self.graphics(module, matches!(kind, Shader::Overlay));
             device.destroy_shader_module(module, None);
             self.pipeline = pipeline?;
         }
@@ -381,7 +436,9 @@ impl Pipeline {
             device.update_descriptor_sets(&[write], &[]);
             device.cmd_bind_pipeline(cmd, graphics, self.pipeline);
             device.cmd_set_viewport(cmd, 0, &[area]);
-            device.cmd_bind_descriptor_sets(cmd, graphics, self.layout, 0, &[set], &[]);
+            let sets = [set, self.sampler_set];
+            let groups = 1 + usize::from(self.sampler_set != vk::DescriptorSet::null());
+            device.cmd_bind_descriptor_sets(cmd, graphics, self.layout, 0, &sets[..groups], &[]);
             device.cmd_push_constants(
                 cmd,
                 self.layout,
@@ -418,20 +475,22 @@ mod tests {
 
     #[test]
     fn compile_presentation_shader() {
-        let words = shader(BLIT).unwrap();
-        shader(&frame_shader::source(frame_shader::NEAREST)).unwrap();
+        let words = shader(Shader::Normalize).unwrap();
+        shader(Shader::Effect(frame_shader::NEAREST)).unwrap();
+        shader(Shader::Coverage).unwrap();
         assert_eq!(words[1], 0x0001_0000);
     }
 
     #[test]
     fn effects_cannot_alias_the_image_descriptor_or_add_bindings() {
+        assert!(shader(Shader::Effect(frame_shader::COVERAGE)).is_err());
         for binding in [0, 1] {
             let effect = format!(
                 "@group(0) @binding({binding}) var<uniform> extra: vec4f;
              fn effect(uv: vec2f) -> vec4f {{ return extra; }}"
             );
             assert!(
-                shader(&frame_shader::source(&effect)).is_err(),
+                shader(Shader::Effect(&effect)).is_err(),
                 "binding {binding}"
             );
         }

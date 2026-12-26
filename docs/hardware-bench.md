@@ -10,7 +10,10 @@ Before accepting a renderer optimization:
 
 1. Run `mise run check`. On Linux Wayland with desktop GL, EGL, Vulkan,
    `cc` and GL headers, run `mise run hardware:check`. This opens real windows.
-   The GL case drives the shared frontend worker with two shader passes,
+   Independent GL tests check offscreen transfer and native playback, so
+   an unavailable sharing extension cannot mask the menu result. Offscreen
+   transfer still requires GPU frames without readbacks.
+   The native case drives the shared frontend worker with two shader passes,
    opens the pause menu, redraws without stepping, and checks a save
    preview against the original pixels under an all-black final shader.
 2. Check both GL and Vulkan pixel results, not just frame counters. The gate

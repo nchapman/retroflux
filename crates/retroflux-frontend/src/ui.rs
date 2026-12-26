@@ -2,9 +2,9 @@
 mod graphics;
 #[cfg(any(feature = "software", test))]
 pub mod software;
-pub use graphics::Presentation;
 #[cfg(feature = "display")]
 pub use graphics::WgpuDisplay;
+pub use graphics::{Presentation, PresentedScene};
 pub use retroflux_ui::clean::ui as new;
 
 use crate::power::Battery;

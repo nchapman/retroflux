@@ -9,12 +9,20 @@ const SIZE: Size = (4, 7);
 const VIEWPORT: Rect = (1, 1, 2, 4);
 
 fn pbuffer(test: impl FnOnce(&Target, &mut Compositor, egl::Surface)) {
+    sized_pbuffer((3, 3), SIZE, test);
+}
+
+fn sized_pbuffer(
+    source: Size,
+    size: Size,
+    test: impl FnOnce(&Target, &mut Compositor, egl::Surface),
+) {
     unsafe extern "C" fn reset() {}
     // SAFETY: Only integers, bools and optional callbacks.
     let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
     request.context_reset = Some(reset);
     let mut core = Gl::create(request).unwrap();
-    let _ = core.prepare(3, 3).unwrap();
+    let _ = core.prepare(source.0, source.1).unwrap();
     // A single-buffer pbuffer exercises framebuffer zero without a compositor.
     let (egl, display) = (core.egl, core.display);
     let id = egl
@@ -25,7 +33,17 @@ fn pbuffer(test: impl FnOnce(&Target, &mut Compositor, egl::Surface)) {
         .unwrap()
         .unwrap();
     let surface = egl
-        .create_pbuffer_surface(display, config, &[egl::WIDTH, 4, egl::HEIGHT, 7, egl::NONE])
+        .create_pbuffer_surface(
+            display,
+            config,
+            &[
+                egl::WIDTH,
+                size.0 as i32,
+                egl::HEIGHT,
+                size.1 as i32,
+                egl::NONE,
+            ],
+        )
         .unwrap();
     let mut compositor = Compositor::new(&core, config).unwrap();
     let current = core.bind().unwrap();
@@ -142,6 +160,10 @@ fn native_blit_scales_flips_and_restores_core_state() {
 }
 
 fn pixel(gl: &glow::Context, x: i32, y: i32) -> [u8; 3] {
+    pixel_at(gl, SIZE, x, y)
+}
+
+fn pixel_at(gl: &glow::Context, size: Size, x: i32, y: i32) -> [u8; 3] {
     let mut rgba = [0; 4];
     // SAFETY: Current private context has tight packing and no pack buffer.
     unsafe {
@@ -149,7 +171,7 @@ fn pixel(gl: &glow::Context, x: i32, y: i32) -> [u8; 3] {
         gl.read_buffer(glow::FRONT);
         gl.read_pixels(
             x,
-            SIZE.1 as i32 - 1 - y,
+            size.1 as i32 - 1 - y,
             1,
             1,
             glow::RGBA,
@@ -319,6 +341,101 @@ fn invalid_effect_restores_context_and_keeps_the_new_unfiltered_frame() {
                 assert_eq!(
                     renderer.capture(gl)?,
                     Some((2, 1, [0, 255, 0, 255].repeat(2)))
+                );
+                Ok(())
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+#[ignore = "requires desktop EGL"]
+fn native_fractional_coverage_follows_the_retained_picture_through_rotation() {
+    let size = (640, 480);
+    let frame = Frame {
+        size: (240, 160),
+        bottom_left: false,
+    };
+    sized_pbuffer(frame.size, size, |target, compositor, surface| {
+        let gl = &target.gl;
+        // SAFETY: The prepared core framebuffer is current. Mark just texel (1, 1).
+        unsafe {
+            gl.clear_color(0., 0., 0., 1.);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            gl.enable(glow::SCISSOR_TEST);
+            gl.scissor(1, 1, 1, 1);
+            gl.clear_color(1., 1., 1., 1.);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            gl.disable(glow::SCISSOR_TEST);
+        }
+        let check = |x, y, value: u8| {
+            let rgb = pixel_at(gl, size, x, y);
+            assert!(
+                rgb.iter().all(|c| c.abs_diff(value) <= 4),
+                "({x}, {y}): {rgb:?} vs {value}"
+            );
+        };
+        let full = Some((0, 0, 640, 480));
+        let stock = NativeComposition::default();
+        compositor
+            .run(target, surface, Some(frame), |renderer| {
+                renderer.draw(gl, size, full, Default::default(), &stock)?;
+                // 8/3 across, exactly 3 down. Ordinary linear would soften row 3.
+                for (x, value) in [0, 0, 85, 255, 255, 85, 0, 0].into_iter().enumerate() {
+                    for y in 2..=6 {
+                        check(x as i32, y, if (3..6).contains(&y) { value } else { 0 });
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        // SAFETY: Reuse the core target. All subsequent draws must use the retained original.
+        unsafe { gl.clear(glow::COLOR_BUFFER_BIT) };
+        compositor
+            .run(target, surface, None, |renderer| {
+                // Fit leaves an odd bottom margin. At the leading corner
+                // the two fractional weights multiply: (1/3) * (3 - 427/160).
+                renderer.draw(
+                    gl,
+                    size,
+                    Some((0, 26, 640, 427)),
+                    Default::default(),
+                    &stock,
+                )?;
+                check(2, 28, 28);
+                check(3, 28, 84);
+                check(3, 29, 255);
+                // 480x320 looks like 2x until we undo the turn: source X now
+                // runs upward at 4/3 and source Y runs to the right at 3x.
+                renderer.draw(
+                    gl,
+                    size,
+                    Some((80, 80, 480, 320)),
+                    retroflux_video::Rotation::new(1),
+                    &stock,
+                )?;
+                for x in 83..86 {
+                    check(x, 399, 0);
+                    check(x, 398, 170);
+                    check(x, 397, 170);
+                    check(x, 396, 0);
+                }
+                let mut custom = NativeComposition {
+                    effects: Arc::from([shader::NEAREST.into()]),
+                    overlay: None,
+                };
+                assert!(!renderer.draw(gl, size, full, Default::default(), &custom)?);
+                check(2, 3, 0);
+                check(3, 3, 255);
+                custom.effects = Arc::from(["not WGSL".into()]);
+                assert!(renderer.draw(gl, size, full, Default::default(), &custom)?);
+                check(2, 3, 85);
+                let (w, h, rgba) = renderer.capture(gl)?.unwrap();
+                assert_eq!((w, h), frame.size);
+                let marker = (w as usize + 1) * 4;
+                assert_eq!(
+                    &rgba[marker - 4..marker + 4],
+                    &[0, 0, 0, 255, 255, 255, 255, 255]
                 );
                 Ok(())
             })

@@ -2,8 +2,9 @@
 
 The [shared frontend](../crates/retroflux-frontend/src/pause/pages.rs)
 chooses the picture. All presenters use the same [geometry rules](../crates/retroflux-video/src/software.rs).
-The wgpu and software RGB565 presenters use area coverage for fractional
-enlargement. GLES and native GL/Vulkan still sample with nearest neighbor.
+Stock presentation uses area coverage for fractional enlargement on wgpu,
+GLES, native GL and Vulkan, and software RGB565. Exact multiples stay sharp.
+The player chooses the picture size and shape, not a filtering backend.
 
 ## Two player choices
 
@@ -83,14 +84,22 @@ For a submitted frame `w × h` and available game surface `W × H`:
 - **Fullscreen** maps the entire frame to `W × H`. No bars or clipping;
   proportions may change.
 
-### Cropped: follow RetroArch's guard
+### Cropped: limit the loss on each display axis
 
 Use an aspect-corrected step `c = round(h × DAR)` pixels wide and `h` high.
 If the step is too large to fit at 1×, use Fit. Otherwise choose
 `n = min(ceil(W / c), ceil(H / h))`. The candidate is `n × c` by `n × h`.
 This rounds the width **before** multiplication, unlike legacy Whole rows. If the excess width is at least the base width **or** the excess
 height is at least the base height, use Fit at the selected aspect instead.
-The guard compares against the reported base dimensions, not a percentage.
+The guard compares against the base dimensions, not a percentage. Unlike
+[RetroArch 69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/video_driver.c#L2720-L2727),
+we swap the base thresholds on quarter turns so they match the axes of the
+displayed picture. For example, turn a 320×240 game on a 720×720 display:
+the 720×960 candidate loses 240 rows, less than the turned height of 320.
+
+If the full crop would exceed the GPU viewport or an intermediate target's
+dimension limit, use Fit with the same aspect for this draw. Keep Cropped
+selected and try it again on resize, including while paused.
 
 In the opening example, the core step is 299×224. At 3× the candidate is
 897×672; the excess width is 257, just over the 256 threshold. At 8:7 the
@@ -142,7 +151,7 @@ these eight output samples:
 A  A  (11A + 5B)/16  B  B  (5B + 11C)/16  C  C
 ```
 
-**Area coverage is the first production candidate for fractional enlargement.**
+**Stock fractional enlargement uses area coverage.**
 Weight each source pixel by how much of the output pixel it covers. In the
 same example, only two of eight samples still need a horizontal blend:
 
@@ -178,16 +187,30 @@ expects original source rows.
    nominal geometry. The [native window](../crates/retroflux-libretro/src/loader/native.rs)
    keeps geometry and rotation separate from the retained texture so a redraw
    can change the layout without a new frame.
-3. **wgpu.** The [stock fractional draw](../crates/retroflux-video/src/presenter/coverage.wgsl)
-   adjusts coordinates for a single hardware-filtered sample. Exact multiples
+3. **wgpu and native GL/Vulkan.** The [shared stock shader](../crates/retroflux-video/src/presenter/coverage.wgsl)
+   adjusts coordinates for a single hardware-filtered sample. Compare the
+   submitted frame against the full viewport in source axes. Exact multiples
    on both axes retain the nearest draw. Sampling follows the texture's transfer
    function: sRGB textures blend in linear light. Reduced axes use ordinary
-   linear filtering for now, not a full area downsampler. No additional render
-   target, readback or shader pass is needed. An oversized crop that exceeds
-   the device's viewport limit falls back to Fit.
-4. **Verify the same pictures on GLES and native GL/Vulkan.** Establish the
-   quality and cost of the GPU paths before optimizing for software-only
-   devices. Measure rather than assume parity.
+   linear filtering, not a full area downsampler. No additional render target,
+   readback or shader pass is needed. Only the stock pipeline binds the
+   clamped linear sampler. [Native GL](../crates/retroflux-libretro/src/loader/hardware/native/renderer.rs)
+   and [Vulkan](../crates/retroflux-libretro/src/loader/vulkan/native/scene.rs)
+   sample the retained image, never the core's reusable target.
+4. **Handheld GLES.** The [blitter](../apps/retroflux-handheld/src/display/texture.rs)
+   treats shared textures and software uploads alike. [GLES 2](../apps/retroflux-handheld/src/display/coverage.frag)
+   computes the covered fraction in the fragment shader. On GLES 3 the
+   [coordinate cache](../apps/retroflux-handheld/src/display/coverage.rs)
+   exploits the repeating grid: an axis has a period of
+   `extent / gcd(source, extent)` display pixels. A nearest-sampled RG32F
+   tile holds up to 4096 coordinate pairs (32 KiB). For longer periods a
+   single row holds two independent axis tables instead. If the row would
+   exceed the texture limit, use the GLES 2 shader. All paths take one linear
+   sample of the original image, with the same reduction rule as wgpu.
+   GLES 2 drivers without high-precision fragment arithmetic use nearest
+   rather than amplify coordinate rounding into visible stripes. All four
+   GPU paths log recoverable coverage shader rejections and keep nearest
+   available; this does not suppress device loss or allocation errors.
 5. **Software RGB565.** The [software scaler](../crates/retroflux-video/src/rgb565/scaler.rs)
    blends in RGB565, rounding the horizontal and vertical results separately.
    It uses cached boundaries for common 1–4× widths and a general map for

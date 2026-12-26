@@ -9,6 +9,15 @@ use retroflux_libretro::{LibretroSession, NativeComposition, NativeOverlay, Nati
 use retroflux_ui::{Frame, SoftwareRenderer, Ui, clean::Transition};
 use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 
+#[derive(Default, PartialEq, Eq)]
+enum NativeFrame {
+    #[default]
+    Launching,
+    Visible,
+    NeedsClear,
+    Cleared,
+}
+
 #[derive(Default)]
 struct State {
     active: Option<bool>,
@@ -16,14 +25,18 @@ struct State {
     pending: Option<(Scale, NativeComposition)>,
     draws: usize,
     game_draws: usize,
-    has_frame: bool,
-    invalidated: bool,
+    frame: NativeFrame,
     effect_unavailable: bool,
 }
 
 impl State {
     fn take_pending(&mut self) -> Option<(Scale, NativeComposition)> {
         let (scale, mut composition) = self.pending.take()?;
+        // Once the worker takes an overlay it can outlive the request,
+        // including when its first swap misses. Dismiss it with a real clear.
+        if self.frame == NativeFrame::Cleared && composition.overlay.is_some() {
+            self.frame = NativeFrame::NeedsClear;
+        }
         // Queued snapshots and future overlays can still carry the rejected chain.
         if self.effect_unavailable {
             composition.effects = Arc::default();
@@ -38,12 +51,18 @@ impl State {
         }
         // A missed swap must leave the clear eligible for a retry. A menu
         // redraw alone doesn't clear the panel when the overlay is dismissed.
-        if draws > 0 && (cleared || stepped) {
-            self.invalidated = false;
+        if draws == 0 {
+            return false;
         }
-        let first = stepped && draws > 0 && !self.has_frame;
-        self.has_frame |= first;
-        first
+        if stepped {
+            let first = self.frame != NativeFrame::Visible;
+            self.frame = NativeFrame::Visible;
+            return first;
+        }
+        if cleared && self.frame == NativeFrame::NeedsClear {
+            self.frame = NativeFrame::Cleared;
+        }
+        false
     }
 }
 
@@ -98,9 +117,7 @@ impl Changes {
     }
 
     pub(super) fn invalidate(&self) {
-        let mut state = self.0.lock().unwrap();
-        state.has_frame = false;
-        state.invalidated = true;
+        self.0.lock().unwrap().frame = NativeFrame::NeedsClear;
     }
 
     /// Wake the library on the first drawable game frame, not on every swap.
@@ -209,7 +226,7 @@ impl Presentation for NativeDisplay {
     }
 
     fn direct_frame(&self) -> bool {
-        self.changes.0.lock().unwrap().has_frame
+        self.changes.0.lock().unwrap().frame == NativeFrame::Visible
     }
 
     fn clear_frame(&mut self) {
@@ -228,7 +245,15 @@ impl Presentation for NativeDisplay {
     ) -> AppResult<bool> {
         let ready = {
             let state = self.changes.0.lock().unwrap();
-            state.has_frame || state.invalidated
+            match state.frame {
+                NativeFrame::Launching => false,
+                NativeFrame::Visible | NativeFrame::NeedsClear => true,
+                // Replace an overlay still queued when dismissal wins the race.
+                NativeFrame::Cleared => state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(_, c)| c.overlay.is_some()),
+            }
         };
         if size.0 != 0 && size.1 != 0 && ready {
             self.submit(None);
@@ -343,7 +368,7 @@ mod tests {
                 .is_some()
         };
         assert!(covered());
-        display.changes.0.lock().unwrap().has_frame = true;
+        display.changes.0.lock().unwrap().frame = NativeFrame::Visible;
         display.draw_latest((2, 2), &mut frames, || {}).unwrap();
         assert!(display.composition.overlay.is_none());
     }
@@ -363,13 +388,50 @@ mod tests {
         let mut state = display.changes.0.lock().unwrap();
         assert!(state.pending.take().unwrap().1.overlay.is_none());
         assert!(!state.record(0, false, true));
-        assert!(state.invalidated);
+        assert!(state.frame == NativeFrame::NeedsClear);
         assert!(!state.record(1, false, true));
         drop(state);
         assert_eq!(display.redraws(), 1);
         assert_eq!(display.game_draws(), 0);
         display.draw_latest((2, 2), &mut frames, || {}).unwrap();
         assert!(display.changes.0.lock().unwrap().pending.is_none());
+    }
+
+    #[test]
+    fn dismissing_an_overlay_after_reset_retires_it_even_without_a_new_frame() {
+        for consumed in [false, true] {
+            let mut display = NativeDisplay::new(vec![]);
+            let (_, mut frames) = retroflux_video::frame_channel();
+            let changes = display.changes.clone();
+            let mut dismiss = |display: &mut NativeDisplay, draws| {
+                display.draw_latest((2, 2), &mut frames, || {}).unwrap();
+                let mut state = changes.0.lock().unwrap();
+                assert!(
+                    state
+                        .take_pending()
+                        .is_some_and(|(_, c)| c.overlay.is_none())
+                );
+                assert!(!state.record(draws, false, true));
+            };
+            display.changes.invalidate();
+            dismiss(&mut display, 1);
+
+            display.submit(Some(
+                NativeOverlay::new((0, 0, 1, 1), vec![255; 4]).unwrap(),
+            ));
+            if consumed {
+                let mut state = changes.0.lock().unwrap();
+                assert!(state.take_pending().unwrap().1.overlay.is_some());
+                assert!(!state.record(1, false, false));
+                drop(state);
+                // Retry a missed swap when the overlay reached the worker.
+                dismiss(&mut display, 0);
+            }
+            dismiss(&mut display, 1);
+            display.draw_latest((2, 2), &mut frames, || {}).unwrap();
+            assert!(changes.0.lock().unwrap().pending.is_none());
+            assert!(!display.direct_frame());
+        }
     }
 
     #[test]
