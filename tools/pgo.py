@@ -291,19 +291,22 @@ def build(src, env, work, triple=None):
 
 def instrumented(src, triple, env, work):
     flags = [f"-Cprofile-generate={work / 'raw'}"]
+    if triple.endswith("-msvc"):
+        flags.append("-Clink-arg=/OPT:NOREF")  # Otherwise it drops records that `share` reads.
     return library(cargo(src, triple, env, flags, work / "record"), src)
 
 
-def check(src, env, work, triple=None):
-    """Fail if the source has changed too much for the stored profile."""
+def check(src, env, work, triple=None, required=True):
+    """Report how much of the profile a target uses. Fail on a stale one if required."""
     if not (src / PROFILE).exists():
         print("no play profile recorded")
         return
     triple = triple or rust()[1]
     core = instrumented(src, triple, env, work)
     kept = share(stored(src, triple, env, work)[0], core.read_bytes())
-    print(f"play profile: {kept:.1%} of its work matches the source for {triple}")
-    if kept < CURRENT.get(triple.split("-")[0], CURRENT_ELSEWHERE):
+    notice = "::notice::" if env.get("GITHUB_ACTIONS") else ""
+    print(f"{notice}play profile: {kept:.1%} of its work matches the source for {triple}", flush=True)
+    if required and kept < CURRENT.get(triple.split("-")[0], CURRENT_ELSEWHERE):
         raise ValueError("the play profile is out of date: run `mise run pgo:record`")
 
 

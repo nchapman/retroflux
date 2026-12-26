@@ -120,10 +120,10 @@ class Core(unittest.TestCase):
     def source(self, body):
         self.write("src/lib.rs", f"#[inline(never)]\npub fn step(n: u32) -> u32 {{\n    {body}\n}}\n")
 
-    def run_quietly(self, function, *args):
+    def run_quietly(self, function, *args, **kwargs):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            function(self.src, self.env, self.work, *args)
+            function(self.src, self.env, self.work, *args, **kwargs)
         return out.getvalue()
 
     def test_a_recorded_profile_is_used_until_the_source_changes(self):
@@ -142,6 +142,7 @@ class Core(unittest.TestCase):
         self.source("match n % 7 { 0 => n / 3, 1 | 2 if n > 9 => n * 2, _ => n + 1 }")
         with self.assertRaisesRegex(ValueError, "out of date"):
             self.run_quietly(pgo.check)
+        self.assertIn("0.0%", self.run_quietly(pgo.check, required=False))
 
     def test_flags_in_a_cargo_config_are_never_dropped(self):
         self.write(".cargo/config.toml", '[build]\nrustflags = ["--cfg", "needed"]\n')

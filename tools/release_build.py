@@ -335,8 +335,9 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None):
             build_env = dict(env, CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc,
                              CC_aarch64_linux_android=cc, AR_aarch64_linux_android=str(tools / "llvm-ar"))
         profile = pgo.rustflags(src, triple, build_env, work) if product != FRONTEND else []
-        if profile and target == "linux-x86_64":
-            pgo.check(src, build_env, work)  # One host is enough: the source is the same.
+        if profile:
+            # One target shows whether the profile is stale. Others may use less of it.
+            pgo.check(src, build_env, work, triple, required=target == "linux-x86_64")
         if profile:
             flags = "\x1f".join([build_env["CARGO_ENCODED_RUSTFLAGS"], *profile])
             build_env = dict(build_env, CARGO_ENCODED_RUSTFLAGS=flags)

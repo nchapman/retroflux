@@ -40,11 +40,23 @@ treated as rare.
 apply the profile automatically. A core without one builds normally. Plain
 `cargo build` never uses it.
 
-**One profile serves every target.** Function names contain an ID for each
+One profile is used for every target. Function names contain an ID for each
 crate, and it changes with the target, so the tool stores names without IDs.
 Before each build it does a quick unoptimized one to read the IDs, then puts
-them in. Builds take about twice as long. x86-64 uses less of an ARM
-profile (85% for PSX) because vector code differs.
+them in. Builds take about twice as long.
+
+**Some targets use less of it.** The compiler skips functions whose branches
+differ from the recorded build. For a PSX profile recorded on an ARM64 Mac:
+
+| Target | Recorded work used |
+| --- | --- |
+| Android ARM64 | 95% |
+| Linux and Windows x86-64 | about 85% |
+| Linux ARMv7 | 57% |
+
+On ARMv7 the skipped functions include pixel drawing and sound mixing.
+Leaving the same functions out of a Cortex-A53 ARM64 build cut the average
+gain from 12.6% to 6.4%. ARMv7 itself hasn't been timed.
 
 The core's `Cargo.toml` must set `lto = "fat"` and `codegen-units = 1` in
 `[profile.release]`. Otherwise names depend on how the compiler splits a crate.
@@ -61,7 +73,8 @@ mise run pgo:check
 ```
 
 This fails when less than 90% of the recorded work matches the source on
-ARM64, or 75% on x86-64. Run it before tagging: **release packaging stops on a stale profile**. Record
+ARM64, or 75% on x86-64. Run it before tagging: **release packaging stops on a stale profile**,
+and its log shows the share that each target uses. Record
 again after large changes to hot code such as an interpreter. When comparing
 such changes, record a profile for each side or build both without one.
 

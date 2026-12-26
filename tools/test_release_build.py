@@ -276,7 +276,8 @@ class ReleaseTests(unittest.TestCase):
             self.build_psx(symbols, ["-Cprofile-use=play"])
         self.assertEqual(sorted(triples), ["aarch64-linux-android", "armv7-unknown-linux-gnueabihf",
                                            "x86_64-unknown-linux-gnu"])
-        check.assert_called_once()
+        self.assertEqual({call.args[3]: call.kwargs["required"] for call in check.call_args_list},
+                         {triple: triple == "x86_64-unknown-linux-gnu" for triple in triples})
 
     def test_stale_play_profile_stops_the_release(self):
         with patch.object(release.pgo, "rustflags", return_value=["-Cprofile-use=play"]), \
