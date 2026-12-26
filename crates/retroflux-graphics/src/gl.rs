@@ -5,7 +5,7 @@
 
 #[cfg(feature = "gl")]
 use std::ffi::c_void;
-use std::{cell::Cell, marker::PhantomData, num::NonZeroU32, rc::Rc};
+use std::{cell::Cell, ffi::CStr, marker::PhantomData, num::NonZeroU32, rc::Rc};
 
 pub use glow;
 #[cfg(feature = "gl")]
@@ -14,9 +14,12 @@ use glow::HasContext;
 use retroflux_core::graphics::GraphicsError;
 use retroflux_core::graphics::{Api, Backend, GlRequirements};
 
+use crate::Acceleration;
+
 /// Dispatch table for one live context generation, not a window or device owner.
 pub struct GlContext {
     gl: glow::Context,
+    acceleration: Acceleration,
     next_framebuffer: Cell<Option<u32>>,
     _owner_thread: PhantomData<Rc<()>>,
 }
@@ -36,7 +39,11 @@ impl GlContext {
     ) -> Result<Self, GraphicsError> {
         // glow needs these queries during construction, before we can ask it
         // which version the driver provided. Missing entry points otherwise panic.
-        for name in ["glGetString", "glGetIntegerv", "glGetStringi"] {
+        let query = loader("glGetString");
+        if query.is_null() {
+            return Err("GL Core: missing glGetString".into());
+        }
+        for name in ["glGetIntegerv", "glGetStringi"] {
             if loader(name).is_null() {
                 return Err(format!("GL Core: missing {name}").into());
             }
@@ -54,15 +61,41 @@ impl GlContext {
                 format!("GL Core profile required, got {version:?} profile {profile:#x}").into(),
             );
         }
-        Ok(Self::from_dispatch(gl))
+        // SAFETY: The loader supplied glGetString for this current context.
+        let get_string: unsafe extern "system" fn(u32) -> *const u8 =
+            unsafe { std::mem::transmute(query) };
+        // SAFETY: The same context is still current.
+        Ok(unsafe { Self::from_dispatch(gl, get_string) })
     }
 
-    pub(crate) fn from_dispatch(gl: glow::Context) -> Self {
+    /// # Safety
+    /// Supply glGetString for the current GL or GLES context.
+    pub(crate) unsafe fn from_dispatch(
+        gl: glow::Context,
+        get_string: unsafe extern "system" fn(u32) -> *const u8,
+    ) -> Self {
+        // Query only while current. Unlike glow's string helper, tolerate a
+        // missing renderer string, including on minimal test dispatch tables.
+        // SAFETY: RENDERER is supported by both GL and GLES.
+        let raw = unsafe { get_string(glow::RENDERER) };
+        let acceleration = if raw.is_null() {
+            Acceleration::Unknown
+        } else {
+            // SAFETY: GL owns the non-null, nul-terminated renderer string.
+            let name = unsafe { CStr::from_ptr(raw.cast()) };
+            Acceleration::from_renderer_name(&name.to_string_lossy())
+        };
         Self {
+            acceleration,
             gl,
             next_framebuffer: Cell::new(None),
             _owner_thread: PhantomData,
         }
+    }
+
+    /// Classification captured while loading this context generation.
+    pub fn acceleration(&self) -> Acceleration {
+        self.acceleration
     }
 
     pub fn gl(&self) -> &glow::Context {
@@ -144,8 +177,11 @@ mod tests {
 
     // Minimal GL query surface used by glow during construction. No native
     // context or window required; render tests belong to a real device host.
-    extern "system" fn version(_: u32) -> *const u8 {
-        c"3.3 Test".as_ptr().cast()
+    extern "system" fn version(name: u32) -> *const u8 {
+        match name {
+            glow::RENDERER => c"llvmpipe".as_ptr().cast(),
+            _ => c"3.3 Test".as_ptr().cast(),
+        }
     }
 
     extern "system" fn extension(_: u32, _: u32) -> *const u8 {
@@ -170,6 +206,7 @@ mod tests {
     fn frame_borrows_the_current_target_not_the_initial_one() {
         // SAFETY: The mock provides the typed GL queries used by load.
         let mut context = unsafe { GlContext::load(loader) }.unwrap();
+        assert_eq!(context.acceleration(), Acceleration::Software);
         context.set_framebuffer(42);
         let first = context.frame((16, 8), true);
         assert_eq!(first.framebuffer().unwrap().0.get(), 42);

@@ -71,12 +71,7 @@ fn choose<A, T>(
 ) -> AppResult<T> {
     let mut reasons = Vec::new();
     for (name, kind, adapter) in adapters {
-        let lower = name.to_ascii_lowercase();
-        if kind == wgpu::DeviceType::Cpu
-            || ["lavapipe", "llvmpipe", "swiftshader", "softpipe"]
-                .iter()
-                .any(|id| lower.contains(id))
-        {
+        if retroflux_video::software_adapter(&name, kind) {
             reasons.push(format!("{name}: software device"));
             continue;
         }

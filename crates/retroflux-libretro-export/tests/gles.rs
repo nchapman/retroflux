@@ -297,7 +297,11 @@ fn gles_selection_reset_and_rotating_targets() {
         ((0, false), vec![ES2, ES32, ES3, ES31]),
         ((explicit, true), vec![ES32, ES31, ES2, ES3]),
         ((explicit, false), vec![ES32, ES31]),
-        ((sys::RETRO_HW_CONTEXT_OPENGL_CORE, false), vec![]),
+        ((sys::RETRO_HW_CONTEXT_VULKAN, false), vec![]),
+        (
+            (sys::RETRO_HW_CONTEXT_OPENGL_CORE, false),
+            vec![ES2, ES32, ES3, ES31],
+        ),
         (
             (sys::RETRO_HW_CONTEXT_OPENGL_CORE, true),
             vec![ES2, ES32, ES3, ES31],
@@ -347,7 +351,7 @@ fn gles_selection_reset_and_rotating_targets() {
         assert_eq!(EVENTS.take(), [ES32, ES31, Shutdown]);
 
         VERSION.set(Es20);
-        load((0, false), Some(ES2));
+        load((sys::RETRO_HW_CONTEXT_OPENGL, false), Some(ES2));
         reset();
         MISSING.set(true);
         reset(); // dispatch must be reloaded even after a successful generation

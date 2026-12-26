@@ -14,6 +14,55 @@ pub use ash;
 use ash::{Device, Instance, vk};
 use retroflux_core::graphics::{Api, Backend, Generation, GraphicsError, VkRequirements};
 
+use crate::Acceleration;
+
+/// Classify the selected physical device, not the presentation surface.
+pub fn acceleration(properties: &vk::PhysicalDeviceProperties) -> Acceleration {
+    use vk::PhysicalDeviceType as Type;
+
+    if properties.device_type == Type::CPU {
+        return Acceleration::Software;
+    }
+    let Ok(name) = properties.device_name_as_c_str() else {
+        return Acceleration::Unknown;
+    };
+    if Acceleration::from_renderer_name(&name.to_string_lossy()) == Acceleration::Software {
+        return Acceleration::Software;
+    }
+    match properties.device_type {
+        Type::INTEGRATED_GPU | Type::DISCRETE_GPU => Acceleration::Hardware,
+        _ => Acceleration::Unknown,
+    }
+}
+
+#[test]
+fn software_evidence_overrides_gpu_type() {
+    use vk::PhysicalDeviceType as Type;
+
+    let properties = vk::PhysicalDeviceProperties::default();
+    for kind in [Type::INTEGRATED_GPU, Type::DISCRETE_GPU] {
+        let gpu = properties.device_type(kind);
+        assert_eq!(acceleration(&gpu), Acceleration::Hardware);
+        for name in [c"llvmpipe", c"Lavapipe", c"softpipe", c"SwiftShader"] {
+            assert_eq!(
+                acceleration(&gpu.device_name(name).unwrap()),
+                Acceleration::Software
+            );
+        }
+    }
+    let cpu = properties
+        .device_type(Type::CPU)
+        .device_name(c"Apple M2")
+        .unwrap();
+    assert_eq!(acceleration(&cpu), Acceleration::Software);
+    for kind in [Type::OTHER, Type::VIRTUAL_GPU] {
+        assert_eq!(
+            acceleration(&properties.device_type(kind)),
+            Acceleration::Unknown
+        );
+    }
+}
+
 pub const FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
 /// Host handoff, valid only until the slot is reacquired or released. Submit
@@ -135,6 +184,13 @@ impl VkContext {
 
     pub fn physical(&self) -> vk::PhysicalDevice {
         self.physical
+    }
+
+    /// Query this generation's physical device without acquiring a frame.
+    pub fn acceleration(&self) -> Acceleration {
+        // SAFETY: `new` requires this instance and physical device to stay live.
+        let properties = unsafe { self.instance.get_physical_device_properties(self.physical) };
+        acceleration(&properties)
     }
 
     pub fn family(&self) -> u32 {

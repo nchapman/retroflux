@@ -133,7 +133,7 @@ fn no_gpu_releases_core_resources_before_the_negotiated_instance() {
         create_instance: Some(instance),
         ..Default::default()
     };
-    let error = Context::new(&entry, hooks)
+    let error = Context::new(&entry, hooks, false)
         .err()
         .expect("no physical devices");
     assert!(error.contains("no Vulkan graphics and compute queue"));
@@ -939,6 +939,7 @@ fn handheld_negotiates_host_extensions_skips_software_and_never_retries_offscree
             .contains("no display plane")
     );
     let mut backend = Vulkan {
+        reject_software: false,
         entry: &STUB,
         output: RefCell::default(),
         window: Some(window),

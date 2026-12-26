@@ -6,6 +6,7 @@ pub use glow;
 use glow::HasContext;
 use retroflux_core::graphics::{Api, Backend, GlesRequirements, GraphicsError};
 
+use crate::Acceleration;
 use crate::gl::GlContext;
 pub use crate::gl::GlFrame as GlesFrame;
 
@@ -54,7 +55,13 @@ impl GlesContext {
         if !actual.is_embedded || (actual.major, actual.minor) < (major.into(), minor.into()) {
             return Err(format!("GLES {major}.{minor} required, got {version}").into());
         }
-        Ok(Self(GlContext::from_dispatch(gl)))
+        // SAFETY: Same current context and glGetString as the version query.
+        Ok(Self(unsafe { GlContext::from_dispatch(gl, get_string) }))
+    }
+
+    /// Classification captured while loading this context generation.
+    pub fn acceleration(&self) -> Acceleration {
+        self.0.acceleration()
     }
 
     pub fn gl(&self) -> &glow::Context {
@@ -108,6 +115,7 @@ mod tests {
     #[test]
     fn es2_without_indexed_extensions_can_render_to_zero_or_named_targets() {
         let mut context = load(GlesVersion::Es20).unwrap();
+        assert_eq!(context.acceleration(), Acceleration::Unknown);
         assert!(
             context
                 .gl()

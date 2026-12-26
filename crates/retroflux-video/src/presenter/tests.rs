@@ -12,6 +12,34 @@ mod noop;
 #[cfg(feature = "slang")]
 mod slang;
 
+#[test]
+fn window_prefers_real_devices_and_avoids_cpu_vulkan() {
+    use wgpu::{
+        Backend::{Gl, Vulkan},
+        DeviceType::{Cpu, IntegratedGpu, Other},
+    };
+    let cpu = ("CPU", Cpu, Vulkan);
+    let disguised = ("llvmpipe (LLVM)", IntegratedGpu, Vulkan);
+    let gl = ("Mali-G31", IntegratedGpu, Gl);
+    let unknown = ("unlisted", Other, Vulkan);
+    let fallback = ("softpipe", Cpu, Gl);
+    let select = |devices: &[(&str, wgpu::DeviceType, wgpu::Backend)]| {
+        devices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &(name, kind, backend))| {
+                window_priority(name, kind, backend).map(|rank| (rank, i))
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, i)| i)
+    };
+    assert_eq!(select(&[cpu, disguised]), None);
+    assert_eq!(select(&[cpu, fallback, gl]), Some(2));
+    assert_eq!(select(&[cpu, unknown]), Some(1));
+    assert_eq!(select(&[cpu, fallback]), Some(1));
+    assert_eq!(select(&[gl, unknown]), Some(0));
+}
+
 // Concurrent instance creation can crash the Linux Vulkan loader during
 // extension enumeration. Exercise one GPU lifetime at a time, like the player.
 static GPU: Mutex<()> = Mutex::new(());

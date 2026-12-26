@@ -30,7 +30,7 @@ khronos-egl.workspace = true
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 retroflux-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
-retroflux-graphics = { workspace = true, optional = true }
+retroflux-graphics = { workspace = true, features = ["vulkan"] }
 glow.workspace = true
 ash.workspace = true
 retroflux-libretro-sys = { workspace = true, features = ["vulkan"] }

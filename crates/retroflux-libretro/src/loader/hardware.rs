@@ -94,6 +94,7 @@ struct Target {
 pub(super) unsafe fn negotiate(
     slot: &mut Option<Hardware>,
     api: HardwareApi,
+    reject_software_gpu: bool,
     data: *mut c_void,
     #[cfg(all(target_os = "linux", feature = "gpu"))] native: &mut Option<
         super::native::NativeWindow,
@@ -117,9 +118,9 @@ pub(super) unsafe fn negotiate(
         #[cfg(all(target_os = "linux", feature = "gles"))]
         RETRO_HW_CONTEXT_OPENGLES2
         | RETRO_HW_CONTEXT_OPENGLES3
-        | RETRO_HW_CONTEXT_OPENGLES_VERSION => {
-            gles::negotiate(api, request).map(|gl| Hardware::Gl(Box::new(gl)))
-        }
+        | RETRO_HW_CONTEXT_OPENGLES_VERSION => gles::negotiate(api, request)
+            .and_then(|gl| gl.check_driver(reject_software_gpu))
+            .map(|gl| Hardware::Gl(Box::new(gl))),
         RETRO_HW_CONTEXT_OPENGL_CORE if matches!(api, HardwareApi::Auto | HardwareApi::GlCore) => {
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             let gl = match native {
@@ -132,13 +133,15 @@ pub(super) unsafe fn negotiate(
             };
             #[cfg(not(all(target_os = "linux", feature = "gpu")))]
             let gl = Gl::create(request);
-            gl.map(|gl| Hardware::Gl(Box::new(gl)))
+            gl.and_then(|gl| gl.check_driver(reject_software_gpu))
+                .map(|gl| Hardware::Gl(Box::new(gl)))
         }
-        RETRO_HW_CONTEXT_VULKAN if api.allows_vulkan() => Vulkan::new().map(|v| Hardware::Vulkan {
-            backend: Box::new(v),
-            request,
-            ready: false,
-        }),
+        RETRO_HW_CONTEXT_VULKAN if api.allows_vulkan() => Vulkan::for_request(reject_software_gpu)
+            .map(|v| Hardware::Vulkan {
+                backend: Box::new(v),
+                request,
+                ready: false,
+            }),
         _ => return false,
     };
     match result {
@@ -458,7 +461,39 @@ fn flip_rows(pixels: &mut [u8], pitch: usize) {
     }
 }
 
+fn check_renderer(renderer: Option<&CStr>) -> Result<(), String> {
+    use retroflux_graphics::Acceleration;
+    let Some(renderer) = renderer else {
+        return Ok(());
+    };
+    let renderer = renderer.to_string_lossy();
+    if Acceleration::from_renderer_name(&renderer) == Acceleration::Software {
+        return Err(format!("software GL renderer: {renderer}"));
+    }
+    Ok(())
+}
+
 impl Gl {
+    fn check_driver(self, reject_software: bool) -> Result<Self, String> {
+        if !reject_software {
+            return Ok(self);
+        }
+        let _current = self.bind().map_err(|e| e.to_string())?;
+        let query = self
+            .proc_address(c"glGetString")
+            .ok_or("missing glGetString")?;
+        // SAFETY: The platform loader supplied glGetString for this current
+        // context. GL owns the resulting string until context destruction.
+        let renderer = unsafe {
+            let get: unsafe extern "system" fn(u32) -> *const std::ffi::c_char =
+                std::mem::transmute(query);
+            let name = get(glow::RENDERER);
+            (!name.is_null()).then(|| CStr::from_ptr(name))
+        };
+        check_renderer(renderer)?;
+        Ok(self)
+    }
+
     #[cfg(target_os = "linux")]
     fn desktop_egl() -> Result<&'static egl::DynamicInstance, String> {
         EGL.as_ref()

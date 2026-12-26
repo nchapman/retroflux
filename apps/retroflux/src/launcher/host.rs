@@ -302,6 +302,12 @@ impl Launcher {
                         // library Cores directories. Application joins before relaunch.
                         let core = unsafe { LibretroCore::open_reusable(core) }
                             .map_err(|e| e.to_string())?;
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        let core = {
+                            let mut core = core;
+                            core.set_reject_software_gpu(!retroflux_video::software_gpu_allowed());
+                            core
+                        };
                         #[cfg(target_os = "linux")]
                         let mut core = core;
                         #[cfg(target_os = "linux")]

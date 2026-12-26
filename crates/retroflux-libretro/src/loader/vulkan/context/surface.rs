@@ -10,19 +10,6 @@ pub(super) struct Candidates {
     pub queue: (vk::PhysicalDevice, u32),
 }
 
-pub(super) fn hardware(properties: &vk::PhysicalDeviceProperties) -> bool {
-    if properties.device_type == vk::PhysicalDeviceType::CPU {
-        return false;
-    }
-    let Ok(name) = properties.device_name_as_c_str() else {
-        return false;
-    };
-    let lower = name.to_string_lossy().to_ascii_lowercase();
-    !["lavapipe", "llvmpipe", "swiftshader", "softpipe"]
-        .iter()
-        .any(|id| lower.contains(id))
-}
-
 // A v2 core may choose another GPU on the null retry (RetroArch 69a4f0e,
 // vulkan_common.c). SDL surfaces are shared; a display plane belongs to one GPU.
 pub(super) fn candidates(
