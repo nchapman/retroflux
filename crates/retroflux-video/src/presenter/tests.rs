@@ -31,13 +31,17 @@ pub(super) fn noop_renderer(format: wgpu::TextureFormat) -> Result<Renderer> {
     Renderer::new(&noop_adapter()?, format)
 }
 
-fn noop_adapter() -> Result<wgpu::Adapter> {
+pub(super) fn noop_adapter() -> Result<wgpu::Adapter> {
+    Ok(noop_gpu(wgpu::Limits::default())?.1)
+}
+
+fn noop_gpu(limits: wgpu::Limits) -> Result<(wgpu::Instance, wgpu::Adapter)> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::NOOP,
         backend_options: wgpu::BackendOptions {
             noop: wgpu::NoopBackendOptions {
                 // Noop normally advertises unlimited texture dimensions.
-                limits: Some(wgpu::Limits::default()),
+                limits: Some(limits),
                 ..wgpu::NoopBackendOptions::enabled()
             },
             ..Default::default()
@@ -46,7 +50,7 @@ fn noop_adapter() -> Result<wgpu::Adapter> {
     });
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     assert_eq!(adapter.get_info().backend, wgpu::Backend::Noop);
-    Ok(adapter)
+    Ok((instance, adapter))
 }
 
 const SQUARE: Geometry = Geometry {

@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+mod negotiation;
+
 use std::ffi::c_char;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};

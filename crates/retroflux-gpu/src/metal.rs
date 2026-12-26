@@ -208,3 +208,6 @@ impl Drop for MetalSource {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
