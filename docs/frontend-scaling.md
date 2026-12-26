@@ -184,23 +184,25 @@ expects original source rows.
    currently passes a resolved aspect and frame size; those alone can't recover
    a different base ratio. Check that equivalent facts reach all presenters,
    including paused redraws, resize and changes without a new frame.
-3. **Compare implementations against the same pictures.** Keep exact copies
-   cheap. Try cached spans and reused RGB565 rows on the [Mini](miyoo-mini.md),
-   and adjusted texture coordinates in the existing final draw on GLES, wgpu
-   and native GL/Vulkan. Measure rather than assume parity. Avoid extra full
-   frames, GPU readbacks or steady-state allocations for ordinary enlargement.
-   On constrained devices compare the reference with cheaper approximations,
-   nearest and plain linear sampling. If the reference costs emulation time,
-   prefer a stable cheaper path that preserves geometry. Consider a quality
-   choice only if measurements show a tradeoff players need to make; don't
-   assume the Mini can afford two passes or needs a switch.
-4. **Verify the player experience.** Compare visible output separately from
-   Lab's unscaled `SCREEN` and replay digests. Keep menus, notifications and
-   [save previews](frontend-rotation.md#ownership-and-capture) independent of
-   gameplay clipping. Run the [presentation gate](hardware-bench.md#presentation-gate).
-   Measure emulation throughput, pacing and audio as well as draw time. On the
-   Mini, include conversion and scanout: blending vertical boundaries can cost
-   [repeated-row reuse](../apps/retroflux-handheld/src/miyoo/scanout.rs) downstream.
+3. **Start with the desktop wgpu presenter.** Evaluate area coverage in the
+   existing final draw against integer oversampling and today's nearest path.
+   Keep exact copies cheap. Avoid extra full frames, GPU readbacks or
+   steady-state allocations for ordinary enlargement.
+4. **Verify the same pictures on GLES and native GL/Vulkan.** Establish the
+   quality and cost of the GPU paths before optimizing for software-only
+   devices. Measure rather than assume parity.
+5. **Treat the [Miyoo Mini](miyoo-mini.md) as a separate, later port.**
+   Try cached spans and reused RGB565 rows against the established target.
+   If necessary, compare cheaper approximations that preserve geometry. Don't
+   let the Mini's CPU budget set the quality target for GPU hosts.
+
+**Verify the player experience at each stage.** Compare visible output
+separately from Lab's unscaled `SCREEN` and replay digests. Keep menus,
+notifications and [save previews](frontend-rotation.md#ownership-and-capture)
+independent of gameplay clipping. Run the [presentation gate](hardware-bench.md#presentation-gate).
+Measure emulation throughput, pacing and audio as well as draw time. On the
+Mini, include conversion and scanout: blending vertical boundaries can cost
+[repeated-row reuse](../apps/retroflux-handheld/src/miyoo/scanout.rs) downstream.
 
 ## Source notes
 
