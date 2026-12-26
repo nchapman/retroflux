@@ -57,6 +57,10 @@ RetroArch's [GL Core backend selection](https://github.com/libretro/RetroArch/bl
 can route GLSL to [shader_glsl.c](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers_shader/shader_glsl.c#L750).
 Its [Vulkan driver](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L3959)
 accepts Slang, not GLSL. Retroflux also allows GLSL for Vulkan frames.
+For GLSL texture wrapping, Retroflux follows RetroArch's `gl` driver for
+[original inputs](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl2.c#L4542)
+and [intermediate targets](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/gl2.c#L1634).
+The `glcore` legacy path instead clamps intermediate textures to the edge.
 
 The [GLSL adapter](../crates/retroflux-video/src/presenter/slang/glsl.rs)
 preprocesses the combined source twice with `VERTEX` or `FRAGMENT`, defines
@@ -103,5 +107,22 @@ when running `mise run video:check`. The [test list](../crates/retroflux-video/s
 includes SMAA, CRT-Royale and CRT Guest Advanced. Set
 `RETROFLUX_GLSL_SHADERS` to a [libretro/glsl-shaders checkout](https://github.com/libretro/glsl-shaders/tree/69d34290a8bb300764b7fcf4171c820874c6e09a)
 for CRT Pi, CRT Guest Dr Venom Fast, super-4xBR and other GLSL tests.
-Compiling and drawing them checks compatibility, not pixel identity with
-RetroArch.
+The smoke test checks that the chain stays active after drawing and resizing.
+It does not compare pixels with RetroArch.
+
+For a pixel comparison, use RetroArch's built-in image viewer with a synthetic
+PNG. Set `video_gpu_screenshot = "true"`, disable notifications and smoothing,
+and use `vulkan` for Slang or `gl` for GLSL. Capture with `--set-shader=PATH
+--max-frames=8 --max-frames-ss --max-frames-ss-path=FILE`. Check the log for
+fallbacks: RetroArch can save a stock screenshot even when compilation fails.
+Match the **physical** screenshot dimensions, not the window size in points,
+and compare RGB without resizing. Check nearest first to catch cropping,
+rotation or color conversion. Feedback shaders also require matching the
+number of actual shader draws.
+
+On Apple Silicon, a 256×192 pattern of ramps, bars, checkerboards and shapes
+at 1536×1152 exposed the wrap difference: with bilinear sampling the first
+corner channel was 86 in RetroArch and 255 with forced edge clamping. The
+[GPU regression](../crates/retroflux-video/src/presenter/tests/slang/compat.rs)
+checks this corner on both original and intermediate textures, plus explicit
+edge clamping.

@@ -3,14 +3,10 @@ use std::fs::write;
 
 #[test]
 #[ignore = "requires a GPU; run mise run video:check"]
-fn glsl_intermediate_sampling_clamps_linear_edges_and_truncates_sizes() -> Result<()> {
+fn glsl_sampling_honors_wrap_modes_and_truncates_intermediate_sizes() -> Result<()> {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("edge.glslp");
-    write(
-        &path,
-        "shaders=2\nshader0=copy.glsl\nscale_type0=source\nscale0=0.5\nshader1=copy.glsl\nfilter_linear1=true\n",
-    )?;
     write(
         dir.path().join("copy.glsl"),
         r#"
@@ -28,9 +24,37 @@ void main(){gl_FragColor=vec4(texture2D(Texture,uv).r,TextureSize.x/4.,0.,1.);}
 #endif"#,
     )?;
     let mut renderer = gpu_renderer()?;
-    renderer.set_shader_preset(&path)?;
-    renderer.upload((5, 5, &RED.repeat(25)))?;
-    assert_eq!(pixel(&mut renderer, (8, 8), SQUARE)?, [255, 128, 0, 255]);
+    let border = renderer
+        .device
+        .features()
+        .contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
+    // RetroArch gl at 6x: the corner gets (7/12)^2 of the first texel
+    // with a transparent border, or the full texel with edge clamping.
+    for (pass, extra, side) in [
+        (0, "", 2),
+        (1, "scale_type0=source\nscale0=0.5\nshader1=copy.glsl\n", 5),
+    ] {
+        for (wrap, expected) in [
+            ("", if border { 86 } else { 255 }),
+            (&format!("wrap_mode{pass}=clamp_to_edge\n"), 255),
+        ] {
+            write(
+                &path,
+                format!(
+                    "shaders={}\nshader0=copy.glsl\n{extra}filter_linear{pass}=true\n{wrap}",
+                    pass + 1
+                ),
+            )?;
+            renderer.set_shader_preset(&path)?;
+            renderer.upload((side, side, &RED.repeat((side * side) as usize)))?;
+            let [red, green, _, _] = pixel(&mut renderer, (12, 12), SQUARE)?;
+            assert_eq!(green, 128);
+            assert!(
+                red.abs_diff(expected) <= 1,
+                "pass {pass}, {wrap}: expected {expected}, got {red}"
+            );
+        }
+    }
     Ok(())
 }
 

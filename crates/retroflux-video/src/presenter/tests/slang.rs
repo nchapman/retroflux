@@ -67,6 +67,9 @@ fn real_presets_compile_and_render() -> Result<()> {
         renderer.upload((8, 8, [RED, GREEN, BLUE, GREY].repeat(16).as_flattened()))?;
         draw(&mut renderer, (32, 24))?;
         draw(&mut renderer, (16, 12))?;
+        if !renderer.slang.as_ref().is_some_and(|chain| chain.enabled()) {
+            errors.push(format!("{} fell back to unfiltered video", path.display()));
+        }
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
     Ok(())

@@ -146,16 +146,12 @@ impl Chain {
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                // GL3's legacy FBOs clamp at the edge (gl3.c:2361); the
-                // Slang backends choose mip interpolation separately from
-                // spatial filtering (shader_vulkan.cpp:2995–3007).
-                let wrap = if legacy {
-                    WrapMode::ClampToEdge
-                } else {
-                    p.meta.wrap_mode
-                };
+                // Target RetroArch's gl driver for legacy GLSL: it honors wrap
+                // for both the input and FBOs (gl2.c:4542,1634), unlike glcore.
+                // Slang chooses mip interpolation separately from spatial
+                // filtering (shader_vulkan.cpp:2995–3007).
                 let interpolate = legacy || mipmaps.get(i + 1) == Some(&true);
-                pass::sampler(device, p.meta.filter, wrap, interpolate)
+                pass::sampler(device, p.meta.filter, p.meta.wrap_mode, interpolate)
             })
             .collect();
         if !legacy {
