@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
 use glow::{HasContext, PixelUnpackData};
-use retroflux_video::Viewport;
+use retroflux_video::{SoftwareImage, Viewport};
 
 pub(super) struct Texture {
     gl: Rc<glow::Context>,
     pub(super) id: glow::Texture,
     size: (u32, u32),
+    format: u32,
 }
 
 impl Texture {
@@ -28,6 +29,7 @@ impl Texture {
             gl,
             id,
             size: (0, 0),
+            format: glow::RGBA,
         })
     }
 
@@ -41,24 +43,38 @@ impl Texture {
         self.size = (0, 0);
     }
 
-    pub fn upload(&mut self, size: (u32, u32), rgba: &[u8]) -> Result<(), &'static str> {
+    pub fn upload(&mut self, size: (u32, u32), image: SoftwareImage<'_>) -> Result<(), String> {
         let (w, h) = size;
-        if w == 0
-            || h == 0
-            || w.checked_mul(h)
-                .and_then(|n| n.checked_mul(4))
-                .map(|n| n as usize)
-                != Some(rgba.len())
-        {
-            return Err("Invalid RGBA upload");
+        let (format, ty, count, bytes) = match image {
+            SoftwareImage::Rgb565(pixels) => (
+                glow::RGB,
+                glow::UNSIGNED_SHORT_5_6_5,
+                pixels.len(),
+                pixels.as_flattened(),
+            ),
+            SoftwareImage::Rgba(pixels) => (
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                pixels.len(),
+                pixels.as_flattened(),
+            ),
+        };
+        if w == 0 || h == 0 || w.checked_mul(h).map(|n| n as usize) != Some(count) {
+            return Err("Invalid video upload".into());
         }
-        let data = PixelUnpackData::Slice(Some(rgba));
+        let data = PixelUnpackData::Slice(Some(bytes));
         let gl = &self.gl;
-        // SAFETY: The byte count above matches the tightly packed RGBA8
-        // rectangle; no pixel buffer is bound. Reuse storage at stable sizes.
+        // Only odd RGB565 rows need a non-default unpack alignment. Leave
+        // the default in place for subsequent game and UI uploads.
+        let halfword_rows = format == glow::RGB && !w.is_multiple_of(2);
+        // SAFETY: The typed pixel count matches the tightly packed rectangle;
+        // no pixel buffer is bound. Storage must match both size and format.
         unsafe {
             gl.bind_texture(glow::TEXTURE_2D, Some(self.id));
-            if size == self.size {
+            if halfword_rows {
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 2);
+            }
+            if size == self.size && format == self.format {
                 gl.tex_sub_image_2d(
                     glow::TEXTURE_2D,
                     0,
@@ -66,25 +82,33 @@ impl Texture {
                     0,
                     w as i32,
                     h as i32,
-                    glow::RGBA,
-                    glow::UNSIGNED_BYTE,
+                    format,
+                    ty,
                     data,
                 );
             } else {
                 gl.tex_image_2d(
                     glow::TEXTURE_2D,
                     0,
-                    glow::RGBA as i32,
+                    format as i32,
                     w as i32,
                     h as i32,
                     0,
-                    glow::RGBA,
-                    glow::UNSIGNED_BYTE,
+                    format,
+                    ty,
                     data,
                 );
-                self.size = size;
+            }
+            if halfword_rows {
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
             }
         }
+        if let Err(error) = super::check_gl(gl, "during video texture upload") {
+            self.clear();
+            return Err(error);
+        }
+        self.size = size;
+        self.format = format;
         Ok(())
     }
 }
@@ -96,62 +120,119 @@ impl Drop for Texture {
     }
 }
 
+struct Shader<'a> {
+    gl: &'a glow::Context,
+    id: glow::Shader,
+}
+
+impl<'a> Shader<'a> {
+    fn compile(gl: &'a glow::Context, kind: u32, source: &str) -> Result<Self, String> {
+        // SAFETY: SDL keeps this context current. GL copies the source text.
+        unsafe {
+            let shader = Self {
+                gl,
+                id: gl.create_shader(kind)?,
+            };
+            gl.shader_source(shader.id, source);
+            gl.compile_shader(shader.id);
+            if !gl.get_shader_compile_status(shader.id) {
+                return Err(format!(
+                    "Video shader: {}",
+                    gl.get_shader_info_log(shader.id)
+                ));
+            }
+            Ok(shader)
+        }
+    }
+}
+
+impl Drop for Shader<'_> {
+    fn drop(&mut self) {
+        // SAFETY: Compilation and linking run entirely on the current context.
+        unsafe { self.gl.delete_shader(self.id) }
+    }
+}
+
+struct Program {
+    gl: Rc<glow::Context>,
+    id: glow::Program,
+    direction: glow::UniformLocation,
+}
+
+impl Program {
+    fn link(gl: &Rc<glow::Context>, vertex: &Shader<'_>, fragment: &str) -> Result<Self, String> {
+        let fragment = Shader::compile(gl, glow::FRAGMENT_SHADER, fragment)?;
+        // SAFETY: Both shaders belong to this current context and live through link.
+        unsafe {
+            let id = gl.create_program()?;
+            gl.attach_shader(id, vertex.id);
+            gl.attach_shader(id, fragment.id);
+            gl.bind_attrib_location(id, 0, "position");
+            gl.link_program(id);
+            gl.detach_shader(id, vertex.id);
+            gl.detach_shader(id, fragment.id);
+            if !gl.get_program_link_status(id) {
+                let log = gl.get_program_info_log(id);
+                gl.delete_program(id);
+                return Err(format!("Video program: {log}"));
+            }
+            let Some(direction) = gl.get_uniform_location(id, "direction") else {
+                gl.delete_program(id);
+                return Err("Video shader missing direction".into());
+            };
+            Ok(Self {
+                gl: gl.clone(),
+                id,
+                direction,
+            })
+        }
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        // SAFETY: Screen drops both programs before releasing the current context.
+        unsafe { self.gl.delete_program(self.id) }
+    }
+}
+
+const PLAIN_FRAGMENT: &str = include_str!("frame.frag");
+
 pub(super) struct Blitter {
     gl: Rc<glow::Context>,
-    program: glow::Program,
+    plain: Program,
+    scanlines: Program,
     vertices: glow::Buffer,
     rows: glow::UniformLocation,
-    direction: glow::UniformLocation,
 }
 
 impl Blitter {
     pub fn new(gl: Rc<glow::Context>) -> Result<Self, String> {
-        // SAFETY: SDL keeps this context current. The compiler consumes the
-        // shader text and GL copies all eight floats before returning.
+        let vertex = Shader::compile(&gl, glow::VERTEX_SHADER, include_str!("frame.vert"))?;
+        let plain = Program::link(&gl, &vertex, PLAIN_FRAGMENT)?;
+        let scanlines = Program::link(&gl, &vertex, include_str!("scanlines.frag"))?;
+        drop(vertex);
+        // SAFETY: Current context, linked program. GL copies all eight floats.
         unsafe {
-            let program = gl.create_program()?;
-            let link = || {
-                for (kind, source) in [
-                    (glow::VERTEX_SHADER, include_str!("frame.vert")),
-                    (glow::FRAGMENT_SHADER, include_str!("frame.frag")),
-                ] {
-                    let shader = gl.create_shader(kind)?;
-                    gl.shader_source(shader, source);
-                    gl.compile_shader(shader);
-                    if !gl.get_shader_compile_status(shader) {
-                        let log = gl.get_shader_info_log(shader);
-                        gl.delete_shader(shader);
-                        return Err(format!("Video shader: {log}"));
-                    }
-                    gl.attach_shader(program, shader);
-                    gl.delete_shader(shader);
-                }
-                gl.bind_attrib_location(program, 0, "position");
-                gl.link_program(program);
-                if !gl.get_program_link_status(program) {
-                    return Err(gl.get_program_info_log(program));
-                }
-                let rows = gl
-                    .get_uniform_location(program, "rows")
-                    .ok_or("Video shader missing rows")?;
-                let direction = gl
-                    .get_uniform_location(program, "direction")
-                    .ok_or("Video shader missing direction")?;
-                Ok((rows, direction, gl.create_buffer()?))
-            };
-            let (rows, direction, vertices) = link().inspect_err(|_| gl.delete_program(program))?;
+            let rows = gl
+                .get_uniform_location(scanlines.id, "rows")
+                .ok_or("Video shader missing rows")?;
+            let vertices = gl.create_buffer()?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertices));
+            // Start at the top left, like RetroArch gl2's vertexes_flipped.
+            // Interpolating from the bottom rounded exact nearest-sample ties
+            // down a row at fractional scales on Mali-G31.
             gl.buffer_data_u8_slice(
                 glow::ARRAY_BUFFER,
-                bytemuck::cast_slice(&[-1f32, -1., 1., -1., -1., 1., 1., 1.]),
+                bytemuck::cast_slice(&[-1f32, 1., 1., 1., -1., -1., 1., -1.]),
                 glow::STATIC_DRAW,
             );
             Ok(Self {
                 gl,
-                program,
+                plain,
+                scanlines,
                 vertices,
                 rows,
-                direction,
             })
         }
     }
@@ -175,19 +256,24 @@ impl Blitter {
                 rect.width as i32,
                 rect.height as i32,
             );
-            gl.use_program(Some(self.program));
+            // A uniform switch still pays for the scanline math on Zero.
+            let program = if scanlines {
+                &self.scanlines
+            } else {
+                &self.plain
+            };
+            gl.use_program(Some(program.id));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             gl.uniform_matrix_2_f32_slice(
-                Some(&self.direction),
+                Some(&program.direction),
                 false,
                 &rotation.texture_matrix(bottom_left),
             );
-            gl.uniform_2_f32(
-                Some(&self.rows),
-                if scanlines { rows as f32 } else { 0. },
-                rotation.size((rect.width, rect.height)).1 as f32,
-            );
+            if scanlines {
+                let output_rows = rotation.size((rect.width, rect.height)).1;
+                gl.uniform_2_f32(Some(&self.rows), rows as f32, output_rows as f32);
+            }
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vertices));
             gl.enable_vertex_attrib_array(0);
             gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
@@ -199,10 +285,17 @@ impl Blitter {
 
 impl Drop for Blitter {
     fn drop(&mut self) {
-        // SAFETY: Screen drops these unique objects while their context is current.
+        // SAFETY: Screen drops this buffer while its context is current.
         unsafe {
             self.gl.delete_buffer(self.vertices);
-            self.gl.delete_program(self.program);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn plain_fragment_has_no_dormant_scanline_effect() {
+    // Pixel parity alone misses drivers that still execute a disabled effect.
+    assert!(!PLAIN_FRAGMENT.contains("rows"));
+    assert!(!PLAIN_FRAGMENT.contains("sin("));
 }

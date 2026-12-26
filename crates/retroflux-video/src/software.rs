@@ -76,7 +76,9 @@ impl Pixels {
     }
 }
 
-pub(crate) enum Image<'a> {
+/// Tightly packed software pixels, one native-endian RGB565 word or RGBA8 array per pixel.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Image<'a> {
     Rgb565(&'a [[u8; 2]]),
     Rgba(&'a [[u8; 4]]),
 }
@@ -145,11 +147,7 @@ impl SoftwareVideo {
         &mut self,
         renderer_empty: bool,
     ) -> Result<Option<Upload<'_>>, &'static str> {
-        self.check()?;
-        if !self.pending && !renderer_empty {
-            return Ok(None);
-        }
-        let Some((w, h)) = self.dimensions else {
+        let Some((w, h)) = self.upload_dimensions(renderer_empty)? else {
             return Ok(None);
         };
         let rgba = self
@@ -160,16 +158,32 @@ impl SoftwareVideo {
         Ok(Some((w, h, rgba)))
     }
 
-    pub(crate) fn image(&mut self) -> Result<(u32, u32, Image<'_>), &'static str> {
+    fn upload_dimensions(&self, renderer_empty: bool) -> Result<Option<(u32, u32)>, &'static str> {
         self.check()?;
-        let (w, h) = self.dimensions.ok_or("no software video frame")?;
+        Ok(self.dimensions.filter(|_| self.pending || renderer_empty))
+    }
+
+    /// Like [`Self::take_upload_if_needed`], but borrow the stored format without
+    /// expanding frames packed by [`crate::FrameReceiver::prefer_rgb565`].
+    pub fn take_image_if_needed(
+        &mut self,
+        renderer_empty: bool,
+    ) -> Result<Option<(u32, u32, Image<'_>)>, &'static str> {
+        let Some((w, h)) = self.upload_dimensions(renderer_empty)? else {
+            return Ok(None);
+        };
         self.pending = false;
         let image = if self.pixels.expanded.is_some() {
             Image::Rgb565(self.pixels.bytes.as_chunks().0)
         } else {
             Image::Rgba(self.pixels.bytes.as_chunks().0)
         };
-        Ok((w, h, image))
+        Ok(Some((w, h, image)))
+    }
+
+    pub(crate) fn image(&mut self) -> Result<(u32, u32, Image<'_>), &'static str> {
+        self.take_image_if_needed(true)?
+            .ok_or("no software video frame")
     }
 
     /// Consume a newly published GPU image without scheduling a readback.

@@ -9,15 +9,17 @@ attribute vec2 corner;
 attribute vec4 transform;
 
 varying mediump vec4 edges;
+varying lowp vec4 tint;
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 varying highp vec4 shape;
 varying highp vec3 aperture;
+// A half-precision UV can round to the next texel in a 1024-wide atlas.
+varying highp vec3 source;
 #else
 varying mediump vec4 shape;
 varying mediump vec3 aperture;
-#endif
 varying mediump vec3 source;
-varying lowp vec4 tint;
+#endif
 varying mediump vec4 effects;
 
 void main() {
@@ -33,6 +35,11 @@ void main() {
     effects = vec4(transform.zw, local.y / bounds.w, 2.0 * atlas.y + atlas.w);
     vec2 extent = bounds.zw * 0.5;
     shape = vec4(local - extent, extent);
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+    // Keep rounded corners independent of varying interpolation precision.
+    if (radius > 0.0)
+        shape.xy = vec2(bounds.x + extent.x, viewport.y - bounds.y - extent.y);
+#endif
     vec2 texel = local * atlas.zw / bounds.zw;
     source = vec3((atlas.xy + texel) / 1024.0,
                   min(radius, min(extent.x, extent.y)));

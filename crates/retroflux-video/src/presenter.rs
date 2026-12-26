@@ -754,8 +754,9 @@ impl Renderer {
                 };
                 #[cfg(not(feature = "slang"))]
                 let preset = None;
-                let (image, pipeline) = preset.unwrap_or_else(|| {
-                    self.shaders.apply(&mut encoder, frame, viewport, |size| {
+                let (image, pipeline) = match preset {
+                    Some(output) => output,
+                    None => self.shaders.apply(&mut encoder, frame, viewport, |size| {
                         Image::new(
                             &self.device,
                             &self.image_layout,
@@ -764,8 +765,8 @@ impl Renderer {
                             "Shader target",
                             wgpu::TextureUsages::RENDER_ATTACHMENT,
                         )
-                    })
-                });
+                    }),
+                };
                 Some((image, pipeline.unwrap_or(&self.blit), rect))
             } else {
                 None

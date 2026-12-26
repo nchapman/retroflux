@@ -6,15 +6,17 @@ precision mediump float;
 #endif
 uniform sampler2D atlas_texture;
 varying mediump vec4 edges;
+varying lowp vec4 tint;
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 varying highp vec4 shape;
 varying highp vec3 aperture;
+// A half-precision UV can round to the next texel in a 1024-wide atlas.
+varying highp vec3 source;
 #else
 varying mediump vec4 shape;
 varying mediump vec3 aperture;
-#endif
 varying mediump vec3 source;
-varying lowp vec4 tint;
+#endif
 varying mediump vec4 effects;
 
 void main() {
@@ -33,7 +35,11 @@ void main() {
         }
         color *= texture2D(atlas_texture, uv);
     } else if (radius > 0.0) {
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+        vec2 q = abs(gl_FragCoord.xy - shape.xy) - shape.zw + radius;
+#else
         vec2 q = abs(shape.xy) - shape.zw + radius;
+#endif
         float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
         coverage = min(coverage, max(0.5 - d, 0.0));
     }

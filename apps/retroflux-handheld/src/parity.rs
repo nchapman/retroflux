@@ -124,8 +124,42 @@ fn gles_matches_wgpu_and_composites_frame_uploads() {
         }
     }
     check_video(&mut screen, read);
+    check_fractional_rows(&mut screen, read);
     check_error_origin(&mut screen, &mut ui, &frame);
     check_ui_limits(&mut screen, &mut ui, viewport);
+}
+
+// At 3:2 scale every third output center falls on a source row boundary.
+// The nearest sample there is the next row in top-down image coordinates.
+fn check_fractional_rows(screen: &mut crate::display::Screen, read: impl Fn(&mut [u8])) {
+    use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
+    let (mut sender, mut frames) = retroflux_video::frame_channel();
+    let rows: Vec<_> = (0..480)
+        .map(|i| if i % 2 == 0 { 0xff0000u32 } else { 0 })
+        .collect();
+    sender.submit_frame(VideoFrame {
+        data: bytemuck::cast_slice(&rows),
+        width: 1,
+        height: 480,
+        pitch: 4,
+        format: PixelFormat::Xrgb8888,
+    });
+    sender
+        .publish(Geometry {
+            width: 1,
+            height: 480,
+            aspect_ratio: Some(WIDTH as f32 / 720.0),
+        })
+        .unwrap();
+    let mut pixels = vec![0; BYTES];
+    screen
+        .draw_latest((WIDTH, HEIGHT), &mut frames, || read(&mut pixels))
+        .unwrap();
+    for y in 0..720 {
+        let index = ((HEIGHT - 1 - 24 - y) * WIDTH + WIDTH / 2) * 4;
+        let expected = if y % 3 == 0 { 255 } else { 0 };
+        assert_eq!(pixels[index as usize], expected, "output row {y}");
+    }
 }
 
 fn check_ui_limits(screen: &mut crate::display::Screen, ui: &mut Ui, viewport: Viewport) {
@@ -226,6 +260,15 @@ fn check_video<P: Presentation>(screen: &mut P, read: impl Fn(&mut [u8])) {
         &[0, 0, 0, 255, 0, 0, 255, 255]
     );
     assert_eq!(&pixels[pixel(320, 600)..pixel(321, 600)], &[255, 0, 0, 255]);
+
+    // Toggle on the retained frame. Turning off must restore every plain pixel.
+    let plain = pixels.clone();
+    screen.set_scanlines(true).unwrap();
+    draw(screen, &mut frames, &mut pixels);
+    assert!((1..255).contains(&pixels[pixel(512, 600)]));
+    screen.set_scanlines(false).unwrap();
+    draw(screen, &mut frames, &mut pixels);
+    assert!(pixels == plain);
 
     // No new publication: reuse the last image and composite a Clean toast.
     screen.set_scanlines(true).unwrap();
