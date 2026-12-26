@@ -125,7 +125,7 @@ playback use the same device negotiation but own different callbacks.
 A platform can supply a battery reader, but the frontend schedules
 polls and decides how to present the result.
 
-Screens pass layouts, video and scaling preferences to a host-owned
+Screens pass layouts, video and [scaling preferences](frontend-scaling.md) to a host-owned
 [`Presentation`](../crates/retroflux-frontend/src/ui/graphics.rs). Desktop
 and Android use `WgpuDisplay`, with [native Wayland presentation](#hardware-transfer-and-effects)
 for eligible desktop games. Handheld uses the same compositor with a
