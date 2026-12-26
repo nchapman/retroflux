@@ -15,7 +15,7 @@ def required(root, product):
         return "LICENSE-Genesis-Plus-GX.txt", "NOTICE-Genesis-Plus-GX.md"
     if product == "retroflux-psx":
         return "COPYING", "NOTICE-Beetle"
-    if product == "retroflux-pico":
+    if product in ("retroflux-p8", "retroflux-pico"):
         manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
         meta = tomllib.loads((root / "libretro/core-info.toml").read_text(encoding="utf-8"))
         notices = ("NOTICE-FAKE-08", "NOTICE-Retroflux")
@@ -23,11 +23,12 @@ def required(root, product):
             package = manifest["workspace"]["package"]
             version = package["version"]
         except (KeyError, TypeError) as error:
-            raise ValueError("missing Pico workspace package version") from error
-        if "license" not in package and legacy_pico(version, meta.get("license")):
+            raise ValueError("missing P8 workspace package version") from error
+        if (product == "retroflux-pico" and "license" not in package
+                and legacy_pico(version, meta.get("license"))):
             return notices
         if package.get("license") != "MIT" or meta.get("license") != "MIT":
-            raise ValueError("expected MIT for Pico workspace and core metadata")
+            raise ValueError("expected MIT for P8 workspace and core metadata")
         return ("LICENSE", *notices)
     return ("LICENSE",)
 

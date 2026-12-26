@@ -17,9 +17,9 @@ import release_notices
 
 
 PRODUCTS = ("retroflux", "retroflux-nes", "retroflux-snes", "retroflux-gb",
-            "retroflux-gba", "retroflux-psx", "retroflux-genesis", "retroflux-pico")
+            "retroflux-gba", "retroflux-psx", "retroflux-genesis", "retroflux-p8", "retroflux-pico")
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
-GIT = re.compile(r"git\+https://github\.com/nchapman/(retroflux(?:-[a-z]+)?)\.git\?rev=([a-f0-9]{40})#\2")
+GIT = re.compile(r"git\+https://github\.com/nchapman/(retroflux(?:-[a-z][a-z0-9]*)?)\.git\?rev=([a-f0-9]{40})#\2")
 PRIVATE_SUFFIXES = {".sav", ".srm", ".state", ".rfr", ".rfm", ".rft", ".gb", ".gbc", ".gba", ".nes", ".sfc",
                     ".smc", ".chd", ".cue", ".iso", ".bin", ".rom", ".zip", ".pem", ".key"}
 HEADER = "crates/retroflux-libretro-sys/libretro.h"
@@ -126,6 +126,11 @@ def notices(root, packages):
             notice = f"vendor/{path.name}"
         elif package["source"].startswith("git+https://github.com/nchapman/retroflux.git?"):
             notice = "notices/retroflux/LICENSE"
+        elif (name == "stats_alloc" and package["source"] == REGISTRY
+              and package["version"] == "0.1.10" and license_id == "MIT"):
+            # Neither the crate nor its upstream revision includes a license file.
+            notice = "notices/LICENSE-stats_alloc"
+            (root / notice).write_bytes(Path(__file__).with_name("LICENSE-stats_alloc").read_bytes())
         elif name in EXTRA:
             repo, filename, digest = EXTRA[name]
             revision = json.loads((path / ".cargo_vcs_info.json").read_bytes())["git"]["sha1"]

@@ -351,7 +351,12 @@ impl Resolver {
         let system = &game.system.id;
         let extension = extension(game);
         let builtin = bundled_core(system, &extension);
-        let automatic = builtin.into_iter().chain(defaults(system).iter().copied());
+        // Keep the old ID selectable only for the same PICO-8 PNGs.
+        let legacy = (builtin == Some("retroflux_p8")).then_some("retroflux_pico");
+        let automatic = builtin
+            .into_iter()
+            .chain(legacy)
+            .chain(defaults(system).iter().copied());
         // A writable save can narrow the chooser's trusted IDs, never add one.
         let mut menu = automatic
             .clone()

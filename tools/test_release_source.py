@@ -88,6 +88,22 @@ class SourceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unpinned"):
                 recipe.locked(self.src, "retroflux-psx", "1.2.3")
 
+    def test_stats_alloc_notice_is_limited_to_the_reviewed_mit_release(self):
+        self.write("vendor/stats_alloc/Cargo.toml", "")
+        self.write("vendor/stats_alloc/.cargo-checksum.json", '{"files":{}}')
+        (self.src / "notices").mkdir()
+        pkg = {"source": recipe.REGISTRY, "name": "stats_alloc", "license": "MIT",
+               "version": "0.1.10", "manifest_path": str(self.src / "vendor/stats_alloc/Cargo.toml")}
+        recipe.notices(self.src, [pkg])
+        index = (self.src / "notices/DEPENDENCIES.txt").read_text()
+        self.assertIn("stats_alloc\t0.1.10\tMIT\tnotices/LICENSE-stats_alloc", index)
+        notice = (self.src / "notices/LICENSE-stats_alloc").read_text()
+        self.assertIn("Marcus Griep", notice)
+        self.assertIn("Permission is hereby granted", notice)
+        for change in ({"version": "0.1.11"}, {"license": "ISC"}):
+            with self.assertRaisesRegex(ValueError, "missing license text"):
+                recipe.notices(self.src, [dict(pkg, **change)])
+
     def test_unknown_missing_or_changed_dependency_notice_fails(self):
         self.write("vendor/test/Cargo.toml", "")
         self.write("vendor/test/.cargo-checksum.json", '{"files":{}}')
