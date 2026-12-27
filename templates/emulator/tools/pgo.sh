@@ -12,7 +12,9 @@ if [ "${1:-}" = export ]; then
 fi
 
 # Use the SDK that the core depends on, not another version in the graph.
-script=$(cargo metadata --format-version=1 --locked | python3 -c '
+# The SDK is unconditional. Discovery must work with just the host crates cached.
+host=$(rustc --print host-tuple)
+script=$(cargo metadata --format-version=1 --locked --filter-platform "$host" | python3 -c '
 import json, pathlib, sys
 try:
     data = json.load(sys.stdin)
