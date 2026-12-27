@@ -76,7 +76,7 @@ fn creates_an_independent_project_without_running_tools() {
     assert!(manifest.contains("name = \"test-port2\""));
     assert!(read("libretro/Cargo.toml").contains("name = \"test-port2-libretro\""));
     let cargo: toml::Table = toml::from_str(&manifest).unwrap();
-    let rev = "19eada9736986bad05ca0400e7838cba22669ae2";
+    let rev = "7d383fc776eb5abe062d821a24795e223d746c02";
     for name in [
         "retroflux-core",
         "retroflux-state",
@@ -126,6 +126,39 @@ fn generated_lab_launcher_runs_offline_with_an_explicit_binary() {
 }
 
 #[test]
+fn generated_export_reports_bad_switches_and_missing_sdk() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(lab(temp.path(), &["new", "test-port"]).status.success());
+    let root = temp.path().join("test-port");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = 'test-port'\nversion = '0.1.0'\n",
+    )
+    .unwrap();
+    let lock = Command::new(env!("CARGO"))
+        .current_dir(&root)
+        .args(["generate-lockfile", "--offline"])
+        .status()
+        .unwrap();
+    assert!(lock.success());
+    let mut build = Command::new("sh");
+    build
+        .current_dir(&root)
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["tools/pgo.sh", "export"]);
+    let invalid = build.env("RETROFLUX_PGO", "true").output().unwrap();
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("RETROFLUX_PGO"));
+    let missing = build.env("RETROFLUX_PGO", "1").output().unwrap();
+    assert!(!missing.status.success());
+    let error = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        error.contains("retroflux-sdk") && !error.contains("Traceback"),
+        "{error}"
+    );
+}
+
+#[test]
 fn generated_tasks_only_authorize_local_paths_for_acceptance() {
     let temp = tempfile::tempdir().unwrap();
     assert!(lab(temp.path(), &["new", "test-port"]).status.success());
@@ -135,9 +168,19 @@ fn generated_tasks_only_authorize_local_paths_for_acceptance() {
     let tasks = &mise["tasks"];
     assert_eq!(tasks["verify"]["depends"][0].as_str(), Some("build:export"));
     assert_eq!(
-        tasks["build:export"]["run"].as_str(),
-        Some("cargo build --release --locked --workspace")
+        tasks["bench:suite"]["depends"][0].as_str(),
+        Some("build:export")
     );
+    for (task, mode) in [
+        ("build:export", "export"),
+        ("pgo:record", "record"),
+        ("pgo:check", "check"),
+    ] {
+        assert_eq!(
+            tasks[task]["run"].as_str().unwrap(),
+            format!("sh tools/pgo.sh {mode}")
+        );
+    }
     for (task, args) in [
         ("doctor:public", "doctor --public"),
         (
@@ -287,7 +330,20 @@ fn check_generated_workspace(use_checkout: bool) {
     cargo(&["test", "--locked", "--workspace", "--all-features"]);
     cargo(&["run", "--release", "--locked", "--example", "bench"]);
     check_profile(&root, &target, use_checkout);
-    cargo(&["build", "--release", "--locked", "--workspace"]);
+    // A committed profile must not activate PGO implicitly.
+    let profile = root.join("libretro/pgo.txt.gz");
+    fs::write(&profile, "invalid profile").unwrap();
+    let mut build = Command::new("sh");
+    build
+        .current_dir(&root)
+        .env("CARGO_TARGET_DIR", &target)
+        .env_remove("RETROFLUX_PGO")
+        .args(["tools/pgo.sh", "export"]);
+    if use_checkout {
+        build.env("CARGO_NET_OFFLINE", "true");
+    }
+    assert!(build.status().unwrap().success());
+    fs::remove_file(profile).unwrap();
     let library = format!(
         "{}test_port_libretro{}",
         std::env::consts::DLL_PREFIX,
@@ -296,9 +352,13 @@ fn check_generated_workspace(use_checkout: bool) {
     for profile in ["debug", "release"] {
         assert!(target.join(profile).join(&library).is_file());
     }
+    // Discover the tool in the locked SDK and exercise its plain fallback.
+    let fallback = build.env("RETROFLUX_PGO", "1").output().unwrap();
+    assert!(fallback.status.success(), "{fallback:?}");
+    assert!(String::from_utf8_lossy(&fallback.stderr).contains("building without PGO"));
     // Exercise the actual release artifact with this Lab, including when the
     // starter itself uses the published SDK and Lab pin.
-    let export = target.join("release").join(library);
+    let export = root.join("target/release").join(library);
     let path = export.to_str().unwrap();
     let result = lab(&root, &["conformance", "--core", path]);
     assert!(result.status.success(), "{result:?}");

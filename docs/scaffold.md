@@ -37,6 +37,13 @@ release mode, including the libretro candidate under `target/release/`.
 `libretro/` exports it. No system has been emulated yet.
 The starter notice does not choose an emulator license.
 
+A [play profile](pgo.md) is optional. Once you have frozen suites and trusted
+local paths, use `mise run pgo:record` and `mise run pgo:check`. Set
+`RETROFLUX_PGO=1` on `mise run build:export`, `mise run verify` or
+`mise run bench:suite` to use the profile for that export. These PGO
+commands need Python 3.12+ and `rustup component add llvm-tools`; ordinary
+exports don't. Native benchmarks aren't built from the libretro profile.
+
 `mise run lab -- suite list` starts empty. On first use the task builds Lab
 from the same public Git revision as the SDK with `cargo install --locked`.
 Ports sharing a revision reuse the release in the user cache, including
@@ -106,7 +113,9 @@ workspace and replaces the Git dependencies with crates from this checkout.
 It runs Cargo offline to catch SDK drift: check formatting, generate a lockfile,
 run Clippy on all targets and features with warnings denied, build docs with
 warnings and missing documentation denied, then build and test the workspace
-and verify both debug and release libretro libraries exist. The checkout's
+and verify both debug and release libretro libraries exist. It also checks
+that ordinary exports ignore profiles and that an opted-in export finds the
+SDK tool and falls back to a plain build without a profile. The checkout's
 Lab also [exercises the release export](export-conformance.md) and generates
 RetroArch metadata from `libretro/core-info.toml` in both cases. The published-pin
 check runs these commands again using the starter's own Lab launcher.

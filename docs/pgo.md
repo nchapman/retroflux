@@ -19,7 +19,22 @@ games were also timed with a profile that didn't include them, and gained
 ## Choose a build
 
 PGO is optional for libretro core builds. A committed profile does **not**
-change ordinary Cargo builds, exports or release packages. To try it, run
+change ordinary Cargo builds, exports or release packages. In a new
+[starter](scaffold.md), use Python 3.12+ and install LLVM tools once:
+
+```sh
+rustup component add llvm-tools
+mise run pgo:check
+RETROFLUX_PGO=1 mise run build:export
+RETROFLUX_PGO=1 mise run verify       # requires trusted local acceptance suites
+RETROFLUX_PGO=1 mise run bench:suite -- --suite ntsc
+```
+
+Use `mise run pgo:record` to record a shared profile as described below.
+For a cross-build, use `sh tools/pgo.sh build --target TRIPLE` with the
+target's usual linker settings. Native builds aren't affected.
+
+For existing projects without the starter tasks, run
 the [PGO tool](../tools/pgo.py) from a trusted SDK checkout, with the core
 repository as your working directory. Use Python 3.12+ and the Rust version
 pinned by the core. Only the PGO path needs `rustup component add llvm-tools`.
