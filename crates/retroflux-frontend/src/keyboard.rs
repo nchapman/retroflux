@@ -281,6 +281,81 @@ mod tests {
     }
 
     #[test]
+    fn game_shortcuts_fire_once_per_physical_press_without_touching_the_pad() {
+        let mut pad = Pad::default();
+        for (code, expected) in [
+            (Escape, Command::Quit),
+            (KeyH, Command::Reset),
+            (F9, Command::Mute),
+            (F6, Command::Slot(false)),
+            (F7, Command::Slot(true)),
+        ] {
+            assert!(matches!(code.action(Playing, &mut pad, true, false, false),
+                Some(Action::Shortcut(command)) if command == expected));
+            assert!(code.action(Playing, &mut pad, true, true, false).is_none());
+            assert!(code.action(Playing, &mut pad, true, false, true).is_none());
+            assert!(
+                code.action(Playing, &mut pad, false, false, false)
+                    .is_none()
+            );
+            assert_eq!(pad, Pad::default());
+        }
+    }
+
+    #[test]
+    fn library_repeats_navigation_and_zoom_but_not_actions_or_resizes() {
+        use crate::{Application, Platform, menu::Menu, playback::Game};
+        let mut app = Application::<Game>::new(Platform::Desktop, Menu::default());
+        let mut press = |code, repeat| app.keyboard(code, true, repeat, false);
+        for (key, button) in [
+            (ArrowUp, Button::Up),
+            (ArrowDown, Button::Down),
+            (KeyQ, Button::L),
+            (KeyE, Button::R),
+        ] {
+            assert!(
+                matches!(press(key, true), Some(Response::Library(Event::Button(b, true))) if b == button)
+            );
+        }
+        for (key, step) in [(Equal, 5), (Minus, -5), (Digit0, 0)] {
+            assert!(
+                matches!(press(key, true), Some(Response::Library(Event::Zoom(s))) if s == step)
+            );
+        }
+        assert!(matches!(
+            press(Home, true),
+            Some(Response::Library(Event::First))
+        ));
+        assert!(matches!(
+            press(End, true),
+            Some(Response::Library(Event::Last))
+        ));
+        assert!(matches!(
+            press(Escape, false),
+            Some(Response::Library(Event::Back))
+        ));
+        assert!(matches!(press(KeyF, false), Some(Response::Fullscreen)));
+        for (key, button) in [(KeyS, Button::Start), (KeyY, Button::Y), (KeyX, Button::X)] {
+            assert!(
+                matches!(press(key, false), Some(Response::Library(Event::Button(b, false))) if b == button)
+            );
+            assert!(press(key, true).is_none());
+        }
+        for (key, size) in [
+            (F3, (720, 720)),
+            (F4, (720, 480)),
+            (F5, (1280, 720)),
+            (F6, (1280, 800)),
+            (F7, (1920, 1080)),
+            (F8, (3840, 2160)),
+        ] {
+            assert!(matches!(press(key, false), Some(Response::Resize(w, h)) if (w,h) == size));
+            assert!(press(key, true).is_none());
+        }
+        assert!(press(F9, false).is_none());
+    }
+
+    #[test]
     fn page_keys_use_list_paging_even_on_horizontal_themes() {
         for (code, expected) in [
             (PageUp, Button::L2),

@@ -340,6 +340,22 @@ fn malformed_legacy_and_unknown_constructs_fail_without_partial_output() {
         (r#"<view name="bogus"/>"#, "unsupported view"),
         ("<view/>", "name"),
         (
+            r#"<view name="system">title</view>"#,
+            "unexpected text in <view>",
+        ),
+        (
+            r#"<view name="system"><text name="title">Games</text></view>"#,
+            "unexpected text in <text>",
+        ),
+        (
+            r#"<view name="system"><image name="logo"><pos>0.1 -Inf</pos></image></view>"#,
+            "system.image_logo.pos: non-finite number",
+        ),
+        (
+            r#"<view name="system"><image name="logo"><opacity>1e99</opacity></image></view>"#,
+            "system.image_logo.opacity: non-finite number",
+        ),
+        (
             r#"<view name="system"><text name="a" extra="false"/></view>"#,
             "extra",
         ),
@@ -477,6 +493,246 @@ fn nested_includes_finish_in_place_and_cache_only_the_document_not_its_effects()
         assert_eq!(
             c.view("system")[0].string("text").unwrap(),
             format!("{system}1212")
+        );
+    }
+}
+
+#[test]
+fn manifest_recovers_labels_and_discards_incomplete_overrides_and_profiles() {
+    // ES-DE 0b2897d, ThemeData.cpp:1299–1441, 1620–1745.
+    let root = fixture(
+        r#"<language>en_US</language><language>pt_BR</language><language>pt_PT</language>
+        <variant name="compact">
+            <label language="en">Compact view</label><label language="pt_PT"/>
+            <override><trigger>noVideos</trigger></override>
+        </variant>
+        <transitions name="empty"><systemToSystem/></transitions>
+        <transitions name="soft"><label/><systemToSystem>fade</systemToSystem></transitions>
+        <suppressTransitionProfiles><entry>soft</entry><entry>builtin-slide</entry></suppressTransitionProfiles>"#,
+        "",
+    );
+    let mut theme = Theme::open(root.path()).unwrap();
+    let caps = theme.capabilities();
+    assert_eq!(
+        caps.variants[0].choice.labels,
+        [
+            ("en_US".into(), "Compact view".into()),
+            ("pt_PT".into(), "compact".into()),
+        ]
+    );
+    assert!(caps.variants[0].no_videos.is_none());
+    assert_eq!(caps.transitions.len(), 1);
+    assert!(caps.transitions[0].choice.labels.is_empty());
+    assert_eq!(caps.suppressed_transition_profiles, ["builtin-slide"]);
+    assert_eq!(caps.diagnostics.len(), 5);
+    for reason in [
+        "unsupported label locale",
+        "empty label",
+        "invalid override",
+        "empty systemToSystem",
+        "unknown builtin",
+    ] {
+        assert!(
+            caps.diagnostics
+                .iter()
+                .any(|d| d.level == Level::Warning && d.message.contains(reason)),
+            "{reason}: {:?}",
+            caps.diagnostics
+        );
+    }
+    let settings = Settings {
+        language: "pt_PT".into(),
+        ..Default::default()
+    };
+    let compiled = theme.compile("gb", "Game Boy", &settings, 1.).unwrap();
+    assert_eq!(compiled.selection.language, "pt_PT");
+    assert_eq!(compiled.transitions.choice.name, "soft");
+    assert_eq!(
+        compiled.transitions.animation("startupToSystem"),
+        Animation::Fade
+    );
+}
+
+#[test]
+fn textlist_override_replaces_the_grid_without_changing_shared_chrome_or_transitions() {
+    let root = fixture(
+        r#"<variant name="covers">
+            <override><trigger>noMedia</trigger><mediaType>cover</mediaType><useVariant>list</useVariant></override>
+        </variant><variant name="list"/>
+        <transitions name="quick"><systemToGamelist>instant</systemToGamelist></transitions>
+        <transitions name="smooth"><systemToGamelist>slide</systemToGamelist></transitions>"#,
+        r#"<variables><accent>ffe080</accent></variables>
+        <variant name="covers">
+            <transitions>smooth</transitions><variables><accent>ffaa00</accent></variables>
+            <view name="all"><helpsystem name="help"><opacityDimmed>0.4</opacityDimmed></helpsystem></view>
+            <view name="gamelist"><grid name="games">
+                <imageType>cover</imageType><unfocusedItemSaturation>0.5</unfocusedItemSaturation>
+                <fractionalRows>true</fractionalRows><textHorizontalScrolling>false</textHorizontalScrolling>
+            </grid></view>
+        </variant>
+        <variant name="list">
+            <transitions>quick</transitions>
+            <view name="gamelist"><textlist name="games">
+                <selectorGradientType>horizontal</selectorGradientType><selectorColorEnd>${accent}80</selectorColorEnd>
+                <selectorImagePath>./bar.png</selectorImagePath><selectorImageTile>true</selectorImageTile>
+                <textHorizontalScrollSpeed>1.5</textHorizontalScrollSpeed><textHorizontalScrolling>yes</textHorizontalScrolling>
+            </textlist></view>
+        </variant>"#,
+    );
+    let bar = root.path().join("bar.png");
+    fs::write(&bar, []).unwrap();
+    let mut theme = Theme::open(root.path()).unwrap();
+    let normal = theme
+        .compile("gb", "Game Boy", &Settings::default(), 1.)
+        .unwrap();
+    let grid = &normal.view("gamelist")[0];
+    assert_eq!(grid.kind, "grid");
+    assert_eq!(grid.float("unfocusedItemSaturation"), Some(0.5));
+    assert_eq!(grid.boolean("fractionalRows"), Some(true));
+    assert_eq!(grid.boolean("textHorizontalScrolling"), Some(false));
+
+    let settings = Settings {
+        available_media: Some(vec![]),
+        ..Default::default()
+    };
+    let fallback = theme.compile("gb", "Game Boy", &settings, 1.).unwrap();
+    assert_eq!(
+        fallback.transitions.animation("systemToGamelist"),
+        Animation::Slide
+    );
+    assert_eq!(fallback.view("all")[0].float("opacityDimmed"), Some(0.4));
+    assert_eq!(fallback.view("gamelist").len(), 1);
+    let list = &fallback.view("gamelist")[0];
+    assert_eq!(list.kind, "textlist");
+    assert_eq!(list.string("selectorGradientType"), Some("horizontal"));
+    assert_eq!(list.color("selectorColorEnd"), Some(0xffe08080));
+    assert_eq!(
+        list.path("selectorImagePath"),
+        Some(bar.canonicalize().unwrap().as_path())
+    );
+    assert_eq!(list.boolean("selectorImageTile"), Some(true));
+    assert_eq!(list.float("textHorizontalScrollSpeed"), Some(1.5));
+    assert_eq!(list.boolean("textHorizontalScrolling"), Some(true));
+}
+
+#[test]
+fn selected_game_metadata_and_list_footer_keep_component_specific_types() {
+    // ES-DE 0b2897d, ThemeData.cpp:515–575.
+    let root = fixture(
+        "",
+        r#"<view name="system">
+        <gameselector name="recent"><selection>lastplayed</selection><gameCount>3</gameCount><allowDuplicates>false</allowDuplicates></gameselector>
+        <image name="cover"><imageType>cover</imageType><gameselector>recent</gameselector><gameselectorEntry>2</gameselectorEntry></image>
+        <datetime name="played">
+            <gameselector>recent</gameselector><gameselectorEntry>2</gameselectorEntry><metadata>lastplayed</metadata>
+            <pos>0.1 0.8</pos><verticalAlignment>bottom</verticalAlignment><displayRelative>true</displayRelative>
+            <fontPath>./ui.ttf</fontPath><color>ffffff</color><zIndex>12</zIndex>
+        </datetime>
+        <rating name="stars"><gameselector>recent</gameselector><gameselectorEntry>2</gameselectorEntry>
+            <opacity>0.8</opacity><hideIfZero>yes</hideIfZero></rating>
+    </view>
+    <view name="gamelist"><gamelistinfo name="count">
+        <size>0.3 0.04</size><horizontalAlignment>right</horizontalAlignment><fontPath>./ui.ttf</fontPath>
+        <fontSize>0.03</fontSize><backgroundColor>000000aa</backgroundColor><visible>1</visible>
+    </gamelistinfo></view>"#,
+    );
+    let font = root.path().join("ui.ttf");
+    fs::write(&font, []).unwrap();
+    let font = font.canonicalize().unwrap();
+    let compiled = Theme::open(root.path())
+        .unwrap()
+        .compile("gb", "Game Boy", &Settings::default(), 1.)
+        .unwrap();
+    let [date, selector, cover, stars] = compiled.view("system") else {
+        panic!("expected four system elements")
+    };
+    assert_eq!(selector.string("selection"), Some("lastplayed"));
+    assert_eq!(selector.uint("gameCount"), Some(3));
+    assert_eq!(selector.boolean("allowDuplicates"), Some(false));
+    for element in [date, cover, stars] {
+        assert_eq!(element.string("gameselector"), Some("recent"));
+        assert_eq!(element.uint("gameselectorEntry"), Some(2));
+        assert_eq!(element.float("gameselectorEntry"), None);
+    }
+    assert_eq!(date.pair("pos"), Some([0.1, 0.8]));
+    assert_eq!(date.string("verticalAlignment"), Some("bottom"));
+    assert_eq!(date.boolean("displayRelative"), Some(true));
+    assert_eq!(date.path("fontPath"), Some(font.as_path()));
+    assert_eq!(date.color("color"), Some(0xffffffff));
+    assert_eq!(date.float("zIndex"), Some(12.));
+    assert_eq!(stars.float("opacity"), Some(0.8));
+    assert_eq!(stars.boolean("hideIfZero"), Some(true));
+    let count = &compiled.view("gamelist")[0];
+    assert_eq!(count.pair("size"), Some([0.3, 0.04]));
+    assert_eq!(count.string("horizontalAlignment"), Some("right"));
+    assert_eq!(count.path("fontPath"), Some(font.as_path()));
+    assert_eq!(count.float("fontSize"), Some(0.03));
+    assert_eq!(count.color("backgroundColor"), Some(0xaa));
+    assert_eq!(count.boolean("visible"), Some(true));
+}
+
+#[test]
+fn unavailable_engine_fonts_do_not_overwrite_local_paths() {
+    let root = fixture(
+        "",
+        r#"<variables><font>:/fonts/Roboto-Regular.ttf</font></variables>
+        <view name="all">
+            <clock name="time"><fontPath>./ui.ttf</fontPath><fontSize>0.04</fontSize></clock>
+            <clock name="time"><fontPath>${font}</fontPath></clock>
+            <systemstatus name="battery"><fontPath>:/fonts/Roboto-Regular.ttf</fontPath><opacity>0.75</opacity></systemstatus>
+        </view>"#,
+    );
+    let font = root.path().join("ui.ttf");
+    fs::write(&font, []).unwrap();
+    let compiled = Theme::open(root.path())
+        .unwrap()
+        .compile("gb", "Game Boy", &Settings::default(), 1.)
+        .unwrap();
+    let chrome = compiled.view("all");
+    assert_eq!(
+        chrome[0].path("fontPath"),
+        Some(font.canonicalize().unwrap().as_path())
+    );
+    assert_eq!(chrome[0].float("fontSize"), Some(0.04));
+    assert_eq!(chrome[1].path("fontPath"), None);
+    assert_eq!(chrome[1].float("opacity"), Some(0.75));
+    assert_eq!(compiled.diagnostics.len(), 2);
+    for (d, (level, key)) in compiled.diagnostics.iter().zip([
+        (Level::Debug, "clock_time.fontPath"),
+        (Level::Warning, "systemstatus_battery.fontPath"),
+    ]) {
+        assert_eq!(d.level, level);
+        assert!(
+            d.message.contains(key) && d.message.contains("unavailable ES-DE resource"),
+            "{d:?}"
+        );
+    }
+}
+
+#[test]
+fn properties_valid_on_a_related_component_are_not_interchangeable() {
+    for (kind, property) in [
+        ("carousel", "fractionalRows"),
+        ("grid", "selectorImagePath"),
+        ("textlist", "selectorImage"),
+        ("image", "imageSize"),
+        ("video", "tileSize"),
+        ("animation", "fadeInTime"),
+        ("datetime", "text"),
+        ("gamelistinfo", "metadata"),
+        ("rating", "imageType"),
+        ("gameselector", "gameselectorEntry"),
+        ("clock", "displayRelative"),
+        ("systemstatus", "opacityDimmed"),
+        ("helpsystem", "height"),
+    ] {
+        let body = format!(
+            r#"<view name="system"><{kind} name="main"><{property}>1</{property}></{kind}></view>"#
+        );
+        let message = error(&fixture("", &body));
+        assert!(
+            message.contains(&format!("system.{kind}_main.{property}: unknown property")),
+            "{message}"
         );
     }
 }

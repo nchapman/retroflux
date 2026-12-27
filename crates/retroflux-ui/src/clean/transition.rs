@@ -150,6 +150,59 @@ mod tests {
     use super::*;
     use crate::{Ui, Viewport};
 
+    #[cfg(feature = "software")]
+    #[test]
+    fn masks_switch_between_library_and_game_only_under_black() {
+        use crate::SoftwareRenderer;
+        let mut ui = Ui::default();
+        let mut canvas = ui.canvas(Viewport::new(64, 48, 48., 1.).unwrap());
+        let full = rect(0., 0., 64., 48.);
+        canvas.fill(full, Color::rgb(255, 0, 0), 0.);
+        canvas.target(full, 42, true);
+        let library = canvas.finish();
+        let mut renderer = SoftwareRenderer::default();
+        let (menu, game) = (0xf800, 0x07e0);
+        for (direction, source, destination) in [
+            (Direction::Launch, menu, game),
+            (Direction::Quit, game, menu),
+        ] {
+            for effect in [Transition::Fade, Transition::Shutter, Transition::Iris] {
+                let mut sample = |ms| {
+                    let overlay = effect
+                        .overlay(direction, Duration::from_millis(ms), &library)
+                        .unwrap();
+                    assert_eq!(overlay.confirm(), None);
+                    assert_eq!(overlay.hit_test(32., 24.), None);
+                    let mut pixels = [game; 64 * 48];
+                    renderer.draw(&mut ui, &overlay, &mut pixels, 64).unwrap();
+                    pixels
+                };
+                assert_eq!(sample(0), [source; 64 * 48]);
+                assert_eq!(sample(265), [0; 64 * 48]);
+                for (ms, visible) in [(120, source), (460, destination)] {
+                    let pixels = sample(ms);
+                    let center = pixels[24 * 64 + 32];
+                    let edge = pixels[24 * 64];
+                    if effect == Transition::Fade {
+                        assert!(center > 0 && center < visible);
+                        assert_eq!(pixels, [center; 64 * 48]);
+                    } else {
+                        assert_eq!(pixels[0], 0);
+                        assert_eq!(center, visible);
+                        assert_eq!(
+                            edge,
+                            if effect == Transition::Iris {
+                                0
+                            } else {
+                                visible
+                            }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn reveal_reverses_over_the_same_noninteractive_snapshot() {
         let mut ui = Ui::default();

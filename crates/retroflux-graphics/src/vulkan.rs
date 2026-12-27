@@ -530,3 +530,6 @@ impl Slot {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

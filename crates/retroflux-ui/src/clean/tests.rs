@@ -15,6 +15,58 @@ fn modal_replaces_the_lower_targets_and_focus() {
 }
 
 #[test]
+fn side_preview_preserves_aspect_and_keeps_the_list_interactive() {
+    use crate::Primitive;
+    use std::sync::Arc;
+
+    let mut ui = ui();
+    let view = Viewport::new(960, 540, 480., 1.).unwrap();
+    let pixels: Arc<[u8]> = [255; 8].into();
+    for style in [Style::Library, Style::Pause] {
+        let mut screen = Screen::new(&mut ui, view, style);
+        let full = screen.body();
+        screen.preview("Slot 1", Some((1, 2, pixels.clone())), "Empty");
+        if style == Style::Pause {
+            assert_eq!(screen.body(), full, "pause already has a narrow list");
+        } else {
+            assert!(screen.body().width < full.width);
+        }
+        screen.list(&mut ListState::default(), 1, |_| Row::new("Load", 1));
+        let frame = screen.finish();
+        let preview = frame
+            .paint
+            .iter()
+            .find_map(|p| match p {
+                Primitive::Image { bounds, image, .. } if Arc::ptr_eq(&image.pixels, &pixels) => {
+                    Some(*bounds)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!((preview.height - 2. * preview.width).abs() <= 2.);
+        let row = frame.targets[0].bounds;
+        assert!(row.x + row.width < preview.x);
+        assert_eq!(frame.hit_test(preview.x + 1., preview.y + 1.), None);
+        assert_eq!(frame.hit_test(row.x + 1., row.y + 1.), Some(&1));
+        assert_eq!(frame.confirm(), Some(&1));
+    }
+}
+
+#[test]
+fn empty_slot_caption_fills_the_preview_without_reserving_a_second_target() {
+    let mut ui = ui();
+    let view = Viewport::new(640, 480, 480., 1.).unwrap();
+    let mut screen = Screen::<()>::new(&mut ui, view, Style::Library);
+    screen.preview("", None, "Empty slot");
+    let list = screen.body();
+    let frame = screen.finish();
+    assert!(frame.paint.iter().any(
+        |p| matches!(p, crate::Primitive::Glyph { x, .. } if *x as f32 > list.x + list.width)
+    ));
+    assert!(frame.targets.is_empty());
+}
+
+#[test]
 fn rolling_through_large_collections_only_builds_visible_rows() {
     let mut ui = ui();
     let mut cursor = ListState::new(90_000);
