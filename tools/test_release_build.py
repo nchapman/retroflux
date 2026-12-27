@@ -1,6 +1,8 @@
 """Offline checks for vendored release builds and their distribution ZIPs."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
+from io import StringIO
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +13,7 @@ from unittest.mock import patch
 import zipfile
 
 import release_build as release
+import release_source
 
 
 VERSION = "0.2.0"
@@ -51,7 +54,10 @@ class ReleaseTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def build_psx(self, symbols):
+    def build_psx(self, symbols, profile=(), only=None):
+        if profile:
+            release_source.add_instructions(self.src, release.PSX, use_pgo=True)
+
         # Simulate only external commands, including the native ABI worker. Exercise
         # real header checks, staging, cross-target export checks and archive handling.
         def command(args, **kwargs):
@@ -61,8 +67,15 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn("--frozen", args)
                 self.assertIn("retroflux-psx-libretro", args)
                 env = kwargs["env"]
-                self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
+                used = [flag for flag in env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
+                        if flag.startswith("-Cprofile-use")]
                 triple = args[args.index("--target") + 1]
+                expected = list(profile) if only in (None, triple) else []
+                self.assertEqual(used, expected)
+                overrides = release.pgo.profile_env({}) if expected else os.environ
+                for key in ("CARGO_PROFILE_RELEASE_LTO", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS"):
+                    self.assertEqual(env.get(key), overrides.get(key))
+                self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
                 output = Path(env["CARGO_TARGET_DIR"]) / triple / "release"
                 output.mkdir(parents=True)
                 android = triple == "aarch64-linux-android"
@@ -94,7 +107,8 @@ class ReleaseTests(unittest.TestCase):
         with patch("subprocess.run", side_effect=command):
             sdk = self.work / "sdk"
             (sdk / "arm-linux-gnueabihf/libc/usr/include").mkdir(parents=True)
-            release.build(self.src, self.out, release.PSX, VERSION, self.work / "ndk", self.work, sdk)
+            options = {"use_pgo": True} if profile else {}
+            release.build(self.src, self.out, release.PSX, VERSION, self.work / "ndk", self.work, sdk, **options)
 
     def test_linux_armv7_requires_elf32_arm_hard_float(self):
         elf = bytearray(52)
@@ -258,6 +272,68 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn(rb".\retroflux.exe run --core .\Cores/retroflux_pulse_libretro.dll --headless --frames 60", install)
             self.assertNotIn(b"Omit --headless", install)
             self.assertNotIn("retroflux.pdb", archive.namelist())
+
+    def test_default_build_ignores_existing_profiles(self):
+        self.write("libretro/pgo.txt.gz", "not a profile")
+        symbols = "".join(f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS)
+        with patch.object(release, "pgo") as pgo, patch.object(release_source, "pgo") as source_pgo:
+            self.build_psx(symbols)
+            self.assertEqual(pgo.mock_calls, [])
+            self.assertEqual(source_pgo.mock_calls, [])
+
+    def test_reserved_target_override_is_rejected_only_with_opt_in(self):
+        self.write("libretro/pgo-x86_64-unknown-linux-gnu.txt.gz", "profile")
+        with self.assertRaisesRegex(ValueError, "shared profile"):
+            self.build_psx("", ["-Cprofile-use=play"])
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_opt_in_requires_a_profile_and_matching_instructions(self):
+        args = self.src, self.out, release.PSX, VERSION, None, self.work
+        with self.assertRaisesRegex(ValueError, "no play profile"):
+            release.build(*args, use_pgo=True)
+        self.write("libretro/pgo.txt.gz", "profile")
+        release_source.add_instructions(self.src, release.PSX)
+        with self.assertRaisesRegex(ValueError, "REBUILD"):
+            release.build(*args, use_pgo=True)
+        release_source.add_instructions(self.src, release.PSX, use_pgo=True)
+        with self.assertRaisesRegex(ValueError, "REBUILD"):
+            release.build(*args)
+
+    def test_only_matching_target_uses_profile_and_cargo_overrides(self):
+        self.write(f"libretro/pgo-{release.ARMV7}.txt.gz", "profile")
+        symbols = "".join(f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS)
+        output = StringIO()
+        with patch.object(release.pgo, "rustflags", return_value=["-Cprofile-use=play"]) as flags, \
+                patch.object(release.pgo, "check") as check, redirect_stdout(output):
+            self.build_psx(symbols, ["-Cprofile-use=play"], only=release.ARMV7)
+        flags.assert_called_once()
+        check.assert_called_once()
+        for triple in ("x86_64-unknown-linux-gnu", release.desktop.ANDROID):
+            self.assertIn(f"{triple}: no matching play profile", output.getvalue())
+
+    def test_every_target_is_built_with_the_play_profile(self):
+        self.write("libretro/pgo.txt.gz", "profile")
+        triples = []
+
+        def flags(_, triple, env, work):
+            triples.append(triple)
+            return ["-Cprofile-use=play"]
+
+        symbols = "".join(f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS)
+        with patch.object(release.pgo, "rustflags", flags), patch.object(release.pgo, "check") as check:
+            self.build_psx(symbols, ["-Cprofile-use=play"])
+        self.assertEqual(sorted(triples), ["aarch64-linux-android", "armv7-unknown-linux-gnueabihf",
+                                           "x86_64-unknown-linux-gnu"])
+        self.assertEqual({call.args[3]: call.kwargs["required"] for call in check.call_args_list},
+                         {triple: triple == "x86_64-unknown-linux-gnu" for triple in triples})
+
+    def test_stale_play_profile_stops_the_release(self):
+        self.write("libretro/pgo.txt.gz", "profile")
+        with patch.object(release.pgo, "rustflags", return_value=["-Cprofile-use=play"]), \
+                patch.object(release.pgo, "check", side_effect=ValueError("out of date")):
+            with self.assertRaisesRegex(ValueError, "out of date"):
+                self.build_psx("", ["-Cprofile-use=play"])
+        self.assertEqual(list(self.out.iterdir()), [])
 
     def test_bad_android_exports_roll_back_native_zip(self):
         with self.assertRaisesRegex(ValueError, "retro_run"):

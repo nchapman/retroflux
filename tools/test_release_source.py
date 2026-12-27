@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -123,12 +124,38 @@ class SourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             recipe.verify_crate(self.src / "vendor/test")
 
+    def test_sdk_pgo_tests_pass_source_privacy_check(self):
+        self.write("tools/test_pgo.py", Path(__file__).with_name("test_pgo.py").read_text(encoding="utf-8"))
+        recipe.pack(self.src, self.out / "sdk.tar.gz", self.out / "checkout")
+
+    def test_opt_in_requires_a_profile_only_for_cores(self):
+        with self.assertRaisesRegex(ValueError, "no play profile"):
+            recipe.add_instructions(self.src, "retroflux-psx", use_pgo=True)
+        recipe.add_instructions(self.src, "retroflux", use_pgo=True)
+        self.assertNotIn("pgo", (self.src / "REBUILD.txt").read_text())
+
+    def test_a_profiled_core_is_archived_with_its_build_tool(self):
+        recipe.add_instructions(self.src, "retroflux-psx")
+        self.assertIn("cargo build", (self.src / "REBUILD.txt").read_text())
+        self.assertFalse((self.src / "pgo").exists())
+        self.write("libretro/pgo-armv7-unknown-linux-gnueabihf.txt.gz", "profile")
+        recipe.add_instructions(self.src, "retroflux-psx")
+        self.assertIn("cargo build", (self.src / "REBUILD.txt").read_text())
+        self.assertFalse((self.src / "pgo").exists())
+        recipe.add_instructions(self.src, "retroflux-psx", use_pgo=True)
+        self.assertIn("python3 pgo/pgo.py build", (self.src / "REBUILD.txt").read_text())
+        help_text = subprocess.check_output([sys.executable, "-B", "pgo/pgo.py", "--help"], cwd=self.src, text=True)
+        self.assertIn("record", help_text)
+
     def test_rebuild_scope(self):
         self.assertNotIn("--features", recipe.rebuild("retroflux"))
         for product in recipe.PRODUCTS[1:]:
             text = recipe.rebuild(product)
             self.assertIn(f"--lib -p {product}-libretro --target aarch64-linux-android", text)
             self.assertIn("aarch64-linux-android24-clang", text)
+            profiled = recipe.rebuild(product, profiled=True)
+            self.assertIn("python3 pgo/pgo.py build --target aarch64-linux-android", profiled)
+            self.assertNotIn("cargo build", profiled)
         for version in ("v1.2.3", "1.2.3-rc.1", "1.2.3+dev", "1.2.03"):
             with self.assertRaisesRegex(ValueError, "stable version"):
                 recipe.build(self.src, self.out, "retroflux", version)

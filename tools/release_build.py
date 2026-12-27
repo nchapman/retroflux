@@ -14,7 +14,9 @@ import tomllib
 import zipfile
 
 import build_binaries as desktop
+import pgo
 import release_notices
+import release_source
 from package_core import NUMBER, regular
 
 
@@ -285,9 +287,14 @@ def armv7_env(env, sdk):
                 CARGO_ENCODED_RUSTFLAGS="\x1f".join([env["CARGO_ENCODED_RUSTFLAGS"], *flags]))
 
 
-def build_files(src, output, product, version, ndk, work, miyoo_sdk=None):
+def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pgo=False):
     validate_source(src, output, product, version)
     src = src.resolve()
+    use_pgo = release_source.pgo_enabled(src, product, use_pgo)
+    if product != FRONTEND:
+        instructions = (src / "REBUILD.txt").read_text(encoding="utf-8")
+        if use_pgo != (release_source.PGO_BUILD in instructions):
+            raise ValueError("--pgo setting must match the source archive's REBUILD.txt")
     rust = subprocess.check_output(["rustc", "-vV"], cwd=src, text=True, timeout=30).splitlines()
     host = next((line[6:] for line in rust if line.startswith("host: ")), None)
     if host not in desktop.HOSTS or "release: 1.99.0" not in rust:
@@ -333,6 +340,15 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None):
         elif triple == desktop.ANDROID:
             build_env = dict(env, CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc,
                              CC_aarch64_linux_android=cc, AR_aarch64_linux_android=str(tools / "llvm-ar"))
+        if use_pgo and pgo.profile_path(src, triple).is_file():
+            build_env = pgo.profile_env(build_env)
+            profile = pgo.rustflags(src, triple, build_env, work)
+            # One target shows whether the shared profile is stale. Others may use less of it.
+            pgo.check(src, build_env, work, triple, required=target == "linux-x86_64")
+            flags = "\x1f".join([build_env["CARGO_ENCODED_RUSTFLAGS"], *profile])
+            build_env = dict(build_env, CARGO_ENCODED_RUSTFLAGS=flags)
+        elif use_pgo:
+            print(f"{triple}: no matching play profile; building without PGO", flush=True)
         desktop.run("cargo", "build", "--frozen", "--release", "--target", triple,
                     *packages, env=build_env, cwd=src)
         release = work / "target" / triple / "release"
@@ -365,9 +381,9 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None):
         yield target, files
 
 
-def build(src, output, product, version, ndk, work, miyoo_sdk=None):
+def build(src, output, product, version, ndk, work, miyoo_sdk=None, use_pgo=False):
     with ExitStack() as rollback:
-        for target, files in build_files(src, output, product, version, ndk, work, miyoo_sdk):
+        for target, files in build_files(src, output, product, version, ndk, work, miyoo_sdk, use_pgo):
             archive = output / f"{product}-{version}-{target}.zip"
             write_zip(archive, files, rollback)
             print(archive.name)
@@ -382,10 +398,11 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--android-ndk", type=Path)
     parser.add_argument("--miyoo-sdk", type=Path)
+    parser.add_argument("--pgo", action="store_true", help="use matching core play profiles")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         build(args.source, args.output, args.product, args.version, args.android_ndk, Path(tmp).resolve(),
-              args.miyoo_sdk)
+              args.miyoo_sdk, args.pgo)
 
 
 if __name__ == "__main__":

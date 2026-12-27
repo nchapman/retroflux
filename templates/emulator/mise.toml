@@ -17,7 +17,17 @@ run = "cargo build --locked --workspace"
 [tasks."build:export"]
 description = "Build the native core and libretro candidate in target/release"
 depends = ["lock"]
-run = "cargo build --release --locked --workspace"
+run = "sh tools/pgo.sh export"
+
+[tasks."pgo:record"]
+description = "Replay trusted local suites to replace libretro/pgo.txt.gz"
+depends = ["lock"]
+run = "sh tools/pgo.sh record"
+
+[tasks."pgo:check"]
+description = "Check whether a play profile still matches this core"
+depends = ["lock"]
+run = "sh tools/pgo.sh check"
 
 [tasks."bench:suite"]
 description = "Build and time one frozen suite; pass --suite NAME after --"

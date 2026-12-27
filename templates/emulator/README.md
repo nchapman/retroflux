@@ -31,6 +31,13 @@ export with the Retroflux frontend on PATH (Linux: use `.so`):
 retroflux run --core target/release/lib{{crate}}_libretro.dylib --headless --frames 60
 ```
 
+Optional: with trusted local paths, frozen suites, Python 3.12+ and
+`rustup component add llvm-tools`, run `mise run pgo:record` to create a
+[play profile](https://github.com/nchapman/retroflux/blob/{{retroflux_rev}}/docs/pgo.md)
+and `mise run pgo:check` to check it. Use `RETROFLUX_PGO=1 mise run build:export`
+to apply it. The same switch works with `verify` and `bench:suite`. Without
+the switch, exports ignore profiles.
+
 Exercise the built library and generate its RetroArch metadata with the
 pinned Lab (Linux: use `.so`):
 
