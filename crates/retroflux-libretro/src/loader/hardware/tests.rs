@@ -5,6 +5,7 @@ fn missing_renderer_is_not_evidence_of_software_gl() {
     assert!(super::check_renderer(None).is_ok());
     assert!(super::check_renderer(Some(c"unknown")).is_ok());
     assert!(super::check_renderer(Some(c"llvmpipe")).is_err());
+    assert!(super::check_renderer(Some(c"Apple Software Renderer")).is_err());
 }
 
 #[cfg(all(target_os = "linux", feature = "gpu"))]

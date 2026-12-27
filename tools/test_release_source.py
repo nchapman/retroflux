@@ -27,9 +27,9 @@ class SourceTests(unittest.TestCase):
     def tag(self):
         recipe.git(self.src, "init", "-q")
         recipe.git(self.src, "add", ".")
-        recipe.git(self.src, "-c", "user.name=Test", "-c", "user.email=test@example.org",
-                   "commit", "-qm", "fixture", "--no-gpg-sign")
-        recipe.git(self.src, "tag", "-a", "v1.2.3", "-m", "release")
+        identity = ("-c", "user.name=Test", "-c", "user.email=test@example.org")
+        recipe.git(self.src, *identity, "commit", "-qm", "fixture", "--no-gpg-sign")
+        recipe.git(self.src, *identity, "tag", "-a", "v1.2.3", "-m", "release", "--no-sign")
         return recipe.git(self.src, "rev-parse", "HEAD")
 
     def test_virtual_frontend_workspace_is_archived_without_local_overrides(self):

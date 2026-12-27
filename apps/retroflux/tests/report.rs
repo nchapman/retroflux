@@ -29,6 +29,10 @@ fn run(scenario: &str, args: &[&str], code: i32) -> Run {
     if !args.contains(&"--list-controllers") {
         cmd.args(["--frames", "3"]);
     }
+    if scenario == "gl-core" {
+        // Test readback and repeats even on a software-only macOS runner.
+        cmd.env("RETROFLUX_ALLOW_SOFTWARE_GPU", "1");
+    }
     if scenario == "save-rtc" {
         fs::write(dir.0.join("game.diag"), b"game").unwrap();
         cmd.arg("game.diag");
