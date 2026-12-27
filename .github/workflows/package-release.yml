@@ -9,6 +9,10 @@ on:
       publish:
         required: true
         type: boolean
+      pgo:
+        description: Use matching play profiles for core releases
+        type: boolean
+        default: false
       recipe:
         description: Full Retroflux revision containing these packaging tools
         required: true
@@ -30,6 +34,7 @@ env:
         (inputs.tag == 'v0.1.0' || inputs.tag == 'v0.1.1') &&
         'retroflux-pico' || github.event.repository.name }}
   TAG: ${{ inputs.tag }}
+  PGO: ${{ inputs.pgo && github.event.repository.name != 'retroflux' }}
 
 defaults:
   run:
@@ -73,8 +78,10 @@ jobs:
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           mkdir dist
+          args=()
+          if [[ "$PGO" == true ]]; then args+=(--pgo); fi
           python3 -B recipe/tools/release_source.py --product "$PRODUCT" --version "${TAG#v}" \
-            --source "$PWD/source" --output "$PWD/dist"
+            --source "$PWD/source" --output "$PWD/dist" "${args[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-source
@@ -109,6 +116,7 @@ jobs:
       - name: Install Rust and native dependencies
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          if [[ "$PGO" == true ]]; then rustup component add llvm-tools; fi
           if [[ "$RUNNER_OS" == Linux ]]; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends pkg-config libudev-dev libasound2-dev
@@ -129,6 +137,7 @@ jobs:
           [[ $(<"$root/REVISION") == "$REVISION" ]]
           mkdir dist
           args=()
+          if [[ "$PGO" == true ]]; then args+=(--pgo); fi
           if [[ "$RUNNER_OS" == Linux && "$PRODUCT" != retroflux ]]; then
             args+=(--android-ndk "${ANDROID_NDK_HOME:?}" --miyoo-sdk "${MIYOO_SDK:?}")
           fi

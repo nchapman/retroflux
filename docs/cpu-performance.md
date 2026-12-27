@@ -108,7 +108,8 @@ static branch and call counts where supported, **not** executed instructions
 or spill counts. On Linux `--perf --json` requests a separate digest-checked
 `perf stat` run for cycles, instructions, branches and misses in user mode.
 It requires working PMU permissions and counts the entire process including
-verification. Use [profiles](profiling.md) and disassembly of the affected
+verification. A core's [play profile](pgo.md) goes stale with these changes:
+record it again, or compare both sides without one. Use [profiles](profiling.md) and disassembly of the affected
 loop to investigate, not as byte-for-byte acceptance criteria.
 
 ## Repin and verify

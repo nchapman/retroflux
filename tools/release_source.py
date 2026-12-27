@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import tomllib
 
+import pgo
 import release_notices
 
 
@@ -22,6 +23,7 @@ REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 GIT = re.compile(r"git\+https://github\.com/nchapman/(retroflux(?:-[a-z][a-z0-9]*)?)\.git\?rev=([a-f0-9]{40})#\2")
 PRIVATE_SUFFIXES = {".sav", ".srm", ".state", ".rfr", ".rfm", ".rft", ".gb", ".gbc", ".gba", ".nes", ".sfc",
                     ".smc", ".chd", ".cue", ".iso", ".bin", ".rom", ".zip", ".pem", ".key"}
+PGO_BUILD = "python3 pgo/pgo.py build"
 HEADER = "crates/retroflux-libretro-sys/libretro.h"
 # These crates omit the repository license from their crates.io packages. Use
 # the commit recorded in the checksummed .cargo_vcs_info.json, never HEAD.
@@ -50,7 +52,7 @@ def export(source, root, version):
     with tarfile.open(archive) as tar:
         for item in tar:
             path = Path(item.name.lower())
-            if (not (item.isfile() or item.isdir()) or path.parts[0] in {"vendor", "target", "notices", "revision", "rebuild.txt"}
+            if (not (item.isfile() or item.isdir()) or path.parts[0] in {"vendor", "target", "notices", "revision", "rebuild.txt", "pgo"}
                     or set(path.parts) & {".cargo", ".gitmodules", ".retroflux", "firmware", "roms", "saves", "recordings"}
                     or path.name.startswith(".env") and path.name != ".env.example"
                     or path.name.endswith(".local.toml") or path.suffix in PRIVATE_SUFFIXES):
@@ -186,7 +188,7 @@ def vendor(source, root, product, version, revision):
     notices(root, packages)
 
 
-def rebuild(product):
+def rebuild(product, profiled=False):
     intro = """From this directory with Rust 1.99.0 and a native C/C++ toolchain installed.
 Use a clean Cargo environment. No network or Git checkout is needed.
 The public commit is in REVISION; see notices/DEPENDENCIES.txt and vendor/ for terms.
@@ -197,6 +199,16 @@ The public commit is in REVISION; see notices/DEPENDENCIES.txt and vendor/ for t
 cargo build --frozen --release -p retroflux -p retroflux-lab -p retroflux-pulse-libretro
 """
     build = f"cargo build --frozen --release --lib -p {product}-libretro"
+    if profiled:
+        # The recipe's build tool goes with the source that needs it.
+        build = PGO_BUILD
+        intro += """Use Python 3.12+ for the commands below. Each prints the library path.
+Targets use libretro/pgo-<target>.txt.gz if present, otherwise libretro/pgo.txt.gz.
+x86_64-unknown-linux-gnu accepts only the shared libretro/pgo.txt.gz.
+Profiled builds need `rustup component add llvm-tools`. Targets without either
+profile use the ordinary release build.
+
+"""
     return intro + f"""Desktop:
 {build}
 
@@ -217,6 +229,23 @@ export AR_aarch64_linux_android="$tools/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
 {build} --target aarch64-linux-android
 """
+
+
+def pgo_enabled(root, product, use_pgo):
+    if not use_pgo or product == "retroflux":
+        return False
+    if not pgo.profiled(root):
+        raise ValueError("--pgo requested but no play profile found in libretro/")
+    return True
+
+
+def add_instructions(root, product, use_pgo=False):
+    profiled = pgo_enabled(root, product, use_pgo)
+    if profiled:
+        (root / "pgo").mkdir()
+        for tool in ("pgo.py", "rust_symbols.py"):
+            (root / "pgo" / tool).write_bytes(Path(__file__).with_name(tool).read_bytes())
+    (root / "REBUILD.txt").write_text(rebuild(product, profiled), encoding="utf-8")
 
 
 def pack(root, archive, source):
@@ -242,7 +271,7 @@ def pack(root, archive, source):
                 tar.addfile(info, io.BytesIO(data))
 
 
-def build(source, output, product, version):
+def build(source, output, product, version, use_pgo=False):
     if product not in PRODUCTS or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
         raise ValueError("expected a known product and stable version")
     if not all(p.is_absolute() and p.is_dir() for p in (source, output)):
@@ -258,9 +287,9 @@ def build(source, output, product, version):
         required = release_notices.required(root, product)
         if not all((root / file).read_bytes().strip() for file in required):
             raise ValueError("missing product notice")
+        add_instructions(root, product, use_pgo)
         vendor(source, root, product, version, revision)
         release_notices.collect(root, product)
-        (root / "REBUILD.txt").write_text(rebuild(product), encoding="utf-8")
         with tempfile.TemporaryDirectory(dir=output) as staging:
             candidate = Path(staging) / archive.name
             pack(root, candidate, source)
@@ -269,11 +298,12 @@ def build(source, output, product, version):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--product", choices=PRODUCTS, required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--pgo", dest="use_pgo", action="store_true", help="package core play-profile rebuild tools")
     try:
         print(build(**vars(parser.parse_args())))
     except (OSError, ValueError, subprocess.SubprocessError) as error:

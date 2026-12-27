@@ -235,6 +235,18 @@ Retroflux commit. Update both references together when changing the recipe.
    not x86 or Android. The Linux runner uses the [handheld SDK](miyoo-mini.md)
    for this target and the NDK for Android ARM64. These checks do not establish
    hardware compatibility or substitute for real-device qualification.
+   Core releases **ignore [play profiles](pgo.md) by default**. To opt in,
+   set `pgo: true` under `with:` in the core’s reusable workflow call and run
+   the [profile check](pgo.md#keep-it-current) before tagging. When packaging manually, pass `--pgo`
+   to both `release_source.py` and `release_build.py` so `REBUILD.txt` matches
+   the binaries. The frontend always builds normally.
+
+   Opting in requires at least one committed profile. Each target uses
+   `libretro/pgo-<target-triple>.txt.gz` first, then `libretro/pgo.txt.gz`.
+   Linux x86-64 accepts only the shared profile; a target override is an error.
+   Without a matching profile the job logs that target and builds it without PGO.
+   A stale target-specific profile fails the build, as does a stale shared
+   profile when used on Linux x86-64.
 3. Verify the complete set and create `SHA256SUMS`. For publication,
    check the tag again and upload source before
    binaries. Check GitHub's asset digests before
