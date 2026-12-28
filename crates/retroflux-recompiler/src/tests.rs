@@ -1139,7 +1139,8 @@ fn separate(compiler: &mut Compiler, board: &mut Board, costs: [u32; 2]) {
 #[test]
 fn a_block_can_part_to_blocks_anywhere() {
     const TURNS: u32 = 10_000;
-    for costs in [[3, 3], [3, 5], [5, 3]] {
+    // The last difference fits no immediate.
+    for costs in [[3, 3], [3, 5], [5, 3], [3, 5000]] {
         for far in [false, true] {
             let Some(mut compiler) = compiler() else {
                 return;

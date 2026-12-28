@@ -671,8 +671,10 @@ impl Assembler for Asm {
     }
 
     fn charge(&mut self, cycles: i32) {
-        let done = self.e.add_imm(BUDGET, BUDGET, cycles.wrapping_neg() as u32);
-        debug_assert!(done, "charges are small");
+        if !self.e.add_imm(BUDGET, BUDGET, cycles.wrapping_neg() as u32) {
+            self.e.imm(T2, cycles as u32);
+            self.e.subs(BUDGET, BUDGET, T2);
+        }
     }
 
     fn expect_time(&mut self, cycles: u32) -> Label {
