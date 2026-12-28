@@ -74,6 +74,10 @@ If the public starter pin predates the toolkit, first move the SDK and Lab
 together to a trusted revision that includes it. Refresh the lockfile and
 run the checks again. Keep recording support out of normal dependencies.
 
+A [recompiler](recompiler.md) comes after a working interpreter, if one is
+needed at all. Add `retroflux-recompiler` from the same source and revision as
+`retroflux-cpu`.
+
 When adding hardware, keep address mapping and register access rules local;
 use [shared register counters](execution-coverage.md) for reporting.
 Once `retroflux.toml` declares suites, it also

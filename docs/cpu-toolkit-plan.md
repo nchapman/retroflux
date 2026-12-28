@@ -180,17 +180,9 @@ The maintainer compares results across ports, improves generated code where warr
 
 **Exit:** Eight idiomatic examples on a common revision, one execution path each, documented performance and a clear route for a ninth CPU. A new author should be able to define encodings, describe operands, write semantics, integrate timing and memory, and obtain useful compile-time and runtime checks without inventing a decoder or learning compiler tricks.
 
-### Future experiment: dynamic recompilation
+### Dynamic recompilation
 
-A dynamic recompiler (JIT) translates a block of guest instructions into native code at runtime and caches it for reuse. A hot loop could avoid repeated decoding and dispatch, and keep intermediate values in host registers. This is a research direction, not a change to the single-interpreter plan. Direct execution stays safe Rust and needs no compiler.
-
-**Share the compiler machinery, not the guest architecture.** Reuse `#[decoder]` encodings and generic `Word` arithmetic where possible. The [expression recorder](../crates/retroflux-cpu/src/record.rs) handles short, pure computations only. Don't chain its trees across instructions. Instead, try a bounded, flat intermediate representation (IR) that separates arithmetic from ordered effects such as bus reads, faults and retirement.
-
-The guest decides where a block can run and when it must stop. On PSX, the instruction after a load can still see the old register value. A block must also preserve branch delay slots, respect device deadlines and match what the instruction cache would fetch, not just what's currently in RAM.
-
-1. Evaluate short integer blocks in safe Rust. From identical starting states, compare registers, pending operations, cycles and ordered bus effects against the current interpreter at each exit.
-2. If that works, trial an optional native backend such as Cranelift outside the toolkit. Review generated memory accesses, executable memory and calls into generated code as a separate safety boundary.
-3. Verify frozen replays and save-state restores. Measure compilation cost, warm execution and end-to-end elapsed time separately. Faster dispatch won't accelerate GPU or audio work.
+This plan covers interpreters. A dynamic recompiler translates blocks of guest instructions into native code at runtime. The experiment proposed here became [retroflux-recompiler](recompiler.md), a separate crate with its own code generators. It uses the `Word` arithmetic of the toolkit, so a core still writes each instruction once, and keeps its interpreter as the reference. The [expression recorder](../crates/retroflux-cpu/src/record.rs) remains for short, pure computations.
 
 ## Verification and feedback time
 

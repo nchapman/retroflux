@@ -44,6 +44,10 @@ run = [
     "python3 -B -m tools.cpu_gate.smoke target/release/examples/cpu_bench",
 ]
 
+[tasks."recompiler:check"]
+description = "Compare generated code with an interpreter on random programs"
+run = "cargo test --locked --release -p retroflux-recompiler"
+
 [tasks."cpu:bench"]
 description = "Compare trusted CPU toolkit revisions in isolated release builds"
 run = "python3 -B -m tools.cpu_gate bench"
@@ -128,6 +132,7 @@ run = [
     { task = "saves:recovery" },
     "python3 -B -m unittest discover -s tools/cpu_gate -t .",
     "cargo test --locked -p retroflux-cpu --example cpu_bench",
+    { task = "recompiler:check" },
     "python3 -B tools/test_coverage.py",
     { task = "release:check" },
     "python3 -B tools/playtest_tests.py",

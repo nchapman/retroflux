@@ -1,0 +1,616 @@
+//! What a core can rely on, however strange its machine is.
+
+use retroflux_recompiler::testing::{Lockstep, Subject, shrink};
+use retroflux_recompiler::*;
+
+const SIZE: usize = 1 << 20;
+const DEVICE: u32 = 0x9000_0000;
+const START: u32 = 0x100;
+
+/// What the device does when it is written to.
+#[derive(Clone, Copy)]
+enum Device {
+    Nothing,
+    Overwrite([u32; 2]),
+    Stop,
+    Shrink,
+}
+
+struct Board {
+    regs: Vec<u32>,
+    ram: Vec<u8>,
+    map: CodeMap,
+    device: Device,
+}
+
+impl Board {
+    fn new(device: Device) -> Self {
+        Self {
+            regs: vec![0; 8],
+            ram: vec![0; SIZE],
+            map: CodeMap::new(SIZE),
+            device,
+        }
+    }
+}
+
+impl Machine for Board {
+    fn parts(&mut self) -> Parts<'_> {
+        Parts {
+            registers: &mut self.regs,
+            regions: [&mut self.ram, &mut []],
+            code_map: &mut self.map,
+        }
+    }
+    fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> Option<u32> {
+        None
+    }
+    fn store(&mut self, clock: &mut Clock<'_>, _: u32, _: u32, _: u32) -> Option<()> {
+        match self.device {
+            Device::Nothing => {}
+            Device::Overwrite(words) => words.map(|at| self.map.wrote(at)).into_iter().collect(),
+            Device::Stop => clock.stop(),
+            Device::Shrink => {
+                self.ram.truncate(SIZE / 2);
+                self.ram.shrink_to_fit();
+            }
+        }
+        Some(())
+    }
+    fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
+        self.regs[3] = 77;
+        1
+    }
+}
+
+fn layout(exact: bool) -> Layout {
+    Layout {
+        slots: 8,
+        lines: 0,
+        shortest: 4,
+        exact,
+        regions: vec![Region {
+            mask: !(SIZE as u32 - 1),
+            value: 0,
+            size: SIZE as u32,
+            holds_code: true,
+        }],
+    }
+}
+
+// One that walks what was recorded, and one that generates code at once.
+fn compilers(exact: bool) -> impl Iterator<Item = Compiler> {
+    let recorded = Patience {
+        least: u32::MAX,
+        most: u32::MAX,
+        cycles: 1,
+    };
+    [recorded, Patience::NONE]
+        .into_iter()
+        .filter_map(move |patience| {
+            let mut compiler = Compiler::new(layout(exact))?;
+            compiler.set_patience(patience);
+            Some(compiler)
+        })
+}
+
+struct Each<F>(F);
+
+impl<F: for<'b> Fn(&'b Builder, &Here<'b>) -> Flow<'b>> Guest for Each<F> {
+    fn source(&self, pc: u32) -> Source {
+        Source::Ram(pc)
+    }
+    fn translate<'b>(&mut self, builder: &'b Builder, here: &Here<'b>) -> Step<'b> {
+        Step {
+            size: 4,
+            cost: 1,
+            flow: (self.0)(builder, here),
+        }
+    }
+}
+
+// Says what the closure is, which the compiler does not see by itself.
+fn each<F>(translate: F) -> Each<F>
+where
+    F: for<'b> Fn(&'b Builder, &Here<'b>) -> Flow<'b>,
+{
+    Each(translate)
+}
+
+// Blocks of up to eight instructions.
+fn run<F>(compiler: &mut Compiler, board: &mut Board, deadline: u64, translate: F) -> Left
+where
+    F: for<'b> Fn(&'b Builder, &Here<'b>) -> Flow<'b>,
+{
+    compiler.run(board, START, 0, deadline, |_, builder| {
+        record(&mut each(translate), builder, START.into(), 8);
+    })
+}
+
+fn tell_device<'b>(builder: &'b Builder, retry: Option<Retry>) -> Flow<'b> {
+    let access = Access {
+        width: Width::Word,
+        region: None,
+        extra: None,
+        clock: 0,
+        note: 0,
+        retry,
+    };
+    builder.store(Sym::Imm(DEVICE), Sym::Imm(1), access);
+    Flow::Next
+}
+
+#[test]
+fn a_store_that_changes_several_words_stops_the_block_it_changes() {
+    let (ours, other) = (START + 4, 0x200);
+    for words in [[ours, other], [other, ours]] {
+        for mut compiler in compilers(false) {
+            let mut board = Board::new(Device::Overwrite(words));
+            compiler.run(&mut board, other, 0, 1, |_, builder| {
+                builder.source(other, other + 4);
+                builder.exit(Sym::Imm(0), 1, None);
+            });
+            let left = run(&mut compiler, &mut board, 100, |builder, here| {
+                if here.pc == START {
+                    return tell_device(builder, Some(here.retry(false)));
+                }
+                builder.set(1, Sym::Imm(0xbad));
+                Flow::Next
+            });
+            assert_eq!((left.pc, left.next), (START, Next::Interpret));
+            assert_eq!(board.regs[1], 0, "ran what was overwritten");
+        }
+    }
+}
+
+#[test]
+fn with_exact_deadlines_nothing_is_interpreted_once_the_time_is_up() {
+    for exact in [false, true] {
+        for (device, deadline) in [(Device::Nothing, 1), (Device::Stop, 100)] {
+            for mut compiler in compilers(exact) {
+                let mut board = Board::new(device);
+                let left = run(&mut compiler, &mut board, deadline, |builder, here| {
+                    if here.pc != START {
+                        return Flow::Interpret;
+                    }
+                    tell_device(builder, None)
+                });
+                assert_eq!((left.pc, left.now), (START + 4, 1));
+                let next = if exact { Next::Run } else { Next::Interpret };
+                assert_eq!(left.next, next);
+                // With time left, it says what to do.
+                let left = compiler.run(&mut board, left.at(), 1, 9, |_, _| {});
+                assert_eq!((left.now, left.next), (1, Next::Interpret));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_deadline_can_be_as_far_away_as_time_goes() {
+    for mut compiler in compilers(true) {
+        let mut board = Board::new(Device::Nothing);
+        let left = compiler.run(&mut board, START, 0, u64::MAX, |_, builder| {
+            builder.exit(Sym::Imm(START), 1 << 20 | 1, None);
+        });
+        assert!(left.now > 1 << 20);
+        assert_eq!(left.next, Next::Run);
+    }
+}
+
+#[test]
+fn a_slot_that_fails_after_a_call_is_left_to_the_interpreter() {
+    for mut compiler in compilers(false) {
+        let mut board = Board::new(Device::Nothing);
+        (board.regs[1], board.regs[3]) = (0x300, 5);
+        // Jumps to r1 and links to it. The call reads r1 and changes r3.
+        let left = run(&mut compiler, &mut board, 100, |builder, here| {
+            if here.pc == START {
+                let target = builder.get(1);
+                builder.set(1, Sym::Imm(START + 8));
+                return Flow::Jump { target, slot: true };
+            }
+            let failed = builder.call_with(0, Sym::Imm(0), here.clock, &[1], &[3]);
+            here.interpret_if(!failed.is_zero());
+            Flow::Next
+        });
+        assert_eq!(left.at(), At::from(START));
+        assert_eq!((left.now, left.next), (0, Next::Interpret));
+        assert_eq!((board.regs[1], board.regs[3]), (0x300, 5));
+    }
+}
+
+#[test]
+fn a_slot_can_call_what_cannot_fail() {
+    for mut compiler in compilers(false) {
+        let mut board = Board::new(Device::Nothing);
+        board.regs[1] = 0x300;
+        let left = run(&mut compiler, &mut board, 1, |builder, here| {
+            if here.pc == START {
+                let target = builder.get(1);
+                builder.set(1, Sym::Imm(START + 8));
+                return Flow::Jump { target, slot: true };
+            }
+            builder.call_with(0, Sym::Imm(0), here.clock, &[1], &[3]);
+            Flow::Next
+        });
+        assert_eq!((left.pc, left.now), (0x300, 2));
+        assert_eq!((board.regs[1], board.regs[3]), (START + 8, 77));
+    }
+}
+
+#[test]
+#[should_panic(expected = "before it could fail")]
+fn an_instruction_cannot_fail_after_it_changed_the_context() {
+    let builder = Builder::default();
+    let mut guest = each(|builder, here| {
+        builder.set_context(5);
+        here.interpret_if(builder.call(0, Sym::Imm(0), 0).is_zero());
+        Flow::Next
+    });
+    record(&mut guest, &builder, START.into(), 1);
+}
+
+#[test]
+#[should_panic(expected = "after a call changed registers")]
+fn an_instruction_cannot_fail_after_a_call_that_changes_registers() {
+    let mut compiler = compilers(false).next();
+    // Nothing to test on this host.
+    let compiler = compiler.as_mut().expect("after a call changed registers");
+    run(
+        compiler,
+        &mut Board::new(Device::Nothing),
+        1,
+        |builder, here| {
+            let retry = here.retry(false);
+            builder.call_with(0, Sym::Imm(0), 0, &[], &[3]);
+            tell_device(builder, Some(retry))
+        },
+    );
+}
+
+// Generated code cannot unwind, so this ends the process.
+#[test]
+fn a_machine_cannot_shrink_its_memory_during_a_call() {
+    const CHILD: &str = "RECOMPILER_SHRINKS";
+    if std::env::var_os(CHILD).is_some() {
+        let mut compiler = compilers(false).last().unwrap();
+        run(
+            &mut compiler,
+            &mut Board::new(Device::Shrink),
+            1,
+            |builder, _| tell_device(builder, None),
+        );
+        return;
+    }
+    if compilers(false).next().is_none() {
+        return;
+    }
+    let name = "a_machine_cannot_shrink_its_memory_during_a_call";
+    let child = this_test()
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(!child.status.success(), "it went on");
+    let said = String::from_utf8_lossy(&child.stderr);
+    assert!(said.contains("replaced its memory"), "{said}");
+}
+
+/// Its device takes ten cycles that nothing foresees.
+struct Late(Board);
+
+impl Machine for Late {
+    fn parts(&mut self) -> Parts<'_> {
+        self.0.parts()
+    }
+    fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> Option<u32> {
+        None
+    }
+    fn store(&mut self, clock: &mut Clock<'_>, _: u32, _: u32, _: u32) -> Option<()> {
+        clock.charge(10);
+        Some(())
+    }
+    fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
+        0
+    }
+}
+
+impl Subject for Late {
+    type State = ();
+    fn interpret(&mut self, at: At, now: u64) -> (At, u64) {
+        (at, now + 11)
+    }
+    fn record(&mut self, at: At, builder: &Builder) {
+        tell_device(builder, None);
+        builder.exit(Sym::Imm(at.pc), 1, None);
+    }
+    fn state(&mut self) {}
+}
+
+#[test]
+fn lockstep_notices_a_block_that_ends_late() {
+    let Some(mut lockstep) = Lockstep::new(layout(true)) else {
+        return;
+    };
+    let late = lockstep.run(|| Late(Board::new(Device::Nothing)), START, 500, 1);
+    assert!(late.unwrap_err().to_string().contains("by cycle"));
+}
+
+#[test]
+fn shrinking_leaves_only_what_fails() {
+    let program: Vec<u32> = (1..=50).collect();
+    // Needs two that are far apart.
+    let fails = |program: &[u32]| program[6] == 7 && program[40] == 41;
+    let least = shrink(program, &0, fails);
+    let left: Vec<_> = least.iter().filter(|op| **op != 0).collect();
+    assert_eq!((least.len(), left), (50, vec![&7, &41]));
+    assert_eq!(shrink(Vec::new(), &0, |_| true), []);
+}
+
+#[test]
+fn a_call_can_read_what_an_earlier_instruction_changed() {
+    for mut compiler in compilers(false) {
+        let mut board = Board::new(Device::Nothing);
+        let left = run(&mut compiler, &mut board, 2, |builder, here| {
+            if here.pc == START {
+                builder.set(2, Sym::Imm(9));
+                return Flow::Next;
+            }
+            // The access can still go back: r2 is as it was before this one.
+            let retry = here.retry(false);
+            builder.set(1, Sym::Imm(7));
+            builder.call_with(0, Sym::Imm(0), here.clock, &[2], &[]);
+            tell_device(builder, Some(retry));
+            Flow::End
+        });
+        assert_eq!((left.pc, left.now), (START + 8, 2));
+        assert_eq!(board.regs[1..3], [7, 9]);
+    }
+}
+
+#[test]
+fn what_a_declined_instruction_recorded_does_not_count() {
+    for mut compiler in compilers(false) {
+        let mut board = Board::new(Device::Nothing);
+        let left = run(&mut compiler, &mut board, 1, |builder, here| {
+            let retry = here.retry(false);
+            builder.call_with(0, Sym::Imm(0), 0, &[], &[3]);
+            tell_device(builder, Some(retry));
+            Flow::Interpret
+        });
+        assert_eq!((left.pc, left.now, left.next), (START, 0, Next::Interpret));
+        assert_eq!(board.regs[3], 0);
+    }
+}
+
+// Runs this program again, through an emulator if the tests need one.
+fn this_test() -> std::process::Command {
+    let this = std::env::current_exe().unwrap();
+    let runner = std::env::var("RECOMPILER_TEST_RUNNER").unwrap_or_default();
+    let mut words = runner.split_whitespace();
+    let Some(program) = words.next() else {
+        return std::process::Command::new(this);
+    };
+    let mut command = std::process::Command::new(program);
+    command.args(words).arg(this);
+    command
+}
+
+fn with_regions(places: [(u32, u32); 2]) {
+    let regions = places.map(|(mask, value)| Region {
+        mask,
+        value,
+        size: 1 << 10,
+        holds_code: false,
+    });
+    let _ = Compiler::new(Layout {
+        regions: regions.to_vec(),
+        ..layout(false)
+    });
+}
+
+#[test]
+fn regions_can_be_told_apart_by_any_bit_that_both_look_at() {
+    with_regions([(0xff80_0000, 0), (0xffff_fc00, 0x1f80_0000)]);
+}
+
+#[test]
+#[should_panic(expected = "two regions share addresses")]
+fn regions_cannot_share_addresses() {
+    with_regions([(0x8000_0000, 0), (0x4000_0000, 0)]);
+}
+
+#[test]
+#[should_panic(expected = "a region that no address belongs to")]
+fn a_region_has_to_have_addresses() {
+    with_regions([(0x8000_0000, 1), (0x8000_0000, 0x8000_0000)]);
+}
+
+/// Instructions that do nothing and take this long. Goes to r1 after them.
+struct Costs(&'static [u32]);
+
+impl Guest for Costs {
+    fn source(&self, pc: u32) -> Source {
+        Source::Ram(pc)
+    }
+    fn translate<'b>(&mut self, builder: &'b Builder, here: &Here<'b>) -> Step<'b> {
+        let index = (here.pc - START) as usize / 4;
+        let target = builder.get(1);
+        Step {
+            size: 4,
+            cost: self.0[index],
+            flow: if index + 1 < self.0.len() {
+                Flow::Next
+            } else {
+                Flow::Jump {
+                    target,
+                    slot: false,
+                }
+            },
+        }
+    }
+}
+
+fn run_costs(exact: bool, costs: &'static [u32], deadline: u64) -> Vec<Left> {
+    let run = |mut compiler: Compiler| {
+        let mut board = Board::new(Device::Nothing);
+        board.regs[1] = 0x300;
+        compiler.run(&mut board, START, 0, deadline, |_, builder| {
+            record(&mut Costs(costs), builder, START.into(), 8);
+        })
+    };
+    compilers(exact).map(run).collect()
+}
+
+#[test]
+fn a_block_that_takes_no_time_does_not_run_on() {
+    for left in run_costs(false, &[0, 0], 10) {
+        // The core interprets what follows, so this cannot go round for ever.
+        assert_eq!((left.pc, left.now, left.next), (0x300, 0, Next::Interpret));
+    }
+}
+
+#[test]
+fn an_exact_deadline_comes_before_an_instruction_that_takes_no_time() {
+    for left in run_costs(true, &[1, 0], 1) {
+        assert_eq!((left.pc, left.now, left.next), (START, 0, Next::Finish));
+    }
+    for left in run_costs(true, &[1, 0], 2) {
+        assert_eq!((left.pc, left.now), (0x300, 1));
+    }
+}
+
+#[test]
+fn a_misaligned_address_is_refused_whether_or_not_it_is_known() {
+    for is_known in [false, true] {
+        for is_load in [false, true] {
+            for mut compiler in compilers(false) {
+                let mut board = Board::new(Device::Nothing);
+                board.regs[1] = 0x201;
+                board.ram[0x200] = 7;
+                let left = run(&mut compiler, &mut board, 100, |builder, here| {
+                    let address = if is_known {
+                        Sym::Imm(0x201)
+                    } else {
+                        builder.get(1)
+                    };
+                    let access = Access {
+                        width: Width::Half,
+                        region: Some(0),
+                        extra: None,
+                        clock: here.clock,
+                        note: 0,
+                        retry: Some(here.retry(false)),
+                    };
+                    if is_load {
+                        let value = builder.load(address, false, access);
+                        builder.set(2, value.wrapping_add(builder.get(3)));
+                    } else {
+                        builder.store(address, Sym::Imm(9), access);
+                    }
+                    Flow::End
+                });
+                assert_eq!((left.pc, left.now, left.next), (START, 0, Next::Interpret));
+                assert_eq!((board.regs[2], board.ram[0x200]), (0, 7));
+            }
+        }
+    }
+}
+
+/// Steps between two instructions that set r1, and records them wrongly.
+struct Wrong {
+    board: Board,
+    how: How,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum How {
+    Right,
+    Register,
+    Address,
+    Time,
+}
+
+impl Machine for Wrong {
+    fn parts(&mut self) -> Parts<'_> {
+        self.board.parts()
+    }
+    fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> Option<u32> {
+        None
+    }
+    fn store(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u32) -> Option<()> {
+        None
+    }
+    fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
+        0
+    }
+}
+
+impl Subject for Wrong {
+    type State = u32;
+    fn interpret(&mut self, at: At, now: u64) -> (At, u64) {
+        self.board.regs[1] = 5;
+        (At::from(at.pc ^ 4), now + 1)
+    }
+    fn record(&mut self, at: At, builder: &Builder) {
+        let is = |how| self.how == how;
+        builder.set(1, Sym::Imm(if is(How::Register) { 6 } else { 5 }));
+        let next = at.pc ^ if is(How::Address) { 8 } else { 4 };
+        builder.exit(Sym::Imm(next), if is(How::Time) { 2 } else { 1 }, None);
+    }
+    fn state(&mut self) -> u32 {
+        self.board.regs[1]
+    }
+}
+
+#[test]
+fn lockstep_notices_whatever_is_wrong() {
+    let Some(mut lockstep) = Lockstep::new(layout(false)) else {
+        return;
+    };
+    for how in [How::Right, How::Register, How::Address, How::Time] {
+        let make = || Wrong {
+            board: Board::new(Device::Nothing),
+            how,
+        };
+        let result = lockstep.run(make, START, 50, 1);
+        assert_eq!(result.is_ok(), how == How::Right, "{how:?}");
+        // The recording is wrong already, not only the code for it.
+        assert!(result.err().is_none_or(|mismatch| !mismatch.only_generated));
+    }
+}
+
+/// Goes round without taking time, which no program may.
+struct Stuck(Board);
+
+impl Machine for Stuck {
+    fn parts(&mut self) -> Parts<'_> {
+        self.0.parts()
+    }
+    fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> Option<u32> {
+        None
+    }
+    fn store(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u32) -> Option<()> {
+        None
+    }
+    fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
+        0
+    }
+}
+
+impl Subject for Stuck {
+    type State = ();
+    fn interpret(&mut self, at: At, now: u64) -> (At, u64) {
+        (at, now)
+    }
+    fn record(&mut self, _: At, _: &Builder) {}
+    fn state(&mut self) {}
+}
+
+#[test]
+#[should_panic(expected = "takes no time")]
+fn lockstep_does_not_wait_for_a_program_that_takes_no_time() {
+    let mut lockstep = Lockstep::new(layout(true)).expect("takes no time");
+    let _ = lockstep.run(|| Stuck(Board::new(Device::Nothing)), START, 50, 1);
+}

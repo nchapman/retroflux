@@ -74,6 +74,7 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-signal](signal.md) | Emulator-side level integration |
 | [retroflux-cpu](../crates/retroflux-cpu/src/lib.rs) | Shared CPU implementation toolkit and [performance gate](cpu-performance.md) |
 | [retroflux-cpu-macros](../crates/retroflux-cpu-macros/src/lib.rs) | Compile-time expansion for CPU decoders |
+| [retroflux-recompiler](recompiler.md) | Shared machinery for dynamic recompilers: blocks, code generation, block discovery and lockstep tests |
 | [retroflux-dsp](dsp.md) | Fixed-point audio arithmetic, Q16 low-pass filtering and bounded stereo staging |
 | [retroflux-sdk](../crates/retroflux-sdk/src/lib.rs) | Safe `Emulator` API and `NativeSession` |
 | [retroflux-graphics](../crates/retroflux-graphics/src/lib.rs) | Optional GL Core, GLES and Vulkan context and frame bindings for [direct renderers](sdk-video.md) |
