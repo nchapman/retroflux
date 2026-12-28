@@ -480,8 +480,10 @@ impl Assembler for Asm {
 
     fn charge(&mut self, cycles: i32) {
         let op = if cycles < 0 { Dp::Add } else { Dp::Sub };
-        let done = self.e.dp_imm(op, BUDGET, BUDGET, cycles.unsigned_abs());
-        debug_assert!(done, "charges are small");
+        if !self.e.dp_imm(op, BUDGET, BUDGET, cycles.unsigned_abs()) {
+            self.e.imm(FAR, cycles.unsigned_abs());
+            self.e.dp(op, BUDGET, BUDGET, FAR);
+        }
     }
 
     fn expect_time(&mut self, cycles: u32) -> Label {
