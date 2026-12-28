@@ -77,7 +77,7 @@ fn the_library_groups_complete_disc_sets_before_core_selection() {
         let args = command()
             .try_get_matches_from(["ui", dir.path().to_str().unwrap()])
             .unwrap();
-        let (mut menu, _) = setup(&args).unwrap();
+        let mut menu = setup(&args).unwrap();
         settle(&mut menu);
         (0..)
             .map_while(|i| menu.apply(Message::Browse(i)).map(|game| game.name))
@@ -91,7 +91,7 @@ fn the_library_groups_complete_disc_sets_before_core_selection() {
 #[test]
 fn demo_and_browse_only_do_not_enable_playback() {
     let args = command().try_get_matches_from(["ui"]).unwrap();
-    assert!(setup(&args).unwrap().1.is_none());
+    assert!(setup(&args).unwrap().resolver().is_none());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     fs::create_dir_all(path.join("ROMs/psx")).unwrap();
@@ -101,8 +101,8 @@ fn demo_and_browse_only_do_not_enable_playback() {
     let args = command()
         .try_get_matches_from(["ui", path.to_str().unwrap(), "--browse-only"])
         .unwrap();
-    let (mut menu, resolver) = setup(&args).unwrap();
-    assert!(resolver.is_none());
+    let mut menu = setup(&args).unwrap();
+    assert!(menu.resolver().is_none());
     settle(&mut menu);
     assert!(!menu.playable());
     assert!(menu.apply(Message::Browse(0)).is_none());
@@ -123,10 +123,10 @@ fn theme_options_accept_the_automatic_theme_or_an_explicit_override() {
     assert!(setup(&args).is_err());
     fs::create_dir(path.join("Theme")).unwrap();
     let plain = command().try_get_matches_from(["ui", root]).unwrap();
-    assert!(setup(&plain).unwrap().1.is_some());
+    assert!(setup(&plain).unwrap().resolver().is_some());
     assert!(setup(&args).is_err());
     fs::write(path.join("Theme/capabilities.xml"), r#"<themeCapabilities><variant name="full"><selectable>true</selectable></variant></themeCapabilities>"#).unwrap();
-    assert!(setup(&args).unwrap().1.is_some());
+    assert!(setup(&args).unwrap().resolver().is_some());
     let other = path.join("Other");
     fs::rename(path.join("Theme"), &other).unwrap();
     // Explicit themes must still work when automatic discovery is unsafe.
@@ -142,7 +142,7 @@ fn theme_options_accept_the_automatic_theme_or_an_explicit_override() {
             other.to_str().unwrap(),
         ])
         .unwrap();
-    assert!(setup(&args).unwrap().1.is_some());
+    assert!(setup(&args).unwrap().resolver().is_some());
 }
 
 #[test]

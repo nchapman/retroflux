@@ -3,8 +3,10 @@
 The desktop, [Android](android.md) and [Linux handheld](handheld.md) launchers run the same
 [Rust frontend](../crates/retroflux-frontend/src/application.rs).
 Run `mise run ui` to try it on desktop.
-Without arguments it generates 10,000 entries per system, keeps favorites in
-memory and never opens a ROM or loads a core. Pass the parent of `ROMs/`, e.g.
+Without arguments, Linux and Windows show a demo with 10,000 generated entries
+per system. It keeps favorites in memory and never opens a ROM or loads a core.
+macOS opens [the folder you chose in the app](library.md#choose-a-folder-in-the-app)
+or asks for one. Pass the parent of `ROMs/`, e.g.
 `mise run ui -- "$HOME/Retroflux"`, to [launch games](library.md#launch-games).
 Use a trusted root: it can contain executable cores. Add `--browse-only`
 to disable playback.

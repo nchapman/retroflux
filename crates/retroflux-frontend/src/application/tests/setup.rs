@@ -1,0 +1,345 @@
+//! Drive setup exactly as a host does: buttons in, requests out, answers back.
+use super::*;
+use crate::Installation;
+use crate::emulators::InstalledCores;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+type App = Application<GameScreen<Recorder>>;
+
+/// Facts from two kinds of host. Android needs permission first; both must
+/// otherwise reach the same library in the same way.
+struct Host {
+    dir: tempfile::TempDir,
+    access: bool,
+    package: bool,
+    choosing: bool,
+}
+
+impl Host {
+    fn new(android: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let cores = dir.path().join("cores");
+        fs::create_dir(&cores).unwrap();
+        let name = if android {
+            "libretroflux_gb_libretro.so".into()
+        } else {
+            format!("retroflux_gb_libretro{}", std::env::consts::DLL_SUFFIX)
+        };
+        fs::write(cores.join(name), []).unwrap();
+        Self {
+            dir,
+            access: !android,
+            package: android,
+            choosing: false,
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().canonicalize().unwrap().join(name)
+    }
+
+    fn start(&self) -> App {
+        let cores = self.path("cores");
+        Application::installed(
+            if self.package {
+                Platform::Android
+            } else {
+                Platform::Desktop
+            },
+            Installation {
+                data: self.path("data"),
+                cores: if self.package {
+                    InstalledCores::Package(cores)
+                } else {
+                    InstalledCores::Bundled(cores)
+                },
+                home: self.path("Retroflux"),
+                storage_access: self.access,
+                choosing: self.choosing,
+                previous: self.package.then(|| self.path("previous")),
+            },
+        )
+    }
+
+    fn games(&self, name: &str) -> PathBuf {
+        let path = self.path(name);
+        fs::create_dir_all(path.join("gb")).unwrap();
+        fs::write(path.join("gb/Game.gb"), []).unwrap();
+        path
+    }
+}
+
+/// Press the row with this action, wherever it is in the list.
+fn choose(app: &mut App, action: crate::setup::Action) -> Option<Request> {
+    for _ in 0..8 {
+        app.draw(&mut Surface::default(), (640, 480), || {})
+            .unwrap();
+        if app.frame.as_ref().unwrap().confirm() == Some(&Message::Setup(action)) {
+            return app.input(Event::Button(Button::A, false));
+        }
+        app.input(Event::Button(Button::Down, false));
+    }
+    panic!("{action:?} is not offered");
+}
+
+use crate::setup::Action;
+
+fn pick(app: &mut App, folder: &Path) {
+    let request = choose(app, Action::Choose);
+    let request = if matches!(request, Some(Request::ChooseFolder)) {
+        request
+    } else {
+        assert!(request.is_none(), "explain before asking for permission");
+        let request = choose(app, Action::Allow);
+        assert!(matches!(request, Some(Request::StorageAccess)));
+        app.input(Event::StorageAccess(true))
+    };
+    assert!(matches!(request, Some(Request::ChooseFolder)));
+    assert!(app.input(Event::Folder(Ok(Some(folder.into())))).is_none());
+}
+
+fn first_game(app: &mut App) -> Launch {
+    settle(app);
+    app.draw(&mut Surface::default(), (640, 480), || {})
+        .unwrap();
+    press_play(app, Button::A)
+}
+
+#[test]
+fn every_host_reaches_the_same_library_and_remembers_it() {
+    for android in [false, true] {
+        let mut host = Host::new(android);
+        let folder = host.path("Emulation");
+        host.games("Emulation/roms");
+        let mut app = host.start();
+        assert!(!app.can_go_back(), "Back leaves the app on first launch");
+        assert!(!app.playable());
+        pick(&mut app, &folder);
+        let game = first_game(&mut app).game;
+        assert_eq!(game.path, folder.join("roms/gb/Game.gb"));
+        let saves = app.resolver().unwrap().resolve(&game).unwrap();
+        assert_eq!(saves.saves(), folder.join("Saves"));
+        // The next launch opens it directly, without another question.
+        host.access = true;
+        let mut app = host.start();
+        assert_eq!(first_game(&mut app).game.path, game.path);
+    }
+}
+
+#[test]
+fn a_games_folder_is_used_in_place_with_saves_in_the_home_folder() {
+    let host = Host::new(false);
+    let games = host.games("Games");
+    let mut app = host.start();
+    pick(&mut app, &games);
+    assert!(app.resolver().is_none(), "ask before using the folder");
+    choose(&mut app, Action::UseGames);
+    let game = first_game(&mut app).game;
+    assert_eq!(game.path, games.join("gb/Game.gb"));
+    let selected = app.resolver().unwrap().resolve(&game).unwrap();
+    assert_eq!(selected.saves(), host.path("Retroflux/Saves"));
+    assert_eq!(fs::read_dir(&games).unwrap().count(), 1);
+    assert!(!host.path("Retroflux/ROMs").exists());
+}
+
+#[test]
+fn a_new_library_is_created_only_when_asked() {
+    let host = Host::new(false);
+    let empty = host.path("Empty");
+    fs::create_dir(&empty).unwrap();
+    let mut app = host.start();
+    pick(&mut app, &empty);
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    choose(&mut app, Action::CreateHere);
+    assert!(empty.join("ROMs/gb").is_dir());
+    assert!(app.resolver().is_some());
+    let mut app = Host::new(false).start();
+    choose(&mut app, Action::Home);
+    assert!(app.resolver().is_some());
+}
+
+#[test]
+fn cancelling_or_failing_keeps_the_current_library() {
+    let host = Host::new(false);
+    let first = host.path("First");
+    host.games("First/ROMs");
+    let mut app = host.start();
+    pick(&mut app, &first);
+    let saved = fs::read(host.path("data/library.toml")).unwrap();
+    for answer in [
+        Ok(None),
+        Err("Choose a folder on this device.".to_owned()),
+        Ok(Some(host.path("missing"))),
+    ] {
+        app.setup.as_mut().unwrap().show();
+        assert!(matches!(
+            choose(&mut app, Action::Choose),
+            Some(Request::ChooseFolder)
+        ));
+        app.input(Event::Folder(answer));
+        assert!(app.setup_visible());
+        assert!(app.can_go_back());
+        app.input(Event::Back);
+        assert!(!app.setup_visible());
+        assert_eq!(
+            first_game(&mut app).game.path,
+            first.join("ROMs/gb/Game.gb")
+        );
+    }
+    assert_eq!(fs::read(host.path("data/library.toml")).unwrap(), saved);
+}
+
+#[test]
+fn a_late_or_unrequested_folder_changes_nothing() {
+    let host = Host::new(false);
+    let games = host.path("Games");
+    host.games("Games/ROMs");
+    let mut app = host.start();
+    app.input(Event::Folder(Ok(Some(games.clone()))));
+    choose(&mut app, Action::Choose);
+    app.input(Event::Back);
+    app.input(Event::Folder(Ok(Some(games))));
+    assert!(app.resolver().is_none());
+    assert!(!host.path("data/library.toml").exists());
+}
+
+#[test]
+fn denied_access_can_be_retried_and_app_storage_never_needs_it() {
+    let host = Host::new(true);
+    let mut app = host.start();
+    assert!(choose(&mut app, Action::Choose).is_none());
+    choose(&mut app, Action::Allow);
+    assert!(app.input(Event::StorageAccess(false)).is_none());
+    assert!(matches!(
+        choose(&mut app, Action::Allow),
+        Some(Request::StorageAccess)
+    ));
+    app.input(Event::Back);
+    app.input(Event::Back);
+    assert!(!app.can_go_back());
+    // Games and saves from a version that only had app-owned storage.
+    host.games("previous/ROMs");
+    fs::create_dir_all(host.path("data/Saves")).unwrap();
+    fs::write(host.path("data/Saves/Game.srm"), [7]).unwrap();
+    choose(&mut app, Action::Previous);
+    assert_eq!(
+        first_game(&mut app).game.path,
+        host.path("previous/ROMs/gb/Game.gb")
+    );
+    assert_eq!(fs::read(host.path("previous/Saves/Game.srm")).unwrap(), [7]);
+    assert!(host.start().resolver().is_some());
+}
+
+#[test]
+fn losing_access_asks_again_instead_of_showing_an_empty_library() {
+    let mut host = Host::new(true);
+    let folder = host.path("Mine");
+    host.games("Mine/ROMs");
+    pick(&mut host.start(), &folder);
+    // Android still lists the folders, only without the games in them.
+    let mut app = host.start();
+    assert!(app.setup_visible());
+    assert!(matches!(
+        choose(&mut app, Action::Allow),
+        Some(Request::StorageAccess)
+    ));
+    assert!(app.input(Event::StorageAccess(true)).is_none());
+    assert_eq!(
+        first_game(&mut app).game.path,
+        folder.join("ROMs/gb/Game.gb")
+    );
+    host.access = true;
+    assert!(!host.start().setup_visible());
+}
+
+#[test]
+fn a_folder_picked_while_the_app_was_ended_is_still_used() {
+    let mut host = Host::new(true);
+    host.access = true;
+    host.games("First/ROMs");
+    host.games("Second/ROMs");
+    for name in ["First", "Second"] {
+        host.choosing = true;
+        let mut app = host.start();
+        assert!(app.setup_visible());
+        app.input(Event::StorageAccess(true));
+        app.input(Event::Folder(Ok(Some(host.path(name)))));
+        assert_eq!(
+            first_game(&mut app).game.path,
+            host.path(name).join("ROMs/gb/Game.gb")
+        );
+    }
+}
+
+#[test]
+fn a_missing_card_can_be_reconnected_without_choosing_again() {
+    let host = Host::new(false);
+    let card = host.path("Card");
+    host.games("Card/ROMs");
+    let mut app = host.start();
+    pick(&mut app, &card);
+    fs::rename(&card, host.path("Away")).unwrap();
+    let mut app = host.start();
+    assert!(app.setup_visible());
+    choose(&mut app, Action::Retry);
+    assert!(app.setup_visible());
+    assert!(!card.exists(), "never create a library at an empty mount");
+    fs::rename(host.path("Away"), &card).unwrap();
+    choose(&mut app, Action::Retry);
+    assert_eq!(first_game(&mut app).game.path, card.join("ROMs/gb/Game.gb"));
+}
+
+#[test]
+fn settings_offer_the_folder_only_when_the_player_chose_it() {
+    let host = Host::new(false);
+    host.games("Mine/ROMs");
+    let mut app = host.start();
+    pick(&mut app, &host.path("Mine"));
+    settle(&mut app);
+    for _ in 0..2 {
+        app.input(Event::Button(Button::Start, false));
+        app.input(Event::Button(Button::L, false));
+        app.draw(&mut Surface::default(), (640, 480), || {})
+            .unwrap();
+        assert_eq!(
+            app.frame.as_ref().unwrap().confirm(),
+            Some(&Message::LibraryFolder)
+        );
+        // A folder has no next value, and Back returns to the same row.
+        app.input(Event::Button(Button::Right, false));
+        app.input(Event::Button(Button::A, false));
+        assert!(app.setup_visible());
+        app.input(Event::Back);
+        assert!(!app.setup_visible() && app.can_go_back());
+        app.input(Event::Back);
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = library_app(temp.path());
+    app.input(Event::Button(Button::Start, false));
+    for _ in 0..3 {
+        app.input(Event::Button(Button::R, false));
+        app.draw(&mut Surface::default(), (640, 480), || {})
+            .unwrap();
+        assert_ne!(
+            app.frame.as_ref().unwrap().confirm(),
+            Some(&Message::LibraryFolder)
+        );
+    }
+}
+
+/// Every page keeps its explanation and all of its rows on small screens.
+#[test]
+fn setup_pages_fit_supported_screens() {
+    for size in [(640, 480), (1280, 720), (1080, 2400), (720, 720)] {
+        let host = Host::new(true);
+        let mut app = host.start();
+        for action in [Action::Choose, Action::Allow] {
+            app.draw(&mut Surface::default(), size, || {}).unwrap();
+            assert!(app.frame.as_ref().unwrap().confirm().is_some(), "{size:?}");
+            choose(&mut app, action);
+        }
+        app.draw(&mut Surface::default(), size, || {}).unwrap();
+        assert_eq!(app.frame.as_ref().unwrap().confirm(), Some(&Message::Back));
+    }
+}

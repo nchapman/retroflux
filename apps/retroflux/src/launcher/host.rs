@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use retroflux_frontend::WgpuDisplay;
 use retroflux_frontend::keyboard::{Code, Response};
-use retroflux_frontend::{Activity, Application, Event, Platform, WakeSources, menu::Menu};
+use retroflux_frontend::{Activity, Application, Event, Launch, Request, WakeSources};
 use retroflux_input::Gamepads;
 use retroflux_video::{Presenter, Scale};
 use winit::application::ApplicationHandler;
@@ -18,7 +18,6 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{Fullscreen, Window, WindowId};
 
-use super::Resolver;
 use crate::config::{adapter_policy, configure_graphics};
 use retroflux_frontend::playback::Game;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -33,15 +32,13 @@ use std::sync::mpsc;
 const TITLE: &str = "Retroflux · Library";
 
 pub fn run(
-    menu: Menu,
-    resolver: Option<Resolver>,
+    frontend: Application<Game>,
     fullscreen: bool,
     shader: Option<PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
     let events = EventLoop::<()>::with_user_event().build()?;
     let mut app = App {
-        menu: Some(menu),
-        resolver,
+        frontend: Some(frontend),
         fullscreen,
         shader,
         proxy: events.create_proxy(),
@@ -81,8 +78,7 @@ fn input_active(focused: bool, occluded: bool) -> bool {
 
 struct App {
     proxy: EventLoopProxy<()>,
-    menu: Option<Menu>,
-    resolver: Option<Resolver>,
+    frontend: Option<Application<Game>>,
     fullscreen: bool,
     shader: Option<PathBuf>,
     launcher: Option<Launcher>,
@@ -102,12 +98,14 @@ struct NativeLaunch {
 }
 
 struct Launcher {
-    resolver: Option<Resolver>,
     proxy: EventLoopProxy<()>,
     // Drop pending window requests before the worker, including on unwind.
     #[cfg(target_os = "linux")]
     native: Option<NativeLaunch>,
     frontend: Application<Game>,
+    /// The open folder panel's answer. A new request replaces an older one.
+    #[cfg(target_os = "macos")]
+    folder: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     pending: Arc<PendingFrame>,
     presenter: Option<WgpuDisplay>,
     #[cfg(target_os = "linux")]
@@ -182,8 +180,7 @@ impl Launcher {
     fn new(
         events: &ActiveEventLoop,
         proxy: EventLoopProxy<()>,
-        mut menu: Menu,
-        resolver: Option<Resolver>,
+        mut frontend: Application<Game>,
         fullscreen: bool,
         shader: Option<PathBuf>,
     ) -> Result<Self, Box<dyn Error>> {
@@ -200,7 +197,7 @@ impl Launcher {
         let shader_loaded = shader.is_some_and(|path| {
             if let Err(error) = video.set_shader_preset(&path) {
                 eprintln!("--shader: {error}");
-                menu.shader_error(format!(
+                frontend.shader_error(format!(
                     "Cannot load shader {}. Continuing without a shader.",
                     path.display()
                 ));
@@ -216,7 +213,6 @@ impl Launcher {
             Ok(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_))
         );
         let refresh_millihertz = refresh_millihertz(&window, x11);
-        let mut frontend = Application::new(Platform::Desktop, menu);
         frontend.set_display_refresh_millihertz(refresh_millihertz);
         let mut launcher = Self {
             window,
@@ -226,7 +222,8 @@ impl Launcher {
             #[cfg(target_os = "linux")]
             native: None,
             frontend,
-            resolver,
+            #[cfg(target_os = "macos")]
+            folder: None,
             pending: Arc::default(),
             proxy,
             cursor: None,
@@ -258,9 +255,44 @@ impl Launcher {
     }
 
     fn input(&mut self, event: Event) {
-        if let Some(launch) = self.frontend.input(event)
-            && let Some(resolver) = &self.resolver
-        {
+        match self.frontend.input(event) {
+            Some(Request::Launch(launch)) => self.launch(launch),
+            Some(Request::ChooseFolder) => self.choose_folder(),
+            // Desktop systems ask for access when a folder is opened.
+            Some(Request::StorageAccess) => self.input(Event::StorageAccess(true)),
+            None => (),
+        }
+        self.refresh();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn choose_folder(&mut self) {
+        let (send, receive) = std::sync::mpsc::channel();
+        self.folder = Some(receive);
+        // AppKit needs the main thread to open the panel, not to wait for it.
+        let panel = rfd::AsyncFileDialog::new()
+            .set_title("Choose Games Folder")
+            .set_can_create_directories(true)
+            .set_parent(&self.window)
+            .pick_folder();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let folder = pollster::block_on(panel).map(|folder| folder.path().to_owned());
+            if send.send(folder).is_ok() {
+                let _ = proxy.send_event(());
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn choose_folder(&mut self) {
+        self.input(Event::Folder(Err(
+            "Start Retroflux with a library folder on this system.".into(),
+        )));
+    }
+
+    fn launch(&mut self, launch: Launch) {
+        if let Some(resolver) = self.frontend.resolver() {
             let result = resolver.plan(launch).and_then(|plan| {
                 // A direct Wayland surface would bypass the window's shader chain.
                 #[cfg(target_os = "linux")]
@@ -338,11 +370,15 @@ impl Launcher {
                 self.cursor = None;
             }
         }
-        self.refresh();
     }
 
     fn notice(&mut self) {
         self.pending.notice_received();
+        #[cfg(target_os = "macos")]
+        if let Some(Ok(folder)) = self.folder.as_ref().map(|answer| answer.try_recv()) {
+            self.folder = None;
+            self.input(Event::Folder(Ok(folder)));
+        }
         #[cfg(target_os = "linux")]
         if let Some(launch) = &mut self.native
             && let Ok(request) = launch.request.try_recv()
@@ -455,8 +491,7 @@ impl ApplicationHandler<()> for App {
             match Launcher::new(
                 events,
                 self.proxy.clone(),
-                self.menu.take().expect("first resume"),
-                self.resolver.take(),
+                self.frontend.take().expect("first resume"),
                 self.fullscreen,
                 self.shader.take(),
             ) {

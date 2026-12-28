@@ -13,7 +13,7 @@ pub mod emulators;
 pub mod environment;
 #[cfg(feature = "playback")]
 pub mod playback;
-pub use application::{Activity, Application, Backend, Event, Launch, WakeSources};
+pub use application::{Activity, Application, Backend, Event, Launch, Request, WakeSources};
 mod game;
 pub use game::{Control, Draw, GameScreen};
 #[cfg(feature = "playback")]
@@ -24,6 +24,8 @@ pub mod pause;
 mod power;
 pub mod preview;
 mod repeat;
+mod setup;
+pub use setup::Installation;
 pub mod settings;
 pub mod ui;
 pub use ui::Presentation;

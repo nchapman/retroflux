@@ -1,0 +1,42 @@
+# Retroflux on macOS
+
+`Retroflux.app` packages the desktop player with the libretro cores you
+choose. It opens the same [library and menus](ui.md) as the command line.
+
+## Build
+
+On a Mac with Rust, mise and the Xcode Command Line Tools:
+
+```sh
+mise run macos:build
+open target/macos/Retroflux.app
+```
+
+The [build script](../apps/retroflux/macos/build.sh) includes only
+[Pulse](../cores/pulse/src/lib.rs), a diagnostic machine that needs no game. Pass
+each additional trusted core for this Mac's architecture on **every** build:
+
+```sh
+mise run macos:build -- /path/to/retroflux_gb_libretro.dylib
+```
+
+It also accepts Cargo's `libretroflux_gb_libretro.dylib`. Cores go in
+`Contents/Frameworks/Cores/`; the app loads no others. They run native code
+with your account's privileges. Review each core's license, notices and source
+requirements before sharing the app.
+
+The app has an **ad hoc signature** for local use. It isn't notarized, so
+Gatekeeper blocks a downloaded copy.
+
+## Use
+
+On first launch, [choose a games folder](library.md#choose-a-folder-in-the-app) or
+create `~/Retroflux`. The app keeps its settings and the chosen location in
+`~/Library/Application Support/Retroflux/`. Games, saves and system files stay
+in your folder. With no arguments, the bundled executable opens the library;
+with arguments it is the ordinary [command-line tool](cli.md).
+
+## Update the icon
+
+Edit [icon.svg](../apps/retroflux/macos/icon.svg), render it at each `iconutil`
+size with transparency and convert the iconset to `AppIcon.icns`.

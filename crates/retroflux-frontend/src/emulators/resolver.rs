@@ -36,7 +36,9 @@ pub(crate) struct Format {
 impl SelectedCore {
     pub fn saves(&self) -> &Path {
         match &self.storage {
-            Storage::Library { save, .. } | Storage::Managed(save) => save,
+            Storage::Library { save, .. }
+            | Storage::Installed { save, .. }
+            | Storage::Managed(save) => save,
         }
     }
 
@@ -47,8 +49,27 @@ impl SelectedCore {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Storage {
-    Library { system: PathBuf, save: PathBuf },
+    Library {
+        system: PathBuf,
+        save: PathBuf,
+    },
+    /// A player's folders with the app's own cores. An update or a moved app
+    /// changes core paths, so they can't identify saved options.
+    Installed {
+        system: PathBuf,
+        save: PathBuf,
+    },
     Managed(PathBuf),
+}
+
+/// The installation's own cores, never a location that the player's library or
+/// another app can write to. The variants differ only in file names.
+#[derive(Clone, Debug)]
+pub enum InstalledCores {
+    /// Extracted by the Android package installer.
+    Package(PathBuf),
+    /// Shipped with a desktop build.
+    Bundled(PathBuf),
 }
 
 #[derive(Clone)]
@@ -245,6 +266,30 @@ impl Resolver {
         })
     }
 
+    /// Play a library that was chosen in the app. Choosing a folder of games
+    /// doesn't authorize native code or preferences found inside it.
+    pub(crate) fn installed(cores: &InstalledCores, root: &Root) -> AppResult<Self> {
+        let system = root.child("BIOS")?;
+        let save = root.child("Saves")?;
+        for path in [&system, &save] {
+            directory_exists(path)?;
+        }
+        let (directory, layout) = match cores {
+            InstalledCores::Package(path) => (path, Layout::Package),
+            InstalledCores::Bundled(path) => (path, Layout::Bundled),
+        };
+        let mut resolver = Self::managed(directory.clone(), layout, &save, None);
+        resolver.storage = Storage::Installed { system, save };
+        Ok(resolver)
+    }
+
+    /// Whether any source has a usable core with this ID. Never opens it.
+    pub(crate) fn has(&self, id: &str) -> bool {
+        self.sources
+            .iter()
+            .any(|source| matches!(source.find(id, None), Ok(Some(_))))
+    }
+
     pub fn package(directory: &Path, saves: &Path) -> Self {
         Self::managed(directory.to_owned(), Layout::Package, saves, None)
     }
@@ -276,7 +321,9 @@ impl Resolver {
 
     fn save_root(&self) -> &Path {
         match &self.storage {
-            Storage::Library { save, .. } | Storage::Managed(save) => save,
+            Storage::Library { save, .. }
+            | Storage::Installed { save, .. }
+            | Storage::Managed(save) => save,
         }
     }
 
@@ -334,7 +381,7 @@ impl Resolver {
     }
 
     pub fn resolve(&self, game: &Game) -> Result<SelectedCore, String> {
-        if let Storage::Library { system, .. } = &self.storage {
+        if let Storage::Library { system, .. } | Storage::Installed { system, .. } = &self.storage {
             directory_exists(system)?;
         }
         let file = self.selections()?;

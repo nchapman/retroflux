@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The Retroflux mark on the macOS icon grid: an 824-pixel tile, 100-pixel margin. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#101216"/>
+  <g transform="translate(295.7 284.91) scale(10.815)">
+    <path fill="#FAF7EC" d="M0 0H22V9H10V17H22V25H30V33H38V42H25V34H17V26H10V42H0Z"/>
+    <path fill="#56F5AD" d="M25 0L42 11L25 22Z"/>
+  </g>
+</svg>

@@ -286,8 +286,12 @@ tools = { android-sdk = "9.0" }
 depends = ["android:build"]
 run = [
     "adb -d install -r target/android/retroflux.apk",
-    "adb -d shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n org.retroflux.handheld/android.app.NativeActivity",
+    "adb -d shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n org.retroflux.handheld/.MainActivity",
 ]
+
+[tasks."macos:build"]
+description = "Build an ad hoc signed Retroflux.app with Pulse and any trusted cores passed as arguments"
+run = "sh apps/retroflux/macos/build.sh"
 
 [tasks."build:candidates"]
 description = "Build private v0.1.0 binaries from pinned source archives and run desktop probes"

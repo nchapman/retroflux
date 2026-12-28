@@ -105,6 +105,9 @@ pub enum Message {
     ThemeOption(usize),
     ThemeValue(usize),
     Sizes,
+    /// Open the library folder screen, or act on it.
+    LibraryFolder,
+    Setup(crate::setup::Action),
     Zoom(u16),
     Back,
     Confirm,
@@ -181,6 +184,8 @@ pub struct Menu {
     organizer: Option<organize::Organizer>,
     sizes: Option<(ListState, u16)>,
     zoom: Option<u16>,
+    /// Name of a library that the player can change in the app.
+    pub(crate) folder: Option<String>,
     pub(crate) power: super::power::Monitor,
 }
 
@@ -243,10 +248,30 @@ impl Menu {
         }
     }
 
+    pub fn resolver(&self) -> Option<&crate::emulators::Resolver> {
+        self.resolver.as_ref()
+    }
+
     /// Offer emulator preferences only for a launch-enabled catalog.
     pub fn set_resolver(&mut self, resolver: crate::emulators::Resolver) {
         self.emulator = None;
         self.resolver = self.play.then_some(resolver);
+    }
+
+    /// Replace this menu's library, keeping what doesn't belong to a library.
+    /// Stop its workers before building the next one: both may write the same
+    /// history when a folder is chosen again.
+    pub(crate) fn reopen(&mut self, folder: String, open: impl FnOnce() -> Self) {
+        let old = std::mem::take(self);
+        let (cadence, preferences, power) = (old.cadence, old.preferences, old.power);
+        drop(old.browser);
+        *self = Self {
+            cadence,
+            preferences,
+            power,
+            folder: Some(folder),
+            ..open()
+        };
     }
 
     /// Read the host battery off the UI thread for library and pause headers.
@@ -536,13 +561,11 @@ impl Menu {
         movement.apply(state, repeat)
     }
 
-    #[cfg(feature = "playback")]
     pub(crate) fn library_notice(&mut self, message: String) {
         self.error = Some(("Library layout changed", message));
     }
 
-    /// Report a nonfatal video setup error without implying a game failed.
-    pub fn shader_error(&mut self, message: String) {
+    pub(crate) fn shader_error(&mut self, message: String) {
         self.error = Some(("Could not load shader", message));
     }
 
@@ -726,7 +749,9 @@ impl Menu {
                     picker.open_themes(&self.themes, self.theme.as_ref().map(|t| &t.options));
                     return None;
                 }
-                Message::Sizes if picker.at_root() => picker.focus(message)?,
+                Message::Sizes | Message::LibraryFolder if picker.at_root() => {
+                    picker.focus(message)?;
+                }
                 Message::ThemeOption(index) if picker.at_root() => {
                     picker.focus(message)?;
                     let theme = self.theme.as_mut()?;
@@ -764,6 +789,8 @@ impl Menu {
             | Message::EmulatorStatus
             | Message::EmulatorScope(_)
             | Message::EmulatorChoice(_)
+            | Message::LibraryFolder
+            | Message::Setup(_)
             | Message::Organize
             | Message::Arrange(_) => (),
             Message::Actions => {

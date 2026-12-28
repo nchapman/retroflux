@@ -136,6 +136,26 @@ impl<M> Screen<'_, M> {
         icon.draw(&mut self.canvas, bounds, color);
     }
 
+    /// Explanation under the header, above a list. Wraps to as many lines as
+    /// it needs, up to four, and leaves room for at least two rows.
+    pub fn paragraph(&mut self, text: &str) {
+        let area = self.content;
+        let mut font = label(self.em * 0.92, 500, Color::rgb(225, 227, 237));
+        font.line_spacing = 1.35;
+        // Word wrapping leaves slack at line ends, so allow for a short line.
+        let width = self.canvas.text_width(text, font);
+        let line = font.size * font.line_spacing;
+        let room = ((area.height - self.em * 6.) / line).floor().max(1.);
+        font.lines = (width / (area.width * 0.88).max(1.))
+            .ceil()
+            .clamp(1., 4f32.min(room)) as usize;
+        let height = line * font.lines as f32;
+        let gap = self.em * 0.6;
+        self.canvas
+            .text(rect(area.x, area.y + gap, area.width, height), text, font);
+        self.reserve_top(gap + height + gap);
+    }
+
     /// Horizontal category strip. Keep a window around the active category;
     /// the shoulder targets always step through the full set.
     pub fn tabs(&mut self, names: &[&str], active: usize, mut action: impl FnMut(usize) -> M) {

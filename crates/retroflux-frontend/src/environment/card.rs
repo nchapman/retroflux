@@ -1,7 +1,9 @@
 //! Application layout on a removable card. The host supplies the mount
 //! points and its device-specific preferences location.
-use super::{Root, directory_exists, managed};
+use super::catalog::{Mode, Policy};
+use super::{Root, directory_exists};
 use crate::{AppResult, Application, Library, menu::Menu, playback::Game};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub trait Profile: Copy {
@@ -35,7 +37,7 @@ impl<D: Profile> Storage<D> {
     pub fn local(device: D, root: &Path) -> AppResult<Self> {
         std::fs::create_dir_all(root)?;
         let storage = Self::card(device, root)?;
-        managed::seed_demo(&storage.roms)?;
+        seed_demo(&storage.roms)?;
         Ok(storage)
     }
 
@@ -81,14 +83,24 @@ impl<D: Profile> Storage<D> {
         }
         std::fs::create_dir_all(&self.data)?;
         std::fs::create_dir_all(&self.saves)?;
-        let policy = managed::policy(extra);
-        Ok(managed::menu(
-            self.library(),
-            self.data.clone(),
-            &self.data.join("Theme"),
-            &policy,
-            &[],
-        ))
+        let policy = Policy::new(Mode::RequestLaunch, extra);
+        let mut menu = Menu::catalog(self.library(), self.data.clone(), &policy);
+        policy.remind_loose_games(&self.roms, &mut menu);
+        menu.load_optional_theme(&self.data.join("Theme"));
+        Ok(menu)
+    }
+}
+
+/// Seed only a development card, never an existing user card.
+fn seed_demo(root: &Path) -> std::io::Result<()> {
+    let system = root.join("pulse");
+    if !directory_exists(&system).map_err(std::io::Error::other)? {
+        std::fs::create_dir_all(&system)?;
+    }
+    match std::fs::File::create_new(system.join("Pulse.pulse")) {
+        Ok(mut demo) => demo.write_all(&[0]),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
@@ -203,7 +215,8 @@ mod tests {
 
     #[test]
     fn catalog_and_preferences_follow_their_respective_roots() -> AppResult<()> {
-        use crate::environment::catalog::{Mode, Policy};
+        use crate::emulators::InstalledCores;
+        use crate::environment::location::Location;
         use crate::menu::Message;
         let root = tempfile::tempdir()?;
         let private = tempfile::tempdir()?;
@@ -228,10 +241,12 @@ mod tests {
         let policy = Policy::new(Mode::RequestLaunch, []);
         let open_card = || split.menu([]);
         let open_private = || {
-            Ok(managed::library_menu(
-                split.roms.clone(),
-                private.path().into(),
-            ))
+            let location = Location {
+                files: root.path().into(),
+                games: None,
+            };
+            let opened = location.open(&InstalledCores::Package(root.path().into()))?;
+            Ok(opened.menu(private.path()))
         };
         let open_desktop = || {
             Ok(Menu::catalog(

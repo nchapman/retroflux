@@ -106,6 +106,11 @@ impl From<&crate::emulators::SelectedCore> for Resources {
         match &core.storage {
             Storage::Managed(saves) => Self::from(saves),
             Storage::Library { system, save } => Self::library(core.path(), system, save),
+            Storage::Installed { system, save } => Self {
+                system: system.clone(),
+                core_save: save.clone(),
+                ..Self::from(save)
+            },
         }
     }
 }

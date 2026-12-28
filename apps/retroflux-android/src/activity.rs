@@ -8,12 +8,14 @@ use android_activity::{AndroidApp, MainEvent, PollEvent, WindowManagerFlags};
 use retroflux_frontend::WgpuDisplay;
 use retroflux_frontend::playback::Game;
 use retroflux_frontend::{
-    Activity, Application, Event, WakeSources, emulators::Resolver, environment::managed,
+    Activity, Application, Event, Installation, Launch, Platform, Request, WakeSources,
+    emulators::InstalledCores,
 };
 use retroflux_libretro::LibretroCore;
 use retroflux_video::{Presenter, Scale};
 
 use crate::controls::Controls;
+use crate::system;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -72,7 +74,8 @@ fn packaged_libraries() -> Result<PathBuf> {
 
 struct Host {
     frontend: Application<Game>,
-    resolver: Resolver,
+    /// Internal storage as the player sees it, not the app's private folder.
+    shared: PathBuf,
     controls: Controls,
     surface: Option<WgpuDisplay>,
     refresh_checked: Option<Instant>,
@@ -83,13 +86,19 @@ struct Host {
 }
 
 impl Host {
-    fn new(storage: PathBuf, external: Option<PathBuf>) -> Result<Self> {
-        let (mut frontend, saves) = managed::android(storage, external.as_deref())?;
-        let resolver = Resolver::package(&packaged_libraries()?, &saves);
-        frontend.set_resolver(resolver.clone());
+    fn new(app: &AndroidApp) -> Result<Self> {
+        let shared = system::shared_storage(app).ok_or("missing shared storage")?;
+        let installation = Installation {
+            data: app.internal_data_path().ok_or("missing app storage")?,
+            cores: InstalledCores::Package(packaged_libraries()?),
+            home: shared.join("Retroflux"),
+            storage_access: system::has_storage_access(app),
+            choosing: system::is_choosing(app),
+            previous: app.external_data_path(),
+        };
         Ok(Self {
-            resolver,
-            frontend,
+            frontend: Application::installed(Platform::Android, installation),
+            shared,
             controls: Controls::default(),
             surface: None,
             refresh_checked: None,
@@ -101,9 +110,40 @@ impl Host {
     }
 
     fn dispatch(&mut self, app: &AndroidApp, event: Event) {
-        if let Some(launch) = self.frontend.input(event) {
+        match self.frontend.input(event) {
+            Some(Request::Launch(launch)) => self.launch(app, launch),
+            Some(Request::ChooseFolder) => {
+                if !system::choose_folder(app) {
+                    let error =
+                        "This device has no folder picker. Create a Retroflux folder instead.";
+                    self.dispatch(app, Event::Folder(Err(error.into())));
+                }
+            }
+            Some(Request::StorageAccess) => {
+                let shown = system::request_storage_access(app);
+                if !shown {
+                    self.dispatch(app, Event::StorageAccess(false));
+                }
+            }
+            None => (),
+        }
+        self.dirty = true;
+    }
+
+    /// Android delivers a system screen's result before it resumes the
+    /// activity. Storage access can also change while the app is away.
+    fn answers(&mut self, app: &AndroidApp) {
+        self.dispatch(app, Event::StorageAccess(system::has_storage_access(app)));
+        if let Some(answer) = system::take_folder(app) {
+            let folder = crate::storage::folder(&answer, &self.shared);
+            self.dispatch(app, Event::Folder(folder));
+        }
+    }
+
+    fn launch(&mut self, app: &AndroidApp, launch: Launch) {
+        if let Some(resolver) = self.frontend.resolver() {
             let waker = app.create_waker();
-            let game = self.resolver.plan(launch).and_then(|plan| {
+            let game = resolver.plan(launch).and_then(|plan| {
                 plan.start(
                     move |path| {
                         #[allow(unsafe_code)]
@@ -119,7 +159,6 @@ impl Host {
                 game.pad(self.controls.pad);
             }
         }
-        self.dirty = true;
     }
 
     fn activity(&self, visible: bool) -> Activity {
@@ -227,15 +266,13 @@ impl Host {
 }
 
 pub fn run(app: AndroidApp) -> Result<()> {
-    let mut host = Host::new(
-        app.internal_data_path().ok_or("missing app storage")?,
-        app.external_data_path(),
-    )?;
+    let mut host = Host::new(&app)?;
     let mut visible = false;
     let mut destroyed = false;
     let mut retrying = false;
     while !destroyed {
         let mut input = false;
+        let mut resumed = false;
         let timeout = if visible { host.timeout() } else { None };
         app.poll_events(timeout, |event| {
             use MainEvent::*;
@@ -254,7 +291,10 @@ pub fn run(app: AndroidApp) -> Result<()> {
                         host.release_surface();
                         visible = false;
                     }
-                    Resume { .. } => host.resumed = true,
+                    Resume { .. } => {
+                        host.resumed = true;
+                        resumed = true;
+                    }
                     Pause | Stop => host.resumed = false,
                     GainedFocus => host.focused = true,
                     LostFocus => host.focused = false,
@@ -280,6 +320,9 @@ pub fn run(app: AndroidApp) -> Result<()> {
             host.release_surface();
             host.frontend.shutdown(Ok(()))?;
             break;
+        }
+        if resumed {
+            host.answers(&app);
         }
         let active = host.activity(visible).interactive();
         if input {
