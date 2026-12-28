@@ -1321,3 +1321,78 @@ fn a_block_that_was_forgotten_goes_on_the_same() {
     assert_eq!(results[0].1, results[1].1);
     assert_eq!(results[0].1, results[2].1);
 }
+
+// Guests with short instructions start blocks between words.
+#[test]
+fn a_block_depends_on_every_word_it_touches() {
+    for (start, end, words) in [
+        (0x202, 0x204, 0x200..0x204),
+        (0x202, 0x206, 0x200..0x208),
+        (0x200, 0x202, 0x200..0x204),
+        (0x2fe, 0x302, 0x2fc..0x304),
+        (0, 2, 0..4),
+    ] {
+        for at in words.step_by(4) {
+            let Some(mut compiler) = compiler() else {
+                return;
+            };
+            let mut board = Board::new(&mut Random(1));
+            compiler.run(&mut board, 0x100, 0, 1, |_, builder| {
+                builder.source(start, end);
+                builder.exit(Sym::Imm(0x300), 1, None);
+            });
+            board.write(0, at, 4, 0);
+            assert!(board.map.is_stale(), "{start:#x}..{end:#x} at {at:#x}");
+        }
+    }
+}
+
+// Overwrites the block at 0x200, then gets time back from a later access.
+#[test]
+fn time_given_back_does_not_enter_a_changed_block() {
+    for patience in [0, 1000] {
+        let Some(mut compiler) = compiler() else {
+            return;
+        };
+        compiler.set_patience(after(patience));
+        let mut board = Board::new(&mut Random(1));
+        board.registers[1] = 0x200;
+        board.registers[2] = 0x208;
+        compiler.run(&mut board, 0x200, 0, 1, |_, builder| {
+            builder.source(0x200, 0x204);
+            builder.set(3, Sym::Imm(0xbad));
+            builder.exit(Sym::Imm(0x300), 1, None);
+        });
+        board.registers[3] = 0;
+        let left = compiler.run(&mut board, 0x100, 0, 1000, |_, builder| {
+            let ram = access(Width::Word, Some(0), 0);
+            builder.store(builder.get(1), Sym::Imm(0), ram);
+            let cheap = Access {
+                region: Some(1),
+                extra: Some([-100, -100]),
+                ..ram
+            };
+            builder.set(4, builder.load(builder.get(2), false, cheap));
+            builder.exit(Sym::Imm(0x200), 1, None);
+        });
+        assert_eq!(board.registers[3], 0, "patience {patience}");
+        assert_eq!(left.unwrap().pc, 0x200);
+    }
+}
+
+#[test]
+fn leaving_for_the_interpreter_at_once_takes_no_time() {
+    for patience in [0, 1000] {
+        let Some(mut compiler) = compiler() else {
+            return;
+        };
+        compiler.set_patience(after(patience));
+        let mut board = Board::new(&mut Random(1));
+        let left = compiler.run(&mut board, 0x100, 50, 90, |_, builder| {
+            builder.interpret_if(builder.get(1).equals(builder.get(1)), 0x100, 0);
+            builder.exit(Sym::Imm(0x300), 1, None);
+        });
+        let left = left.unwrap();
+        assert_eq!((left.pc, left.now, left.interpret), (0x100, 50, true));
+    }
+}

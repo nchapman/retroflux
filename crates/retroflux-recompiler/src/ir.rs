@@ -461,17 +461,20 @@ impl Builder {
     /// is in the region that the access names. Its alignment never is.
     pub fn retry(&self, rounds: bool, pc: u32, cost: u32, last: Option<(usize, Sym<'_>)>) -> Retry {
         let leave = self.leave(Sym::Imm(pc), cost, last);
-        self.interpret_there();
+        self.interpret_there(cost);
         Retry { leave, rounds }
     }
 
     /// Change what an earlier [`Self::load`] takes if it hits this region.
+    ///
+    /// # Panics
+    /// If that comes to more than an `i8` holds.
     pub fn charge(&self, load: Sym<'_>, region: usize, cycles: i8) {
         if let Sym::Val(_, id) = load
             && let Op::Load(access, ..) = &mut self.0.borrow_mut().block.ops[id as usize]
             && let Some(extra) = &mut access.extra
         {
-            extra[region] += cycles;
+            extra[region] = extra[region].checked_add(cycles).expect("few cycles");
         }
     }
 
@@ -497,9 +500,12 @@ impl Builder {
     }
 
     /// Have an earlier [`Self::fetch`] take longer if the line is not there.
+    ///
+    /// # Panics
+    /// If that comes to more than 255 cycles.
     pub fn delay(&self, fetch: Fetch, more: u8) {
         if let Op::Fetch(line) = &mut self.0.borrow_mut().block.ops[fetch.0 as usize] {
-            line.cycles += more;
+            line.cycles = line.cycles.checked_add(more).expect("few cycles");
         }
     }
 
@@ -583,7 +589,7 @@ impl Builder {
         }
         block.leaves.push(Leave {
             target: target.arg(),
-            cost: cost.max(1),
+            cost,
             interpret: false,
             writes: (start, block.writes.len() as u32),
         });
@@ -597,7 +603,7 @@ impl Builder {
             Flag::Known(false) => {}
             Flag::Known(true) => self.exit(Sym::Imm(target), cost, last),
             Flag::Test(cond, a, b) => {
-                let leave = self.leave(Sym::Imm(target), cost, last);
+                let leave = self.leave(Sym::Imm(target), cost.max(1), last);
                 self.push(Op::ExitIf(cond, a.arg(), b.arg(), leave));
             }
         }
@@ -607,25 +613,28 @@ impl Builder {
     pub fn interpret_if(&self, flag: Flag<'_>, pc: u32, cost: u32) {
         self.exit_if(flag, pc, cost, None);
         if !matches!(flag, Flag::Known(false)) {
-            self.interpret_there();
+            self.interpret_there(cost);
         }
     }
 
     /// End the block, and have the core interpret the instruction at `pc`.
     pub fn interpret(&self, pc: u32, cost: u32, last: Option<(usize, Sym<'_>)>) {
         self.exit(Sym::Imm(pc), cost, last);
-        self.interpret_there();
+        self.interpret_there(cost);
     }
 
-    fn interpret_there(&self) {
+    // The core makes progress there, so getting to it can take no time.
+    fn interpret_there(&self, cost: u32) {
         if let Some(leave) = self.0.borrow_mut().block.leaves.last_mut() {
+            leave.cost = cost;
             leave.interpret = true;
         }
     }
 
     /// End the block and go on at the guest address `target`.
     pub fn exit(&self, target: Sym<'_>, cost: u32, last: Option<(usize, Sym<'_>)>) {
-        let leave = self.leave(target, cost, last);
+        // Blocks that take no time could go round for ever.
+        let leave = self.leave(target, cost.max(1), last);
         self.push(Op::Exit(leave));
     }
 
@@ -635,8 +644,12 @@ impl Builder {
     }
 
     /// The block depends on this memory, by offset into its [`crate::CodeMap`].
-    /// Name whole words.
+    /// Counts in whole words, so it covers those that `start` and `end` are in.
     pub fn source(&self, start: u32, end: u32) {
+        if start >= end {
+            return;
+        }
+        let (start, end) = (start & !3, end.next_multiple_of(4));
         let mut inner = self.0.borrow_mut();
         match inner.block.sources.last_mut() {
             // Guests with short instructions name each word more than once.

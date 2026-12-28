@@ -69,6 +69,9 @@ pub trait Machine {
     fn call(&mut self, clock: &mut Clock<'_>, id: u32, arg: u32) -> u32;
 }
 
+// What is left of the time once a block has to be the last.
+const STOPPED: i32 = -(1 << 30);
+
 /// Guest time during a call from generated code.
 pub struct Clock<'a> {
     runtime: &'a mut Runtime,
@@ -105,14 +108,11 @@ impl<'a> Clock<'a> {
     /// Leave generated code at the end of this block, whatever time remains.
     #[inline]
     pub fn stop(&mut self) {
-        let left = self.runtime.budget;
-        if left > 0 {
-            self.runtime.budget = 0;
-            self.runtime.deadline = self
-                .runtime
-                .deadline
-                .wrapping_sub(left.unsigned_abs().into());
-        }
+        // Far below zero, so that no time given back later in the block makes
+        // up for it. Moving the deadline too leaves the current cycle alone.
+        let less = i64::from(self.runtime.budget) - i64::from(STOPPED);
+        self.runtime.budget = STOPPED;
+        self.runtime.deadline = self.runtime.deadline.wrapping_sub(less as u64);
     }
 }
 
