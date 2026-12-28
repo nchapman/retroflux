@@ -563,7 +563,7 @@ pub(crate) fn block(
     buffers: &mut Buffers,
 ) -> Result<(), Refused> {
     buffers.clear();
-    lifetimes(block, buffers);
+    lifetimes(block, layout, buffers);
     floats(block, &mut buffers.values);
     if Asm::NEAR {
         find_groups(block, missed, layout, buffers);
@@ -652,7 +652,7 @@ pub(crate) fn block(
     Ok(())
 }
 
-fn lifetimes(block: &Block, buffers: &mut Buffers) {
+fn lifetimes(block: &Block, layout: &Layout, buffers: &mut Buffers) {
     let count = block.ops.len();
     let Buffers { values, calls, .. } = buffers;
     values.resize(count, Value::default());
@@ -684,7 +684,7 @@ fn lifetimes(block: &Block, buffers: &mut Buffers) {
     }
     calls.push(0);
     for (i, op) in block.ops.iter().enumerate() {
-        calls.push(calls[i] + u32::from(calls_out(op)));
+        calls.push(calls[i] + u32::from(calls_out(op, layout)));
     }
     for (i, value) in values.iter_mut().enumerate() {
         let last = value.last as usize;
@@ -714,7 +714,7 @@ fn find_groups(block: &Block, missed: &[bool], layout: &Layout, buffers: &mut Bu
         });
         members.push(None);
         // Those lose the register.
-        if calls_out(op) || matches!(op, Op::Prefetch { .. }) {
+        if calls_out(op, layout) || matches!(op, Op::Prefetch { .. }) {
             open = groups.len();
         }
         let (Op::Load(access, address, _) | Op::Store(access, address, _)) = op else {
@@ -816,12 +816,25 @@ fn floats(block: &Block, values: &mut [Value]) {
     }
 }
 
-fn calls_out(op: &Op) -> bool {
+// The region an access should hit, unless a known address says otherwise. Without
+// one it goes to the machine at once.
+fn expected(layout: &Layout, access: &Access, address: Arg) -> Option<(usize, Region)> {
+    let index = usize::from(access.region?);
+    let region = *layout.regions.get(index)?;
+    match address {
+        Arg::Imm(n) if !region.contains(n) => None,
+        _ => Some((index, region)),
+    }
+}
+
+fn calls_out(op: &Op, layout: &Layout) -> bool {
     match op {
         Op::Call { .. } => true,
         Op::Float(op, mode, _) => fuses_in_rust(*op, *mode),
         Op::Bin(Bin::DivSigned | Bin::DivUnsigned, ..) => !Asm::DIVIDES,
-        Op::Load(access, ..) | Op::Store(access, ..) => access.region.is_none(),
+        Op::Load(access, address, _) | Op::Store(access, address, _) => {
+            expected(layout, access, *address).is_none()
+        }
         _ => false,
     }
 }
@@ -1229,16 +1242,6 @@ impl Emit<'_> {
 
     // --- Memory ---
 
-    // The region an access should hit, unless a known address says otherwise.
-    fn expected(&self, access: Access, address: Arg) -> Option<(usize, Region)> {
-        let index = usize::from(access.region?);
-        let region = *self.layout.regions.get(index)?;
-        match address {
-            Arg::Imm(n) if !region.contains(n) => None,
-            _ => Some((index, region)),
-        }
-    }
-
     // Leave the offset within the region in the second scratch register.
     fn offset(
         &mut self,
@@ -1283,7 +1286,7 @@ impl Emit<'_> {
     }
 
     fn load(&mut self, i: u32, access: Access, address: Arg, signed: bool) -> Option<()> {
-        let expected = self.expected(access, address);
+        let expected = expected(self.layout, &access, address);
         if expected.is_none() && access.retry.is_none() {
             let args = [self.place(address)?, Place::Known(describe(&access))];
             self.call(i, Function::Load, &args)?;
@@ -1336,7 +1339,7 @@ impl Emit<'_> {
     }
 
     fn store(&mut self, i: u32, access: Access, address: Arg, value: Arg) -> Option<()> {
-        let expected = self.expected(access, address);
+        let expected = expected(self.layout, &access, address);
         if expected.is_none() && access.retry.is_none() {
             let about = Place::Known(describe(&access));
             let args = [self.place(address)?, about, self.place(value)?];

@@ -40,6 +40,27 @@ struct Board {
     waited: usize,
 }
 
+// Rust may leave anything in the registers that a function need not preserve.
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code, reason = "nothing else can say what is in a register")]
+fn clobber() {
+    // SAFETY: it changes nothing but registers that it says it does.
+    unsafe {
+        std::arch::asm!(
+            "mov x4, #1", "mov x5, #1", "mov x6, #1", "mov x7, #1",
+            "mov x8, #1", "mov x9, #1", "mov x10, #1", "mov x11, #1",
+            "mov x12, #1", "mov x13, #1", "mov x14, #1", "mov x15, #1",
+            out("x4") _, out("x5") _, out("x6") _, out("x7") _,
+            out("x8") _, out("x9") _, out("x10") _, out("x11") _,
+            out("x12") _, out("x13") _, out("x14") _, out("x15") _,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn clobber() {}
+
 // Generated code can leave the host's own arithmetic in another state.
 fn assert_usual_arithmetic() {
     use std::hint::black_box;
@@ -153,15 +174,21 @@ impl Machine for Board {
     }
     fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> Option<u32> {
         assert_eq!(note, 0xa5);
-        (!is_forbidden(address)).then(|| self.read(clock.now(), address, width))
+        let value = (!is_forbidden(address)).then(|| self.read(clock.now(), address, width));
+        clobber();
+        value
     }
     fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()> {
         // Only stores that ignore the low bits get here with any.
         let address = address & !(width - 1);
-        (!is_forbidden(address)).then(|| self.write(clock.now(), address, width, value))
+        let done = (!is_forbidden(address)).then(|| self.write(clock.now(), address, width, value));
+        clobber();
+        done
     }
     fn call(&mut self, clock: &mut Clock<'_>, id: u32, arg: u32) -> u32 {
-        self.answer(clock.now(), id, arg)
+        let answer = self.answer(clock.now(), id, arg);
+        clobber();
+        answer
     }
     fn receives(&mut self) -> bool {
         // Whether it does must not show.

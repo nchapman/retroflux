@@ -552,8 +552,10 @@ impl Assembler for Asm {
         }
         // Less than what fits, for the sake of a constant.
         let last = region.size - if region.size > 4096 { 4096 } else { NEAR };
-        let done = e.cmp_imm(start, last);
-        debug_assert!(done, "few bits");
+        if !e.cmp_imm(start, last) {
+            e.imm(W(FAR), last);
+            e.cmp(start, W(FAR));
+        }
         let mut cc = Cc::Ls;
         if code {
             e.and_is_zero(T3, cc);
