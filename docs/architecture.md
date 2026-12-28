@@ -521,21 +521,23 @@ During `retro_load_game`, `GET_GAME_INFO_EXT` exposes the selected file's
 directory, stem, lowercase extension and buffer lifetime. A full-path core that
 advertises `game` may use an empty `.game` file to locate adjacent assets.
 This exception does not apply to in-memory loads or archive members.
-ZIP, 7z and `.zst` files are passed unchanged if the core advertises that
-archive format or sets `block_extract`. Otherwise exactly one
-file must match a listed extension, ignoring case. Memory cores get the decoded
+ZIP, 7z and `.zst` files are passed unchanged only if the core sets
+`block_extract`, as in RetroArch. Listing an archive extension is not enough.
+Otherwise the core gets the first file, by path and
+ignoring case, that matches a listed extension. Memory cores get the decoded
 bytes and an `archive#member` path. The extended descriptor also identifies
 the archive and member separately and uses the archive stem as the name.
 A [`.zst` file](../crates/retroflux-libretro/src/content/zstandard.rs) holds one
 unnamed file, so its member is the filename without `.zst`: `Game.nes.zst`
-contains `Game.nes`. Keep the original extension. Unlike other archives, the
-descriptor's name is the member's stem (`Game`), matching the uncompressed file.
+contains `Game.nes`. Keep the original extension. The archive stem, and so the
+descriptor's name for a memory core, is `Game.nes`.
 Only the libretro loader unpacks archives. Hosts that call SDK sessions directly
 must supply uncompressed content.
 Path-only cores get a temporary file removed
-after teardown. The temporary name preserves the extension, not the basename.
+after teardown. It keeps the member's filename in a private directory of its own,
+so cores that identify games by filename see the original name.
 This is single-file loading: no companion files, disc sets or persistent files
-beside the extracted content. Unsafe paths, symlinks and ambiguous matches are
+beside the extracted content. Unsafe paths, symlinks and duplicate names are
 rejected. Omitting content requires `SET_SUPPORT_NO_GAME`.
 
 Files read into memory, archives opened for extraction and decoded members

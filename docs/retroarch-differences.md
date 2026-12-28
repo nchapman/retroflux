@@ -92,10 +92,6 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   not arbitrary native path bytes. Unavailable metadata returns `None`;
   we never open it or edit the playlist. Revisit before adding initial-disc
   persistence, editing or native path handling. See [disc tests](../crates/retroflux-libretro/src/loader/disc/tests.rs).
-- **Ambiguous archives.** RetroArch's [automatic selection](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_content.c#L834-L864)
-  takes the first sorted match. We reject ambiguous ZIPs to avoid loading
-  the wrong game or save. Revisit with explicit member selection and stable
-  content identity. See [limits](architecture.md#content) and [tests](../crates/retroflux-libretro/src/content.rs).
 - **Save RAM and RTC.** RetroArch can load partial data or truncate. We
   stop on nonempty size mismatches to protect existing saves; zero-byte
   recovery has separate checks. Revisit only with explicit migration and

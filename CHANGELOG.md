@@ -4,6 +4,15 @@
 
 - Play single-file games compressed with Zstandard, such as `Game.nes.zst`.
   Keep the original extension. See [content handling](docs/architecture.md#content).
+- Keep a game's original filename when extracting it from an archive for cores
+  that need a file, instead of naming it `content`. Rename any `content.*` files
+  that such a core made in its save directory to keep using them.
+- Extract archives unless a core sets `block_extract`, as RetroArch does. Cores
+  that only list `zip` or `7z` no longer get the archive, so those that read
+  archives themselves must be rebuilt with the new `Emulator::BLOCK_EXTRACT`.
+  Other such cores start without saves made under the archive's identity.
+- Load the first matching game, alphabetically, from an archive that contains
+  several, as RetroArch does, instead of refusing the archive.
 - Use separate libretro libraries for all emulator playback, including Pulse,
   on desktop, Android and Linux handhelds. Remove the `--native` mode and
   built-in emulator features. See [launching games](docs/library.md#launch-games).

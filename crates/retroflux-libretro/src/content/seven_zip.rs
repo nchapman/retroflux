@@ -5,7 +5,7 @@ use std::path::Path;
 
 use sevenz_rust2::{Archive, ArchiveEntry, BlockDecoder, Password};
 
-use super::{MAX_ENTRIES, check_size};
+use super::{MAX_ENTRIES, Pick, check_size};
 
 // The parser charges decoded metadata separately from decoder dictionaries.
 const HEADER_KIB: usize = 16 * 1024;
@@ -15,7 +15,11 @@ fn invalid(error: sevenz_rust2::Error) -> io::Error {
     io::Error::other(format!("cannot extract .7z archive: {error}"))
 }
 
-fn select(files: &[ArchiveEntry], matches: impl Fn(&Path) -> bool) -> io::Result<usize> {
+fn select(
+    files: &[ArchiveEntry],
+    pick: Pick,
+    matches: impl Fn(&Path) -> bool,
+) -> io::Result<usize> {
     if files.len() > MAX_ENTRIES {
         return Err(io::Error::other("too many 7z entries"));
     }
@@ -38,15 +42,18 @@ fn select(files: &[ArchiveEntry], matches: impl Fn(&Path) -> bool) -> io::Result
         if !names.insert(name) {
             return Err(io::Error::other("duplicate 7z entry"));
         }
-        if !entry.is_directory && matches(Path::new(name)) && selected.replace(index).is_some() {
-            return Err(io::Error::other("multiple matching 7z members"));
+        if !entry.is_directory && matches(Path::new(name)) {
+            pick.consider(&mut selected, index, name)?;
         }
     }
-    selected.ok_or_else(|| io::Error::other("no matching 7z member"))
+    selected
+        .map(|(index, _)| index)
+        .ok_or_else(|| io::Error::other("no matching 7z member"))
 }
 
 pub(super) fn decode<T>(
     mut source: File,
+    pick: Pick,
     matches: impl Fn(&Path) -> bool,
     check: impl FnOnce(&str, u64) -> io::Result<()>,
     mut consume: impl FnMut(&str, u64, &mut dyn Read) -> io::Result<T>,
@@ -55,7 +62,7 @@ pub(super) fn decode<T>(
     let password = Password::empty();
     let archive =
         Archive::read_with_memory_limit(&mut source, &password, HEADER_KIB).map_err(invalid)?;
-    let index = select(&archive.files, matches)?;
+    let index = select(&archive.files, pick, matches)?;
     let member = &archive.files[index];
     check_size(member.size)?;
     check(&member.name, member.size)?;

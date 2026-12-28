@@ -39,7 +39,7 @@ pub fn command(single: Arg) -> Command {
             Arg::new("zip-extension").long("zip-extension")
                 .value_name("EXT")
                 .action(ArgAction::Append)
-                .help("Match one ZIP, 7z or .zst member by extension (repeatable; default: only regular file)"),
+                .help("Match the first ZIP, 7z or .zst member by extension (repeatable; default: only regular file)"),
         )
 }
 

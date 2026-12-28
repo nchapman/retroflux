@@ -55,6 +55,7 @@ impl<E: Emulator, F: FnOnce(&mut [u8])> ObservedEmulator<Edit<'_, F>> for Probe<
 impl<E: Emulator> Emulator for Probe<E> {
     const INFO: CoreInfo = E::INFO;
     const NEED_FULLPATH: bool = E::NEED_FULLPATH;
+    const BLOCK_EXTRACT: bool = E::BLOCK_EXTRACT;
     const FIRMWARE_BLAKE3: &'static [(&'static str, [u8; 32])] = E::FIRMWARE_BLAKE3;
     const FIRMWARE: &'static [FirmwareRequirement] = E::FIRMWARE;
     const OPTIONS: &'static [CoreOption] = E::OPTIONS;

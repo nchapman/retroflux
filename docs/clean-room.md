@@ -212,8 +212,8 @@ assertions do not cover every callback below.
   are paired by the [ABI](../crates/retroflux-libretro-sys/libretro.h#L2227-L2246).
   Follow the [selected member's extension](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_content.c#L832-L904)
   and [archive identity](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_content.c#L530-L630).
-  [Our tests](../crates/retroflux-libretro/src/content.rs) keep ambiguous
-  archives rejected rather than picking the alphabetically first member.
+  [Our tests](../crates/retroflux-libretro/src/content.rs) also pick the
+  alphabetically first matching member.
 - **Core options.** RetroArch [replaces the option manager](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L1483-L1684)
   and [preserves pending edits during visibility reads](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/retroarch.c#L8274-L8290).
   [Retroflux](../crates/retroflux-libretro/src/loader/options/tests.rs)
@@ -265,19 +265,20 @@ diagnostic core, not external games or a paired RetroArch run.
 - **Archives.** `libretro-common/file/file_path.c:296–303` recognizes 7z
   and `tasks/task_content.c:820–864` selects a member when extraction is
   permitted. Our [loader](../crates/retroflux-libretro/src/content.rs)
-  preserves native handling for both ZIP and 7z. Compare
+  follows the same rule: only `block_extract` prevents extraction, even if the
+  core lists the archive's extension. Compare
   `libretro-common/file/archive_file_7z.c:192–245` (open and extract by
   index) with our [7z decoder](../crates/retroflux-libretro/src/content/seven_zip.rs).
-  Retroflux selects one matching file before decoding its block, streams
-  only that file to the host and rejects ambiguous archives.
+  Retroflux selects the first matching file, in the order of
+  `content_archive_choose_name`, before decoding its block and streams only
+  that file to the host.
 - **Zstandard.** RetroArch [5ebd916](https://github.com/libretro/RetroArch/blob/5ebd91638e0570a974509cb881c52ff4e85e222d/libretro-common/file/archive_file_zstd.c)
   treats `.zst` as a one-member archive, names the member by removing the
   suffix and rejects frames without a stated size. Our [decoder](../crates/retroflux-libretro/src/content/zstandard.rs)
-  does the same. We also select cores by the original extension and report the
-  member's stem to the core (`Game`). RetroArch reports the archive's (`Game.nes`).
-  RetroArch extracts whenever `block_extract` is unset. We also leave the file
-  compressed if the core lists `zst`, as for ZIP and 7z. The 1.22.2 release
-  predates this: it passes the compressed file to every core.
+  does the same. We also select cores by the original extension.
+  Extracted files from every archive format keep the member's filename, as in
+  RetroArch's `file_archive_extract_cb` (`libretro-common/file/archive_file.c`).
+  The 1.22.2 release predates this: it passes the compressed file to every core.
 
 ### macOS OpenGL Core
 

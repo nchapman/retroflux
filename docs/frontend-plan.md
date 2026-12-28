@@ -153,8 +153,8 @@ same decisions with equivalent facts from different host layouts.
 - [x] Preserve desktop trigger pressure; gate inactive desktop keyboard input
   and restore SDL keyboard focus independently of minimization.
 - [x] Recover from isolated oversized audio callbacks without unbounded buffering.
-- [x] Decode ZIP and 7z for single matching cartridges, preserve native archive
-  handling and check Lab workload/trace identities (`37bda10`).
+- [x] Decode ZIP and 7z for matching cartridges, honor `block_extract`
+  and check Lab workload/trace identities (`37bda10`).
 
 ### Correctness and durability
 
@@ -233,8 +233,8 @@ same decisions with equivalent facts from different host layouts.
   [firmware probes](../crates/retroflux-frontend/src/emulators/metadata/firmware.rs).
   RetroArch `69a4f0e` checks extensions and firmware in `core_info.c:2210–2290`
   and recognizes archive-delimited paths in `menu/cbs/menu_cbs_ok.c:2648–2669`.
-  Keep unambiguous extraction: member selection would need a stable member
-  identity across browsing, saves, recordings and full-path loads, not a
+  Extraction takes the first matching member. A member picker would need a stable
+  member identity across browsing, saves, recordings and full-path loads, not a
   delimiter guessed from a real path. The [archive tests](../crates/retroflux-libretro/src/content.rs)
   accept ZIP64 member fields within an ordinary directory. Don't add ZIP64
   directories: the 4096-entry, 8 MiB directory and 256 MiB archive caps
@@ -255,6 +255,5 @@ same decisions with equivalent facts from different host layouts.
   `libretro.h:8249–8254`), geometry within declared limits and run-phase
   restrictions. Do not treat rejected malformed options as a new core session.
 - Keep explicit close distinct from best-effort Drop: the environment route
-  survives without host sinks. Preserve mismatched battery-size rejection,
-  intentional session-only appearance settings and rejection of ambiguous
-  archives. These are not regressions to fix by copying RetroArch.
+  survives without host sinks. Preserve mismatched battery-size rejection and
+  intentional session-only appearance settings. These are not regressions to fix by copying RetroArch.

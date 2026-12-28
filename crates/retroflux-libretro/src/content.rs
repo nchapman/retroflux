@@ -97,10 +97,12 @@ impl Content {
             return Err(io::Error::other("expected a nonempty regular file"));
         }
         let ext = extension(&path);
-        let native_archive = info.block_extract || supports(info, ext);
-        if is_archive_extension(ext) && !native_archive {
+        // Like RetroArch, only block_extract asks for the archive itself. Cores
+        // may list archive extensions merely so that frontends offer such files.
+        if is_archive_extension(ext) && !info.block_extract {
             return with_member(
                 &path,
+                Pick::First,
                 |member| supports(info, extension(member)),
                 |_, _| Ok(()),
                 |name, size, file| {
@@ -115,14 +117,18 @@ impl Content {
                             handling.persistent_data,
                         );
                     }
-                    // Never use an archive-supplied path for a filesystem write.
+                    // Like RetroArch, keep the member's own filename: cores use it
+                    // to identify games and name files. Drop its directories.
+                    let file_name = member
+                        .file_name()
+                        .ok_or_else(|| io::Error::other("unsafe archive member name"))?;
                     let extension = extension(member);
                     if extension.is_empty() || !extension.bytes().all(|b| b.is_ascii_alphanumeric())
                     {
                         return Err(io::Error::other("unsafe archive member extension"));
                     }
                     let dir = TempDir::new()?;
-                    let output = dir.0.join(format!("content.{extension}"));
+                    let output = dir.0.join(file_name);
                     copy_checked(file, size, File::create_new(&output)?)?;
                     Self::full_path(&output, Some(dir))
                 },
@@ -170,12 +176,6 @@ impl Content {
             )?)
         }
         // Like RetroArch, identify memory-backed members by the archive stem.
-        // A .zst already carries its member's name. Use that stem instead, so
-        // files a core names after its content match the uncompressed game.
-        let named = match member {
-            Some(name) if zstandard::is_extension(extension(path)) => Path::new(name),
-            _ => path,
-        };
         // Both descriptors expose archive#member; never open that as a path.
         let full_path = text(path)?;
         let (legacy, archive) = match member {
@@ -188,7 +188,7 @@ impl Content {
         Ok(Self {
             path: legacy,
             dir: text(path.parent().expect("absolute file path"))?,
-            name: text(Path::new(named.file_stem().expect("file name")))?,
+            name: text(Path::new(path.file_stem().expect("file name")))?,
             ext: CString::new(extension(member.map_or(path, Path::new)).to_ascii_lowercase())?,
             archive,
             data: None,
@@ -334,38 +334,78 @@ pub fn is_archive_extension(ext: &str) -> bool {
         || zstandard::is_extension(ext)
 }
 
+/// Which member to use when several match.
+#[derive(Clone, Copy)]
+enum Pick {
+    /// The first by path, ignoring ASCII case, as in RetroArch's
+    /// `content_archive_choose_name`. Archive order breaks ties.
+    First,
+    /// Refuse to choose, for callers that didn't say what they want.
+    Only,
+}
+
+impl Pick {
+    fn new(extensions: &[String]) -> Self {
+        if extensions.is_empty() {
+            Self::Only
+        } else {
+            Self::First
+        }
+    }
+
+    fn consider(
+        self,
+        selected: &mut Option<(usize, String)>,
+        index: usize,
+        name: &str,
+    ) -> io::Result<()> {
+        if let Some((_, best)) = selected {
+            if matches!(self, Self::Only) {
+                return Err(io::Error::other("multiple matching archive members"));
+            }
+            if name.to_ascii_lowercase() >= best.to_ascii_lowercase() {
+                return Ok(());
+            }
+        }
+        *selected = Some((index, name.to_owned()));
+        Ok(())
+    }
+}
+
 fn with_member<T>(
     path: &Path,
+    pick: Pick,
     matches: impl Fn(&Path) -> bool,
     check: impl FnOnce(&str, u64) -> io::Result<()>,
     consume: impl FnMut(&str, u64, &mut dyn Read) -> io::Result<T>,
 ) -> io::Result<T> {
     let source = File::open(path)?;
     if extension(path).eq_ignore_ascii_case("7z") {
-        return seven_zip::decode(source, matches, check, consume);
+        return seven_zip::decode(source, pick, matches, check, consume);
     }
     if zstandard::is_extension(extension(path)) {
         return zstandard::decode(source, path, matches, check, consume);
     }
-    with_zip_member(source, matches, check, consume)
+    with_zip_member(source, pick, matches, check, consume)
 }
 
 fn with_zip_member<T>(
     source: File,
+    pick: Pick,
     matches: impl Fn(&Path) -> bool,
     check: impl FnOnce(&str, u64) -> io::Result<()>,
     consume: impl FnOnce(&str, u64, &mut dyn Read) -> io::Result<T>,
 ) -> io::Result<T> {
     let mut archive = open_archive(source)?;
-    let (index, _) = select_member(&archive, matches)?;
+    let index = select_member(&archive, pick, matches)?;
     let mut file = archive.by_index(index)?;
     let name = file.name()?.into_owned();
     check(&name, file.size())?;
     consume(&name, file.size(), &mut file)
 }
 
-/// Read a unique matching ZIP, 7z or `.zst` member with the same limits as playback.
-/// An empty extension list matches all regular files.
+/// Read the ZIP, 7z or `.zst` member that playback would choose, with the same
+/// limits. An empty extension list requires exactly one regular file.
 pub fn read_archive_member(path: &Path, extensions: &[String]) -> io::Result<(String, Vec<u8>)> {
     read_archive_member_checked(path, extensions, |_, _| Ok(()))
 }
@@ -376,7 +416,13 @@ pub fn read_archive_member_checked(
     extensions: &[String],
     check: impl FnOnce(&str, u64) -> io::Result<()>,
 ) -> io::Result<(String, Vec<u8>)> {
-    with_member(path, matching(extensions), check, read_member)
+    with_member(
+        path,
+        Pick::new(extensions),
+        matching(extensions),
+        check,
+        read_member,
+    )
 }
 
 fn matching(extensions: &[String]) -> impl Fn(&Path) -> bool {
@@ -395,7 +441,7 @@ fn read_member(name: &str, size: u64, reader: &mut dyn Read) -> io::Result<(Stri
     Ok((name.to_owned(), data))
 }
 
-/// Read one unambiguous content member using the loader's ZIP limits and
+/// Read the content member that playback would choose, using the loader's ZIP limits and
 /// safety checks, without loading a core or extracting anything to disk.
 /// An empty extension list requires exactly one regular file in the archive.
 pub fn read_zip_member(path: &Path, extensions: &[String]) -> io::Result<(String, Vec<u8>)> {
@@ -409,13 +455,20 @@ pub fn read_zip_member_checked(
     extensions: &[String],
     check: impl FnOnce(&str, u64) -> io::Result<()>,
 ) -> io::Result<(String, Vec<u8>)> {
-    with_zip_member(File::open(path)?, matching(extensions), check, read_member)
+    with_zip_member(
+        File::open(path)?,
+        Pick::new(extensions),
+        matching(extensions),
+        check,
+        read_member,
+    )
 }
 
 fn select_member<R: Read + Seek>(
     archive: &ZipArchive<R>,
+    pick: Pick,
     matches: impl Fn(&Path) -> bool,
-) -> io::Result<(usize, PathBuf)> {
+) -> io::Result<usize> {
     if archive.len() > MAX_ENTRIES || archive.has_duplicate_names() {
         return Err(io::Error::other("too many or duplicate ZIP entries"));
     }
@@ -436,12 +489,11 @@ fn select_member<R: Read + Seek>(
         if !entry.is_file() || !matches(&path) {
             continue;
         }
-        if selected.is_some() {
-            return Err(io::Error::other("multiple matching ZIP members"));
-        }
-        selected = Some((index, path));
+        pick.consider(&mut selected, index, &name)?;
     }
-    selected.ok_or_else(|| io::Error::other("no matching ZIP member"))
+    selected
+        .map(|(index, _)| index)
+        .ok_or_else(|| io::Error::other("no matching ZIP member"))
 }
 
 fn check_size(size: u64) -> io::Result<()> {
@@ -583,10 +635,9 @@ mod tests {
     }
 
     #[test]
-    fn seven_zip_rejects_unsafe_and_ambiguous_members() {
+    fn seven_zip_rejects_missing_unsafe_and_duplicate_members() {
         let dir = TempDir::new().unwrap();
         fails(&seven_zip(&dir, &["note.txt"]), "no matching");
-        fails(&seven_zip(&dir, &["a.bin", "b.rom"]), "multiple matching");
         fails(&seven_zip(&dir, &["../note.txt", "a.bin"]), "unsafe");
         fails(&seven_zip(&dir, &["a.bin", "a.bin"]), "duplicate");
     }
@@ -614,6 +665,7 @@ mod tests {
         let path = seven_zip(&dir, &["game.rom"]);
         let error = with_member(
             &path,
+            Pick::First,
             |_| true,
             |_, _| Ok(()),
             |_, _, _| Err::<(), _>(io::Error::from(io::ErrorKind::PermissionDenied)),
@@ -644,7 +696,7 @@ mod tests {
             memory.path.to_str().unwrap(),
             format!("{}#Game (v1.1).RoM", path.display())
         );
-        assert_eq!(memory.name.as_c_str(), c"Game (v1.1)");
+        assert_eq!(memory.name.as_c_str(), c"Game (v1.1).RoM");
         assert_eq!(memory.ext.as_c_str(), c"rom");
         assert!(memory.extended().file_in_archive);
         assert_eq!(
@@ -658,7 +710,8 @@ mod tests {
         };
         let direct = prepare(&path, &info).unwrap();
         let output = PathBuf::from(direct.path.to_str().unwrap());
-        assert_eq!(output.extension().unwrap(), "RoM");
+        assert_eq!(output.file_name().unwrap(), "Game (v1.1).RoM");
+        assert_eq!(direct.name.as_c_str(), c"Game (v1.1)");
         assert_eq!(fs::read(&output).unwrap(), b"cartridge");
         drop(direct);
         assert!(!output.exists());
@@ -711,23 +764,58 @@ mod tests {
     }
 
     #[test]
-    fn native_zstandard_or_block_extract_receives_the_compressed_file() {
+    fn several_matches_load_the_first_by_path_ignoring_case() {
         let dir = TempDir::new().unwrap();
-        let path = zstandard(&dir, "game.rom.zst", b"cartridge");
-        let compressed = fs::read(&path).unwrap();
-        let mut native = core();
-        native.extensions.push("zst".into());
-        let blocked = SystemInfo {
-            block_extract: true,
-            ..core()
-        };
-        for info in [native, blocked] {
-            assert_eq!(prepare(&path, &info).unwrap().data.unwrap(), compressed);
+        for (names, first) in [
+            (&["b.rom", "0.txt", "A.rom"][..], "A.rom"),
+            // Directories count, as in RetroArch.
+            (&["z/a.rom", "b.rom"], "b.rom"),
+            // Archive order breaks ties.
+            (&["Same.rom", "same.rom"], "Same.rom"),
+        ] {
+            for path in [archive(&dir, names), seven_zip(&dir, names)] {
+                let content = prepare(&path, &core()).unwrap();
+                assert_eq!(content.data.as_deref(), Some(first.as_bytes()));
+                let (name, _) = read_archive_member(&path, &core().extensions).unwrap();
+                assert_eq!(name, first);
+                // Without extensions, the first file could be a readme.
+                let error = read_archive_member(&path, &[]).unwrap_err();
+                assert!(error.to_string().contains("multiple"), "{error}");
+            }
         }
     }
 
     #[test]
-    fn invalid_seven_zip_requires_native_handling() {
+    fn only_block_extract_prevents_extraction() {
+        let dir = TempDir::new().unwrap();
+        for (format, path, bytes) in [
+            ("zip", archive(&dir, &["game.rom"]), b"game.rom".as_slice()),
+            ("7z", seven_zip(&dir, &["game.rom"]), b"game.rom"),
+            (
+                "zst",
+                zstandard(&dir, "game.rom.zst", b"cartridge"),
+                b"cartridge",
+            ),
+        ] {
+            let listed = |extensions: &[&str], block_extract| SystemInfo {
+                extensions: extensions.iter().map(|&ext| ext.into()).collect(),
+                block_extract,
+                ..core()
+            };
+            // Listing the archive's extension is not a request for the archive.
+            let content = prepare(&path, &listed(&["rom", format], false)).unwrap();
+            assert_eq!(content.data.as_deref(), Some(bytes), "{format}");
+            assert!(
+                prepare(&path, &listed(&[format], false)).is_err(),
+                "{format}"
+            );
+            let content = prepare(&path, &listed(&["rom", format], true)).unwrap();
+            assert_eq!(content.data, Some(fs::read(&path).unwrap()), "{format}");
+        }
+    }
+
+    #[test]
+    fn invalid_seven_zip_loads_only_with_block_extract() {
         let dir = TempDir::new().unwrap();
         let path = dir.0.join("game.7Z");
         fs::write(&path, b"opaque").unwrap();
@@ -739,10 +827,9 @@ mod tests {
             assert!(
                 matches!(prepare(&path, &info), Err(CoreError::Content(e)) if e.contains("extract .7z"))
             );
-            info.block_extract = true;
-            assert!(prepare(&path, &info).is_ok());
-            info.block_extract = false;
             info.extensions.push("7z".into());
+            assert!(prepare(&path, &info).is_err());
+            info.block_extract = true;
             let content = prepare(&path, &info).unwrap();
             assert_eq!(
                 content.data.as_deref(),
@@ -752,28 +839,21 @@ mod tests {
     }
 
     #[test]
-    fn block_extract_or_native_zip_bypasses_archive_parsing_in_both_modes() {
+    fn block_extract_bypasses_archive_parsing_in_both_modes() {
         let dir = TempDir::new().unwrap();
         let path = dir.0.join("opaque.ZIP");
         fs::write(&path, b"opaque").unwrap();
         assert!(prepare(&path, &core()).is_err());
-        for mut info in [
-            SystemInfo {
-                block_extract: true,
-                ..core()
-            },
-            SystemInfo {
-                extensions: vec!["Zip".into()],
-                ..core()
-            },
-        ] {
-            let memory = prepare(&path, &info).unwrap();
-            assert_eq!(memory.data.unwrap(), b"opaque");
-            info.need_fullpath = true;
-            let direct = prepare(&path, &info).unwrap();
-            assert_eq!(direct.path.to_str().unwrap(), path.to_str().unwrap());
-            assert!(direct.game_info().data.is_null());
-        }
+        let mut info = SystemInfo {
+            block_extract: true,
+            ..core()
+        };
+        let memory = prepare(&path, &info).unwrap();
+        assert_eq!(memory.data.unwrap(), b"opaque");
+        info.need_fullpath = true;
+        let direct = prepare(&path, &info).unwrap();
+        assert_eq!(direct.path.to_str().unwrap(), path.to_str().unwrap());
+        assert!(direct.game_info().data.is_null());
     }
 
     #[test]
@@ -807,7 +887,10 @@ mod tests {
         let output = PathBuf::from(direct.path.to_str().unwrap());
         assert!(direct.game_info().data.is_null());
         assert_eq!(fs::read(&output).unwrap(), b"nested/game.RoM");
-        assert_eq!(output.extension().unwrap(), "RoM");
+        assert_eq!(output.file_name().unwrap(), "game.RoM");
+        // Equal names from two archives must not collide.
+        let other = prepare(path, &info).unwrap();
+        assert_ne!(other.path, direct.path);
         drop(direct);
         assert!(!output.parent().unwrap().exists());
         assert!(path.exists());
@@ -848,17 +931,16 @@ mod tests {
         assert_eq!(ext.full_path, disk.game_info().path);
         assert!(ext.data.is_null() && !ext.persistent_data && !ext.file_in_archive);
         assert!(ext.archive_path.is_null() && ext.archive_file.is_null());
-        assert_eq!(disk.name.as_c_str(), c"content");
+        assert_eq!(disk.name.as_c_str(), c"game");
         assert_eq!(disk.ext.as_c_str(), c"rom");
-        let output = Path::new(disk.dir.to_str().unwrap()).join("content.RoM");
+        let output = Path::new(disk.dir.to_str().unwrap()).join("game.RoM");
         assert_eq!(fs::read(output).unwrap(), b"nested/game.RoM");
     }
 
     #[test]
-    fn rejects_missing_ambiguous_and_unsafe_members() {
+    fn rejects_missing_and_unsafe_members() {
         let dir = TempDir::new().unwrap();
         fails(&archive(&dir, &["note.txt"]), "no matching");
-        fails(&archive(&dir, &["a.rom", "b.bin"]), "multiple matching");
         for bad in [
             "../a.txt",
             "a/../b.txt",

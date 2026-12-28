@@ -133,9 +133,9 @@ nonempty `cases` array in suite selection and plan order. Each row contains:
   options to the candidate.
 
 For ZIP, 7z or `.zst` content Lab checks the member bytes using the loader's safety limits.
-By default the archive must have one regular file. To disambiguate sidecars,
-pass e.g. `--zip-extension gb --zip-extension gbc` to select exactly one
-matching member. Use that member, not the container bytes. Paths can contain
+By default the archive must have one regular file. Otherwise pass e.g.
+`--zip-extension gb --zip-extension gbc` to select the first matching member
+by path, as playback does. Use that member, not the container bytes. Paths can contain
 spaces; parse the JSON rather than splitting strings or evaluating shell text.
 Open inputs and recheck identities before timing if files could have changed
 since export. Use [recording replay](recordings.md) for both legacy and
