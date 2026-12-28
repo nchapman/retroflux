@@ -9,7 +9,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use retroflux_libretro_sys::{retro_game_info, retro_game_info_ext};
-use zip::ZipArchive;
+use zip::{CompressionMethod, ZipArchive};
 
 use crate::{CoreError, SystemInfo};
 
@@ -102,7 +102,9 @@ impl Content {
             return with_member(
                 &path,
                 Pick::First,
-                |member| supports(info, extension(member)),
+                // Take any file for a core that lists no extensions, as RetroArch
+                // does for memory cores. It fails to load others.
+                |member| info.extensions.is_empty() || supports(info, extension(member)),
                 |name, size| match overrides.handling(Path::new(name), info) {
                     handling if handling.need_fullpath => Ok(0),
                     _ => Ok(size),
@@ -124,11 +126,6 @@ impl Content {
                     let file_name = member
                         .file_name()
                         .ok_or_else(|| io::Error::other("unsafe archive member name"))?;
-                    let extension = extension(member);
-                    if extension.is_empty() || !extension.bytes().all(|b| b.is_ascii_alphanumeric())
-                    {
-                        return Err(io::Error::other("unsafe archive member extension"));
-                    }
                     let dir = TempDir::new()?;
                     let output = dir.0.join(file_name);
                     copy_checked(file, size, File::create_new(&output)?)?;
@@ -515,13 +512,47 @@ fn with_zip_member<T>(
 ) -> io::Result<T> {
     let (mut archive, repeated) = open_archive(source)?;
     let index = select_member(&archive, pick, matches)?;
-    let mut file = archive.by_index(index)?;
+    let file = archive.by_index(index)?;
     if repeated.contains(file.name_raw()) {
         return Err(io::Error::other("the game's name is repeated in the ZIP"));
     }
     let name = file.name()?.into_owned();
-    check(&name, file.size())?;
-    consume(&name, file.size(), &mut file)
+    let size = file.size();
+    let kept = check(&name, size)?;
+    let method = file.compression();
+    drop(file);
+    let mut header = Vec::new();
+    archive
+        .by_index_raw(index)?
+        .take(9)
+        .read_to_end(&mut header)?;
+    let window = window_size(method, &header, size);
+    memory::left(memory::available(), kept.saturating_add(window))?;
+    consume(&name, size, &mut archive.by_index(index)?)
+}
+
+/// The memory that a ZIP member's decoder needs for its window, from the start
+/// of the compressed data. The ZIP library doesn't limit it. Other methods use
+/// little, and the decoder reports damaged headers.
+fn window_size(method: CompressionMethod, header: &[u8], size: u64) -> u64 {
+    let window = match (method, header) {
+        // Version, properties size, properties, dictionary (APPNOTE 5.8.8).
+        (CompressionMethod::LZMA, [_, _, _, _, _, dictionary @ ..]) if dictionary.len() == 4 => {
+            le32(dictionary, 0).into()
+        }
+        // Magic, descriptor, window (RFC 8878, 3.1.1.1). A single segment has no
+        // window field, because its window is the content.
+        (CompressionMethod::ZSTD, [_, _, _, _, descriptor, window, ..])
+            if descriptor & 0x20 == 0 =>
+        {
+            let base = 1u64 << (10 + (window >> 3));
+            base + base / 8 * u64::from(window & 7)
+        }
+        (CompressionMethod::ZSTD, _) => size,
+        _ => 0,
+    };
+    // Neither decoder fills more than the content.
+    window.min(size)
 }
 
 /// Read the ZIP, 7z or `.zst` member that playback would choose, with the same
@@ -594,10 +625,13 @@ fn select_member<R: Read + Seek>(
         let Ok(name) = entry.name() else {
             continue;
         };
-        if !entry.is_file() && !entry.is_symlink() || !matches(Path::new(&*name)) {
+        if !entry.is_file() && !entry.is_symlink()
+            || is_mac_metadata(&name)
+            || !matches(Path::new(&*name))
+        {
             continue;
         }
-        if entry.is_symlink() || !is_safe(&name) || entry.enclosed_name().is_none() {
+        if entry.is_symlink() || !is_safe(&name) {
             skipped = true;
             continue;
         }
@@ -608,13 +642,24 @@ fn select_member<R: Read + Seek>(
         .ok_or_else(|| no_member(skipped))
 }
 
-/// Whether a member has a plain relative path. Only its filename is ever used
-/// on disk, but the full path is given to cores.
+/// macOS stores metadata for `Game.nes` in `__MACOSX/._Game.nes`, which sorts
+/// first. Skip it like RetroArch 5ebd916 (`zip_entry_is_appledouble`).
+fn is_mac_metadata(name: &str) -> bool {
+    let first = name.split(['/', '\\']).next();
+    first == Some("__MACOSX") || name.rsplit(['/', '\\']).next().unwrap().starts_with("._")
+}
+
+/// Whether a member has a relative path that stays inside its archive. Only its
+/// filename is ever used on disk, but the full path is given to cores.
+/// Some Windows tools separate directories with backslashes. Like RetroArch,
+/// treat those as part of the filename on other systems.
 fn is_safe(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('/')
-        && !name.contains(['\\', ':', '\0'])
-        && !name.split('/').any(|part| part == "..")
+    !name.starts_with(['/', '\\'])
+        && !name.contains('\0')
+        // Windows gives colons a meaning in paths.
+        && !(cfg!(windows) && name.contains(':'))
+        && !name.split(['/', '\\']).any(|part| part == "..")
+        && !matches!(name.rsplit(['/', '\\']).next(), Some("" | "."))
 }
 
 fn no_member(skipped: bool) -> io::Error {
@@ -671,7 +716,7 @@ impl Drop for TempDir {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+    use zip::{ZipWriter, write::SimpleFileOptions};
 
     fn prepare(path: &Path, info: &SystemInfo) -> Result<Content, CoreError> {
         Content::prepare(path, info, &ContentOverrides::default())
@@ -864,7 +909,10 @@ mod tests {
             assert!(prepare(&path, &core()).is_err());
         }
 
-        fs::write(&path, zstd::encode_all(b"cartridge".as_slice(), 3).unwrap()).unwrap();
+        let mut encoder = zstd::Encoder::new(Vec::new(), 3).unwrap();
+        encoder.include_contentsize(false).unwrap();
+        encoder.write_all(b"cartridge").unwrap();
+        fs::write(&path, encoder.finish().unwrap()).unwrap();
         fails(&path, "decoded size");
 
         // Magic, single-segment descriptor with an 8-byte size, then the size.
@@ -951,9 +999,171 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn windows_separators_and_colons_are_ordinary_names() {
+        let dir = TempDir::new().unwrap();
+        let disk = SystemInfo {
+            need_fullpath: true,
+            ..core()
+        };
+        for name in ["disc\\a.rom", "Game: Two.rom"] {
+            for path in [archive(&dir, &[name]), seven_zip(&dir, &[name])] {
+                let content = prepare(&path, &core()).unwrap();
+                assert_eq!(content.data.as_deref(), Some(name.as_bytes()));
+                let content = prepare(&path, &disk).unwrap();
+                let output = Path::new(content.path.to_str().unwrap());
+                assert_eq!(output.file_name().unwrap(), name);
+                assert_eq!(fs::read(output).unwrap(), name.as_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn cores_without_extensions_get_the_first_member() {
+        let dir = TempDir::new().unwrap();
+        let info = SystemInfo {
+            extensions: Vec::new(),
+            ..core()
+        };
+        let disk = SystemInfo {
+            need_fullpath: true,
+            ..info.clone()
+        };
+        for path in [
+            archive(&dir, &["b.bin", "a"]),
+            seven_zip(&dir, &["b.bin", "a"]),
+        ] {
+            let content = prepare(&path, &info).unwrap();
+            assert_eq!(content.data.as_deref(), Some(b"a".as_slice()));
+            let content = prepare(&path, &disk).unwrap();
+            assert_eq!(fs::read(content.path.to_str().unwrap()).unwrap(), b"a");
+        }
+    }
+
+    #[test]
+    fn zip_members_may_use_the_methods_that_retroarch_reads() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.0.join("fixture.zip");
+        let data = [7; 4096];
+        let write = |method, game: &[u8]| {
+            let options = SimpleFileOptions::default();
+            let mut writer = ZipWriter::new(io::Cursor::new(Vec::new()));
+            writer
+                .start_file("game.rom", options.compression_method(method))
+                .unwrap();
+            writer.write_all(game).unwrap();
+            writer
+                .start_file(
+                    "note.txt",
+                    options.compression_method(CompressionMethod::Stored),
+                )
+                .unwrap();
+            writer.write_all(&data).unwrap();
+            writer.finish().unwrap().into_inner()
+        };
+        let window = |method, bytes: &[u8]| {
+            let mut zip = ZipArchive::new(io::Cursor::new(bytes)).unwrap();
+            let mut header = Vec::new();
+            let member = zip.by_index_raw(0).unwrap();
+            member.take(9).read_to_end(&mut header).unwrap();
+            window_size(method, &header, u64::MAX)
+        };
+        let loads = |bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            let content = prepare(&path, &core()).unwrap();
+            assert_eq!(content.data.as_deref(), Some(data.as_slice()));
+        };
+        for method in [CompressionMethod::BZIP2, CompressionMethod::ZSTD] {
+            loads(&write(method, &data));
+        }
+
+        // The ZIP library can't write the others. Deflate64's uncompressed blocks
+        // are simple: a final-block flag, the length and its complement, then the
+        // data. The LZMA stream is from Python's zipfile.
+        let mut deflate64 = vec![1];
+        deflate64.extend(4096u16.to_le_bytes());
+        deflate64.extend((!4096u16).to_le_bytes());
+        deflate64.extend(data);
+        let lzma = [
+            0x09, 0x04, 0x05, 0x00, 0x5d, 0x00, 0x00, 0x80, 0x00, 0x00, 0x03, 0xef, 0xfb, 0xbf,
+            0xfe, 0xa3, 0xb1, 0x5e, 0xe5, 0xf8, 0x3f, 0xb2, 0xaa, 0x26, 0x55, 0xf8, 0x68, 0x70,
+            0x41, 0x70, 0x15, 0x0e, 0xe4, 0x09, 0x30, 0xff, 0xff, 0xb5, 0x2c, 0x00, 0x00,
+        ];
+        for (method, stream) in [(9u16, deflate64.as_slice()), (14, &lzma)] {
+            let mut bytes = write(CompressionMethod::Stored, stream);
+            let game = directory_start(&bytes);
+            let note = game + 46 + "game.rom".len() + usize::from(le16(&bytes, game + 30));
+            bytes[game + 10..game + 12].copy_from_slice(&method.to_le_bytes());
+            bytes.copy_within(note + 16..note + 20, game + 16); // CRC
+            bytes.copy_within(note + 24..note + 28, game + 24); // size
+            loads(&bytes);
+            if method == 14 {
+                assert_eq!(window(CompressionMethod::LZMA, &bytes), 8 << 20);
+            }
+        }
+        let bytes = write(CompressionMethod::ZSTD, &data);
+        assert!((1024..=128 << 20).contains(&window(CompressionMethod::ZSTD, &bytes)));
+    }
+
+    #[test]
+    fn zip_windows_come_from_the_compressed_data() {
+        let lzma = [9, 4, 5, 0, 0x5d, 0, 0, 0, 0xe0];
+        // Exponent 13 and mantissa 4: 8 MiB and four eighths more.
+        let zstd = [0x28, 0xb5, 0x2f, 0xfd, 0, 13 << 3 | 4, 0, 0, 0];
+        let segment = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 0, 0, 0, 0];
+        for (method, header, size, window) in [
+            (CompressionMethod::LZMA, lzma, u64::MAX, 0xe000_0000),
+            (CompressionMethod::LZMA, lzma, 700, 700),
+            (CompressionMethod::ZSTD, zstd, u64::MAX, 12 << 20),
+            (CompressionMethod::ZSTD, segment, 700, 700),
+            (CompressionMethod::DEFLATE, lzma, u64::MAX, 0),
+        ] {
+            assert_eq!(window_size(method, &header, size), window, "{method:?}");
+        }
+        assert_eq!(window_size(CompressionMethod::LZMA, &[], 700), 0);
+    }
+
+    #[test]
+    fn seven_zip_members_may_use_ppmd_and_bzip2() {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod};
+        let dir = TempDir::new().unwrap();
+        for method in [EncoderMethod::PPMD, EncoderMethod::BZIP2] {
+            let path = dir.0.join("fixture.7z");
+            let mut writer = ArchiveWriter::new(File::create(&path).unwrap()).unwrap();
+            writer.set_content_methods(vec![method.into()]);
+            writer
+                .push_archive_entry(
+                    ArchiveEntry::new_file("game.rom"),
+                    Some([7; 4096].as_slice()),
+                )
+                .unwrap();
+            writer.finish().unwrap();
+            let content = prepare(&path, &core()).unwrap();
+            assert_eq!(content.data.unwrap(), [7; 4096]);
+        }
+    }
+
+    #[test]
+    fn mac_metadata_in_a_zip_is_not_the_game() {
+        let dir = TempDir::new().unwrap();
+        for metadata in [
+            "__MACOSX/._game.rom",
+            "__MACOSX/a.rom",
+            "._game.rom",
+            "a/._b.rom",
+        ] {
+            let content = prepare(&archive(&dir, &[metadata, "game.rom"]), &core()).unwrap();
+            assert_eq!(content.data.as_deref(), Some(b"game.rom".as_slice()));
+            fails(&archive(&dir, &[metadata]), "no matching");
+        }
+        let similar = archive(&dir, &["__MACOSX2/.game.rom"]);
+        assert!(prepare(&similar, &core()).is_ok());
+    }
+
+    #[test]
     fn bad_entries_beside_the_game_are_skipped() {
         let dir = TempDir::new().unwrap();
-        for bad in ["../a.rom", "/a.rom", "C:a.rom", "a\\b.rom"] {
+        for bad in ["../a.rom", "/a.rom", "\\a.rom", "a\\..\\b.rom"] {
             for path in [
                 archive(&dir, &[bad, "game.rom"]),
                 seven_zip(&dir, &[bad, "game.rom"]),
@@ -1183,13 +1393,7 @@ mod tests {
     fn rejects_missing_and_unsafe_members() {
         let dir = TempDir::new().unwrap();
         fails(&archive(&dir, &["note.txt"]), "no matching");
-        for bad in [
-            "../a.rom",
-            "a/../b.rom",
-            "/absolute.rom",
-            "..\\a.rom",
-            "C:/a.rom",
-        ] {
+        for bad in ["../a.rom", "a/../b.rom", "/absolute.rom", "..\\a.rom"] {
             fails(&archive(&dir, &["note.txt", bad]), "unsafe");
         }
         // The writer refuses repeated names, so rename an entry afterwards.

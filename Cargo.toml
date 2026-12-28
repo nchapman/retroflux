@@ -49,9 +49,16 @@ triple_buffer = "9.0.1"
 ureq = { version = "3.6", default-features = false }
 wgpu = "31"
 winit = "0.30"
-zstd = { version = "0.13", default-features = false }
-sevenz-rust2 = { version = "0.30", default-features = false, features = ["deflate"] }
-zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zstd = { version = "0.14", default-features = false }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "deflate", "ppmd"] }
+# The methods that RetroArch reads.
+zip = { version = "9.9", default-features = false, features = [
+    "bzip2",
+    "deflate-flate2-zlib-rs",
+    "deflate64",
+    "lzma",
+    "zstd",
+] }
 retroflux-cpu = { path = "crates/retroflux-cpu" }
 retroflux-cpu-macros = { path = "crates/retroflux-cpu-macros" }
 retroflux-recompiler = { path = "crates/retroflux-recompiler" }

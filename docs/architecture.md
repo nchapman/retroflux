@@ -524,7 +524,8 @@ This exception does not apply to in-memory loads or archive members.
 ZIP, 7z and `.zst` files are passed unchanged only if the core sets
 `block_extract`, as in RetroArch. Listing an archive extension is not enough.
 Otherwise the core gets the first file, by path and
-ignoring case, that matches a listed extension. Memory cores get the decoded
+ignoring case, that matches a listed extension, or the first of any kind if
+the core lists none. Memory cores get the decoded
 bytes and an `archive#member` path. The extended descriptor also identifies
 the archive and member separately and uses the archive stem as the name.
 A [`.zst` file](../crates/retroflux-libretro/src/content/zstandard.rs) holds one
@@ -537,7 +538,8 @@ Path-only cores get a temporary file removed
 after teardown. It keeps the member's filename in a private directory of its own,
 so cores that identify games by filename see the original name.
 This is single-file loading: no companion files, disc sets or persistent files
-beside the extracted content. Entries with unsafe paths and links are skipped.
+beside the extracted content. Entries with unsafe paths, links and
+the metadata that macOS adds to ZIP files are skipped.
 If the game's own name is repeated, the archive is rejected. Omitting content requires `SET_SUPPORT_NO_GAME`.
 
 Content has no fixed size limit. A game loaded into [memory](../crates/retroflux-libretro/src/content/memory.rs)
@@ -548,7 +550,7 @@ needs that much space in the system's temporary directory. On some handhelds
 that directory is itself in memory. Use trusted local files that remain
 unchanged during loading.
 The [7z reader](../crates/retroflux-libretro/src/content/seven_zip.rs) supports
-unencrypted archives including LZMA, LZMA2, Deflate and stored data. It limits
+unencrypted archives using LZMA, LZMA2, PPMd, bzip2, Deflate or stored data. It limits
 metadata to 64 MiB, the index to 65,536 entries and each decoder dictionary to
 1 GiB or the memory left by the game. Loading a game decodes its entire solid block,
 to check the block checksum, so a small game in a large block can be slow.
@@ -560,7 +562,8 @@ Before the ZIP library builds its index, Retroflux checks the directory layout,
 counts physical entries (up to 65,536), and limits the encoded central directory
 to 16 MiB. These are input limits, not a process memory quota. Extraction requires
 a single-disk ZIP32 or ZIP64 directory ending at its footer. Ordinary archive comments
-and ZIP64 member sizes work; trailing
+and ZIP64 member sizes work. Members can use Deflate, Deflate64, bzip2, LZMA or
+Zstandard, or be stored; trailing
 garbage and ambiguous end signatures in comments are unsupported.
 
 ## One headless run
