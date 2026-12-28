@@ -714,6 +714,8 @@ struct Compiled {
     // The most cycles that it can take.
     longest: u32,
     sources: Vec<(u32, u32)>,
+    // See `Block::read`.
+    read: Vec<u32>,
     // Sites that jump straight here.
     incoming: Vec<u32>,
 }
@@ -750,7 +752,13 @@ pub struct Compiler {
     stats: Stats,
     // Kept for the memory it has.
     builder: Builder,
+    // How often blocks had to go because a word changed.
+    changes: HashMap<u32, u32, Spread>,
 }
+
+/// A constant that changed so often is read instead. That must make no
+/// difference to the guest, for a loaded state does not tell what changed.
+const OFTEN: u32 = 16;
 
 /// Addresses are already distinct. Spread them without the cost of `SipHash`.
 #[derive(Clone, Copy, Default)]
@@ -845,6 +853,7 @@ impl Compiler {
             bursts: vec![[0; 32]; MOST_BURSTS as usize].into(),
             stats: Stats::default(),
             builder: Builder::default(),
+            changes: HashMap::default(),
         }
     }
 
@@ -881,7 +890,8 @@ impl Compiler {
     /// Run guest code from `at` until about `deadline`.
     ///
     /// `translate` is called for a start that has not come up before. If it
-    /// records nothing then the answer is to interpret, now and later.
+    /// records nothing then the answer is to interpret, now and later. It may be
+    /// called again right away, and then has to record the same.
     ///
     /// # Panics
     /// If the machine does not match the layout, or `translate` records a block
@@ -892,7 +902,7 @@ impl Compiler {
         at: impl Into<At>,
         now: u64,
         deadline: u64,
-        translate: impl FnOnce(&mut M, &Builder),
+        mut translate: impl FnMut(&mut M, &Builder),
     ) -> Left {
         let at = at.into();
         if machine.parts().code_map.is_stale() {
@@ -931,7 +941,7 @@ impl Compiler {
             sizes: [0; 2],
             follows: 0,
         };
-        let mut translate = Some(translate);
+        let mut is_first = true;
         loop {
             let at = At {
                 pc: runtime.pc,
@@ -942,22 +952,16 @@ impl Compiler {
                 if runtime.next != Next::Run || runtime.budget <= 0 {
                     break;
                 }
-                translate = None;
+                is_first = false;
                 continue;
             }
-            let mut block = match (self.by_start.get(&at), translate.take()) {
-                (Some(&block), _) => block,
-                (None, Some(translate)) => {
-                    let mut builder = std::mem::take(&mut self.builder);
-                    builder.reset(self.layout.slots, self.layout.lines, at.context);
-                    translate(machine, &builder);
-                    let block = self.add(at, builder.block(), machine.parts().code_map);
-                    self.builder = builder;
-                    block
-                }
+            let mut block = match self.by_start.get(&at) {
+                Some(&block) => block,
+                None if is_first => self.record(at, machine, &mut translate),
                 // Anything new is for the core to record.
-                (None, None) => break,
+                None => break,
             };
+            is_first = false;
             if let Body::Recorded(recorded) = &self.blocks[block as usize].body
                 && recorded.runs.is_some()
             {
@@ -1000,6 +1004,37 @@ impl Compiler {
             now: runtime.now(),
             next: runtime.next,
         }
+    }
+
+    #[cold]
+    fn record<M: Machine>(
+        &mut self,
+        at: At,
+        machine: &mut M,
+        translate: &mut impl FnMut(&mut M, &Builder),
+    ) -> u32 {
+        let mut builder = std::mem::take(&mut self.builder);
+        builder.reset(self.layout.slots, self.layout.lines, at.context);
+        translate(machine, &builder);
+        let block = builder.block();
+        let variable = |at: &u32| self.changes.get(at).is_some_and(|&n| n >= OFTEN);
+        let read: Vec<u32> = block.constants.iter().copied().filter(variable).collect();
+        let regions = self.layout.regions.iter();
+        let home = regions.zip(0..).find(|(region, _)| region.holds_code);
+        if let (false, false, Some((region, i))) = (read.is_empty(), block.ops.is_empty(), home) {
+            let held = block.clone();
+            builder.reset(self.layout.slots, self.layout.lines, at.context);
+            builder.read_first(&read, (i, region.value));
+            translate(machine, &builder);
+            if !builder.block().stands_for(&held) {
+                let id = self.add(at, &held, machine.parts().code_map);
+                self.builder = builder;
+                return id;
+            }
+        }
+        let id = self.add(at, builder.block(), machine.parts().code_map);
+        self.builder = builder;
+        id
     }
 
     // The code for `at`, if generated code could go there by itself. Unlike
@@ -1079,24 +1114,22 @@ impl Compiler {
                 missed: vec![false; block.ops.len()].into(),
             }))
         };
-        self.insert(at, body, block.longest(), &block.sources, map)
+        self.insert(at, body, block, map)
     }
 
-    fn insert(
-        &mut self,
-        at: At,
-        body: Body,
-        longest: u32,
-        sources: &[(u32, u32)],
-        map: &mut CodeMap,
-    ) -> u32 {
+    fn insert(&mut self, at: At, body: Body, block: &Block, map: &mut CodeMap) -> u32 {
         let id = self.blocks.len() as u32;
         if let Body::Recorded(recorded) = &body {
             self.make_room(recorded.block.ops.len(), map);
             self.recorded.push_back(id);
         }
-        for &(start, end) in sources {
+        for &(start, end) in &block.sources {
             map.mark(start, end);
+        }
+        for &at in &block.read {
+            map.watch(at);
+        }
+        for (start, end) in block.itself() {
             for page in CodeMap::page(start)..=CodeMap::page(end - 4) {
                 let blocks = self.by_page.entry(page).or_default();
                 if blocks.last() != Some(&id) {
@@ -1107,8 +1140,9 @@ impl Compiler {
         self.blocks.push(Compiled {
             at,
             body,
-            longest,
-            sources: sources.to_vec(),
+            longest: block.longest(),
+            sources: block.sources.clone(),
+            read: block.read.clone(),
             incoming: Vec::new(),
         });
         self.by_start.insert(at, id);
@@ -1161,7 +1195,7 @@ impl Compiler {
         }
         self.credit = self.credit.saturating_sub(operations);
         let compiled = &mut self.blocks[id as usize];
-        let (at, longest) = (compiled.at, compiled.longest);
+        let at = compiled.at;
         let body = std::mem::replace(&mut compiled.body, Body::Declined);
         let Body::Recorded(mut recorded) = body else {
             unreachable!("just seen")
@@ -1173,7 +1207,7 @@ impl Compiler {
         let mut id = id;
         if matches!(emitted, Err(Refused::Full)) {
             self.clear(map);
-            id = self.insert(at, Body::Declined, longest, &block.sources, map);
+            id = self.insert(at, Body::Declined, block, map);
             emitted = self.code.emit(at, block, missed, &self.layout, 0);
         }
         self.blocks[id as usize].body = if let Ok(entry) = emitted {
@@ -1227,6 +1261,9 @@ impl Compiler {
                     .any(|&(start, end)| (start..end).contains(&offset))
             };
             let dead: Vec<u32> = ids.iter().copied().filter(hit).collect();
+            if !dead.is_empty() {
+                *self.changes.entry(offset).or_default() += 1;
+            }
             for id in dead {
                 self.stats.discarded += 1;
                 self.remove(id, map);
@@ -1236,7 +1273,9 @@ impl Compiler {
 
     fn remove(&mut self, id: u32, map: &mut CodeMap) {
         let block = &mut self.blocks[id as usize];
-        let (at, sources) = (block.at, std::mem::take(&mut block.sources));
+        let (at, mut sources) = (block.at, std::mem::take(&mut block.sources));
+        let read = std::mem::take(&mut block.read);
+        sources.extend(read.into_iter().map(|at| (at, at + 4)));
         let body = std::mem::replace(&mut block.body, Body::Declined);
         if let Body::Recorded(recorded) = body {
             self.operations -= recorded.block.ops.len();
@@ -1266,8 +1305,12 @@ impl Compiler {
                     (page + 1) << CodeMap::PAGE_SHIFT,
                 );
                 for &other in ids.iter() {
-                    for &(start, end) in &self.blocks[other as usize].sources {
+                    let other = &self.blocks[other as usize];
+                    for &(start, end) in &other.sources {
                         map.mark(start.max(first), end.min(last));
+                    }
+                    for &at in other.read.iter().filter(|&&at| CodeMap::page(at) == page) {
+                        map.watch(at);
                     }
                 }
             }

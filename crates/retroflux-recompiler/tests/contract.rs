@@ -124,7 +124,7 @@ where
     F: for<'b> Fn(&'b Builder, &Here<'b>) -> Flow<'b>,
 {
     compiler.run(board, START, 0, deadline, |_, builder| {
-        record(&mut each(translate), builder, START.into(), 8);
+        record(&mut each(&translate), builder, START.into(), 8);
     })
 }
 

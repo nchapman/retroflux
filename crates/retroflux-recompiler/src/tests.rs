@@ -3,8 +3,8 @@
 
 use crate::testing::Random;
 use crate::{
-    Access, At, Builder, Burst, Clock, CodeMap, Compiler, FloatMode, FloatOp, Int, Layout, Machine,
-    Next, Parts, Patience, Region, Sym, Width,
+    Access, At, Builder, Burst, Clock, CodeMap, Compiler, FloatMode, FloatOp, Int, Layout, Left,
+    Machine, Next, Parts, Patience, Region, Sym, Width,
 };
 use retroflux_cpu::Word;
 
@@ -1125,6 +1125,98 @@ fn generated_code_notices_that_it_overwrites_generated_code() {
     compiler.run(&mut board, 0x200, 0, 1, block);
     assert_eq!(compiler.stats().discarded, 1);
     assert_eq!(compiler.stats().blocks, 3);
+}
+
+/// What [`near_a_constant`] does with the word at 0x204.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Use {
+    Add,
+    /// Overwrites it from the same block first.
+    AddAfterWriting,
+    /// The core only goes on if it knows what it is.
+    Know,
+    /// It is code as well.
+    Run,
+}
+
+/// Goes round until the time is up, adding what is at 0x204 to register 1.
+fn near_a_constant(compiler: &mut Compiler, board: &mut Board, uses: Use, time: u64) -> Left {
+    compiler.run(board, 0x100, 0, time, |board, builder| {
+        builder.source(0x100, 0x104);
+        if uses == Use::AddAfterWriting {
+            let ram = Access {
+                retry: Some(builder.retry(false, 0x100, 0, None)),
+                ..access(Width::Word, Some(0), 0)
+            };
+            builder.store(builder.get(2), builder.get(1), ram);
+        }
+        if uses == Use::Run {
+            builder.source(0x204, 0x208);
+        }
+        let value = u32::from_le_bytes(board.ram[0x204..0x208].try_into().unwrap());
+        let value = builder.constant(0x204, value);
+        builder.set(1, builder.get(1).wrapping_add(value));
+        if uses == Use::Know && !matches!(value, Sym::Imm(_)) {
+            return builder.interpret(0x100, 1, None);
+        }
+        builder.exit(Sym::Imm(0x100), 1, None);
+    })
+}
+
+#[test]
+fn a_constant_that_keeps_changing_does_not_cost_a_block_each_time() {
+    for patience in [Patience::NONE, after(u32::MAX)] {
+        let Some(mut compiler) = compiler() else {
+            return;
+        };
+        compiler.set_patience(patience);
+        let mut board = Board::new(&mut Random(1));
+        for n in 0..1000 {
+            board.write(0, 0x204, 4, n);
+            board.registers[1] = 0;
+            let left = near_a_constant(&mut compiler, &mut board, Use::Add, 3);
+            assert_eq!((left.now, board.registers[1]), (3, 3 * n));
+        }
+        assert!(compiler.stats().discarded < 100);
+        // Its code still counts.
+        let discarded = compiler.stats().discarded;
+        board.write(0, 0x100, 4, 0);
+        near_a_constant(&mut compiler, &mut board, Use::Add, 3);
+        assert_eq!(compiler.stats().discarded, discarded + 1);
+    }
+}
+
+#[test]
+fn a_block_treats_its_constants_the_same_however_often_they_changed() {
+    for uses in [Use::Add, Use::AddAfterWriting, Use::Know, Use::Run] {
+        for patience in [Patience::NONE, after(u32::MAX)] {
+            let Some(mut old) = compiler() else {
+                return;
+            };
+            old.set_patience(patience);
+            let mut board = Board::new(&mut Random(1));
+            for n in 0..100 {
+                let value = 0x300 + n % 7 * 4;
+                board.write(0, 0x204, 4, value);
+                let Some(mut new) = compiler() else {
+                    return;
+                };
+                new.set_patience(patience);
+                let mut other = Board::new(&mut Random(1));
+                other.write(0, 0x204, 4, value);
+                for at in [0x204, 0x208] {
+                    let runs = [(&mut old, &mut board), (&mut new, &mut other)];
+                    let [a, b] = runs.map(|(compiler, board)| {
+                        (board.registers[1], board.registers[2]) = (5, at);
+                        let left = near_a_constant(compiler, board, uses, 10);
+                        let word: [u8; 4] = board.ram[0x204..0x208].try_into().unwrap();
+                        (left.at(), left.now, left.next, board.registers[1], word)
+                    });
+                    assert_eq!(a, b, "{uses:?} {n} {at:#x}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

@@ -1597,7 +1597,7 @@ impl Emit<'_> {
             };
             let sources = *self
                 .sources
-                .get_or_insert_with(|| self.table.add_sources(&block.sources));
+                .get_or_insert_with(|| self.table.add_sources(block.itself()));
             let writes = writes[range.clone()]
                 .iter()
                 .map(|&(slot, place)| (slot, kept(place)));

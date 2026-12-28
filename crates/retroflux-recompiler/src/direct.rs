@@ -246,11 +246,9 @@ impl<M: Machine> Direct<'_, M> {
         if self.is_refused(access, arg, address, false) {
             return None;
         }
-        let sources = &self.block.sources;
-        let is_ours = |offset: u32| {
-            let within = |&(start, end): &(u32, u32)| (start..end).contains(&offset);
-            sources.iter().any(within)
-        };
+        let block = &self.block;
+        let is_ours =
+            |offset: u32| (block.itself()).any(|(start, end)| (start..end).contains(&offset));
         let region = self.layout.regions.first();
         let offset = region.and_then(|region| region.code_at(address));
         if access.retry.is_some() && offset.is_some_and(is_ours) {
