@@ -3,7 +3,7 @@
 mod encode;
 
 use crate::compiler::{Runtime, TARGETS, Target, scatter};
-use crate::emit::{Assembler, Function, Label, Operand, R};
+use crate::emit::{Assembler, Function, Label, Operand, Origin, R};
 use crate::ir::{Bin, Cond};
 use crate::{CodeMap, FloatMode, FloatOp, Region, Width};
 use encode::{AX, Alu, BP, BX, CX, Cc, DI, DX, E, Encoder, F, Fp, SI, SP, Shift, Unary};
@@ -29,7 +29,7 @@ const BUDGET: u32 = offset_of!(Runtime, budget) as u32;
 
 pub(crate) struct Asm {
     e: Encoder,
-    origin: u32,
+    origin: Origin,
 }
 
 fn r(r: R) -> E {
@@ -85,7 +85,7 @@ impl Asm {
         self.e.fp(Fp::Compare, d, d);
         let number = self.e.branch(Cc::Np);
         self.number_from(d, 0x7fc0_0000);
-        self.e.bind(number);
+        self.e.bind(number, 0);
     }
 
     // It also has one answer for everything that is out of range.
@@ -181,15 +181,15 @@ impl Asm {
         }
         let done = self.e.jump_ahead();
         let negated = negate.map(|negate| {
-            self.e.bind(negate);
+            self.e.bind(negate, 0);
             self.e.unary(Unary::Neg, AX);
             self.e.jump_ahead()
         });
-        self.e.bind(zero);
+        self.e.bind(zero, 0);
         self.e.imm(AX, 0);
-        self.e.bind(done);
+        self.e.bind(done, 0);
         if let Some(negated) = negated {
-            self.e.bind(negated);
+            self.e.bind(negated, 0);
         }
         self.e.mov(d, AX);
     }
@@ -218,17 +218,20 @@ impl Assembler for Asm {
     const TRANSFORMS: bool = false;
     const STACK: u32 = FRAME / 4;
     const DIVIDES: bool = true;
-    const SITE: u32 = 5;
 
     fn new(origin: u32, buffer: Vec<u8>) -> Self {
         Self {
             e: Encoder::new(buffer),
-            origin,
+            origin: Origin::new(origin),
         }
     }
 
     fn here(&self) -> u32 {
-        self.origin + self.e.len()
+        self.origin.at(self.e.len())
+    }
+
+    fn go_to(&mut self, place: u32) {
+        self.origin.go_to(place, self.e.len());
     }
 
     fn finish(self) -> Vec<u8> {
@@ -501,7 +504,7 @@ impl Assembler for Asm {
     }
 
     fn bind(&mut self, label: Label) {
-        self.e.bind(label);
+        self.e.bind(label, self.origin.gap(label));
     }
 
     fn jump(&mut self, to: u32) {

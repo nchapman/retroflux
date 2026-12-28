@@ -4,10 +4,11 @@
 //! on the stack if they run out. The rare way through an operation (a missed
 //! region, an exit) goes after the block, so that the usual way falls through.
 
-use crate::compiler::{LAST_CLOCK, Way, describe};
+use crate::compiler::{Branch, LAST_CLOCK, Way, describe};
 use crate::direct::unwanted;
 use crate::host::Asm;
 use crate::ir::{Access, Arg, At, Bin, Block, Cond, Leave, Line, Next, Op, Retry};
+use crate::memory::Refused;
 use crate::miss::{self, Kept, Misses};
 use crate::{Burst, FloatMode, FloatOp, Layout, Region, Width};
 use std::ops::Range;
@@ -42,6 +43,37 @@ pub(crate) enum Place {
 /// A branch to bind later.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Label(pub u32);
+
+/// Where the instructions of a block are, in whatever unit labels are. They can
+/// go on in another place once.
+pub(crate) struct Origin {
+    start: u32,
+    // How many came before that, and how far away the rest are.
+    moved: Option<(u32, u32)>,
+}
+
+impl Origin {
+    pub(crate) fn new(start: u32) -> Self {
+        Self { start, moved: None }
+    }
+
+    /// Where the next instruction is, after so many.
+    pub(crate) fn at(&self, len: u32) -> u32 {
+        self.start + len + self.moved.map_or(0, |(_, by)| by)
+    }
+
+    pub(crate) fn go_to(&mut self, place: u32, len: u32) {
+        debug_assert!(self.moved.is_none() && place >= self.at(len), "once, ahead");
+        self.moved = Some((len, place - self.at(len)));
+    }
+
+    /// How much further a label from before the move is from here.
+    pub(crate) fn gap(&self, label: Label) -> u32 {
+        // A label is at its branch or at the end of it.
+        self.moved
+            .map_or(0, |(before, by)| if label.0 <= before { by } else { 0 })
+    }
+}
 
 /// What generated code calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,12 +121,12 @@ pub(crate) trait Assembler: Sized {
     const FUSES: bool;
     /// Whether there is [`Self::transform`].
     const TRANSFORMS: bool;
-    /// Bytes of a linked branch, see [`Way::branch`].
-    const SITE: u32;
 
     /// Writes to `buffer`, which is empty, and gives it back in the end.
     fn new(origin: u32, buffer: Vec<u8>) -> Self;
     fn here(&self) -> u32;
+    /// Place what follows there, further ahead. Only once.
+    fn go_to(&mut self, place: u32);
     fn finish(self) -> Vec<u8>;
 
     /// The way in and out of generated code. Returns where to leave, and where
@@ -221,9 +253,19 @@ const ARGS: [R; 3] = [Asm::SCRATCH[1], Asm::SCRATCH[2], Asm::SCRATCH[3]];
 const LOST: usize = VOLATILE.len() + FLOATS.len();
 const SPILLS: u32 = (LOST + PRESERVED.len()) as u32;
 
-// Every branch within a block reaches this far, in bytes. ARM64 has the
-// shortest.
-const LONGEST: u32 = 1 << 20;
+/// Every branch within a block reaches this far, in bytes. ARM64 has the
+/// shortest.
+pub(crate) const LONGEST: u32 = 1 << 20;
+
+/// The end of a block that can go to another, if there is time left and we know
+/// where it is.
+struct End {
+    // If not.
+    at: [Option<Label>; 2],
+    site: Option<u32>,
+    target: Place,
+    to: At,
+}
 
 struct Exit {
     at: Label,
@@ -447,6 +489,8 @@ struct Value {
 pub(crate) struct Buffers {
     /// The code of the block.
     pub code: Vec<u8>,
+    /// How much of it is the usual way through. The rest goes elsewhere.
+    pub usual: usize,
     /// Every way out of it.
     pub sites: Vec<Way>,
     values: Vec<Value>,
@@ -454,6 +498,7 @@ pub(crate) struct Buffers {
     calls: Vec<u32>,
     free_spills: Vec<u32>,
     exits: Vec<Exit>,
+    ends: Vec<End>,
     writes: Vec<(u8, Place)>,
     misses: Vec<Miss>,
     asides: Vec<Aside>,
@@ -474,6 +519,7 @@ impl Buffers {
         self.calls.clear();
         self.free_spills.clear();
         self.exits.clear();
+        self.ends.clear();
         self.writes.clear();
         self.misses.clear();
         self.asides.clear();
@@ -503,7 +549,7 @@ struct Emit<'a> {
 }
 
 /// `at` is where the guest has the block, and `origin` where to place it.
-/// `None` if it needs more stack than we have, or longer branches.
+/// What is rarely needed goes to `aside`, to keep the rest together.
 #[allow(clippy::too_many_arguments, reason = "each comes from somewhere else")]
 pub(crate) fn block(
     at: At,
@@ -511,11 +557,11 @@ pub(crate) fn block(
     missed: &[bool],
     layout: &Layout,
     first_site: u32,
-    origin: u32,
+    [origin, aside]: [u32; 2],
     ways: Ways,
     table: &mut Misses,
     buffers: &mut Buffers,
-) -> Option<()> {
+) -> Result<(), Refused> {
     buffers.clear();
     lifetimes(block, buffers);
     floats(block, &mut buffers.values);
@@ -538,8 +584,30 @@ pub(crate) fn block(
     };
     let late = layout.exact.then(|| e.a.expect_time(block.longest()));
     for i in 0..block.ops.len() as u32 {
-        e.op(i)?;
+        e.op(i).ok_or(Refused::TooLarge)?;
     }
+    let writes = std::mem::take(&mut e.b.writes);
+    let exits = std::mem::take(&mut e.b.exits);
+    // Leaving for another block is as usual as going on.
+    let runs = |exit: &&Exit| block.leaves[exit.leave as usize].next == Next::Run;
+    for exit in exits.iter().filter(runs) {
+        e.a.bind(exit.at);
+        e.exit(exit.leave, exit.target, &writes[exit.writes.clone()]);
+    }
+    let usual = e.a.here() - origin;
+    if usual > aside - origin {
+        return Err(Refused::Full);
+    }
+    e.a.go_to(aside);
+    for exit in exits.iter().filter(|exit| !runs(exit)) {
+        e.a.bind(exit.at);
+        e.exit(exit.leave, exit.target, &writes[exit.writes.clone()]);
+    }
+    let ends = std::mem::take(&mut e.b.ends);
+    for end in &ends {
+        e.end(end);
+    }
+    e.b.ends = ends;
     if let Some(late) = late {
         e.a.bind(late);
         let way = Way {
@@ -548,12 +616,6 @@ pub(crate) fn block(
             next: Next::Finish,
         };
         e.leave(Place::Known(at.pc), way);
-    }
-    let writes = std::mem::take(&mut e.b.writes);
-    let exits = std::mem::take(&mut e.b.exits);
-    for exit in &exits {
-        e.a.bind(exit.at);
-        e.exit(exit.leave, exit.target, &writes[exit.writes.clone()]);
     }
     let mut misses = std::mem::take(&mut e.b.misses);
     for miss in &mut misses {
@@ -580,9 +642,14 @@ pub(crate) fn block(
         e.a.jump(line.back);
     }
     e.b.absent = absent;
-    let length = e.a.here() - origin;
-    e.b.code = e.a.finish();
-    (length <= LONGEST).then_some(())
+    let mut code = e.a.finish();
+    // Until they are linked, those lead to the runtime.
+    for branch in e.b.sites.iter().filter_map(|way| way.branch) {
+        let (at, bytes) = Asm::link(branch.site, branch.home);
+        code[(at - origin) as usize..][..bytes.len()].copy_from_slice(&bytes);
+    }
+    (e.b.code, e.b.usual) = (code, usual as usize);
+    Ok(())
 }
 
 fn lifetimes(block: &Block, buffers: &mut Buffers) {
@@ -1669,27 +1736,41 @@ impl Emit<'_> {
             self.fetch(RESULT, target);
         }
         let out = self.a.spend(cost);
-        let branch = match (next, known) {
-            (Next::Run, Some(_)) => {
-                // Goes on to the next instruction until it is linked.
-                let site = self.a.here();
-                self.a.jump(site + Asm::SITE);
-                Some(site)
-            }
-            (Next::Run, None) => {
-                let shift = self.layout.shortest.ilog2();
-                let missing = self.a.jump_to_target(context, shift);
-                self.a.bind(missing);
-                None
-            }
-            _ => None,
-        };
-        self.a.bind(out);
         let pc = known.unwrap_or(0);
         let to = At { pc, context };
         // What was computed is in `RESULT` already.
         let target = known.map_or(Place::Held(RESULT), Place::Known);
-        self.leave(target, Way { branch, to, next });
+        if next != Next::Run {
+            self.a.bind(out);
+            let branch = None;
+            return self.leave(target, Way { branch, to, next });
+        }
+        let (site, missing) = if known.is_some() {
+            // Where to is for later.
+            let site = self.a.here();
+            self.a.jump(site);
+            (Some(site), None)
+        } else {
+            let shift = self.layout.shortest.ilog2();
+            (None, Some(self.a.jump_to_target(context, shift)))
+        };
+        let at = [Some(out), missing];
+        self.b.ends.push(End {
+            at,
+            site,
+            target,
+            to,
+        });
+    }
+
+    fn end(&mut self, end: &End) {
+        for at in end.at.into_iter().flatten() {
+            self.a.bind(at);
+        }
+        let home = self.a.here();
+        let branch = end.site.map(|site| Branch { site, home });
+        let (to, next) = (end.to, Next::Run);
+        self.leave(end.target, Way { branch, to, next });
     }
 
     // Goes to the runtime with the guest address in `RESULT` and the number of

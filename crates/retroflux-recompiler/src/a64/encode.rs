@@ -513,9 +513,9 @@ impl Encoder {
         self.put(0x3500_0000 | t.0);
         Label(self.len() - 1)
     }
-    /// Point an earlier branch here.
-    pub(super) fn bind(&mut self, label: Label) {
-        let distance = self.len() - label.0;
+    /// Point an earlier branch here, or so much further.
+    pub(super) fn bind(&mut self, label: Label, more: u32) {
+        let distance = self.len() - label.0 + more;
         let word = &mut self.0.as_chunks_mut::<4>().0[label.0 as usize];
         let branch = u32::from_le_bytes(*word);
         let distance = if branch >> 26 == 5 {

@@ -306,9 +306,9 @@ impl Encoder {
         self.put(cc as u32 | 0x0a00_0000);
         Label(self.len() - 1)
     }
-    /// Point an earlier branch here.
-    pub(super) fn bind(&mut self, label: Label) {
-        let distance = self.len().wrapping_sub(label.0 + 2);
+    /// Point an earlier branch here, or so much further.
+    pub(super) fn bind(&mut self, label: Label, more: u32) {
+        let distance = (self.len() + more).wrapping_sub(label.0 + 2);
         let word = &mut self.0.as_chunks_mut::<4>().0[label.0 as usize];
         *word = (u32::from_le_bytes(*word) | distance & 0x00ff_ffff).to_le_bytes();
     }

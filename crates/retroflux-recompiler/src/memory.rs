@@ -2,18 +2,24 @@
 
 #![allow(unsafe_code, reason = "maps, fills and enters executable memory")]
 
-use crate::compiler::{Runtime, Way};
-use crate::emit::{self, Assembler, Buffers, Ways};
+use crate::compiler::{Branch, Runtime, Way};
+use crate::emit::{self, Assembler, Buffers, LONGEST, Ways};
 use crate::host::{self, Asm};
 use crate::ir::{At, Block};
 use crate::miss::Misses;
 use crate::{FloatMode, Layout};
+use std::ops::Range;
 use std::ptr::NonNull;
 
 /// Generated code. Positions are in bytes.
 pub(crate) struct Code {
     mapping: Mapping,
-    used: usize,
+    // What is left of the stretch of memory in use: for the usual way through
+    // blocks, and for the rest of them. Branches reach all of a stretch.
+    usual: Range<usize>,
+    aside: Range<usize>,
+    // Whether no block is there yet.
+    is_unused: bool,
     prologue: usize,
     ways: Ways,
     misses: Misses,
@@ -39,7 +45,9 @@ impl Code {
     fn within(mapping: Mapping) -> Option<Self> {
         let mut code = Self {
             mapping,
-            used: 0,
+            usual: 0..0,
+            aside: 0..0,
+            is_unused: true,
             prologue: 0,
             ways: Ways::default(),
             misses: Misses::default(),
@@ -47,13 +55,16 @@ impl Code {
         };
         let mut asm = Asm::new(0, Vec::new());
         code.ways = emit::ways(&mut asm);
-        code.append(&asm.finish())?;
-        code.prologue = code.used;
+        code.start(0);
+        code.append(&asm.finish(), &[])?;
+        code.prologue = code.usual.start;
+        code.is_unused = true;
         Some(code)
     }
 
     pub(crate) fn clear(&mut self) {
-        self.used = self.prologue;
+        self.start(0);
+        self.usual.start = self.prologue;
         self.misses.clear();
     }
 
@@ -67,28 +78,36 @@ impl Code {
         layout: &Layout,
         first: u32,
     ) -> Result<u32, Refused> {
-        let entry = self.used as u32;
         let mut buffers = std::mem::take(&mut self.buffers);
-        let before = self.misses.before();
-        let misses = &mut self.misses;
-        let done = emit::block(
-            at,
-            block,
-            missed,
-            layout,
-            first,
-            entry,
-            self.ways,
-            misses,
-            &mut buffers,
-        )
-        .ok_or(Refused::TooLarge)
-        .and_then(|()| self.append(&buffers.code).ok_or(Refused::Full));
-        if done.is_err() {
-            self.misses.go_back(before);
-        }
+        let done = loop {
+            let before = self.misses.before();
+            let places = [self.usual.start, self.aside.start].map(|at| at as u32);
+            let done = emit::block(
+                at,
+                block,
+                missed,
+                layout,
+                first,
+                places,
+                self.ways,
+                &mut self.misses,
+                &mut buffers,
+            )
+            .and_then(|()| {
+                let (usual, aside) = buffers.code.split_at(buffers.usual);
+                self.append(usual, aside).ok_or(Refused::Full)
+            });
+            if done.is_err() {
+                self.misses.go_back(before);
+            }
+            match done {
+                Err(Refused::Full) if self.is_unused => break Err(Refused::TooLarge),
+                Err(Refused::Full) if self.go_on() => {}
+                done => break done.map(|()| places[0]),
+            }
+        };
         self.buffers = buffers;
-        done.map(|()| entry)
+        done
     }
 
     /// The ways out of the last block.
@@ -96,14 +115,34 @@ impl Code {
         &self.buffers.sites
     }
 
-    fn append(&mut self, bytes: &[u8]) -> Option<()> {
+    // Start the next stretch, if there is one.
+    fn go_on(&mut self) -> bool {
+        let start = self.aside.end;
+        if self.mapping.bytes - start < LONGEST as usize {
+            return false;
+        }
+        self.start(start);
+        true
+    }
+
+    fn start(&mut self, start: usize) {
+        let end = self.mapping.bytes.min(start + LONGEST as usize);
+        let middle = start.midpoint(end) & !15;
+        (self.usual, self.aside) = (start..middle, middle..end);
+        self.is_unused = true;
+    }
+
+    fn append(&mut self, usual: &[u8], aside: &[u8]) -> Option<()> {
         // Some processors prefer an aligned target, and the rest don't mind.
-        let len = bytes.len().next_multiple_of(16);
-        if self.mapping.bytes - self.used < len {
+        let sizes = [usual, aside].map(|bytes| bytes.len().next_multiple_of(16));
+        if self.usual.len() < sizes[0] || self.aside.len() < sizes[1] {
             return None;
         }
-        self.write(self.used, bytes);
-        self.used += len;
+        self.write(self.usual.start, usual);
+        self.write(self.aside.start, aside);
+        self.usual.start += sizes[0];
+        self.aside.start += sizes[1];
+        self.is_unused = false;
         Some(())
     }
 
@@ -126,9 +165,9 @@ impl Code {
         self.write(at as usize, &bytes);
     }
 
-    /// Go on after the site, which handles having nowhere to go.
-    pub(crate) fn unlink(&mut self, site: u32) {
-        self.link(site, site + Asm::SITE);
+    /// Go to what handles having nowhere to go.
+    pub(crate) fn unlink(&mut self, branch: Branch) {
+        self.link(branch.site, branch.home);
     }
 
     pub(crate) fn address(&self, at: u32) -> usize {
