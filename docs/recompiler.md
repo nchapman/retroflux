@@ -72,7 +72,7 @@ These rules keep it from holding the rest back:
 - A host that lacks an operation says so in one place, and those instructions
   go to the interpreter. Today every host can do every operation, some of them
   with a call, so there is no such mechanism. The first 64-bit value should add
-  it. Only ARM64 checks nearby accesses together and keeps bursts.
+  it. 32-bit ARM does not check nearby accesses together or keep bursts.
 - If 32-bit ARM ever costs a 64-bit host speed or a feature, it loses.
 
 ## Not built yet
@@ -92,12 +92,39 @@ Each needs a guest to test it, or a measurement that asks for it.
 `mise run recompiler:check` tests the crate on this host. The
 [workflow](../.github/workflows/recompiler.yml) repeats it on ARM64 and x86-64,
 and runs the 32-bit ARM code under emulation. Emulation shows that code is
-right, not that it is fast.
+right, not that it is fast. Do not test x86-64 that way: QEMU 10 decides before
+rounding whether to flush a result, and processors after it.
 
 Tests compare random operations and random programs with a plain
 interpreter. Before trusting a new test, plant a mistake and see that it fails.
-Changes to the generated code also need a guest: compare digests and frame
-times of whole games, against a second copy of the old build to see the noise.
+
+`mise run recompiler:bench -- --base <known-good>` shows what a change costs. It
+builds both versions with today's [cases](../crates/retroflux-recompiler/examples/recompiler_bench.rs),
+small guest programs that each stress a few paths: memory that hits or misses,
+calls, bursts, jumps, generating code and so on. It fails if a guest ends in
+another state, if a case takes 10% more host instructions (`--limit`), or if all
+of them together take 2% more (`--mean-limit`). It names cases that got more
+than 2% slower, which a change should explain.
+
+Instructions repeat where times do not: two copies of one build differ by less
+than 1% on a quiet Mac, except in the smallest cases (3%), and not at all on
+Linux, which needs Valgrind. The workflow compares each pull request with its
+target, and each push with what was there before, on Linux ARM64, Linux x86-64
+and 32-bit ARM. Windows and macOS share those code generators, and are not
+counted there. Many small steps can still add up, so compare with the last
+release before the next one.
+
+If the old version cannot build today's cases, it runs its own. Give a case
+another name when you change what it does, so that the two are not compared.
+
+No case covers a full code cache, accesses that take any address
+(`Builder::retry` with `rounds`), or x86-64 processors without fused
+multiply-add.
+
+That finds large regressions, not all of them. It does not see caches, branch
+prediction or how often a game takes each path. So changes to the generated code
+also need a guest: compare digests and frame times of whole games, against a
+second copy of the old build to see the noise. If you add a path, add a case.
 
 ### Accepted cost
 

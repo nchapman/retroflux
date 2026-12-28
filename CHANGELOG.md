@@ -20,7 +20,7 @@
   use PPMd or bzip2. Accept archived names with backslashes or colons.
 - Load the game from ZIP files made on a Mac, not the metadata stored beside it.
 - Skip unsafe paths and links in an archive instead of refusing its game.
-- `retroflux-recompiler`: generate cheaper code, mostly for ARM64. Cores must set
+- `retroflux-recompiler`: generate cheaper code for ARM64 and x86-64. Cores must set
   the new `Layout::burst`, to `None` if they have no bursts. `Compiler::new` now
   refuses a `Region::mask` with bits below `size`.
 - Use separate libretro libraries for all emulator playback, including Pulse,

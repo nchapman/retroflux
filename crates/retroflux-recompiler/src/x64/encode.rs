@@ -49,6 +49,7 @@ pub(super) enum Cc {
     Ae = 3,
     E = 4,
     Ne = 5,
+    A = 7,
     P = 10,
     Np = 11,
     L = 12,
@@ -198,6 +199,11 @@ impl Encoder {
         self.prefix(NARROW, false, d, m, n);
         self.put(&[0x8d, 0x44 | (d.0 & 7) << 3, (m.0 & 7) << 3 | n.0 & 7, 0]);
     }
+    /// `d = n + m`, of 64 bits.
+    pub(super) fn lea_wide(&mut self, d: E, n: E, m: E) {
+        self.prefix(WIDE, false, d, m, n);
+        self.put(&[0x8d, 0x44 | (d.0 & 7) << 3, (m.0 & 7) << 3 | n.0 & 7, 0]);
+    }
     /// `d = n + offset`
     pub(super) fn lea_imm(&mut self, d: E, n: E, offset: u32) {
         self.prefix(NARROW, false, d, AX, n);
@@ -215,6 +221,9 @@ impl Encoder {
     }
     pub(super) fn test(&mut self, n: E, m: E) {
         self.rr(NARROW, false, &[0x85], m, n);
+    }
+    pub(super) fn test_wide(&mut self, n: E, m: E) {
+        self.rr(WIDE, false, &[0x85], m, n);
     }
     pub(super) fn test_imm(&mut self, n: E, mask: u32) {
         self.rr(NARROW, false, &[0xf7], E(0), n);
@@ -245,6 +254,9 @@ impl Encoder {
     pub(super) fn cmov(&mut self, cc: Cc, d: E, m: E) {
         self.rr(NARROW, false, &[0x0f, 0x40 | cc as u8], d, m);
     }
+    pub(super) fn cmov_wide(&mut self, cc: Cc, d: E, m: E) {
+        self.rr(WIDE, false, &[0x0f, 0x40 | cc as u8], d, m);
+    }
     pub(super) fn extend(&mut self, d: E, m: E, bytes: u32, signed: bool) {
         self.rr(NARROW, bytes == 1, &[0x0f, extension(bytes, signed)], d, m);
     }
@@ -264,6 +276,28 @@ impl Encoder {
     }
     pub(super) fn store_wide(&mut self, base: E, offset: u32, from: E) {
         self.rm(WIDE, &[0x89], from, base, offset);
+    }
+    /// Some of the bytes at [base + offset], which fill `d`.
+    pub(super) fn load_part(&mut self, d: E, base: E, offset: u32, bytes: u32, signed: bool) {
+        if bytes == 4 {
+            self.load(d, base, offset);
+        } else {
+            let op = [0x0f, extension(bytes, signed)];
+            self.rm(NARROW, &op, d, base, offset);
+        }
+    }
+    pub(super) fn store_part(&mut self, base: E, offset: u32, from: E, bytes: u32) {
+        match bytes {
+            1 => {
+                debug_assert!(!(4..8).contains(&from.0), "needs a prefix");
+                self.rm(NARROW, &[0x88], from, base, offset);
+            }
+            2 => {
+                self.put(&[0x66]);
+                self.store(base, offset, from);
+            }
+            _ => self.store(base, offset, from),
+        }
     }
     pub(super) fn load_at(&mut self, d: E, base: E, index: E, bytes: u32, signed: bool) {
         if bytes == 4 {
@@ -321,6 +355,17 @@ impl Encoder {
             self.fp(Fp::Move, d, m);
         }
     }
+    /// `d = d * n + m`, rounded once. Only for processors with FMA.
+    pub(super) fn mul_add(&mut self, d: F, n: F, m: F) {
+        let missing = |r: F| u8::from(r.0 < 8);
+        self.put(&[
+            0xc4,
+            missing(d) << 7 | 1 << 6 | missing(m) << 5 | 2,
+            (!n.0 & 15) << 3 | 1,
+            0xa9,
+            0xc0 | (d.0 & 7) << 3 | m.0 & 7,
+        ]);
+    }
     /// All ones if `d < m`, or if they are equal, or else zero.
     pub(super) fn fp_test(&mut self, d: F, m: F, less: bool) {
         self.put(&[0xf3]);
@@ -363,6 +408,19 @@ impl Encoder {
     pub(super) fn store_float_at(&mut self, from: F, base: E, index: E) {
         self.put(&[0xf3]);
         self.indexed(false, &[0x0f, 0x11], E(from.0), base, index);
+    }
+    /// 16 bytes at [base + index + offset], wherever that is.
+    pub(super) fn load_vector_at(&mut self, d: F, from: (E, E), offset: u8) {
+        self.vector_at(0x10, d, from, offset);
+    }
+    pub(super) fn store_vector_at(&mut self, from: F, to: (E, E), offset: u8) {
+        self.vector_at(0x11, from, to, offset);
+    }
+    fn vector_at(&mut self, op: u8, reg: F, (base, index): (E, E), offset: u8) {
+        debug_assert!(index != SP && offset < 128);
+        self.prefix(NARROW, false, E(reg.0), index, base);
+        self.put(&[0x0f, op, 0x44 | (reg.0 & 7) << 3]);
+        self.put(&[(index.0 & 7) << 3 | base.0 & 7, offset]);
     }
     /// Set MXCSR.
     pub(super) fn set_control(&mut self, base: E, offset: u32) {

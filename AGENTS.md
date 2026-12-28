@@ -67,6 +67,12 @@ files before `mise run docs:check`; the checker uses Git’s file list.
   a digest or replay mismatch. After repinning, run `cpu:verify` on a trusted
   machine with explicit authorization for the local projects.
 
+## Recompiler changes
+
+- Run `mise run recompiler:check` and `mise run recompiler:bench -- --base <known-good>`,
+  then [compare a guest](docs/recompiler.md#checking-a-change). Explain any case
+  that got slower. Never waive another state.
+
 ## Recording gameplay
 
 - Use the port’s existing tooling and approved AI playtester for new gameplay.

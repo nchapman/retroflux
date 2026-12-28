@@ -938,14 +938,26 @@ impl Compiler {
     pub fn clear(&mut self, map: &mut CodeMap) {
         map.clear();
         self.code.clear();
+        // Few of all entries are in use, and only blocks have any.
+        for id in 0..self.blocks.len() {
+            self.vacate(self.blocks[id].at);
+        }
         self.blocks.clear();
         self.by_start.clear();
         self.by_page.clear();
         self.sites.clear();
         self.recorded.clear();
         self.operations = 0;
-        self.targets = no_targets(self.layout.shortest.ilog2());
         self.stats.emptied += 1;
+    }
+
+    // Have nothing go to the code for `at` by itself any more.
+    fn vacate(&mut self, at: At) {
+        let shift = self.layout.shortest.ilog2();
+        let index = target_index(at, shift);
+        if self.targets[index].at() == at {
+            self.targets[index] = vacant(index, shift);
+        }
     }
 
     /// Run guest code from `at` until about `deadline`.
@@ -1358,11 +1370,7 @@ impl Compiler {
             }
         }
         self.by_start.remove(&at);
-        let shift = self.layout.shortest.ilog2();
-        let index = target_index(at, shift);
-        if self.targets[index].at() == at {
-            self.targets[index] = vacant(index, shift);
-        }
+        self.vacate(at);
         for (start, end) in sources {
             for page in CodeMap::page(start)..=CodeMap::page(end - 4) {
                 let Some(ids) = self.by_page.get_mut(&page) else {
