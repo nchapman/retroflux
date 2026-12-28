@@ -2,7 +2,7 @@
 
 mod encode;
 
-use crate::compiler::{MOST_BURSTS, Runtime, TARGETS, Target, scatter};
+use crate::compiler::{COPIES, MOST_BURSTS, Runtime, TARGETS, Target, scatter};
 use crate::emit::{Assembler, Function, Label, NEAR, Operand, Origin, Place, R};
 use crate::ir::{Bin, Cond};
 use crate::{Burst, CodeMap, FloatMode, FloatOp, Region, Width};
@@ -125,6 +125,17 @@ impl Asm {
                 self.e.ldr(scratch, SP, word * 4);
                 scratch
             }
+        }
+    }
+}
+
+// Of 32 bytes in a region.
+fn burst_offset(e: &mut Encoder, to: W, address: W, size: u32) {
+    match (size - 1) & !31 {
+        0 => e.imm(to, 0),
+        offset => {
+            let done = e.and_imm(to, address, offset);
+            debug_assert!(done, "a run of ones");
         }
     }
 }
@@ -494,25 +505,22 @@ impl Assembler for Asm {
         self.e.prefetch_at(REGIONS[region], T1);
     }
 
-    fn keep(&mut self, burst: &Burst, address: R, size: u32) -> Option<[Label; 3]> {
+    fn keep(&mut self, burst: &Burst, address: R, size: u32) -> Option<[Label; 4]> {
         let (address, e) = (w(address), &mut self.e);
         let waiting = offset_of!(Runtime, waiting) as u32;
+        e.ldr(T0, RUNTIME, waiting);
+        let done = e.cmp_imm(T0, COPIES);
+        debug_assert!(done, "a small number");
+        let copies = e.b_cond(Cc::Eq);
         e.imm(T1, burst.mask);
         e.and(T1, address, T1);
         e.imm(T2, burst.value);
         e.cmp(T1, T2);
         let other = e.b_cond(Cc::Ne);
-        e.ldr(T0, RUNTIME, waiting);
         let done = e.cmp_imm(T0, MOST_BURSTS);
         debug_assert!(done, "a small number");
         let full = e.b_cond(Cc::Hs);
-        match (size - 1) & !31 {
-            0 => e.imm(T1, 0),
-            offset => {
-                let done = e.and_imm(T1, address, offset);
-                debug_assert!(done, "a run of ones");
-            }
-        }
+        burst_offset(e, T1, address, size);
         e.load_at(T2, REGIONS[1], T1, 4, false);
         if !e.tst_imm(T2, burst.needs) {
             e.imm(T3, burst.needs);
@@ -527,7 +535,26 @@ impl Assembler for Asm {
         let done = e.add_imm(T0, T0, 1);
         debug_assert!(done, "a small number");
         e.str(T0, RUNTIME, waiting);
-        Some([other, full, urgent])
+        Some([copies, other, full, urgent])
+    }
+
+    fn copy_burst(&mut self, address: R, regions: &[Region]) -> [Label; 2] {
+        let address = w(address);
+        let e = &mut self.e;
+        e.imm(T1, regions[1].mask);
+        e.and(T1, address, T1);
+        e.imm(T2, regions[1].value);
+        e.cmp(T1, T2);
+        let other = e.b_cond(Cc::Ne);
+        burst_offset(e, T1, address, regions[0].size);
+        let code = self.avoid_code();
+        let e = &mut self.e;
+        burst_offset(e, T2, address, regions[1].size);
+        e.add_x_shifted(T2.0, REGIONS[1], T2.0, 0);
+        e.ldp_vector(F0, F1, T2.0);
+        e.add_x_shifted(T1.0, REGIONS[0], T1.0, 0);
+        e.stp_vector(F0, F1, T1.0);
+        [other, code]
     }
 
     fn load(&mut self, d: R, region: usize, width: Width, signed: bool) {

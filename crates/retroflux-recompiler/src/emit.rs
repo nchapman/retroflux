@@ -193,10 +193,16 @@ pub(crate) trait Assembler: Sized {
     /// Have the host fetch the line at the offset in the second scratch
     /// register, if it can.
     fn prefetch(&mut self, _region: usize) {}
-    /// Keep a [`Burst`] from a region of so many bytes. Branch if it is not one
-    /// or if none may wait.
-    fn keep(&mut self, _burst: &Burst, _address: R, _size: u32) -> Option<[Label; 3]> {
+    /// Keep a [`Burst`] from the second region. Branch if it is not one or if
+    /// none may wait. The first of these is where to go if they are to be
+    /// copied.
+    fn keep(&mut self, _burst: &Burst, _address: R, _size: u32) -> Option<[Label; 4]> {
         None
+    }
+    /// Copy one from the second region to the first instead. Branch if it is not
+    /// there or could overwrite code.
+    fn copy_burst(&mut self, _address: R, _regions: &[Region]) -> [Label; 2] {
+        unreachable!("see `keep`")
     }
     /// At the offset in the second scratch register.
     fn load(&mut self, d: R, region: usize, width: Width, signed: bool);
@@ -1432,10 +1438,15 @@ impl Emit<'_> {
     fn aside(&mut self, aside: &Aside) {
         self.a.bind(aside.at);
         if let (Some(burst), Place::Held(address)) = (&self.layout.burst, aside.address)
-            && let Some(at) = self.a.keep(burst, address, self.layout.regions[1].size)
+            && let Some([copies, at @ ..]) =
+                (self.a).keep(burst, address, self.layout.regions[1].size)
         {
             self.a.jump(aside.back);
-            at.into_iter().for_each(|at| self.a.bind(at));
+            self.a.bind(copies);
+            let elsewhere = self.a.copy_burst(address, &self.layout.regions);
+            self.a.jump(aside.back);
+            let calls = at.into_iter().chain(elsewhere);
+            calls.for_each(|at| self.a.bind(at));
         }
         self.save(aside.live);
         self.fetch(ARGS[2], aside.address);
