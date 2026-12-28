@@ -29,6 +29,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install 1.99.0 --profile minimal
       - run: cargo test --locked --release -p retroflux-recompiler
+      - run: cargo test --locked --release -p retroflux-recompiler --example recompiler_bench
       # Again with the assertions that check what is encoded.
       - run: cargo test --locked -p retroflux-recompiler
 
@@ -53,7 +54,48 @@ jobs:
             --target armv7-unknown-linux-gnueabihf
       - run: >-
           cargo test --locked --release -p retroflux-recompiler --lib --tests
+          --example recompiler_bench
           --target armv7-unknown-linux-gnueabihf
+
+  # Counts instructions, for the time on these machines says little. The first
+  # parent is what a pull request would change.
+  cost:
+    name: Cost (${{ matrix.host }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: Linux ARM64, runner: ubuntu-24.04-arm, packages: valgrind }
+          - { host: Linux x86-64, runner: ubuntu-24.04, packages: valgrind }
+          - host: 32-bit ARM, emulated
+            runner: ubuntu-24.04
+            packages: qemu-user gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+            target: armv7-unknown-linux-gnueabihf
+    env:
+      CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+      PACKAGES: ${{ matrix.packages }}
+      TARGET: ${{ matrix.target }}
+      # Of everything in a push. New branches have none.
+      BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends $PACKAGES
+          rustup toolchain install 1.99.0 --profile minimal ${TARGET:+--target "$TARGET"}
+      - shell: bash
+        run: |
+          base=HEAD^
+          if [[ $BEFORE =~ [1-9a-f] ]] && git fetch --depth 1 origin "$BEFORE"; then
+            base=$BEFORE
+          fi
+          python3 -B -m tools.recompiler_gate --base "$base" ${TARGET:+--target "$TARGET"} |
+            tee -a "$GITHUB_STEP_SUMMARY"
 
   other:
     name: Hosts without generated code

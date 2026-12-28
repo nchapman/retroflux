@@ -152,12 +152,15 @@ impl Assembler for Asm {
     const FLOATS: &'static [R] = &[
         R(38), R(39), R(40), R(41), R(42), R(43), R(44), R(45), R(46), R(47),
     ];
-    // Some of these processors cannot.
-    const FUSES: bool = false;
     const TRANSFORMS: bool = false;
     const STACK: u32 = SECOND_REGION / 4;
     // Some of these processors cannot.
     const DIVIDES: bool = false;
+
+    // Some of these processors cannot.
+    fn fuses() -> bool {
+        false
+    }
 
     fn new(origin: u32, buffer: Vec<u8>) -> Self {
         Self {

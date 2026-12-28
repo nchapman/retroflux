@@ -2,10 +2,10 @@
 
 mod encode;
 
-use crate::compiler::{Runtime, TARGETS, Target, scatter};
-use crate::emit::{Assembler, Function, Label, Operand, Origin, R};
+use crate::compiler::{COPIES, MOST_BURSTS, Runtime, TARGETS, Target, scatter};
+use crate::emit::{Assembler, Function, Label, NEAR, Operand, Origin, R};
 use crate::ir::{Bin, Cond};
-use crate::{CodeMap, FloatMode, FloatOp, Region, Width};
+use crate::{Burst, CodeMap, FloatMode, FloatOp, Region, Width};
 use encode::{AX, Alu, BP, BX, CX, Cc, DI, DX, E, Encoder, F, Fp, SI, SP, Shift, Unary};
 use std::mem::{offset_of, size_of};
 
@@ -26,6 +26,12 @@ const F1: F = F(1);
 const F2: F = F(2);
 
 const BUDGET: u32 = offset_of!(Runtime, budget) as u32;
+
+#[cfg(test)]
+thread_local! {
+    /// Do without, as processors from before 2013 have to.
+    pub(crate) static WITHOUT_FMA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 pub(crate) struct Asm {
     e: Encoder,
@@ -194,6 +200,20 @@ impl Asm {
         self.e.mov(d, AX);
     }
 
+    // The offset of a burst in a region.
+    fn burst_offset(&mut self, to: E, address: E, size: u32) {
+        self.e.mov(to, address);
+        self.e.alu_imm(Alu::And, to, (size - 1) & !31);
+    }
+
+    // Copy 32 bytes from one place to another, each a base and an index.
+    fn copy_32(&mut self, from: (E, E), to: (E, E)) {
+        self.e.load_vector_at(F0, from, 0);
+        self.e.load_vector_at(F1, from, 16);
+        self.e.store_vector_at(F0, to, 0);
+        self.e.store_vector_at(F1, to, 16);
+    }
+
     fn base(&mut self, region: usize) -> E {
         if region == 0 {
             return FIRST_REGION;
@@ -213,11 +233,19 @@ impl Assembler for Asm {
     const FLOATS: &'static [R] = &[
         R(35), R(36), R(37), R(38), R(39), R(40), R(41), R(42), R(43), R(44), R(45), R(46), R(47),
     ];
-    // Not every processor can.
-    const FUSES: bool = false;
+    const NEAR: bool = true;
     const TRANSFORMS: bool = false;
     const STACK: u32 = FRAME / 4;
     const DIVIDES: bool = true;
+
+    fn fuses() -> bool {
+        #[cfg(test)]
+        if WITHOUT_FMA.get() {
+            return false;
+        }
+        // Remembers the answer.
+        std::arch::is_x86_feature_detected!("fma")
+    }
 
     fn new(origin: u32, buffer: Vec<u8>) -> Self {
         Self {
@@ -383,6 +411,12 @@ impl Assembler for Asm {
             FloatOp::Mul => two(&mut self.e, Fp::Mul),
             FloatOp::Div => two(&mut self.e, Fp::Div),
             FloatOp::Sqrt => self.e.fp(Fp::Sqrt, f(d), a),
+            FloatOp::MulAdd if Self::fuses() => {
+                let c = self.number(args[2], F2);
+                self.e.fp_mov(F0, a);
+                self.e.mul_add(F0, b, c);
+                self.e.fp_mov(f(d), F0);
+            }
             // Exact until the sum, and cutting off digits twice is no
             // different from once.
             FloatOp::MulAdd => {
@@ -479,6 +513,105 @@ impl Assembler for Asm {
             .load_wide(DI, RUNTIME, offset_of!(Runtime, pages) as u32);
         self.e.is_zero_at(DI, DX);
         self.e.branch(Cc::Ne)
+    }
+
+    fn keep(&mut self, burst: &Burst, address: R, size: u32) -> Option<[Label; 4]> {
+        let address = r(address);
+        let waiting = offset_of!(Runtime, waiting) as u32;
+        self.e.load(CX, RUNTIME, waiting);
+        self.e.alu_imm(Alu::Cmp, CX, COPIES);
+        let copies = self.e.branch(Cc::E);
+        self.e.mov(SI, address);
+        self.e.alu_imm(Alu::And, SI, burst.mask);
+        self.e.alu_imm(Alu::Cmp, SI, burst.value);
+        let other = self.e.branch(Cc::Ne);
+        self.e.alu_imm(Alu::Cmp, CX, MOST_BURSTS);
+        let full = self.e.branch(Cc::Ae);
+        self.burst_offset(SI, address, size);
+        let from = self.base(1);
+        self.e.load_at(DX, from, SI, 4, false);
+        self.e.test_imm(DX, burst.needs);
+        let urgent = self.e.branch(Cc::E);
+        self.e
+            .load_wide(DX, RUNTIME, offset_of!(Runtime, bursts) as u32);
+        self.e.shift_left_wide(CX, 5);
+        self.copy_32((from, SI), (DX, CX));
+        self.e.alu_memory(Alu::Add, RUNTIME, waiting, 1);
+        Some([copies, other, full, urgent])
+    }
+
+    fn copy_burst(&mut self, address: R, regions: &[Region]) -> [Label; 2] {
+        let address = r(address);
+        self.e.mov(SI, address);
+        self.e.alu_imm(Alu::And, SI, regions[1].mask);
+        self.e.alu_imm(Alu::Cmp, SI, regions[1].value);
+        let other = self.e.branch(Cc::Ne);
+        self.burst_offset(SI, address, regions[0].size);
+        let code = self.avoid_code();
+        self.burst_offset(CX, address, regions[1].size);
+        let from = self.base(1);
+        self.copy_32((from, CX), (FIRST_REGION, SI));
+        [other, code]
+    }
+
+    fn stay(&mut self, base: R, (index, region): (usize, &Region), before: u32, code: bool) {
+        let base = r(base);
+        let start = if before == 0 { SI } else { DX };
+        if before != 0 {
+            self.e.lea_imm(DX, SI, before.wrapping_neg());
+        }
+        if code {
+            // Wraps if this is before the region, which the last check finds.
+            self.e.mov(CX, start);
+            self.e.alu_imm(Alu::And, CX, region.size - 1);
+            self.e.shift_imm(Shift::Right, CX, CodeMap::PAGE_SHIFT);
+            self.e
+                .load_wide(DI, RUNTIME, offset_of!(Runtime, pages) as u32);
+            self.e.load_at(CX, DI, CX, 2, false);
+        }
+        let from = self.base(index);
+        self.e.lea_wide(base, start, from);
+        self.e.imm(DI, 0);
+        self.e.alu_imm(Alu::Cmp, start, region.size - NEAR);
+        self.e.cmov_wide(Cc::A, base, DI);
+        if code {
+            self.e.test(CX, CX);
+            self.e.cmov_wide(Cc::Ne, base, DI);
+        }
+    }
+
+    // In instructions. Each access that goes without a check saves some.
+    fn stay_pays(loads: u32, stores: u32, code: bool) -> bool {
+        let (cost, store) = if code { (11, 7) } else { (4, 2) };
+        2 * loads + store * stores > cost
+    }
+
+    fn strays(&mut self, base: R) -> Label {
+        self.e.test_wide(r(base), r(base));
+        self.e.branch(Cc::E)
+    }
+
+    fn load_near(&mut self, d: R, (base, offset): (R, u32), width: Width, signed: bool) {
+        if d.is_float() {
+            return self.e.load_float(f(d), r(base), offset);
+        }
+        self.e
+            .load_part(r(d), r(base), offset, width.bytes(), signed);
+    }
+
+    fn store_near(&mut self, value: Operand, (base, offset): (R, u32), width: Width) {
+        let base = r(base);
+        if let Operand::Reg(from) = value
+            && from.is_float()
+        {
+            if width == Width::Word {
+                return self.e.store_float(base, offset, f(from));
+            }
+            self.e.bits(CX, f(from));
+            return self.e.store_part(base, offset, CX, width.bytes());
+        }
+        let value = self.get(value, CX);
+        self.e.store_part(base, offset, value, width.bytes());
     }
 
     fn load(&mut self, d: R, region: usize, width: Width, signed: bool) {

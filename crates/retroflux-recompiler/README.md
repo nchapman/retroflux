@@ -195,7 +195,7 @@ while now < event {
 | Single-precision floating point | `float` and `dot`. Every host gives the bits that `FloatMode` defines. x86-64 and ARM differ in one rare case, described there |
 | Vectors of four and matrices | `transform` |
 | Variables beside the code | `constant`, not `source` and the value. If one keeps changing, blocks read it instead of being discarded each time |
-| Prefetches, and queues that send 32 bytes at once | `prefetch`, with `Layout::burst` if generated code may keep the bytes for `Machine::receive`. Only ARM64 does; other hosts call the machine for each |
+| Prefetches, and queues that send 32 bytes at once | `prefetch`, with `Layout::burst` if generated code may keep the bytes for `Machine::receive`. ARM64 and x86-64 do; 32-bit ARM calls the machine for each |
 | Devices that write much memory | `CodeMap::has_code`, to skip telling the map where there is no code |
 | A pipeline to look ahead in, such as load delays | The `Builder` itself, in place of `Guest` and `record` |
 

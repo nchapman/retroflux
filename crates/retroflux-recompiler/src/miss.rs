@@ -136,6 +136,7 @@ impl Misses {
     }
 
     /// Whether the block came from what is at `offset`.
+    #[inline]
     pub(crate) fn in_block(&self, again: &Again, offset: u32) -> bool {
         self.sources[again.sources.0 as usize..again.sources.1 as usize]
             .iter()

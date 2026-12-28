@@ -119,8 +119,9 @@ pub(crate) trait Assembler: Sized {
     const DIVIDES: bool;
     /// Whether conditional branches reach all of the code memory.
     const REACHES_ALL: bool = true;
-    /// Whether [`Self::float`] can round `a * b + c` to the nearest.
-    const FUSES: bool;
+    /// Whether [`Self::float`] can round `a * b + c` to the nearest. Always the
+    /// same answer.
+    fn fuses() -> bool;
     /// Whether there is [`Self::transform`].
     const TRANSFORMS: bool;
 
@@ -226,6 +227,11 @@ pub(crate) trait Assembler: Sized {
     fn stay(&mut self, _base: R, _region: (usize, &Region), _before: u32, _code: bool) {
         unreachable!("see `NEAR`")
     }
+    /// Whether that saves more than it costs, with so many loads and stores
+    /// after the first access.
+    fn stay_pays(_loads: u32, _stores: u32, _code: bool) -> bool {
+        true
+    }
     /// Branch if `base` is zero.
     fn strays(&mut self, _base: R) -> Label {
         unreachable!("see `NEAR`")
@@ -329,7 +335,8 @@ struct Group {
     aligned: u32,
     stores: bool,
     last: u32,
-    members: u32,
+    // Loads and stores after the first.
+    others: [u32; 2],
 }
 
 /// The group of an access, and what it adds.
@@ -449,7 +456,12 @@ impl Set {
     }
 
     fn iter(self) -> impl Iterator<Item = usize> {
-        (0..64).filter(move |&n| self.contains(n))
+        let mut rest = self.0;
+        std::iter::from_fn(move || {
+            let n = rest.trailing_zeros();
+            rest &= rest.checked_sub(1)?;
+            Some(n as usize)
+        })
     }
 }
 
@@ -812,7 +824,7 @@ fn find_groups(block: &Block, missed: &[bool], layout: &Layout, buffers: &mut Bu
             group.high = group.high.max(from + bytes as i32);
             group.stores |= stores;
             group.last = i as u32;
-            group.members += 1;
+            group.others[usize::from(stores)] += 1;
             number
         } else {
             groups.push(Group {
@@ -824,20 +836,25 @@ fn find_groups(block: &Block, missed: &[bool], layout: &Layout, buffers: &mut Bu
                 aligned: bytes,
                 stores,
                 last: i as u32,
-                members: 1,
+                others: [0; 2],
             });
             groups.len() as u32 - 1
         };
         members[i] = Some(Member { group, adds });
     }
-    values.extend(groups.iter().map(|group| Value {
-        last: if group.members > 1 { group.last } else { 0 },
-        ..Value::default()
+    values.extend(groups.iter().map(|group| {
+        let [loads, stores] = group.others;
+        let code = group.stores && layout.regions[usize::from(group.region)].holds_code;
+        let shared = loads + stores > 0 && Asm::stay_pays(loads, stores, code);
+        Value {
+            last: if shared { group.last } else { 0 },
+            ..Value::default()
+        }
     }));
 }
 
 fn fuses_in_rust(op: FloatOp, mode: FloatMode) -> bool {
-    op == FloatOp::MulAdd && !mode.toward_zero && !Asm::FUSES
+    op == FloatOp::MulAdd && !mode.toward_zero && !Asm::fuses()
 }
 
 // Results that are numbers, and whole words on their way to become operands.

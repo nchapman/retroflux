@@ -46,7 +46,15 @@ run = [
 
 [tasks."recompiler:check"]
 description = "Compare generated code with an interpreter on random programs"
-run = "cargo test --locked --release -p retroflux-recompiler"
+run = [
+    "python3 -B -m unittest discover -s tools/recompiler_gate -t .",
+    "cargo test --locked --release -p retroflux-recompiler",
+    "cargo test --locked --release -p retroflux-recompiler --example recompiler_bench",
+]
+
+[tasks."recompiler:bench"]
+description = "Count the host instructions that a recompiler change costs, without games"
+run = "python3 -B -m tools.recompiler_gate"
 
 [tasks."cpu:bench"]
 description = "Compare trusted CPU toolkit revisions in isolated release builds"

@@ -154,12 +154,15 @@ impl Assembler for Asm {
         R(48), R(49), R(50), R(51), R(52), R(53), R(54), R(55), R(56), R(57), R(58), R(59),
         R(60), R(61), R(62), R(63),
     ];
-    const FUSES: bool = true;
     const TRANSFORMS: bool = true;
     const NEAR: bool = true;
     const STACK: u32 = FRAME / 4;
     const DIVIDES: bool = true;
     const REACHES_ALL: bool = false;
+
+    fn fuses() -> bool {
+        true
+    }
 
     fn new(origin: u32, buffer: Vec<u8>) -> Self {
         Self {
