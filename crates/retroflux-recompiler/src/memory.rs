@@ -160,14 +160,31 @@ impl Code {
         }
     }
 
-    pub(crate) fn link(&mut self, site: u32, target: u32) {
-        let (at, bytes) = Asm::link(site, target);
-        self.write(at as usize, &bytes);
+    pub(crate) fn link(&mut self, branch: Branch, target: u32) {
+        if branch.over.is_none() || Asm::reaches(branch.site, target) {
+            self.point(branch.site, target);
+        } else {
+            self.point(branch.home, target);
+        }
     }
 
     /// Go to what handles having nowhere to go.
     pub(crate) fn unlink(&mut self, branch: Branch) {
-        self.link(branch.site, branch.home);
+        self.point(branch.site, branch.home);
+        if let Some(over) = branch.over {
+            self.point(branch.home, over);
+        }
+    }
+
+    fn point(&mut self, site: u32, target: u32) {
+        assert!(site as usize + 4 <= self.mapping.bytes);
+        // SAFETY: inside our mapping, where any bytes are valid.
+        let was = unsafe {
+            let at = self.mapping.run.as_ptr().add(site as usize);
+            at.cast::<[u8; 4]>().read()
+        };
+        let (at, bytes) = Asm::link(site, target, was);
+        self.write(at as usize, &bytes);
     }
 
     pub(crate) fn address(&self, at: u32) -> usize {

@@ -265,8 +265,13 @@ impl Assembler for Asm {
         (leave, left)
     }
 
-    fn link(site: u32, to: u32) -> (u32, [u8; 4]) {
+    // The last four bytes of a branch say where to, whatever its first ones are.
+    fn link(site: u32, to: u32, _: [u8; 4]) -> (u32, [u8; 4]) {
         (site + 1, to.wrapping_sub(site + 5).to_le_bytes())
+    }
+
+    fn site(&self, label: Label) -> u32 {
+        self.origin.at(label.0) - 5
     }
 
     fn set(&mut self, d: R, n: u32) {

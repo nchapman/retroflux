@@ -213,8 +213,14 @@ impl Assembler for Asm {
         (leave, left)
     }
 
-    fn link(site: u32, to: u32) -> (u32, [u8; 4]) {
-        (site, Encoder::branch(site / 4, to / 4).to_le_bytes())
+    fn link(site: u32, to: u32, was: [u8; 4]) -> (u32, [u8; 4]) {
+        let [.., condition] = was;
+        let [a, b, c, _] = Encoder::branch(site / 4, to / 4).to_le_bytes();
+        (site, [a, b, c, condition])
+    }
+
+    fn site(&self, label: Label) -> u32 {
+        self.origin.at(label.0) * 4
     }
 
     fn set(&mut self, d: R, n: u32) {

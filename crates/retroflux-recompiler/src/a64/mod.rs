@@ -157,6 +157,7 @@ impl Assembler for Asm {
     const NEAR: bool = true;
     const STACK: u32 = FRAME / 4;
     const DIVIDES: bool = true;
+    const REACHES_ALL: bool = false;
 
     fn new(origin: u32, buffer: Vec<u8>) -> Self {
         Self {
@@ -214,8 +215,17 @@ impl Assembler for Asm {
         (leave, left)
     }
 
-    fn link(site: u32, to: u32) -> (u32, [u8; 4]) {
-        (site, Encoder::branch(site / 4, to / 4).to_le_bytes())
+    fn link(site: u32, to: u32, was: [u8; 4]) -> (u32, [u8; 4]) {
+        let branch = Encoder::redirect(u32::from_le_bytes(was), site / 4, to / 4);
+        (site, branch.to_le_bytes())
+    }
+
+    fn reaches(site: u32, to: u32) -> bool {
+        (to.wrapping_sub(site) as i32).unsigned_abs() < crate::emit::LONGEST
+    }
+
+    fn site(&self, label: Label) -> u32 {
+        self.origin.at(label.0) * 4
     }
 
     fn set(&mut self, d: R, n: u32) {

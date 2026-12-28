@@ -1088,6 +1088,82 @@ fn blocks_go_straight_to_each_other() {
     }
 }
 
+/// Goes on from 0x100 to 0x200 or, for odd counts, to 0x400, and back. What the
+/// latter adds to a register is in `odd`. Ends at 0x300 and returns when.
+fn part(compiler: &mut Compiler, board: &mut Board, turns: u32, costs: [u32; 2], odd: u32) -> u64 {
+    board.registers[1..4].copy_from_slice(&[turns, 0, 0]);
+    let (mut pc, mut now) = (0x100, 0);
+    // Without turns, only the first is of interest.
+    let deadline = if turns == 0 { 1 } else { 1 << 30 };
+    loop {
+        let left = compiler.run(board, pc, now, deadline, |_, builder| {
+            let add = |slot, n| builder.set(slot, builder.get(slot).wrapping_add(Sym::Imm(n)));
+            builder.source(pc, pc + 4);
+            match pc {
+                0x100 => {
+                    let is_odd = (builder.get(1) & Sym::Imm(1)).equals(Sym::Imm(1));
+                    builder.exit_if(is_odd, 0x400, costs[0], None);
+                    builder.exit(Sym::Imm(0x200), costs[1], None);
+                    return;
+                }
+                0x200 => add(2, 1),
+                _ => add(3, odd),
+            }
+            add(1, u32::MAX);
+            builder.interpret_if(builder.get(1).is_zero(), 0x300, 10);
+            builder.exit(Sym::Imm(0x100), 10, None);
+        });
+        (pc, now) = (left.pc, left.now);
+        if left.next == Next::Interpret || now >= deadline {
+            return now;
+        }
+    }
+}
+
+// Make the block at 0x100 and then so much else that others are out of reach
+// for some branches.
+fn separate(compiler: &mut Compiler, board: &mut Board, costs: [u32; 2]) {
+    part(compiler, board, 0, costs, 0);
+    board.registers[1] = DEVICE;
+    for i in 1..4 {
+        compiler.run(board, 0x1000 * i, 0, 1, |_, builder| {
+            for at in 0..20_000 {
+                let ram = access(Width::Word, Some(0), at);
+                builder.set(2, builder.load(builder.get(1), false, ram));
+            }
+            builder.exit(Sym::Imm(0x300), 1, None);
+        });
+    }
+}
+
+#[test]
+fn a_block_can_part_to_blocks_anywhere() {
+    const TURNS: u32 = 10_000;
+    for costs in [[3, 3], [3, 5], [5, 3]] {
+        for far in [false, true] {
+            let Some(mut compiler) = compiler() else {
+                return;
+            };
+            let mut board = Board::new(&mut Random(1));
+            if far {
+                separate(&mut compiler, &mut board, costs);
+            }
+            let before = compiler.stats().runs;
+            for odd in [7, 9] {
+                let now = part(&mut compiler, &mut board, TURNS, costs, odd);
+                let half = TURNS / 2;
+                assert_eq!(board.registers[1..4], [0, half, half * odd]);
+                let expected = half * (costs[0] + costs[1]) + TURNS * 10;
+                assert_eq!(now, expected.into(), "{costs:?} {far}");
+                // Have only the other one made again.
+                board.write(0, 0x400, 4, 0);
+            }
+            let runs = compiler.stats().runs - before;
+            assert!(runs < 40, "{runs}: they are not linked");
+        }
+    }
+}
+
 #[test]
 fn a_changed_block_is_made_again_wherever_it_was_reached_from() {
     let Some(mut compiler) = compiler() else {
