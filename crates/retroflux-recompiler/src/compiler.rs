@@ -77,7 +77,38 @@ pub(crate) struct Branch {
     pub home: u32,
 }
 
-/// How generated code left, or can leave.
+/// By which site generated code left, and what comes next, in one number. The
+/// code says so itself, because the runtime would have to look it up in memory
+/// that left the caches long ago.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub(crate) struct Out(pub u32);
+
+impl Out {
+    /// Not by a site. Then the runtime has said the rest.
+    const ELSEWHERE: Self = Self(0);
+
+    pub fn new(site: u32, next: Next) -> Self {
+        let next = match next {
+            Next::Run => 1,
+            Next::Interpret => 2,
+            Next::Finish => 3,
+        };
+        Self(site << 2 | next)
+    }
+
+    fn get(self) -> Option<(u32, Next)> {
+        let next = match self.0 & 3 {
+            0 => return None,
+            1 => Next::Run,
+            2 => Next::Interpret,
+            _ => Next::Finish,
+        };
+        Some((self.0 >> 2, next))
+    }
+}
+
+/// How generated code can leave.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Way {
     /// Where the branch is that can go straight to another block, if any.
@@ -246,11 +277,10 @@ callable!(type MulAddFn = fn(*mut Runtime, u32, u32, u32) -> u32);
 #[repr(C)]
 pub(crate) struct Runtime {
     pub budget: i32,
-    // Where generated code left, and by which site plus one. Zero if it was
-    // not generated code, which then says more below.
+    // Where generated code left, and how.
     pub pc: u32,
-    pub site: u32,
     pub context: u32,
+    pub site: Out,
     pub next: Next,
     pub deadline: u64,
     pub load: LoadFn,
@@ -588,7 +618,7 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
         }
         runtime.budget = runtime.budget.wrapping_sub(again.cost as i32);
         (runtime.pc, runtime.context) = (again.at.pc, again.at.context);
-        (runtime.site, runtime.next) = (0, Next::Interpret);
+        (runtime.site, runtime.next) = (Out::ELSEWHERE, Next::Interpret);
         return runtime.left;
     }
     runtime.base + miss.back as usize
@@ -868,22 +898,11 @@ impl Compiler {
         if machine.parts().code_map.is_stale() {
             self.discard(machine.parts().code_map);
         }
-        let block = match self.by_start.get(&at) {
-            Some(&block) => block,
-            None => {
-                let mut builder = std::mem::take(&mut self.builder);
-                builder.reset(self.layout.slots, self.layout.lines, at.context);
-                translate(machine, &builder);
-                let block = self.add(at, builder.block(), machine.parts().code_map);
-                self.builder = builder;
-                block
-            }
-        };
         let budget = deadline.saturating_sub(now).min(MOST_TIME) as i32;
         let mut runtime = Runtime {
             budget,
             pc: at.pc,
-            site: 0,
+            site: Out::ELSEWHERE,
             context: at.context,
             next: Next::Run,
             deadline: now + u64::from(budget.unsigned_abs()),
@@ -912,9 +931,33 @@ impl Compiler {
             sizes: [0; 2],
             follows: 0,
         };
-        let mut next = block;
+        let mut translate = Some(translate);
         loop {
-            let mut block = next;
+            let at = At {
+                pc: runtime.pc,
+                context: runtime.context,
+            };
+            if let Some(code) = self.find(at) {
+                self.enter(&mut runtime, machine, code);
+                if runtime.next != Next::Run || runtime.budget <= 0 {
+                    break;
+                }
+                translate = None;
+                continue;
+            }
+            let mut block = match (self.by_start.get(&at), translate.take()) {
+                (Some(&block), _) => block,
+                (None, Some(translate)) => {
+                    let mut builder = std::mem::take(&mut self.builder);
+                    builder.reset(self.layout.slots, self.layout.lines, at.context);
+                    translate(machine, &builder);
+                    let block = self.add(at, builder.block(), machine.parts().code_map);
+                    self.builder = builder;
+                    block
+                }
+                // Anything new is for the core to record.
+                (None, None) => break,
+            };
             if let Body::Recorded(recorded) = &self.blocks[block as usize].body
                 && recorded.runs.is_some()
             {
@@ -932,21 +975,14 @@ impl Compiler {
                     direct::run(block, &self.layout, machine, &mut runtime, values, missed);
                 }
                 Body::Generated(entry) => {
-                    let entry = *entry;
-                    self.enter(&mut runtime, machine, entry);
+                    let code = self.code.address(*entry);
+                    let index = target_index(at, self.layout.shortest.ilog2());
+                    self.targets[index] = Target::new(at, code);
+                    self.enter(&mut runtime, machine, code);
                 }
             }
             if runtime.next != Next::Run || runtime.budget <= 0 {
                 break;
-            }
-            // Anything new is for the core to record.
-            let at = At {
-                pc: runtime.pc,
-                context: runtime.context,
-            };
-            match self.by_start.get(&at) {
-                Some(&block) => next = block,
-                None => break,
             }
         }
         let after = runtime.now();
@@ -966,17 +1002,21 @@ impl Compiler {
         }
     }
 
-    // Run generated code from `entry`, which is that of the block at
-    // `runtime.pc`.
-    fn enter<M: Machine>(&mut self, runtime: &mut Runtime, machine: &mut M, entry: u32) {
-        let code = self.code.address(entry);
-        let at = At {
-            pc: runtime.pc,
-            context: runtime.context,
-        };
-        let shift = self.layout.shortest.ilog2();
-        self.targets[target_index(at, shift)] = Target::new(at, code);
-        runtime.site = 0;
+    // The code for `at`, if generated code could go there by itself. Unlike
+    // everything else about a block, this is likely to be in the caches.
+    #[inline]
+    fn find(&self, at: At) -> Option<usize> {
+        // Then there also has to be time for all of the block.
+        if self.layout.exact {
+            return None;
+        }
+        let target = &self.targets[target_index(at, self.layout.shortest.ilog2())];
+        (target.at() == at).then_some(target.code)
+    }
+
+    // Run generated code, which is that of the block at `runtime.pc`.
+    fn enter<M: Machine>(&mut self, runtime: &mut Runtime, machine: &mut M, code: usize) {
+        runtime.site = Out::ELSEWHERE;
         self.stats.runs += 1;
         if self.has_floats {
             runtime.controls = crate::memory::controls();
@@ -1008,10 +1048,13 @@ impl Compiler {
         self.code.run(runtime, code);
         runtime.compute_as_usual([]);
         runtime.deliver(machine);
-        if let Some(id) = runtime.site.checked_sub(1) {
-            let Way { to, next, .. } = self.sites[id as usize].way;
-            (runtime.context, runtime.next) = (to.context, next);
-            self.link(id);
+        if let Some((site, next)) = runtime.site.get() {
+            runtime.next = next;
+            // Without any time left, that may be why it is here. Then there is
+            // nothing to link, or there will be another chance.
+            if next == Next::Run && runtime.budget > 0 {
+                self.link(site);
+            }
         }
     }
 

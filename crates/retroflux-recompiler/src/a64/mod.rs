@@ -190,6 +190,7 @@ impl Assembler for Asm {
         let e = &mut self.e;
         e.str(T0, RUNTIME, offset_of!(Runtime, pc) as u32);
         e.str(T1, RUNTIME, offset_of!(Runtime, site) as u32);
+        e.str(T2, RUNTIME, offset_of!(Runtime, context) as u32);
         let left = self.here();
         let e = &mut self.e;
         e.str(BUDGET, RUNTIME, budget);

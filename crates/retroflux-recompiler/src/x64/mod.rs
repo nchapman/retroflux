@@ -254,6 +254,8 @@ impl Assembler for Asm {
         let leave = self.here();
         self.e.store(RUNTIME, offset_of!(Runtime, pc) as u32, AX);
         self.e.store(RUNTIME, offset_of!(Runtime, site) as u32, SI);
+        let context = offset_of!(Runtime, context) as u32;
+        self.e.store(RUNTIME, context, r(Self::SCRATCH[2]));
         let left = self.here();
         self.e.alu_imm_wide(Alu::Add, SP, FRAME);
         for r in SAVED.into_iter().rev() {
