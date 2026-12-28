@@ -7,7 +7,7 @@ use retroflux_ui::clean::{Header, Hint, Icon, Row, Screen, Style};
 use retroflux_ui::{Color, Frame, ListState, Navigation, Ui, Viewport};
 
 use crate::emulators::InstalledCores;
-use crate::environment::location::{Contents, Location, Opened, copy_private_saves, inspect};
+use crate::environment::location::{Contents, Location, Opened, inspect};
 use crate::environment::{Root, directory_exists};
 use crate::menu::{Message, Movement};
 use crate::{AppResult, Request};
@@ -25,15 +25,12 @@ pub struct Installation {
     /// The system ended the app while its folder picker was open. The answer
     /// follows as an ordinary event.
     pub choosing: bool,
-    /// An app-owned library from an earlier version, usable without permission.
-    pub previous: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Choose,
     Home,
-    Previous,
     Retry,
     /// Continue to the system's permission screen.
     Allow,
@@ -109,10 +106,7 @@ impl Setup {
             cursor: ListState::default(),
         };
         // Without access Android can still list folders but hides the games.
-        let blocked = setup.location.is_some()
-            && !setup.installation.storage_access
-            && setup.needs_access(Action::Retry);
-        if blocked {
+        if setup.location.is_some() && !setup.installation.storage_access {
             setup.go(Page::Access(Action::Retry));
             return (setup, None);
         }
@@ -206,7 +200,7 @@ impl Setup {
             }
             (_, action) => action,
         };
-        if !self.installation.storage_access && self.needs_access(action) {
+        if !self.installation.storage_access && action != Action::Allow {
             self.go(Page::Access(action));
             return Outcome::None;
         }
@@ -221,10 +215,6 @@ impl Setup {
                 files: self.installation.home.clone(),
                 games: None,
             }),
-            Action::Previous => match self.installation.previous.clone() {
-                Some(files) => self.adopt(Location { files, games: None }),
-                None => return Outcome::None,
-            },
             Action::Retry => match self.location.clone() {
                 Some(location) => location.open(&self.installation.cores),
                 None => return Outcome::None,
@@ -248,18 +238,6 @@ impl Setup {
         self.finish(result)
     }
 
-    fn needs_access(&self, action: Action) -> bool {
-        match action {
-            Action::Previous | Action::Allow => false,
-            Action::Retry => !self
-                .location
-                .as_ref()
-                .zip(self.installation.previous.as_ref())
-                .is_some_and(|(location, previous)| location.files == *previous),
-            _ => true,
-        }
-    }
-
     /// Games stay where they are. BIOS files and saves need a folder of their
     /// own; creating them beside the games would write outside the choice.
     fn separate(&self, games: PathBuf) -> Location {
@@ -278,10 +256,6 @@ impl Setup {
     fn adopt(&mut self, location: Location) -> AppResult<Opened> {
         location.create(&self.installation.cores)?;
         let opened = location.open(&self.installation.cores)?;
-        if self.location.is_none() {
-            copy_private_saves(&self.installation.data.join("Saves"), &location)
-                .map_err(|error| format!("Couldn't copy your existing saves: {error}"))?;
-        }
         location.save(&self.installation.data)?;
         self.location = Some(location);
         Ok(opened)
@@ -440,12 +414,6 @@ impl Setup {
                     } else {
                         row("Create Retroflux Folder", Icon::Plus, Home)
                     });
-                }
-                if let Some(previous) = &self.installation.previous
-                    && self.location.as_ref().is_none_or(|l| l.files != *previous)
-                    && directory_exists(&previous.join("ROMs")).unwrap_or(false)
-                {
-                    rows.push(row("Use App Storage", Icon::Save, Previous));
                 }
                 rows
             }

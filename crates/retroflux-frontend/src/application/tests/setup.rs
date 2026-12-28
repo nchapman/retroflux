@@ -57,7 +57,6 @@ impl Host {
                 home: self.path("Retroflux"),
                 storage_access: self.access,
                 choosing: self.choosing,
-                previous: self.package.then(|| self.path("previous")),
             },
         )
     }
@@ -205,7 +204,7 @@ fn a_late_or_unrequested_folder_changes_nothing() {
 }
 
 #[test]
-fn denied_access_can_be_retried_and_app_storage_never_needs_it() {
+fn denied_access_can_be_retried() {
     let host = Host::new(true);
     let mut app = host.start();
     assert!(choose(&mut app, Action::Choose).is_none());
@@ -218,17 +217,6 @@ fn denied_access_can_be_retried_and_app_storage_never_needs_it() {
     app.input(Event::Back);
     app.input(Event::Back);
     assert!(!app.can_go_back());
-    // Games and saves from a version that only had app-owned storage.
-    host.games("previous/ROMs");
-    fs::create_dir_all(host.path("data/Saves")).unwrap();
-    fs::write(host.path("data/Saves/Game.srm"), [7]).unwrap();
-    choose(&mut app, Action::Previous);
-    assert_eq!(
-        first_game(&mut app).game.path,
-        host.path("previous/ROMs/gb/Game.gb")
-    );
-    assert_eq!(fs::read(host.path("previous/Saves/Game.srm")).unwrap(), [7]);
-    assert!(host.start().resolver().is_some());
 }
 
 #[test]

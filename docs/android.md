@@ -74,15 +74,6 @@ is the same as on desktop. Two system screens appear on Android:
 
 To choose another folder, press Start and open **General** → **Library Folder**.
 
-Earlier builds kept games in `Android/data/org.retroflux.handheld/files/`.
-Update in place with the same signing key; **don't uninstall or clear app
-data**. If that folder has games, setup offers to keep using it. When you
-choose a new folder, setup copies existing battery saves, states and system
-files into its `Saves/` and `BIOS/`, without replacing files already there.
-The originals stay where they were. Games aren't copied.
-Loose games in the old `files/Library/` or directly under `ROMs/` aren't listed;
-move each into its system folder, such as `ROMs/gb/`.
-
 ## Add a game
 
 Copy games into your folder with a file manager, over USB or with `adb`.

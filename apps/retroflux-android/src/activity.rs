@@ -94,7 +94,6 @@ impl Host {
             home: shared.join("Retroflux"),
             storage_access: system::has_storage_access(app),
             choosing: system::is_choosing(app),
-            previous: app.external_data_path(),
         };
         Ok(Self {
             frontend: Application::installed(Platform::Android, installation),
