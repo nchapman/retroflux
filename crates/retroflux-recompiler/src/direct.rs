@@ -91,6 +91,15 @@ impl<M: Machine> Direct<'_, M> {
                 }
                 mode.dot(&known[..terms.len()])
             }
+            Op::Transform(mode, slots) => {
+                let [matrix, vector, to] = slots.map(usize::from);
+                let registers = &mut *self.machine.parts().registers;
+                let row = |i| [0, 1, 2, 3].map(|j| [vector + j, matrix + 4 * j + i]);
+                let result = [0, 1, 2, 3]
+                    .map(|i| mode.dot(&row(i).map(|term| term.map(|slot| registers[slot]))));
+                registers[to..to + 4].copy_from_slice(&result);
+                0
+            }
             Op::Load(access, address, signed) => {
                 let value = self.load(i, &access, address);
                 let value = value.ok_or_else(|| repeat(&access))?;
@@ -103,6 +112,13 @@ impl<M: Machine> Direct<'_, M> {
             Op::Call { id, arg, clock } => {
                 let arg = self.value(arg);
                 self.ask(clock, |machine, clock| machine.call(clock, id, arg))
+            }
+            Op::Prefetch { id, arg, clock } => {
+                let arg = self.value(arg);
+                if !self.layout.regions[0].can_prefetch(arg) {
+                    self.ask(clock, |machine, clock| machine.call(clock, id, arg));
+                }
+                0
             }
             Op::Fetch(fetch) => {
                 let line = self.layout.slots + usize::from(fetch.line);

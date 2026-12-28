@@ -9,7 +9,7 @@ use crate::direct::unwanted;
 use crate::host::Asm;
 use crate::ir::{Access, Arg, At, Bin, Block, Cond, Leave, Line, Next, Op, Retry};
 use crate::miss::{self, Kept, Misses};
-use crate::{FloatMode, FloatOp, Layout, Region, Width};
+use crate::{Burst, FloatMode, FloatOp, Layout, Region, Width};
 use std::ops::Range;
 
 /// A host register, numbered as the host does. Those for floating point
@@ -85,6 +85,8 @@ pub(crate) trait Assembler: Sized {
     const DIVIDES: bool;
     /// Whether [`Self::float`] can round `a * b + c` to the nearest.
     const FUSES: bool;
+    /// Whether there is [`Self::transform`].
+    const TRANSFORMS: bool;
     /// Bytes of a linked branch, see [`Way::branch`].
     const SITE: u32;
 
@@ -133,16 +135,35 @@ pub(crate) trait Assembler: Sized {
     fn float(&mut self, op: FloatOp, mode: FloatMode, d: R, args: &[Operand]);
     /// The sum of products in double precision. Needs the mode too.
     fn dot(&mut self, d: R, terms: &[[Operand; 2]]);
+    /// As [`crate::Builder::transform`], with the same slots. Needs the mode.
+    fn transform(&mut self, _slots: [u8; 3]) {
+        unreachable!("the builder asks first")
+    }
     /// Branch if the host is not in a mode, by [`FloatMode::number`].
     fn expect_mode(&mut self, number: u32) -> Label;
     fn enter_mode(&mut self, number: u32);
 
     /// Branch if `address` is outside the region or has any of the bits `low`.
     /// Otherwise leave the offset within it in the second scratch register.
-    fn enter_region(&mut self, region: &Region, address: R, width: Width, low: u32) -> Label;
+    /// The region comes with its number.
+    fn enter_region(
+        &mut self,
+        region: (usize, &Region),
+        address: R,
+        width: Width,
+        low: u32,
+    ) -> Label;
     /// Branch if the offset in the second scratch register is close to code.
     /// Keeps the first, second and fourth.
     fn avoid_code(&mut self) -> Label;
+    /// Have the host fetch the line at the offset in the second scratch
+    /// register, if it can.
+    fn prefetch(&mut self, _region: usize) {}
+    /// Keep a [`Burst`] from a region of so many bytes. Branch if it is not one
+    /// or if none may wait.
+    fn keep(&mut self, _burst: &Burst, _address: R, _size: u32) -> Option<[Label; 3]> {
+        None
+    }
     /// At the offset in the second scratch register.
     fn load(&mut self, d: R, region: usize, width: Width, signed: bool);
     /// As `load`.
@@ -238,6 +259,19 @@ pub(crate) fn ways(a: &mut Asm) -> Ways {
         at
     });
     Ways { leave, left, miss }
+}
+
+/// Something for the machine to do that is not the usual way.
+struct Aside {
+    at: Label,
+    back: u32,
+    id: u32,
+    clock: u32,
+    address: Place,
+    // What the code after `back` expects, by number.
+    mode: Option<u32>,
+    // Volatile registers that a call must not lose.
+    live: Set,
 }
 
 /// Leaves the usual way to change how the host computes.
@@ -365,6 +399,7 @@ pub(crate) struct Buffers {
     exits: Vec<Exit>,
     writes: Vec<(u8, Place)>,
     misses: Vec<Miss>,
+    asides: Vec<Aside>,
     switches: Vec<Switch>,
     absent: Vec<Absent>,
 }
@@ -379,6 +414,7 @@ impl Buffers {
         self.exits.clear();
         self.writes.clear();
         self.misses.clear();
+        self.asides.clear();
         self.switches.clear();
         self.absent.clear();
     }
@@ -456,6 +492,11 @@ pub(crate) fn block(
         e.miss(miss, &writes);
     }
     (e.b.writes, e.b.exits, e.b.misses) = (writes, exits, misses);
+    let asides = std::mem::take(&mut e.b.asides);
+    for aside in &asides {
+        e.aside(aside);
+    }
+    e.b.asides = asides;
     let switches = std::mem::take(&mut e.b.switches);
     for switch in &switches {
         e.a.bind(switch.at);
@@ -768,8 +809,13 @@ impl Emit<'_> {
             }
             Op::Float(op, mode, args) => self.float(i, op, mode, &args[..op.operands()])?,
             Op::Dot(mode, terms) => self.dot(i, mode, terms)?,
+            Op::Transform(mode, slots) => {
+                self.switch(mode.number());
+                self.a.transform(slots);
+            }
             Op::Load(access, address, signed) => self.load(i, access, address, signed)?,
             Op::Store(access, address, value) => self.store(i, access, address, value)?,
+            Op::Prefetch { id, arg, clock } => self.prefetch(i, id, arg, clock)?,
             Op::Call { id, arg, clock } => {
                 let args = [Place::Known(id), Place::Known(clock), self.place(arg)?];
                 self.call(i, Function::Call, &args)?;
@@ -901,7 +947,12 @@ impl Emit<'_> {
     }
 
     // Leave the offset within the region in the second scratch register.
-    fn offset(&mut self, region: &Region, address: Operand, access: &Access) -> Option<Label> {
+    fn offset(
+        &mut self,
+        (index, region): (usize, &Region),
+        address: Operand,
+        access: &Access,
+    ) -> Option<Label> {
         let width = access.width;
         match address {
             Operand::Imm(n) => {
@@ -912,7 +963,7 @@ impl Emit<'_> {
             Operand::Reg(address) => {
                 Some(
                     self.a
-                        .enter_region(region, address, width, unwanted(access)),
+                        .enter_region((index, region), address, width, unwanted(access)),
                 )
             }
         }
@@ -956,7 +1007,7 @@ impl Emit<'_> {
             self.release_retry(i, &access);
             return Some(());
         };
-        let miss = self.offset(&region, address, &access);
+        let miss = self.offset((index, &region), address, &access);
         self.a.load(d, index, access.width, signed);
         self.charge(&access, index);
         if let Some(miss) = miss {
@@ -997,7 +1048,7 @@ impl Emit<'_> {
             self.release_retry(i, &access);
             return Some(());
         };
-        let outside = self.offset(&region, address, &access);
+        let outside = self.offset((index, &region), address, &access);
         let at = [outside, region.holds_code.then(|| self.a.avoid_code())];
         self.a.store(value, index, access.width);
         self.charge(&access, index);
@@ -1020,6 +1071,56 @@ impl Emit<'_> {
         self.release(i);
         self.release_retry(i, &access);
         Some(())
+    }
+
+    // From the first region. The machine sees every other address.
+    fn prefetch(&mut self, i: u32, id: u32, arg: Arg, clock: u32) -> Option<()> {
+        let region = self.layout.regions[0];
+        let mut pins = Set::default();
+        let address = self.read(arg, &mut pins)?;
+        if let Operand::Imm(n) = address {
+            if !region.can_prefetch(n) {
+                let args = [Place::Known(id), Place::Known(clock), Place::Known(n)];
+                self.call(i, Function::Call, &args)?;
+            }
+            return Some(());
+        }
+        let Operand::Reg(register) = address else {
+            unreachable!("not known")
+        };
+        let at = self.a.enter_region((0, &region), register, Width::Word, 3);
+        self.a.prefetch(0);
+        self.b.asides.push(Aside {
+            at,
+            back: self.a.here(),
+            id,
+            clock,
+            address: settled(address),
+            mode: self.mode,
+            live: self.live(i),
+        });
+        self.release(i);
+        Some(())
+    }
+
+    fn aside(&mut self, aside: &Aside) {
+        self.a.bind(aside.at);
+        if let (Some(burst), Place::Held(address)) = (&self.layout.burst, aside.address)
+            && let Some(at) = self.a.keep(burst, address, self.layout.regions[1].size)
+        {
+            self.a.jump(aside.back);
+            at.into_iter().for_each(|at| self.a.bind(at));
+        }
+        self.save(aside.live);
+        self.fetch(ARGS[2], aside.address);
+        self.a.set(ARGS[0], aside.id);
+        self.a.set(ARGS[1], aside.clock);
+        self.a.call(Function::Call);
+        self.restore(aside.live);
+        if let Some(mode) = aside.mode.filter(|&mode| mode != USUAL) {
+            self.a.enter_mode(mode);
+        }
+        self.a.jump(aside.back);
     }
 
     // Go to the machine at once, as after a miss, for it may refuse.
@@ -1198,9 +1299,9 @@ impl Emit<'_> {
         let Some(region) = self.layout.regions.get(index).copied() else {
             return [None; 2];
         };
-        let outside = self
-            .a
-            .enter_region(&region, address, access.width, unwanted(access));
+        let outside =
+            self.a
+                .enter_region((index, &region), address, access.width, unwanted(access));
         let mut at = [Some(outside), None];
         match miss.kind {
             MissKind::Load { d, signed } => self.a.load(d, index, access.width, signed),

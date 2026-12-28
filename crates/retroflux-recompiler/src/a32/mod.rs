@@ -154,6 +154,7 @@ impl Assembler for Asm {
     ];
     // Some of these processors cannot.
     const FUSES: bool = false;
+    const TRANSFORMS: bool = false;
     const STACK: u32 = SECOND_REGION / 4;
     // Some of these processors cannot.
     const DIVIDES: bool = false;
@@ -377,7 +378,13 @@ impl Assembler for Asm {
         self.e.set_control(FAR);
     }
 
-    fn enter_region(&mut self, region: &Region, address: R, width: Width, low: u32) -> Label {
+    fn enter_region(
+        &mut self,
+        (_, region): (usize, &Region),
+        address: R,
+        width: Width,
+        low: u32,
+    ) -> Label {
         let (address, e) = (g(address), &mut self.e);
         let bits = region.mask | low;
         if region.value == 0 {

@@ -139,6 +139,7 @@ fn layout() -> Layout {
         lines: 0,
         shortest: 4,
         exact: false,
+        burst: None,
         regions: vec![Region { mask: !0xfff, value: 0, size: 4096, holds_code: true }],
     }
 }

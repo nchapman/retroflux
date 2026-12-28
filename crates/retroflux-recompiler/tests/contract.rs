@@ -69,6 +69,7 @@ fn layout(exact: bool) -> Layout {
         lines: 0,
         shortest: 4,
         exact,
+        burst: None,
         regions: vec![Region {
             mask: !(SIZE as u32 - 1),
             value: 0,

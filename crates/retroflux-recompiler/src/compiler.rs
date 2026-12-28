@@ -34,6 +34,11 @@ impl Region {
         address & self.mask == self.value
     }
 
+    /// Whether [`crate::Builder::prefetch`] needs no machine for `address`.
+    pub(crate) fn can_prefetch(&self, address: u32) -> bool {
+        address & 3 == 0 && self.contains(address)
+    }
+
     /// The offset of what is at `address`, if code can be there.
     pub(crate) fn code_at(&self, address: u32) -> Option<u32> {
         (self.holds_code && self.contains(address)).then_some(address & (self.size - 1))
@@ -46,6 +51,22 @@ impl Region {
         size: 1,
         holds_code: false,
     };
+}
+
+/// Instructions that send 32 bytes from the second region to a device, as store
+/// queues do. Generated code can keep those bytes and go on, and hand over
+/// several at once with [`Machine::receive`].
+#[derive(Clone, Copy, Debug)]
+pub struct Burst {
+    /// What [`crate::Builder::prefetch`] sends if `address & mask == value`.
+    /// It names 32 bytes by their offset in the region, and its low bits do not
+    /// matter. None of these addresses is in the first region.
+    pub mask: u32,
+    /// See `mask`.
+    pub value: u32,
+    /// Only if the first word has any of these bits. The machine is called at
+    /// once for the others.
+    pub needs: u32,
 }
 
 /// How generated code left, or can leave.
@@ -69,6 +90,8 @@ pub struct Layout {
     pub lines: usize,
     /// At most two. Put the busiest first. Only the first can hold code.
     pub regions: Vec<Region>,
+    /// What generated code may keep for later, if anything.
+    pub burst: Option<Burst>,
     /// Bytes in the shortest instruction, a power of two of at most 16.
     pub shortest: u32,
     /// Whether to start only blocks that end by the deadline. The core
@@ -119,6 +142,19 @@ pub trait Machine {
     fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()>;
     /// Whatever the core chose to leave to Rust with [`Builder::call`].
     fn call(&mut self, clock: &mut Clock<'_>, id: u32, arg: u32) -> u32;
+    /// Whether [`Layout::burst`] applies now. Asked at the start and after
+    /// every other method. Until the next one, what [`Self::call`] would do for
+    /// a burst must depend on nothing but its bytes and those before it.
+    #[inline]
+    fn receives(&mut self) -> bool {
+        false
+    }
+    /// Take bursts, the oldest first. This comes before any other method, and
+    /// before [`Compiler::run`] returns, so the machine sees everything in
+    /// order. It must neither overwrite code nor need the time.
+    fn receive(&mut self, _bursts: &[[u8; 32]]) {
+        unreachable!("only after `receives`");
+    }
 }
 
 // Cycles that one run gets at most, however far away the deadline is.
@@ -215,11 +251,17 @@ pub(crate) struct Runtime {
     pub miss: MissFn,
     divide: [DivideFn; 2],
     mul_add: [MulAddFn; 2],
+    // The mask of the first region, and the two lowest bits, for hosts that
+    // keep it in a register.
+    pub first_mask: u32,
     // How the host computes now, by `FloatMode::number`, and the register
     // that says so for each. The first is what Rust expects.
     pub mode: u32,
     pub controls: [u32; FloatMode::COUNT],
     pub targets: *const Target,
+    // How many bursts wait there, or `CLOSED`.
+    pub waiting: u32,
+    pub bursts: *mut [u8; 32],
     // Of generated code, while it runs.
     pub stack: *mut u32,
     // For misses.
@@ -270,10 +312,33 @@ impl Runtime {
         crate::memory::set_control(self.controls[0], values)
     }
 
+    // Hand over what generated code kept, before the machine does anything else.
+    #[inline(always)]
+    fn deliver<M: Machine>(&mut self, machine: &mut M) {
+        let count = std::mem::take(&mut self.waiting);
+        if (1..=MOST_BURSTS).contains(&count) {
+            // SAFETY: generated code wrote so many, to memory that `enter` lent
+            // for as long as it runs. Nothing writes there during this call.
+            let bursts = unsafe { std::slice::from_raw_parts(self.bursts, count as usize) };
+            machine.receive(bursts);
+        }
+    }
+
+    // Before generated code goes on.
+    #[inline(always)]
+    fn collect<M: Machine>(&mut self, machine: &mut M) {
+        self.waiting = if machine.receives() { 0 } else { CLOSED };
+    }
+
     pub(crate) fn now(&self) -> u64 {
         self.deadline.wrapping_sub_signed(i64::from(self.budget))
     }
 }
+
+/// More than this do not wait at once.
+pub(crate) const MOST_BURSTS: u32 = 32;
+// None may, and none do.
+const CLOSED: u32 = MOST_BURSTS + 1;
 
 /// Where to find the block for an address that was computed. Hosts with 64 bits
 /// compare the first two at once.
@@ -299,7 +364,7 @@ impl Target {
     }
 }
 
-pub(crate) const TARGETS: usize = 4096;
+pub(crate) const TARGETS: usize = 16384;
 
 /// Said when a machine breaks the rule on [`Machine::load`].
 pub(crate) const REFUSED: &str = "a machine refused an access that was recorded without a retry";
@@ -374,6 +439,8 @@ pub(crate) fn describe(access: &crate::Access) -> u32 {
 /// What has to hold before generated code goes on after a call.
 #[inline(always)]
 fn return_to_code<M: Machine>(machine: &mut M, mut clock: Clock<'_>) {
+    // First, because this may change the machine too.
+    clock.runtime.collect(machine);
     let runtime = &*clock.runtime;
     // Generated code has these addresses in registers, and checks no lengths.
     let parts = machine.parts();
@@ -413,6 +480,7 @@ fn load<M>(runtime: *mut Runtime, address: u32, about: u32) -> u32 {
     // borrows of these types, which last until generated code returns.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
     let [address] = runtime.compute_as_usual([address]);
+    runtime.deliver(machine);
     let mut clock = Clock {
         runtime,
         offset: about >> 16,
@@ -426,6 +494,7 @@ fn store<M>(runtime: *mut Runtime, address: u32, about: u32, value: u32) {
     // SAFETY: as for `load`.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
     let [address, value] = runtime.compute_as_usual([address, value]);
+    runtime.deliver(machine);
     let mut clock = Clock {
         runtime,
         offset: about >> 16,
@@ -439,6 +508,7 @@ fn call<M>(runtime: *mut Runtime, id: u32, offset: u32, arg: u32) -> u32 {
     // SAFETY: as for `load`.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
     let [arg] = runtime.compute_as_usual([arg]);
+    runtime.deliver(machine);
     let mut clock = Clock { runtime, offset };
     let value = machine.call(&mut clock, id, arg);
     return_to_code(machine, clock);
@@ -466,6 +536,7 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
         Kind::Store { value } => read(value),
     };
     let [address, value] = runtime.compute_as_usual([read(miss.address), value]);
+    runtime.deliver(machine);
     let again = miss.again.as_ref();
     let mut refused = again.is_some_and(|again| {
         let computed = matches!(miss.address, Kept::Word(_));
@@ -636,6 +707,8 @@ pub struct Compiler {
     operations: usize,
     // Results of the operations in one of them.
     values: Vec<u32>,
+    // For generated code, see `Burst`.
+    bursts: Box<[[u8; 32]]>,
     stats: Stats,
     // Kept for the memory it has.
     builder: Builder,
@@ -693,6 +766,17 @@ impl Compiler {
                 "a region that no address belongs to"
             );
         }
+        if let Some(burst) = layout.burst {
+            let [first, from] = layout.regions[..] else {
+                panic!("bursts come from a second region");
+            };
+            assert!(from.size >= 32, "no room for a burst");
+            assert!(burst.value & !burst.mask == 0, "a burst without an address");
+            assert!(
+                (burst.value ^ first.value) & burst.mask & first.mask != 0,
+                "a burst from the first region"
+            );
+        }
         if let [a, b] = layout.regions[..] {
             assert!(
                 (a.value ^ b.value) & a.mask & b.mask != 0,
@@ -720,6 +804,7 @@ impl Compiler {
             recorded: VecDeque::new(),
             operations: 0,
             values: Vec::new(),
+            bursts: vec![[0; 32]; MOST_BURSTS as usize].into(),
             stats: Stats::default(),
             builder: Builder::default(),
         }
@@ -800,9 +885,12 @@ impl Compiler {
             miss: miss::<M>,
             divide: [divide_unsigned, divide_signed],
             mul_add: [mul_add, mul_add_flushed],
+            first_mask: self.layout.regions.first().map_or(0, |r| r.mask | 3),
             mode: 0,
             controls: [0; FloatMode::COUNT],
             targets: std::ptr::null(),
+            waiting: CLOSED,
+            bursts: std::ptr::null_mut(),
             stack: std::ptr::null_mut(),
             code: self.layout.regions.first().copied().unwrap_or(Region::NONE),
             misses: std::ptr::null(),
@@ -886,6 +974,7 @@ impl Compiler {
             runtime.controls = crate::memory::controls();
         }
         runtime.targets = self.targets.as_ptr();
+        runtime.collect(machine);
         // Generated code checks no bounds, so these checks are what makes it
         // stay inside.
         let Parts {
@@ -906,9 +995,11 @@ impl Compiler {
         }
         runtime.pages = map.pages().as_ptr();
         runtime.follows = map.size();
+        runtime.bursts = self.bursts.as_mut_ptr();
         runtime.machine = std::ptr::from_mut(machine).cast();
         self.code.run(runtime, code);
         runtime.compute_as_usual([]);
+        runtime.deliver(machine);
         if let Some(id) = runtime.site.checked_sub(1) {
             let Way { to, next, .. } = self.sites[id as usize].way;
             (runtime.context, runtime.next) = (to.context, next);
@@ -1039,7 +1130,7 @@ impl Compiler {
             self.has_floats |= block
                 .ops
                 .iter()
-                .any(|op| matches!(op, Op::Float(..) | Op::Dot(..)));
+                .any(|op| matches!(op, Op::Float(..) | Op::Dot(..) | Op::Transform(..)));
             let sites = self.code.sites().iter();
             self.sites
                 .extend(sites.map(|&way| Site { way, linked: false }));
