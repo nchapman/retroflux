@@ -72,7 +72,7 @@ These rules keep it from holding the rest back:
 - A host that lacks an operation says so in one place, and those instructions
   go to the interpreter. Today every host can do every operation, some of them
   with a call, so there is no such mechanism. The first 64-bit value should add
-  it. Only ARM64 checks nearby accesses together and keeps bursts.
+  it. 32-bit ARM does not check nearby accesses together or keep bursts.
 - If 32-bit ARM ever costs a 64-bit host speed or a feature, it loses.
 
 ## Not built yet
@@ -96,8 +96,23 @@ right, not that it is fast.
 
 Tests compare random operations and random programs with a plain
 interpreter. Before trusting a new test, plant a mistake and see that it fails.
-Changes to the generated code also need a guest: compare digests and frame
-times of whole games, against a second copy of the old build to see the noise.
+
+`mise run recompiler:bench -- --base <known-good>` shows what a change costs. It
+builds both versions with today's [cases](../crates/retroflux-recompiler/examples/recompiler_bench.rs),
+small guest programs that each stress one path: memory that hits or misses,
+calls, bursts, jumps, generating code and so on. It fails if a guest ends in
+another state, or if a case takes 10% more host instructions (`--limit`).
+Instructions repeat where times do not: two copies of one build differ by less
+than 1% on macOS, except in the smallest case (2%), and not at all on Linux,
+which needs Valgrind. The workflow compares each change with its first parent on
+Linux ARM64, Linux x86-64 and 32-bit ARM. Windows and macOS share those code
+generators, and are not counted there. If the old version cannot build today's
+cases, it runs its own, and those that changed since are left out by name.
+
+That finds large regressions, not all of them. It does not see caches, branch
+prediction or how often a game takes each path. So changes to the generated code
+also need a guest: compare digests and frame times of whole games, against a
+second copy of the old build to see the noise. If you add a path, add a case.
 
 ### Accepted cost
 
