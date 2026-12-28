@@ -18,6 +18,8 @@ mise.local.toml
 *.bin
 *.rom
 *.zip
+*.7z
+*.zst
 *.sav
 *.srm
 *.rtc

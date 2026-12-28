@@ -284,7 +284,7 @@ impl<E: Emulator> Export<E> {
                 library_version: version,
                 valid_extensions: extensions,
                 need_fullpath: E::NEED_FULLPATH,
-                block_extract: false,
+                block_extract: E::BLOCK_EXTRACT,
             })
         };
     }

@@ -192,7 +192,7 @@ impl<'a> Page<'a> {
             {
                 key.name.as_str().into()
             }
-            "physicalName" => source?.0.file_stem()?.to_string_lossy(),
+            "physicalName" => retroflux_library::content_stem(source?.0)?.to_string_lossy(),
             "filename" | "physicalNameExtension" => source?.0.file_name()?.to_string_lossy(),
             "favorite" => yes_no(self.favorite(index)?).into(),
             "completed" | "kidgame" | "broken" => yes_no(source?.2.flag(field)).into(),

@@ -33,6 +33,7 @@ impl Emulator for Disc {
         supports_no_content: false,
     };
     const NEED_FULLPATH: bool = true;
+    const BLOCK_EXTRACT: bool = true;
     const FIRMWARE: &'static [FirmwareRequirement] = &[FirmwareRequirement {
         name: "boot.bin",
         size: 3,
@@ -142,7 +143,7 @@ fn full_path_and_pinned_firmware_reach_the_same_constructor() {
         let mut info = std::mem::MaybeUninit::uninit();
         retro_get_system_info(info.as_mut_ptr());
         let info = info.assume_init();
-        assert!(info.need_fullpath);
+        assert!(info.need_fullpath && info.block_extract);
         assert_eq!(CStr::from_ptr(info.valid_extensions), c"chd");
         retro_set_environment(Some(environment));
         retro_init();

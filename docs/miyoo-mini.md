@@ -19,7 +19,7 @@ mise run miyoo:run -- --high-resolution
 
 These run the Mini host at 640×480 and 752×560 respectively. The local card
 is `target/miyoo/sd`; the host seeds `ROMs/pulse/Pulse.pulse` if absent. Put test
-copies of uncompressed `.gb` or `.gbc` files in `ROMs/gb` or `ROMs/gbc` and a
+copies of `.gb` or `.gbc` files, optionally [compressed](architecture.md#content), in `ROMs/gb` or `ROMs/gbc` and a
 trusted host build of `retroflux_gb_libretro.so` in `target/release/Cores/`.
 The local task builds and stages Pulse for you. Put optional
 [ES-DE data](library.md#library-layout) beside `ROMs`. Local saves are in

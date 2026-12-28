@@ -114,6 +114,14 @@ hashes. See the [examples](crates/retroflux-test-host/src/lib.rs). The caller
 controls how much the sinks and input queue retain.
 The SDK itself never depends on the test host or platform crates.
 
+## Archives
+
+Libretro frontends extract ZIP, 7z and `.zst` content, then pass the core a file
+that matches `INFO.extensions`. A core that reads archives itself, such as an
+arcade set in a ZIP, must list the archive's extension **and** set
+`Emulator::BLOCK_EXTRACT = true`. Listing `zip` alone isn't enough in RetroArch or
+Retroflux. `NativeSession` never extracts: its host supplies the final bytes.
+
 ## Full-path content and firmware
 
 For a large, self-contained image, set `Emulator::NEED_FULLPATH = true`,

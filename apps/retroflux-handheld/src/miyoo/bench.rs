@@ -11,9 +11,7 @@ use retroflux_input::{Button, Pad};
 use super::{Device, Mode, sdl};
 
 fn prepare(device: Device, root: &Path, source: &Path) -> AppResult<Storage<Device>> {
-    let ext = source
-        .extension()
-        .and_then(|s| s.to_str())
+    let ext = retroflux_library::content_extension(source)
         .unwrap_or_default()
         .to_ascii_lowercase();
     // Preserve the source system for ambiguous extensions such as ZIP and BIN.
@@ -35,7 +33,12 @@ fn prepare(device: Device, root: &Path, source: &Path) -> AppResult<Storage<Devi
     std::fs::create_dir(&storage.roms)?;
     let system = storage.roms.join(system);
     std::fs::create_dir(&system)?;
-    std::fs::copy(source, system.join(format!("Bench.{ext}")))?;
+    let suffix = if retroflux_library::is_compressed(source) {
+        ".zst"
+    } else {
+        ""
+    };
+    std::fs::copy(source, system.join(format!("Bench.{ext}{suffix}")))?;
     Ok(storage)
 }
 
@@ -193,7 +196,12 @@ mod tests {
     fn ambiguous_images_keep_their_system() {
         let source = tempfile::tempdir().unwrap();
         let device = Device::lessui("miyoominiplus").unwrap();
-        for (system, ext) in [("psx", "bin"), ("megadrive", "bin"), ("gb", "zip")] {
+        for (system, ext) in [
+            ("psx", "bin"),
+            ("megadrive", "bin"),
+            ("gb", "zip"),
+            ("nes", "nes.zst"),
+        ] {
             let folder = source.path().join(system);
             std::fs::create_dir(&folder).unwrap();
             let path = folder.join(format!("Example.{ext}"));

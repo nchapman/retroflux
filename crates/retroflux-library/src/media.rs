@@ -95,7 +95,11 @@ impl Media {
             root: system.media.clone(),
             directories,
             folder,
-            rom: rom.to_owned(),
+            // A compressed game shares artwork with the original file.
+            rom: match crate::compression::original_name(rom) {
+                Some(name) if !folder => rom.with_file_name(name),
+                _ => rom.to_owned(),
+            },
         })
     }
 

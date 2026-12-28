@@ -22,7 +22,7 @@ PRODUCTS = ("retroflux", "retroflux-nes", "retroflux-snes", "retroflux-gb",
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 GIT = re.compile(r"git\+https://github\.com/nchapman/(retroflux(?:-[a-z][a-z0-9]*)?)\.git\?rev=([a-f0-9]{40})#\2")
 PRIVATE_SUFFIXES = {".sav", ".srm", ".state", ".rfr", ".rfm", ".rft", ".gb", ".gbc", ".gba", ".nes", ".sfc",
-                    ".smc", ".chd", ".cue", ".iso", ".bin", ".rom", ".zip", ".pem", ".key"}
+                    ".smc", ".chd", ".cue", ".iso", ".bin", ".rom", ".zip", ".7z", ".zst", ".pem", ".key"}
 PGO_BUILD = "python3 pgo/pgo.py build"
 HEADER = "crates/retroflux-libretro-sys/libretro.h"
 # These crates omit the repository license from their crates.io packages. Use

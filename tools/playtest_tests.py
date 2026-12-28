@@ -48,7 +48,7 @@ class PlaytestTests(unittest.TestCase):
                 package.check_pin(repo, tree)
 
     def test_block_private_inputs_links_and_escape(self):
-        for name in [".env", "retroflux.local.toml", "private.gba", "saves/file", "../escape", "link"]:
+        for name in [".env", "retroflux.local.toml", "private.gba", "private.gba.zst", "private.7z", "saves/file", "../escape", "link"]:
             archive = self.root / "tree.tar"
             with tarfile.open(archive, "w") as tar:
                 item = tarfile.TarInfo(name)

@@ -62,7 +62,7 @@ def unpack(archive, dest, *, checkout=False):
                         or path.name.endswith(".local.toml")
                         or path.suffix in {".rfr", ".rfm", ".rft", ".sav", ".srm", ".state", ".gb", ".gbc", ".gba",
                                            ".nes", ".sfc", ".smc", ".chd", ".cue", ".iso", ".bin", ".rom",
-                                           ".zip", ".pem", ".key"}):
+                                           ".zip", ".7z", ".zst", ".pem", ".key"}):
                     raise ValueError("unexpected private or generated release input")
             tar.extract(item, dest, filter="data")
 

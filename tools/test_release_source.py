@@ -72,6 +72,12 @@ class SourceTests(unittest.TestCase):
             recipe.build(self.src, self.out, "retroflux-psx", "1.2.3")
         self.assertFalse(list(self.out.glob("*.tar.gz")))
 
+    def test_tracked_compressed_games_fail(self):
+        self.write("Game.nes.zst", "private")
+        self.tag()
+        with self.assertRaisesRegex(ValueError, "private"):
+            recipe.build(self.src, self.out, "retroflux-psx", "1.2.3")
+
     def test_product_version_and_exact_sdk_pin_are_checked(self):
         self.write("Cargo.toml", '[workspace.package]\nversion="1.2.3"\n[package]\nname="retroflux-psx"')
         rev = "a" * 40

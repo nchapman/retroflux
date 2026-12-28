@@ -72,6 +72,11 @@ pub trait Emulator: Sized {
     /// Require an opened file instead of bytes for supplied content. The export
     /// advertises `need_fullpath`; no-content support remains independent.
     const NEED_FULLPATH: bool = false;
+    /// Receive ZIP, 7z and other archives as they are. Set this if the core reads
+    /// archives itself. Otherwise libretro frontends extract a file that matches
+    /// [`CoreInfo::extensions`], even if the archive's own extension is listed.
+    /// Native sessions never extract, so hosts using them decide.
+    const BLOCK_EXTRACT: bool = false;
     /// Optional BLAKE3 pins by exact declared firmware filename. A pin does
     /// not make an optional file required, but is enforced whenever supplied.
     const FIRMWARE_BLAKE3: &'static [(&'static str, [u8; 32])] = &[];

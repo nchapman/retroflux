@@ -3,6 +3,7 @@
 //! Catalog operations do blocking I/O; run them on a worker, not in a view.
 
 pub mod collections;
+mod compression;
 mod discovery;
 mod edits;
 mod media;
@@ -16,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::{fs, time::SystemTime};
 
+pub use compression::{content_extension, content_stem, is_compressed};
 pub use edits::{Change, Committed};
 pub use media::Media;
 use metadata::Gamelist;
@@ -67,7 +69,7 @@ impl Game {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| {
-                path.file_stem()
+                content_stem(&path)
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned()
@@ -304,13 +306,11 @@ fn text(path: &Path) -> io::Result<String> {
 }
 
 fn supported(path: &Path, extensions: &[&str]) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            extensions
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(ext))
-        })
+    content_extension(path).is_some_and(|ext| {
+        extensions
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(ext))
+    })
 }
 
 #[cfg(test)]

@@ -67,6 +67,17 @@ fn rejects_swapped_recordings_and_stale_public_or_private_pins() {
 }
 
 fn archive(path: &Path, extra: bool) {
+    if path.extension().unwrap() == "zst" {
+        assert!(!extra, "a .zst holds one file");
+        let data = b"test\0data";
+        let mut encoder = zstd::Encoder::new(fs::File::create(path).unwrap(), 3).unwrap();
+        encoder
+            .set_pledged_src_size(Some(data.len() as u64))
+            .unwrap();
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap();
+        return;
+    }
     if path.extension().unwrap().eq_ignore_ascii_case("7z") {
         use base64::{Engine, engine::general_purpose::STANDARD};
         // bsdtar --format=7zip fixtures with the same files as the ZIP below.
@@ -101,7 +112,12 @@ fn archive(path: &Path, extra: bool) {
 
 #[test]
 fn verifies_content_and_legacy_inputs_with_spaces_and_archive_members() {
-    for filename in ["game one.diag", "game one.zip", "game one.7Z"] {
+    for filename in [
+        "game one.diag",
+        "game one.zip",
+        "game one.7Z",
+        "game one.diag.zst",
+    ] {
         let mut data = plan();
         data["cases"].as_array_mut().unwrap().truncate(1);
         data["cases"][0]["content"] = json!(filename);
@@ -162,7 +178,11 @@ pins="pins.sha256"
             lock["expected"]["pulse"]["recording_checksum"]
         );
         let input = workspace.join(filename);
-        if !filename.ends_with("diag") {
+        if filename.ends_with("zst") {
+            assert_eq!(case["zip_member"], "game one.diag");
+            export(root, &["--zip-extension", "diag"], 0);
+            export(root, &["--zip-extension", "other"], 2);
+        } else if !filename.ends_with("diag") {
             assert_eq!(case["zip_member"], "games/game one.diag");
             archive(&input, true);
             export(root, &[], 2);

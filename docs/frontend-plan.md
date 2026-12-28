@@ -153,8 +153,8 @@ same decisions with equivalent facts from different host layouts.
 - [x] Preserve desktop trigger pressure; gate inactive desktop keyboard input
   and restore SDL keyboard focus independently of minimization.
 - [x] Recover from isolated oversized audio callbacks without unbounded buffering.
-- [x] Decode ZIP and 7z for single matching cartridges, preserve native archive
-  handling and check Lab workload/trace identities (`37bda10`).
+- [x] Decode ZIP and 7z for matching cartridges, honor `block_extract`
+  and check Lab workload/trace identities (`37bda10`).
 
 ### Correctness and durability
 
@@ -214,7 +214,7 @@ same decisions with equivalent facts from different host layouts.
 - [x] **P15 Library UX.** Explain missing cores/firmware before launch, show
   compatible choices and persist game/system preferences. Evaluate optional
   trusted `.info` metadata, explicit archive member selection and ZIP64 directory
-  support. Preserve single-member safety and 7z solid-block budgets.
+  support.
 - [x] **P16 Options and diagnostics.** Document malformed re-registration policy;
   test visibility refresh ordering. Evaluate localization, username and on-screen
   messages instead of hardcoded English/console-only reporting.
@@ -233,13 +233,11 @@ same decisions with equivalent facts from different host layouts.
   [firmware probes](../crates/retroflux-frontend/src/emulators/metadata/firmware.rs).
   RetroArch `69a4f0e` checks extensions and firmware in `core_info.c:2210–2290`
   and recognizes archive-delimited paths in `menu/cbs/menu_cbs_ok.c:2648–2669`.
-  Keep unambiguous extraction: member selection would need a stable member
-  identity across browsing, saves, recordings and full-path loads, not a
+  Extraction takes the first matching member. A member picker would need a stable
+  member identity across browsing, saves, recordings and full-path loads, not a
   delimiter guessed from a real path. The [archive tests](../crates/retroflux-libretro/src/content.rs)
-  accept ZIP64 member fields within an ordinary directory. Don't add ZIP64
-  directories: the 4096-entry, 8 MiB directory and 256 MiB archive caps
-  already fit classic fields. Extra locator/end records would need separate
-  validation before allocation. Retain the independent 7z solid-block cap.
+  accept ZIP64 members and directories, whose extra records are validated before
+  the ZIP library allocates its index.
 - P16–17: [options, language and messages](frontend-options.md) and
   [close, idle, disc and identity probes](frontend-lifecycle.md).
 
@@ -255,6 +253,5 @@ same decisions with equivalent facts from different host layouts.
   `libretro.h:8249–8254`), geometry within declared limits and run-phase
   restrictions. Do not treat rejected malformed options as a new core session.
 - Keep explicit close distinct from best-effort Drop: the environment route
-  survives without host sinks. Preserve mismatched battery-size rejection,
-  intentional session-only appearance settings and rejection of ambiguous
-  archives. These are not regressions to fix by copying RetroArch.
+  survives without host sinks. Preserve mismatched battery-size rejection and
+  intentional session-only appearance settings. These are not regressions to fix by copying RetroArch.

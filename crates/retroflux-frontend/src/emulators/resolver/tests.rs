@@ -263,12 +263,13 @@ fn equivalent_installations_choose_the_same_core_and_restrict_native_roots() {
         (&managed, &packaged),
         (&beside, &installed),
     ] {
-        for name in ["game.GB", "game.zip", "game.7Z"] {
+        for name in ["game.GB", "game.zip", "game.7Z", "game.gb.ZST"] {
             let choice = resolver.resolve(&game("gb", name)).unwrap();
             assert_eq!(choice.path(), expected);
             assert_eq!(choice.saves(), saves);
         }
         assert!(resolver.resolve(&game("psx", "game.7z")).is_err());
+        assert!(resolver.resolve(&game("gb", "game.zst")).is_err());
     }
     // An arbitrary default present next to packaged libraries is not authorized.
     fs::remove_file(&packaged).unwrap();
@@ -352,6 +353,8 @@ fn automatic_selection_skips_known_format_mismatches_but_not_archives_or_prefere
     };
     assert_eq!(choose("Test.GB"), second);
     assert_eq!(choose("Test.gbc"), first);
+    assert_eq!(choose("Test.gb.zst"), second);
+    assert_eq!(choose("Test.gbc.zst"), first);
     assert_eq!(choose("Test.7Z"), first);
     assert_eq!(choose("Test.zip"), first);
     fs::write(

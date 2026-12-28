@@ -30,7 +30,7 @@ fn default_name(path: &Path, folder: bool) -> io::Result<&str> {
     if folder {
         path.file_name()
     } else {
-        path.file_stem()
+        crate::content_stem(path)
     }
     .and_then(|name| name.to_str())
     .ok_or_else(|| invalid("invalid gamelist filename"))
