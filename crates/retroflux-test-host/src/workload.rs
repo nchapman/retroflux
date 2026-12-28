@@ -48,7 +48,7 @@ pub struct Route {
     content: PathBuf,
     recording: PathBuf,
     #[serde(deserialize_with = "Option::deserialize")]
-    // Workload v1 uses this key for both ZIP and 7z members.
+    // Workload v1 uses this key for ZIP, 7z and .zst members.
     zip_member: Option<String>,
     #[serde(skip)]
     max_file: u64,
@@ -211,10 +211,11 @@ impl Route {
         if !valid_path(&self.content) || !valid_path(&self.recording) {
             return Err("expected absolute workload file paths".into());
         }
-        let archive = self
-            .content
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("7z"));
+        let archive = self.content.extension().is_some_and(|ext| {
+            ["zip", "7z", "zst"]
+                .iter()
+                .any(|kind| ext.eq_ignore_ascii_case(kind))
+        });
         if archive != self.zip_member.is_some()
             || self.zip_member.as_ref().is_some_and(|name| {
                 name.is_empty()

@@ -261,3 +261,32 @@ fn invalidation_reloads_same_stamp_metadata_across_clones_and_pending_reads() {
     drop(cache);
     assert_eq!(read(), "New");
 }
+
+#[test]
+fn compressed_games_follow_the_original_format_title_and_artwork() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(
+        home.path(),
+        &[
+            "gb/Green.gb.ZST",
+            "gb/Unnamed.zst",
+            "gb/Foreign.nes.zst",
+            "gb/Nested.zip.zst",
+            "psx/Disc.cue.zst",
+        ],
+    );
+    files(home.path(), &["ES-DE/downloaded_media/gb/covers/Green.png"]);
+    for extensions in [&["*"][..], &["gb", "nes", "zip", "cue"]] {
+        let games: Vec<_> = catalog.games(extensions).map(Result::unwrap).collect();
+        assert_eq!(games.len(), 1, "{games:?}");
+        assert_eq!(games[0].name, "Green");
+        assert!(games[0].path.ends_with("gb/Green.gb.ZST"));
+        assert_eq!(
+            games[0].media_path("cover"),
+            Some(
+                home.path()
+                    .join("ES-DE/downloaded_media/gb/covers/Green.png")
+            )
+        );
+    }
+}

@@ -265,5 +265,6 @@ mise run run -- run --core target/compatibility/gambatte/gambatte_libretro.dylib
   --headless --frames 600 path/to/game.gb
 ```
 
-A ZIP or 7z archive containing one matching game also works. See [content handling](architecture.md#content)
+A ZIP or 7z archive containing one matching game also works, as does a single
+game compressed with `zstd`, such as `game.gb.zst`. See [content handling](architecture.md#content)
 for limits and extraction rules.

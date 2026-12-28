@@ -305,7 +305,7 @@ fn portable(mut reader: BufReader<File>, window: &Window<'_>, id: &str) -> AppRe
 #[test]
 fn cartridge_never_hashes_an_invalid_archive_as_raw_content() {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["game.gb", "game.ZIP", "game.7Z"] {
+    for name in ["game.gb", "game.ZIP", "game.7Z", "game.gb.zst"] {
         let path = dir.path().join(name);
         std::fs::write(&path, b"raw cartridge").unwrap();
         if name == "game.gb" {

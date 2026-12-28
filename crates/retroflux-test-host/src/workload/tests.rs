@@ -51,6 +51,7 @@ fn rejects_malformed_or_oversized_exports_before_opening_files() {
         ("content", json!(std::env::temp_dir().join("../cart"))),
         ("content", json!(std::env::temp_dir().join("cart.zip"))),
         ("content", json!(std::env::temp_dir().join("cart.7z"))),
+        ("content", json!(std::env::temp_dir().join("cart.bin.zst"))),
         ("zip_member", json!("cart")),
     ] {
         let mut data = export();
@@ -209,7 +210,7 @@ fn rejects_nonfiles_oversize_and_corrupt_recordings() {
 
 #[test]
 fn archives_require_same_selected_member_and_bounded_expanded_bytes() {
-    for filename in ["archive.ZIP", "archive.7Z"] {
+    for filename in ["archive.ZIP", "archive.7Z", "archive.bin.ZST"] {
         let (root, mut data) = fixture("demo.rfr");
         let archive = root.0.join(filename);
         fs::write(&archive, b"container").unwrap();

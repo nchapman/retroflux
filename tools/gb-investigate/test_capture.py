@@ -10,6 +10,12 @@ import capture
 
 
 class CaptureTests(unittest.TestCase):
+    def test_unsupported_archives_are_not_traced_as_cartridges(self):
+        for name in ["game.gb.zst", "game.7Z"]:
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "uncompressed"):
+                capture.cartridge(Path(name), Path("unused"))
+        self.assertEqual(capture.cartridge(Path("game.gb"), Path("unused")), Path("game.gb"))
+
     def test_deadline_stops_tracer_and_its_child(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

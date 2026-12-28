@@ -2916,6 +2916,7 @@ dependencies = [
  "toml",
  "ureq",
  "zip",
+ "zstd",
 ]
 
 [[package]]
@@ -2954,6 +2955,7 @@ dependencies = [
  "wgpu",
  "winit",
  "zip",
+ "zstd",
 ]
 
 [[package]]

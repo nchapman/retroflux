@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Play single-file games compressed with Zstandard, such as `Game.nes.zst`.
+  Keep the original extension. See [content handling](docs/architecture.md#content).
 - Use separate libretro libraries for all emulator playback, including Pulse,
   on desktop, Android and Linux handhelds. Remove the `--native` mode and
   built-in emulator features. See [launching games](docs/library.md#launch-games).

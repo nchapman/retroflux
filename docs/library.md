@@ -238,7 +238,11 @@ is required for the following v0.2.0 cores:
 
 Explicit mappings below take precedence. Otherwise, for matching cartridges
 and ZIP or 7z archives, the launcher checks these IDs and then the [other defaults](../crates/retroflux-frontend/src/emulators/resolver.rs)
-in your library first. Only known Retroflux IDs are tried beside the executable.
+in your library first. A Zstandard file such as `Game.gb.zst` is treated as
+its original format for discovery, titles, artwork and core selection. Keep the
+original extension: `Game.zst`, compressed archives and compressed `.cue`, `.gdi`
+or `.m3u` files are not listed. Games over 256 MiB uncompressed
+are rejected at launch; see [content handling](architecture.md#content). Only known Retroflux IDs are tried beside the executable.
 For automatic selection, a trusted library may supply an optional sibling
 `<id>_libretro.info` with, for example, `supported_extensions = "gb|gbc"`.
 A known mismatch skips that candidate without loading it. Missing or ambiguous

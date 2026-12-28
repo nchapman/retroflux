@@ -521,11 +521,17 @@ During `retro_load_game`, `GET_GAME_INFO_EXT` exposes the selected file's
 directory, stem, lowercase extension and buffer lifetime. A full-path core that
 advertises `game` may use an empty `.game` file to locate adjacent assets.
 This exception does not apply to in-memory loads or archive members.
-ZIP and 7z archives are passed unchanged if the core advertises that
+ZIP, 7z and `.zst` files are passed unchanged if the core advertises that
 archive format or sets `block_extract`. Otherwise exactly one
 file must match a listed extension, ignoring case. Memory cores get the decoded
 bytes and an `archive#member` path. The extended descriptor also identifies
 the archive and member separately and uses the archive stem as the name.
+A [`.zst` file](../crates/retroflux-libretro/src/content/zstandard.rs) holds one
+unnamed file, so its member is the filename without `.zst`: `Game.nes.zst`
+contains `Game.nes`. Keep the original extension. Unlike other archives, the
+descriptor's name is the member's stem (`Game`), matching the uncompressed file.
+Only the libretro loader unpacks archives. Hosts that call SDK sessions directly
+must supply uncompressed content.
 Path-only cores get a temporary file removed
 after teardown. The temporary name preserves the extension, not the basename.
 This is single-file loading: no companion files, disc sets or persistent files
@@ -540,6 +546,9 @@ unencrypted archives including LZMA, LZMA2, Deflate and stored data. It limits
 metadata to 16 MiB, decoder dictionaries to 96 MiB each and the index to
 4,096 entries. The 256 MiB decoded limit applies to the entire selected solid
 block, including files discarded while checking the block checksum.
+A `.zst` must be a single Zstandard frame that states its decoded size, with a
+window of at most 128 MiB. The `zstd` tool writes the size when compressing a
+file, but not from a pipe.
 
 Before the ZIP library builds its index, Retroflux checks the directory layout,
 counts physical entries (up to 4,096), and limits the encoded central directory

@@ -170,6 +170,12 @@ impl Content {
             )?)
         }
         // Like RetroArch, identify memory-backed members by the archive stem.
+        // A .zst already carries its member's name. Use that stem instead, so
+        // files a core names after its content match the uncompressed game.
+        let named = match member {
+            Some(name) if zstandard::is_extension(extension(path)) => Path::new(name),
+            _ => path,
+        };
         // Both descriptors expose archive#member; never open that as a path.
         let full_path = text(path)?;
         let (legacy, archive) = match member {
@@ -182,7 +188,7 @@ impl Content {
         Ok(Self {
             path: legacy,
             dir: text(path.parent().expect("absolute file path"))?,
-            name: text(Path::new(path.file_stem().expect("file name")))?,
+            name: text(Path::new(named.file_stem().expect("file name")))?,
             ext: CString::new(extension(member.map_or(path, Path::new)).to_ascii_lowercase())?,
             archive,
             data: None,
@@ -319,10 +325,13 @@ fn le32(bytes: &[u8], offset: usize) -> u32 {
 }
 
 mod seven_zip;
+mod zstandard;
 
 /// Archive formats the frontend can decode for cartridge cores.
 pub fn is_archive_extension(ext: &str) -> bool {
-    ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("7z")
+    ext.eq_ignore_ascii_case("zip")
+        || ext.eq_ignore_ascii_case("7z")
+        || zstandard::is_extension(ext)
 }
 
 fn with_member<T>(
@@ -334,6 +343,9 @@ fn with_member<T>(
     let source = File::open(path)?;
     if extension(path).eq_ignore_ascii_case("7z") {
         return seven_zip::decode(source, matches, check, consume);
+    }
+    if zstandard::is_extension(extension(path)) {
+        return zstandard::decode(source, path, matches, check, consume);
     }
     with_zip_member(source, matches, check, consume)
 }
@@ -352,7 +364,7 @@ fn with_zip_member<T>(
     consume(&name, file.size(), &mut file)
 }
 
-/// Read a unique matching ZIP or 7z member with the same limits as playback.
+/// Read a unique matching ZIP, 7z or `.zst` member with the same limits as playback.
 /// An empty extension list matches all regular files.
 pub fn read_archive_member(path: &Path, extensions: &[String]) -> io::Result<(String, Vec<u8>)> {
     read_archive_member_checked(path, extensions, |_, _| Ok(()))
@@ -608,6 +620,110 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    fn zstandard(dir: &TempDir, name: &str, data: &[u8]) -> PathBuf {
+        let path = dir.0.join(name);
+        let mut encoder = zstd::Encoder::new(File::create(&path).unwrap(), 3).unwrap();
+        encoder.include_checksum(true).unwrap();
+        encoder
+            .set_pledged_src_size(Some(data.len() as u64))
+            .unwrap();
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn zstandard_loads_the_original_file_in_memory_and_on_disk() {
+        let dir = TempDir::new().unwrap();
+        let path = zstandard(&dir, "Game (v1.1).RoM.ZST", b"cartridge");
+        let memory = prepare(&path, &core()).unwrap();
+        assert_eq!(memory.data.as_deref(), Some(b"cartridge".as_slice()));
+        assert_eq!(
+            memory.path.to_str().unwrap(),
+            format!("{}#Game (v1.1).RoM", path.display())
+        );
+        assert_eq!(memory.name.as_c_str(), c"Game (v1.1)");
+        assert_eq!(memory.ext.as_c_str(), c"rom");
+        assert!(memory.extended().file_in_archive);
+        assert_eq!(
+            read_archive_member(&path, &[]).unwrap(),
+            ("Game (v1.1).RoM".into(), b"cartridge".to_vec())
+        );
+
+        let info = SystemInfo {
+            need_fullpath: true,
+            ..core()
+        };
+        let direct = prepare(&path, &info).unwrap();
+        let output = PathBuf::from(direct.path.to_str().unwrap());
+        assert_eq!(output.extension().unwrap(), "RoM");
+        assert_eq!(fs::read(&output).unwrap(), b"cartridge");
+        drop(direct);
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn zstandard_requires_a_supported_original_extension() {
+        let dir = TempDir::new().unwrap();
+        for name in ["game.zst", "game.txt.zst"] {
+            fails(&zstandard(&dir, name, b"game"), "original extension");
+        }
+    }
+
+    #[test]
+    fn zstandard_rejects_damaged_oversized_and_unsized_input() {
+        let dir = TempDir::new().unwrap();
+        let path = zstandard(&dir, "game.rom.zst", b"cartridge");
+        let bytes = fs::read(&path).unwrap();
+
+        // The frame ends with its content checksum.
+        let mut damaged = bytes.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        let truncated = bytes[..bytes.len() - 1].to_vec();
+        let concatenated = [bytes.as_slice(), &bytes].concat();
+        for bad in [damaged, truncated, concatenated, b"cartridge".to_vec()] {
+            fs::write(&path, bad).unwrap();
+            assert!(prepare(&path, &core()).is_err());
+        }
+
+        fs::write(&path, zstd::encode_all(b"cartridge".as_slice(), 3).unwrap()).unwrap();
+        fails(&path, "decoded size");
+
+        // Magic, single-segment descriptor with an 8-byte size, then the size.
+        let mut oversized = vec![0x28, 0xb5, 0x2f, 0xfd, 0xe0];
+        oversized.extend((MAX_BYTES + 1).to_le_bytes());
+        fs::write(&path, oversized).unwrap();
+        fails(&path, "expected 1..=");
+    }
+
+    #[test]
+    fn zstandard_checks_host_limits_before_decoding() {
+        let dir = TempDir::new().unwrap();
+        let path = zstandard(&dir, "game.rom.zst", b"cartridge");
+        let error = read_archive_member_checked(&path, &[], |name, size| {
+            assert_eq!((name, size), ("game.rom", 9));
+            Err(io::Error::other("host limit"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "host limit");
+    }
+
+    #[test]
+    fn native_zstandard_or_block_extract_receives_the_compressed_file() {
+        let dir = TempDir::new().unwrap();
+        let path = zstandard(&dir, "game.rom.zst", b"cartridge");
+        let compressed = fs::read(&path).unwrap();
+        let mut native = core();
+        native.extensions.push("zst".into());
+        let blocked = SystemInfo {
+            block_extract: true,
+            ..core()
+        };
+        for info in [native, blocked] {
+            assert_eq!(prepare(&path, &info).unwrap().data.unwrap(), compressed);
+        }
     }
 
     #[test]

@@ -270,6 +270,14 @@ diagnostic core, not external games or a paired RetroArch run.
   index) with our [7z decoder](../crates/retroflux-libretro/src/content/seven_zip.rs).
   Retroflux selects one matching file before decoding its block, streams
   only that file to the host and rejects ambiguous archives.
+- **Zstandard.** RetroArch [5ebd916](https://github.com/libretro/RetroArch/blob/5ebd91638e0570a974509cb881c52ff4e85e222d/libretro-common/file/archive_file_zstd.c)
+  treats `.zst` as a one-member archive, names the member by removing the
+  suffix and rejects frames without a stated size. Our [decoder](../crates/retroflux-libretro/src/content/zstandard.rs)
+  does the same. We also select cores by the original extension and report the
+  member's stem to the core (`Game`). RetroArch reports the archive's (`Game.nes`).
+  RetroArch extracts whenever `block_extract` is unset. We also leave the file
+  compressed if the core lists `zst`, as for ZIP and 7z. The 1.22.2 release
+  predates this: it passes the compressed file to every core.
 
 ### macOS OpenGL Core
 

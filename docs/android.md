@@ -95,8 +95,8 @@ trusted [themes](emulationstation-themes.md#using-a-theme) in `files/Theme/`
 If the external directory is unavailable, the app opens its internal Pulse
 library instead. Restore external storage and restart to see your games.
 
-Use uncompressed `.gb` or `.gbc` files for Game Boy. No Game Boy game is
-included. The app gives cores internal system and save directories. Where
+Use `.gb` or `.gbc` files for Game Boy, optionally [compressed](architecture.md#content)
+as ZIP, 7z or `.gb.zst`. No Game Boy game is included. The app gives cores internal system and save directories. Where
 supported, the frontend checkpoints battery RAM and RTC on pause and saves
 them at clean exit. The pause menu has ten manual state slots. **Play** can
 [resume the last clean exit](library.md#launch-games); **Start Fresh** skips

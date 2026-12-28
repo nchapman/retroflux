@@ -112,7 +112,7 @@ fn loose_games(dir: &Path, extensions: &[&str]) -> bool {
     entries.flatten().any(|entry| {
         let name = entry.file_name();
         !name.as_encoded_bytes().starts_with(b".")
-            && Path::new(&name).extension().is_some_and(|ext| {
+            && retroflux_library::content_extension(Path::new(&name)).is_some_and(|ext| {
                 extensions
                     .iter()
                     .any(|candidate| ext.eq_ignore_ascii_case(candidate))
@@ -150,8 +150,12 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("folder.gb/game.gb"), dir.join("link.gb"))?;
         assert!(!loose_games(dir, &["gb"]));
-        fs::write(dir.join("game.GB"), [])?;
-        assert!(loose_games(dir, &["gb"]));
+        for name in ["game.GB", "game.gb.zst"] {
+            let path = dir.join(name);
+            fs::write(&path, [])?;
+            assert!(loose_games(dir, &["gb"]), "{name}");
+            fs::remove_file(path)?;
+        }
         Ok(())
     }
 

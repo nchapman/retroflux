@@ -21,9 +21,7 @@ impl<'a> Filter<'a> {
     pub(super) fn accepts(&self, path: &Path) -> bool {
         match self.definition {
             Some(def) => {
-                path.extension()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| def.supports(s))
+                content_extension(path).is_some_and(|s| def.supports(s))
                     && (self.extensions.contains(&"*") || supported(path, self.extensions))
             }
             None => supported(path, self.extensions),

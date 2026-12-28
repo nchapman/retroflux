@@ -21,7 +21,16 @@ pub struct SelectedCore {
     pub(crate) path: PathBuf,
     pub(crate) storage: Storage,
     #[cfg(feature = "playback")]
-    pub(crate) extension: Option<String>,
+    pub(crate) format: Option<Format>,
+}
+
+/// What an automatically chosen core must be able to open.
+#[cfg(feature = "playback")]
+#[derive(Debug)]
+pub(crate) struct Format {
+    pub(crate) extension: String,
+    /// The extension describes the content of a `.zst` file.
+    pub(crate) compressed: bool,
 }
 
 impl SelectedCore {
@@ -186,9 +195,7 @@ fn defaults(system: &str) -> &'static [&'static str] {
 }
 
 fn extension(game: &Game) -> String {
-    game.path
-        .extension()
-        .and_then(|s| s.to_str())
+    retroflux_library::content_extension(&game.path)
         .unwrap_or_default()
         .to_ascii_lowercase()
 }
@@ -378,7 +385,10 @@ impl Resolver {
                 path,
                 storage: self.storage.clone(),
                 #[cfg(feature = "playback")]
-                extension: checked_extension.map(str::to_owned),
+                format: checked_extension.map(|ext| Format {
+                    extension: ext.to_owned(),
+                    compressed: retroflux_library::is_compressed(&game.path),
+                }),
             })
         };
         let mut missing_firmware = None;

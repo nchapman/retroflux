@@ -65,3 +65,21 @@ fn invalid_or_unsafe_playlists_never_partially_hide_files() {
         assert_eq!(read().len(), 5);
     }
 }
+
+#[test]
+fn playlists_never_hide_compressed_discs() {
+    let temp = tempfile::tempdir().unwrap();
+    let catalog = library(
+        temp.path(),
+        &[
+            "Test/a.chd",
+            "Test/b.chd.zst",
+            "Test/c.chd.zst",
+            "Test/d.iso",
+        ],
+    );
+    fs::write(catalog.root.join("Test/set.m3u"), "b.chd.zst\nc.chd.zst").unwrap();
+    let root = catalog.read_root(EXTENSIONS).unwrap();
+    let entries = catalog.read_folder(folder(&root[0]), EXTENSIONS).unwrap();
+    assert_eq!(names(&entries), ["a", "b", "c", "d", "set"]);
+}

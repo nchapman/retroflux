@@ -33,6 +33,8 @@ def executable(name):
 
 
 def cartridge(content, directory):
+    if content.suffix.lower() in {".7z", ".zst"}:
+        sys.exit("Expected an uncompressed cartridge or a ZIP")
     if content.suffix.lower() != ".zip":
         return content
     # Frozen GB suites use single-cartridge archives. Never extract by name.

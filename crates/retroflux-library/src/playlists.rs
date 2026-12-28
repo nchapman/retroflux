@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::{Game, supported, text};
+use crate::{Game, is_compressed, supported, text};
 
 // Only match exact names from this physical directory's eligible entries.
 // Never resolve a path supplied by a playlist or open a referenced image.
@@ -13,6 +13,8 @@ pub fn group(siblings: &mut Vec<Game>) {
             siblings
                 .iter()
                 .filter(|g| supported(&g.path, &["chd", "cue", "iso", "pbp", "gdi"]))
+                // The loader doesn't decompress files a playlist refers to.
+                .filter(|g| !is_compressed(&g.path))
                 .filter_map(|g| g.path.file_name()?.to_str())
                 .collect::<HashSet<_>>()
         });
