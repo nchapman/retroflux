@@ -135,10 +135,10 @@ impl Misses {
         &self.writes[again.writes.0 as usize..again.writes.1 as usize]
     }
 
-    /// Whether `changed`, from [`crate::CodeMap::changed`], is in the block.
-    pub(crate) fn in_block(&self, again: &Again, changed: u32) -> bool {
+    /// Whether the block came from what is at `offset`.
+    pub(crate) fn in_block(&self, again: &Again, offset: u32) -> bool {
         self.sources[again.sources.0 as usize..again.sources.1 as usize]
             .iter()
-            .any(|&(start, end)| (start + 1..=end).contains(&changed))
+            .any(|&(start, end)| (start..end).contains(&offset))
     }
 }

@@ -225,25 +225,26 @@ impl<M: Machine> Direct<'_, M> {
             return None;
         }
         let sources = &self.block.sources;
-        let is_ours = |changed: u32| {
-            let within = |&(start, end): &(u32, u32)| (start + 1..=end).contains(&changed);
+        let is_ours = |offset: u32| {
+            let within = |&(start, end): &(u32, u32)| (start..end).contains(&offset);
             sources.iter().any(within)
         };
         let region = self.layout.regions.first();
         let offset = region.and_then(|region| region.code_at(address));
-        if access.retry.is_some() && offset.is_some_and(|offset| is_ours(offset + 1)) {
+        if access.retry.is_some() && offset.is_some_and(is_ours) {
             return None;
         }
         let changed = self.ask(access.clock, |machine, clock| {
             let before = machine.code_map().hits();
             let done = machine.store(clock, address, width, value);
-            done.map(|()| machine.code_map().changed(before))
+            let changed = machine.code_map().hits_since(before);
+            done.map(|()| changed.iter().any(|&offset| is_ours(offset)))
         });
         if access.retry.is_none() {
             assert!(changed.is_some(), "{REFUSED}");
             return Some(());
         }
-        (!is_ours(changed?)).then_some(())
+        (!changed?).then_some(())
     }
 }
 

@@ -56,14 +56,9 @@ impl CodeMap {
         self.hits.len()
     }
 
-    /// The offset of the last word to be overwritten, plus one, if there are
-    /// more than `before`. Otherwise 0.
-    pub(crate) fn changed(&self, before: usize) -> u32 {
-        if self.hits.len() > before {
-            self.hits.last().map_or(0, |offset| offset + 1)
-        } else {
-            0
-        }
+    /// The words that were overwritten after there were `before`.
+    pub(crate) fn hits_since(&self, before: usize) -> &[u32] {
+        self.hits.get(before..).unwrap_or_default()
     }
 
     pub(crate) fn take_hits(&mut self) -> Vec<u32> {

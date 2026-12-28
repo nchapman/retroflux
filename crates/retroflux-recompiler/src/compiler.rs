@@ -99,10 +99,17 @@ pub trait Machine {
     fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> Option<u32>;
     /// A write that missed its region or touches compiled code. `None` refuses,
     /// as for [`Self::load`].
+    ///
+    /// If this overwrites the running block, say with a transfer that the write
+    /// starts, an access with a retry is repeated by the interpreter. So start
+    /// such transfers later, as an event, or let them be harmless twice.
     fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()>;
     /// Whatever the core chose to leave to Rust with [`Builder::call`].
     fn call(&mut self, clock: &mut Clock<'_>, id: u32, arg: u32) -> u32;
 }
+
+// Cycles that one run gets at most, however far away the deadline is.
+const MOST_TIME: u64 = 1 << 30;
 
 // What is left of the time once a block has to be the last.
 const STOPPED: i32 = -(1 << 30);
@@ -211,6 +218,9 @@ pub(crate) struct Runtime {
     pub registers: *mut u32,
     pub regions: [*mut u8; 2],
     pub pages: *const u8,
+    // Lengths of what these lead to.
+    words: usize,
+    sizes: [usize; 2],
 }
 
 impl Runtime {
@@ -350,13 +360,19 @@ pub(crate) fn describe(access: &crate::Access) -> u32 {
 #[inline(always)]
 fn return_to_code<M: Machine>(machine: &mut M, mut clock: Clock<'_>) {
     let runtime = &*clock.runtime;
-    // Generated code has these addresses in registers.
-    let mut same = std::ptr::eq(machine.registers().as_ptr(), runtime.registers);
+    // Generated code has these addresses in registers, and checks no lengths.
+    let registers = machine.registers();
+    let mut same = std::ptr::eq(registers.as_ptr(), runtime.registers);
+    same &= registers.len() == runtime.words;
     for (index, &region) in runtime.regions.iter().enumerate() {
-        same &= region.is_null() || std::ptr::eq(machine.region(index).as_ptr(), region);
+        if !region.is_null() {
+            let memory = machine.region(index);
+            same &= std::ptr::eq(memory.as_ptr(), region) && memory.len() == runtime.sizes[index];
+        }
     }
     let map = machine.code_map();
-    same &= runtime.pages.is_null() || std::ptr::eq(map.pages().as_ptr(), runtime.pages);
+    same &= runtime.pages.is_null()
+        || std::ptr::eq(map.pages().as_ptr(), runtime.pages) && map.size() == runtime.sizes[0];
     assert!(same, "a machine replaced its memory while it ran");
     clock.stop_if_stale(map);
 }
@@ -426,7 +442,7 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
         let load = matches!(miss.kind, Kind::Load { .. });
         let itself = || {
             let offset = runtime.code.code_at(address);
-            offset.is_some_and(|offset| misses.in_block(again, offset + 1))
+            offset.is_some_and(|offset| misses.in_block(again, offset))
         };
         load && again.loads || computed && address & again.low != 0 || !load && itself()
     });
@@ -448,9 +464,9 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
             Kind::Store { .. } => {
                 let before = machine.code_map().hits();
                 let done = machine.store(&mut clock, address, width, value);
-                let changed = machine.code_map().changed(before);
-                refused = done.is_none()
-                    || again.is_some_and(|again| misses.in_block(again, changed));
+                let changed = machine.code_map().hits_since(before);
+                let ours = |again| changed.iter().any(|&at| misses.in_block(again, at));
+                refused = done.is_none() || again.is_some_and(ours);
             }
         }
         assert!(!refused || again.is_some(), "{REFUSED}");
@@ -726,7 +742,7 @@ impl Compiler {
             }
         };
         self.earn(now);
-        let budget = deadline.saturating_sub(now).min(1 << 30) as i32;
+        let budget = deadline.saturating_sub(now).min(MOST_TIME) as i32;
         let mut runtime = Runtime {
             budget,
             pc: at.pc,
@@ -752,6 +768,8 @@ impl Compiler {
             registers: std::ptr::null_mut(),
             regions: [std::ptr::null_mut(); 2],
             pages: std::ptr::null(),
+            words: 0,
+            sizes: [0; 2],
         };
         let mut next = block;
         loop {
@@ -782,6 +800,15 @@ impl Compiler {
                 None => break,
             }
         }
+        let after = runtime.now();
+        // Whatever is due comes before the next instruction. And if the budget
+        // could not hold all the time there is, there is more.
+        // Without exact deadlines, blocks run past what is due anyway.
+        let over = runtime.next == Next::Interpret && runtime.budget <= 0 && self.layout.exact;
+        let more = runtime.next == Next::Finish && deadline.saturating_sub(now) > MOST_TIME;
+        if after > now && (over || more) {
+            runtime.next = Next::Run;
+        }
         Left {
             pc: runtime.pc,
             context: runtime.context,
@@ -811,10 +838,12 @@ impl Compiler {
         let registers = machine.registers();
         assert!(registers.len() >= self.layout.slots + self.layout.lines);
         runtime.registers = registers.as_mut_ptr();
+        runtime.words = registers.len();
         for (i, region) in self.layout.regions.iter().enumerate() {
             let memory = machine.region(i);
             assert_eq!(memory.len(), region.size as usize);
             runtime.regions[i] = memory.as_mut_ptr();
+            runtime.sizes[i] = memory.len();
             if region.holds_code {
                 let map = machine.code_map();
                 assert_eq!(map.size(), region.size as usize);

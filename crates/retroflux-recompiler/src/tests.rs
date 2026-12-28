@@ -786,7 +786,7 @@ fn blocks_that_go_to_each_other_compute_the_same() {
         0 => At::from(0x100 + 4 * n as u32),
         _ => At {
             pc: 0x100,
-            context: n as u32 * 0x8000_0001,
+            context: (n as u32).wrapping_mul(0x8000_0001),
         },
     };
     let Some(mut compiler) = compiler() else {

@@ -147,7 +147,10 @@ impl From<u32> for At {
 pub enum Next {
     /// Run again when there is time.
     Run,
-    /// Interpret at least one instruction.
+    /// Interpret at least one instruction. If the layout is
+    /// [`exact`](crate::Layout::exact) and the time is up as well, this says
+    /// [`Self::Run`] instead, so that whatever is due comes first. Otherwise a
+    /// core that cares has to compare the time itself.
     Interpret,
     /// Interpret until the deadline. Only if the layout is
     /// [`exact`](crate::Layout::exact).
@@ -295,6 +298,13 @@ struct Inner {
     lines: usize,
     // How often a register changed.
     changes: usize,
+    // That count when the machine last got registers, which a way out from
+    // before cannot take back.
+    given: usize,
+    // That count at each leave.
+    since: Vec<usize>,
+    // Whether an access or a flag goes to a leave that cannot take it back.
+    spoiled: bool,
     // One bit for each slot that is dirty.
     dirty: u128,
     // What slots held before each change, to go back to a mark.
@@ -395,6 +405,9 @@ impl Builder {
         let inner = self.0.get_mut();
         inner.context = context;
         inner.changes = 0;
+        inner.given = 0;
+        inner.since.clear();
+        inner.spoiled = false;
         inner.lines = lines;
         let block = &mut inner.block;
         block.ops.clear();
@@ -580,16 +593,35 @@ impl Builder {
 
     /// Read memory, extending the result with its sign if `signed`.
     pub fn load<'b>(&'b self, address: Sym<'b>, signed: bool, access: Access) -> Sym<'b> {
+        self.check(access.retry);
         self.push(Op::Load(access, address.arg(), signed))
     }
 
     /// Write the low bytes of `value` to memory.
     pub fn store(&self, address: Sym<'_>, value: Sym<'_>, access: Access) {
+        self.check(access.retry);
         self.push(Op::Store(access, address.arg(), value.arg()));
     }
 
+    // Whether going there still finds registers as they were.
+    fn check(&self, retry: Option<Retry>) {
+        let mut inner = self.0.borrow_mut();
+        if let Some(retry) = retry
+            && inner.given > inner.since[retry.leave as usize]
+        {
+            inner.spoiled = true;
+        }
+    }
+
+    /// Whether something can fail after a call changed registers, or got some
+    /// that were changed after the point to go back to.
+    pub(crate) fn is_spoiled(&self) -> bool {
+        self.0.borrow().spoiled
+    }
+
     /// Run [`crate::Machine::call`]. It must not use registers. If it has to,
-    /// see [`Self::call_with`].
+    /// see [`Self::call_with`]. If it overwrites code, this block still goes on
+    /// to its end, so end it here if it could overwrite what follows.
     pub fn call<'b>(&'b self, id: u32, arg: Sym<'b>, clock: u32) -> Sym<'b> {
         self.push(Op::Call {
             id,
@@ -617,7 +649,9 @@ impl Builder {
                     dirty: false,
                     ..current
                 };
-                self.0.borrow_mut().change(slot, clean);
+                let mut inner = self.0.borrow_mut();
+                inner.change(slot, clean);
+                inner.given = inner.changes;
             }
         }
         let result = self.call(id, arg, clock);
@@ -630,6 +664,7 @@ impl Builder {
             let mut inner = self.0.borrow_mut();
             inner.change(slot, unknown);
             inner.changes += 1;
+            inner.given = inner.changes;
         }
         result
     }
@@ -644,8 +679,11 @@ impl Builder {
             slots,
             dirty,
             context,
+            changes,
+            since,
             ..
         } = &mut *inner;
+        since.push(*changes);
         let context = *context;
         let start = block.writes.len() as u32;
         let mut rest = *dirty;
@@ -693,6 +731,7 @@ impl Builder {
 
     /// If `flag` is set, go where an access does that cannot be done.
     pub(crate) fn retry_if(&self, flag: Flag<'_>, retry: Retry) {
+        self.check(Some(retry));
         match flag {
             Flag::Known(false) => {}
             Flag::Known(true) => {
@@ -772,9 +811,10 @@ impl Builder {
         }
     }
 
-    /// Whether every register holds what it did then.
+    /// Whether the context and every register are what they were then.
     pub(crate) fn is_unchanged_since(&self, mark: &Mark) -> bool {
-        self.0.borrow().changes == mark.changes
+        let inner = self.0.borrow();
+        inner.changes == mark.changes && inner.context == mark.context
     }
 
     /// Forget everything since `mark`, except for the memory it came from.
@@ -783,6 +823,9 @@ impl Builder {
         let mut inner = self.0.borrow_mut();
         inner.context = mark.context;
         inner.changes = mark.changes;
+        inner.given = inner.given.min(mark.changes);
+        inner.since.truncate(mark.leaves);
+        inner.spoiled = false;
         inner.block.ops.truncate(mark.ops);
         inner.block.leaves.truncate(mark.leaves);
         inner.block.writes.truncate(mark.writes);

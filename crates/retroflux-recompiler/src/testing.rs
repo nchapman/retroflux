@@ -11,6 +11,11 @@ pub trait Subject: Machine {
     /// What to compare. Leave out only what may differ.
     type State: PartialEq + Debug;
 
+    /// Whether the machine spends time that blocks do not account for, with
+    /// [`crate::Clock::charge`]. Only then may a block of an
+    /// [`exact`](Layout::exact) layout end past the deadline.
+    const CHARGES: bool = false;
+
     /// Interpret one instruction, or a branch together with its slot. Returns
     /// where to go on, and when. That has to be later than `now`: time is how
     /// both ways know that they are at the same place.
@@ -115,6 +120,7 @@ impl Lockstep {
                 .compiler
                 .run(&mut actual, from.0, from.1, deadline, run);
             here = (left.at(), left.now);
+            let late = self.compiler.layout().exact && !S::CHARGES && left.now > deadline;
             if left.next != Next::Run {
                 here = actual.interpret(here.0, here.1);
                 while left.next == Next::Finish && here.1 < deadline {
@@ -128,7 +134,7 @@ impl Lockstep {
                 reference = expected.interpret(reference.0, reference.1);
             }
             let states = (expected.state(), actual.state());
-            if reference != here || states.0 != states.1 {
+            if late || reference != here || states.0 != states.1 {
                 let describe = |(at, now): (At, u64), state| {
                     let mut text = String::new();
                     // Writing to a string cannot fail.
@@ -137,9 +143,13 @@ impl Lockstep {
                 };
                 let builder = Builder::for_layout(self.compiler.layout(), from.0);
                 actual.record(from.0, &builder);
+                let mut expected = describe(reference, states.0);
+                if late {
+                    expected.insert_str(0, &format!("an end by cycle {deadline}, "));
+                }
                 return Err(Box::new(Mismatch {
                     from,
-                    expected: describe(reference, states.0),
+                    expected,
                     actual: describe(here, states.1),
                     block: format!("{builder:?}"),
                 }));

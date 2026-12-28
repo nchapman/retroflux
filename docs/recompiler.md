@@ -28,7 +28,9 @@ seldom changes. A mode switch then selects other blocks and discards none.
 There is **one way out of a block**: registers in place, an exact address,
 context and cycle, and what to do next (`Run`, `Interpret` or `Finish`). An
 access that the machine refuses, and a store to the running block, leave
-before they change anything.
+before they change anything. The exception is a store outside the code region
+that the machine itself turns into a write to the running block. That one is
+interpreted again after it happened.
 
 ### How guests fit
 

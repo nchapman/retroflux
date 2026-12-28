@@ -7,7 +7,8 @@ use std::cell::Cell;
 /// Where an instruction is in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// At this offset in the region that holds code.
+    /// At this offset in the region that holds code. The whole instruction has
+    /// to be in there. If it goes past the end, the source is unknown.
     Ram(u32),
     /// In memory that never changes, or only when the core calls
     /// [`crate::Compiler::clear`].
@@ -106,13 +107,15 @@ impl<'b> Here<'b> {
     /// if an access cannot be done. See [`Builder::retry`] for `rounds`.
     ///
     /// # Panics
-    /// If the instruction changed a register before it first asked for this or
-    /// for [`Self::interpret_if`]. The interpreter would find it changed.
+    /// If the instruction changed a register or the context before it first
+    /// asked for this or for [`Self::interpret_if`]. The interpreter would find
+    /// it changed. [`record`] also panics if the instruction can fail after
+    /// [`Builder::call_with`] changed registers.
     pub fn retry(&self, rounds: bool) -> Retry {
         let retry = self.leave.get().unwrap_or_else(|| {
             assert!(
                 self.builder.is_unchanged_since(&self.start),
-                "the instruction at {:#x} changed a register before it could fail",
+                "the instruction at {:#x} changed a register or its context before it could fail",
                 self.pc
             );
             let retry = self.builder.retry(false, self.pc, self.clock, None);
@@ -146,6 +149,10 @@ pub fn record(guest: &mut impl Guest, builder: &Builder, at: At, most: u32) {
         let Some(step) = translate(guest, &here) else {
             return stop(&here, at.pc);
         };
+        assert!(
+            !builder.is_spoiled(),
+            "the instruction at {pc:#x} can fail after a call changed registers"
+        );
         if builder.is_closed() {
             return;
         }
@@ -223,7 +230,8 @@ fn with_slot(guest: &mut impl Guest, first: &Here<'_>) -> Option<()> {
     slot.in_slot = true;
     slot.leave = branch.leave;
     let last = translate(guest, &slot)?;
-    if !matches!(last.flow, Flow::Next) {
+    // A call in the slot can also have got what the branch changed.
+    if !matches!(last.flow, Flow::Next) || builder.is_spoiled() {
         return None;
     }
     // It may have found that it always fails.
