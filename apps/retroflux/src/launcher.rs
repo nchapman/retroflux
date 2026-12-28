@@ -72,7 +72,7 @@ pub fn command() -> Command {
                 .help("Select a value declared by the theme")))
         .group(clap::ArgGroup::new("theme-source").args(["theme", "root"]).multiple(true))
         .arg(Arg::new("root").value_name("ROOT").value_parser(value_parser!(PathBuf))
-            .help("Library with ROMs/, BIOS/, Saves/, ES-DE/ data, .retroflux/ UI state and optional Theme/ and Themes/. Trusts ROOT/Cores/ then Cores/ beside the executable for in-process native code and ROOT/retroflux.toml for emulator mappings unless --browse-only"))
+            .help("Library with ROMs/, BIOS/, Saves/, States/, ES-DE/ data, .retroflux/ UI state and optional Theme/ and Themes/. Trusts ROOT/Cores/ then Cores/ beside the executable for in-process native code and ROOT/retroflux.toml for emulator mappings unless --browse-only"))
         .arg(Arg::new("browse-only").long("browse-only").action(ArgAction::SetTrue).requires("root")
             .help("Disable playback; ignore both Cores/ directories and retroflux.toml"))
 }

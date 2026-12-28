@@ -36,17 +36,16 @@ fn exported_pulse_keeps_machine_state_battery_and_preferences_independent() {
     run(&["--frames", "3"]);
     run(&["--frames", "1", "--load-state", "0", "--save-state", "1"]);
     let directory = dir.join("saves");
-    let slots = retroflux_runtime::StateSlots::new(
-        &directory,
-        "Pulse",
-        env!("CARGO_PKG_VERSION"),
-        Some(&[7][..]),
-    )
-    .unwrap();
+    let emulator = retroflux_frontend::emulators::core_id(&library);
+    let content = retroflux_runtime::ContentId::new(Some(&[7][..])).unwrap();
+    let slots = retroflux_runtime::SaveFolders::within(&directory)
+        .game(None, "column".as_ref(), &emulator)
+        .unwrap()
+        .states("Pulse", env!("CARGO_PKG_VERSION"), content)
+        .unwrap();
     assert_eq!(slots.load(0).unwrap(), [11]);
     assert_eq!(slots.load(1).unwrap(), [13]);
-    let battery = retroflux_runtime::SaveFile::open(&directory, "Pulse", &[7][..], 1).unwrap();
-    assert_eq!(fs::read(battery.path()).unwrap(), [6]);
+    assert_eq!(fs::read(directory.join("column.srm")).unwrap(), [6]);
 }
 
 #[test]

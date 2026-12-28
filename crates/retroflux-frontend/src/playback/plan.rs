@@ -102,8 +102,8 @@ mod tests {
         }
         let resolvers = [
             Resolver::new(&root, base.join("unused")).unwrap(),
-            Resolver::package(&cores, &saves),
-            Resolver::beside_executable(&base.join("host"), &roms, &saves, None),
+            Resolver::package(&cores, base),
+            Resolver::beside_executable(&base.join("host"), &roms, base, None),
         ];
         for (index, resolver) in resolvers.iter().enumerate() {
             for fresh in [false, true] {
@@ -114,20 +114,20 @@ mod tests {
                     .plan(Launch {
                         game,
                         fresh,
+                        adopt: false,
                         platform: Platform::Desktop,
                     })
                     .unwrap();
                 assert_eq!(plan.launch.fresh, fresh);
                 assert_eq!(plan.launch.game.path, path);
-                assert_eq!(plan.resources.saves, saves);
+                assert_eq!(plan.resources.folders.saves, saves);
+                assert_eq!(plan.resources.emulator.as_deref(), Some("retroflux_gb"));
                 if index == 0 {
                     assert_eq!(plan.resources.library.as_ref(), Some(&library));
                     assert_eq!(plan.resources.system, base.join("BIOS"));
-                    assert_eq!(plan.resources.core_save, saves);
                 } else {
                     assert!(plan.resources.library.is_none());
-                    assert_eq!(plan.resources.system, saves.join("Libretro/system"));
-                    assert_eq!(plan.resources.core_save, saves.join("Libretro/save"));
+                    assert_eq!(plan.resources.system, base.join("Libretro/system"));
                 }
             }
         }
@@ -140,13 +140,13 @@ mod tests {
             .plan(Launch {
                 game,
                 fresh: false,
+                adopt: false,
                 platform: Platform::Android,
             })
             .unwrap();
         assert!(plan.resources.library.is_none());
         assert_eq!(plan.resources.system, base.join("BIOS"));
-        assert_eq!(plan.resources.core_save, saves);
-        assert_eq!(plan.resources.saves, saves);
+        assert_eq!(plan.resources.folders.saves, saves);
         assert!(!saves.exists());
     }
 }

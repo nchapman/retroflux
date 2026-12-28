@@ -27,7 +27,8 @@ first launch and remember it. You can choose:
   stay there. Saves and system files go in the `Retroflux` folder in your home
   folder or internal storage.
 - **Another folder**, or the suggested `Retroflux` folder. Retroflux creates `ROMs/`
-  with a folder for each system its installed cores can play, plus `BIOS/` and `Saves/`.
+  with a folder for each system its installed cores can play, plus `BIOS/`, `Saves/`
+  and `States/`.
 
 **The app loads only the cores installed with it.** Unlike `retroflux ui ROOT`,
 choosing a folder doesn't authorize its `Cores/` or `retroflux.toml`. To move
@@ -58,6 +59,9 @@ Theme/
 Themes/
   modern-es-de/capabilities.xml
 Saves/
+  gb/Homebrew/Moon Garden.srm
+States/
+  gb/retroflux_gb/Homebrew/Moon Garden.state1
 .retroflux/
 retroflux.toml
 ```
@@ -289,7 +293,7 @@ contains installed candidates for this system and format, not every file in
 a plugin directory. The picker marks missing firmware; you can still save
 a preference before installing it. Choose **Default** to clear a menu choice. A missing or
 incompatible saved choice stops launch until you change it. The frontend
-stores IDs in `emulators.toml` in the save directory; editing that file
+stores IDs in `.retroflux/settings/emulators.toml`; editing that file
 cannot authorize an arbitrary library. Browse-only mode has no chooser.
 
 A trusted desktop core's optional sibling `.info` can declare required
@@ -339,56 +343,71 @@ or **Esc** to quit directly. The game, menu and library share one window.
 The [shared worker](../crates/retroflux-frontend/src/playback/worker.rs) runs
 the core and receives keyboard and controller input from the desktop host.
 Quitting a game returns to the same row and scroll position after saving;
-closing the window exits the application. The launcher keeps game saves and core
-preferences under `Saves/`, and UI history and appearance under `.retroflux/`
-in the selected root. It does not migrate files from the old working-directory
-`.retroflux/saves` or `.retroflux/system`. Back up old files before bringing
-them over; saves and states are core-specific. To continue with the same
-external core, set the mapping above.
+closing the window exits the application. [Saves](#find-and-move-saves) go in
+`Saves/` and `States/`. Preferences, UI history and appearance go in
+`.retroflux/` in the selected root.
 
 **Play** automatically resumes the last clean exit for cores that support
 persistent states. MAME 2003 (0.78) and MAME 2003-Plus start fresh because
 restoring before the first frame can crash or fail. Manual slots remain
-available, but support varies by game. Only use a trusted local save directory.
+available, but support varies by game. Only use trusted local save files.
 **Actions → Start Fresh** (or X)
 starts at power-on with battery data intact; playing and quitting replaces
-the resume point. The launcher reserves `.state255` for this, separate from
+the resume point. The launcher keeps it in `.state.auto`, separate from
 manual slots 0–9. A newer battery file takes priority. Damaged or incompatible
 snapshots are skipped and preserved until you launch fresh. If the core itself
 rejects a restore, the launch stops rather than continuing with partially
 restored memory. Use Fresh to recover. Headless `run` never auto-resumes.
 
-### Recover multi-disc progress
+### Find and move saves
 
-**Previously launched a disc directly?** Launch that same image to use its
-existing saves and resume point. A playlist is a different launch target.
-Every launcher lists a complete multi-disc set once, under its M3U. The
+Files use the game's name and keep its folders under `ROMs/<system>/`. For
+`ROMs/gb/Homebrew/Moon Garden.gb`:
+
+| File | Contents |
+| --- | --- |
+| `Saves/gb/Homebrew/Moon Garden.srm` | Battery save |
+| `Saves/gb/Homebrew/Moon Garden.srm.prev` | [Previous version](autosaves.md#recovery-at-launch) of the battery save |
+| `Saves/gb/Homebrew/Moon Garden.rtc` | Clock, for games that have one |
+| `States/gb/retroflux_gb/Homebrew/Moon Garden.state` | State slot 0 |
+| `States/gb/retroflux_gb/Homebrew/Moon Garden.state1` … `.state9` | State slots 1–9 |
+| `States/gb/retroflux_gb/Homebrew/Moon Garden.state.auto` | Automatic resume |
+
+**Battery saves belong to the system**, so progress can follow a game between
+emulators. Some emulators use different save formats. If the size doesn't
+match, the game doesn't start and the file is left alone. A matching size
+can't prove that the format matches, so back up before switching emulators.
+**States also belong to one emulator** and can't be used by another.
+Some cores write their own files, such as memory cards, in `Saves/<system>/`
+or `BIOS/`.
+
+**Renaming or moving a game?** Quit first, then rename or move its save files
+the same way. **Bringing a save from elsewhere?** Copy the battery save to the
+path above. RetroArch `.srm` files work when both cores use the same raw
+format. RetroArch states can't be loaded.
+
+Two games in one folder can share a name, such as `Tetris.gb` and
+`Tetris.zip`. Retroflux remembers which game the saves belong to and asks
+before another one uses them. Choose **Back** to leave them alone, then rename
+one of the games to give it its own saves. **Use These Saves** keeps the battery
+save for the new game and starts it from power-on. You'll see the same
+question after replacing a game with a different version. Saves copied from
+elsewhere belong to the first game that opens them. This check doesn't cover
+files that a core writes itself: keep separate names for games whose core
+names its own memory cards after them.
+
+### Launch multi-disc games
+
+Every launcher lists a complete multi-disc set once, under its M3U. Its saves
+use the playlist's name. The
 playlist must name at least two distinct, visible sibling images by exact
 filename (CHD, CUE, ISO, PBP or GDI). Missing files or paths outside that
 folder prevent grouping. The launcher doesn't rename files or merge saves.
 
 An existing Favorite or [custom collection](#collections) still opens the
 exact image. To reach a grouped disc directly, add its path to a collection,
-for example `%ROMPATH%/psx/Game (Disc 1).chd`.
-
-**Previously launched a playlist?** Two games can have identical playlist
-text. Retroflux now keeps frontend saves for each M3U path in a separate
-`playlist-*` directory under the save directory. Moving or renaming a
-playlist changes that directory; editing its contents changes the filenames.
-The old files are left alone. Retroflux never guesses which game owns them.
-
-To recover a **trusted** set for the same game, core and unchanged playlist:
-
-1. Back up your local saves. Launch the playlist and note the **Playlist
-   saves** directory printed in the terminal. Quit Retroflux.
-2. Look for the corresponding filenames in the old save directory. Older
-   versions stored them directly in `.retroflux/saves`. If the playlist
-   moved, look in its previous `playlist-*` directory instead.
-3. Only if you know the files belong to this game, copy the matching
-   `.srm`, `.rtc` and `.stateN` files you want to recover into the new
-   directory, keeping their names. Back up any progress there first. Don't
-   copy lock files or rename a direct-disc save to match a playlist. A newer
-   battery save still takes precedence over automatic resume.
+for example `%ROMPATH%/psx/Game (Disc 1).chd`. A disc launched directly uses
+saves under its own name.
 
 ### Try the Pulse test core
 

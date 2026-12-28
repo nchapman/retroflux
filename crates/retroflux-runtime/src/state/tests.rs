@@ -3,19 +3,18 @@ use std::fs;
 use super::*;
 
 fn slots(directory: &Path) -> StateSlots {
-    StateSlots::new(directory, "core", "1", None::<&[u8]>).unwrap()
+    named(directory, "core", "1", None)
 }
 
-#[test]
-fn requires_existing_directory_and_readable_content() {
-    let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("missing");
-    assert!(StateSlots::new(&missing, "core", "1", None::<&[u8]>).is_err());
-    let file = dir.path().join("file");
-    fs::write(&file, b"data").unwrap();
-    assert!(StateSlots::new(&file, "core", "1", None::<&[u8]>).is_err());
-    let unreadable = File::create(file).unwrap();
-    assert!(StateSlots::new(dir.path(), "core", "1", Some(unreadable)).is_err());
+fn named(directory: &Path, core: &str, version: &str, content: Option<&[u8]>) -> StateSlots {
+    let content = ContentId::new(content).unwrap();
+    let (stem, record) = (directory.join("game"), directory.join("records/game"));
+    StateSlots::open(stem, record, core, version, content).unwrap()
+}
+
+/// A lock's path for one slot, which never sits beside the state.
+fn lock_file(directory: &Path, slot: u8) -> PathBuf {
+    directory.join(format!("records/game.{}.lock", StateSlots::extension(slot)))
 }
 
 #[test]
@@ -32,40 +31,24 @@ fn independent_slots_survive_reopen_and_replacement() {
 }
 
 #[test]
-fn discovery_uses_name_and_content_but_loading_also_checks_version() {
+fn loading_checks_the_core_version_and_content_behind_a_shared_name() {
     let dir = tempfile::tempdir().unwrap();
-    let new = |name, version, content: Option<&[u8]>| {
-        StateSlots::new(dir.path(), name, version, content).unwrap()
-    };
-    let state = new("../core", "1", Some(b"game"));
-    let path = state.path(1);
-    assert_eq!(path.parent().unwrap(), dir.path().canonicalize().unwrap());
+    let new = |core, version, content| named(dir.path(), core, version, content);
+    let state = new("core", "1", Some(b"game"));
     state.save(1, b"data").unwrap();
-    assert_eq!(new("../core", "1", Some(b"game")).load(1).unwrap(), b"data");
-    let updated = new("../core", "2", Some(b"game"));
-    assert_eq!(path, updated.path(1));
-    assert!(
-        updated
-            .load(1)
-            .unwrap_err()
-            .to_string()
-            .contains("incompatible")
-    );
+    assert_eq!(new("core", "1", Some(b"game")).load(1).unwrap(), b"data");
     for other in [
-        new("core", "1", Some(b"game")),
-        new("../core", "1", Some(b"other")),
-        new("../coreg", "1", Some(b"ame")),
+        new("core", "2", Some(b"game")),
+        new("cor", "e1", Some(b"game")),
+        new("other", "1", Some(b"game")),
+        new("core", "1", Some(b"other")),
+        new("core", "1", Some(b"")),
+        new("core", "1", None),
     ] {
-        assert_ne!(path, other.path(1));
-        fs::copy(&path, other.path(1)).unwrap();
-        assert_eq!(other.load(1).unwrap_err().kind(), ErrorKind::InvalidData);
+        assert_eq!(state.path(1), other.path(1));
+        let error = other.load(1).unwrap_err();
+        assert!(error.to_string().contains("incompatible"), "{error}");
     }
-    let empty = new("core", "1", Some(b""));
-    let absent = new("core", "1", None);
-    assert_ne!(empty.path(1), absent.path(1));
-    absent.save(1, b"state").unwrap();
-    fs::copy(absent.path(1), empty.path(1)).unwrap();
-    assert!(empty.load(1).is_err());
 }
 
 #[test]
@@ -117,7 +100,7 @@ fn competing_writer_blocks_only_its_slot_and_preserves_previous_save() {
     let dir = tempfile::tempdir().unwrap();
     let state = slots(dir.path());
     state.save(0, b"kept").unwrap();
-    let lock = storage::lock(&state.path(0)).unwrap();
+    let lock = storage::lock(&dir.path().join("records/game.state")).unwrap();
     assert!(slots(dir.path()).save(0, b"bad").is_err());
     state.save(1, b"other").unwrap();
     assert_eq!(state.load(0).unwrap(), b"kept");
@@ -133,8 +116,8 @@ fn refuses_directories_as_state_or_lock_files() {
     assert!(state.load(0).is_err());
     assert!(state.save(0, b"new").is_err());
     assert!(state.path(0).is_dir());
-    let mut lock = state.path(1);
-    lock.add_extension("lock");
+    let lock = lock_file(dir.path(), 1);
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
     fs::create_dir(&lock).unwrap();
     assert!(state.save(1, b"new").is_err());
     assert!(lock.is_dir());
@@ -153,8 +136,8 @@ fn refuses_symlinks_to_valid_state_and_lock_files() {
     assert!(state.load(1).is_err());
     assert!(state.save(1, b"new").is_err());
     assert!(state.path(1).is_symlink());
-    let mut lock = state.path(2);
-    lock.add_extension("lock");
+    let lock = lock_file(dir.path(), 2);
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
     symlink(state.path(0), lock).unwrap();
     assert!(state.save(2, b"new").is_err());
     assert_eq!(state.load(0).unwrap(), b"kept");
@@ -169,10 +152,10 @@ fn preview_follows_the_published_state_and_plain_save_restores_v1() {
     let reopened = slots(dir.path());
     assert_eq!(reopened.load(0).unwrap(), b"first");
     assert_eq!(reopened.preview(0).unwrap().unwrap(), [0, 255]);
-    let other = StateSlots::new(dir.path(), "core", "2", None::<&[u8]>).unwrap();
+    let other = named(dir.path(), "core", "2", None);
     assert_eq!(other.preview(0).unwrap_err().kind(), ErrorKind::InvalidData);
 
-    let lock = storage::lock(&state.path(0)).unwrap();
+    let lock = storage::lock(&dir.path().join("records/game.state")).unwrap();
     assert!(state.save_with_preview(0, b"bad", b"bad").is_err());
     assert_eq!(state.preview(0).unwrap().unwrap(), [0, 255]);
     drop(lock);
@@ -257,8 +240,13 @@ fn current_state_ignores_missing_battery_files_but_not_newer_ones_or_damage() {
 
     let dir = tempfile::tempdir().unwrap();
     let state = slots(dir.path());
-    let ram = SaveFile::open(dir.path(), "core", &b"game"[..], 1).unwrap();
-    let rtc = SaveFile::open_rtc(dir.path(), "core", &b"game"[..], 1).unwrap();
+    let battery = |extension| {
+        let name = format!("game.{extension}");
+        let record = dir.path().join("records").join(&name);
+        SaveFile::open(dir.path().join(name), &record, 1).unwrap()
+    };
+    let ram = battery("srm");
+    let rtc = battery("rtc");
     let load = || state.load_if_current(7, [&ram, &rtc]);
     assert_eq!(load().unwrap(), None);
     state.save(7, b"payload").unwrap();

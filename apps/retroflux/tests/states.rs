@@ -78,48 +78,27 @@ fn restore_controls_next_frame_and_shutdown_and_can_branch_to_another_slot() {
 }
 
 #[test]
-fn playlist_slots_are_isolated_and_legacy_states_require_an_explicit_copy() {
+fn slots_have_readable_names_and_reject_another_game() {
     let game = Game::new();
-    for path in ["legacy.diag", "A.m3u", "B.m3u"] {
-        fs::write(game.dir.0.join(path), b"One.chd\nTwo.chd\n").unwrap();
+    for (path, text) in [("A.diag", "one"), ("B.diag", "one"), ("A.rom", "two")] {
+        fs::write(game.dir.0.join(path), text).unwrap();
     }
-    let save = |file| {
-        game.run(
-            "observe-memory",
-            &[file, "--frames", "1", "--save-state", "3"],
-            0,
-        )
+    let run = |file, flag, code| {
+        let args = [file, "--frames", "1", flag, "3"];
+        game.run("observe-memory", &args, code).0
     };
-    let load = |file, code| {
-        game.run(
-            "observe-memory",
-            &[file, "--frames", "1", "--load-state", "3"],
-            code,
-        )
-    };
-    save("legacy.diag");
-    assert!(!load("A.m3u", 1).0.contains("restore size="));
-    save("A.m3u");
-    assert!(load("./A.m3u", 0).0.contains("restore size="));
-    let (events, output) = load("B.m3u", 1);
-    assert!(!events.contains("restore size="));
-
-    // A user can still recover a trusted old slot without rewriting its header.
-    let dir = game.dir.0.join("slots");
-    let legacy = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.extension().is_some_and(|ext| ext == "state3"))
-        .unwrap();
-    let folder = output
-        .lines()
-        .find_map(|s| s.strip_prefix("Playlist saves: "))
-        .unwrap();
-    let destination = game.dir.0.join(folder).join(legacy.file_name().unwrap());
-    assert!(!destination.exists());
-    fs::copy(&legacy, destination).unwrap();
-    assert!(load("B.m3u", 0).0.contains("restore size="));
-    assert!(load("legacy.diag", 0).0.contains("restore size="));
+    run("A.diag", "--save-state", 0);
+    let folder = game.dir.0.join("slots/States");
+    let state = folder
+        .join(retroflux_frontend::emulators::core_id(&CORE))
+        .join("A.state3");
+    let saved = fs::read(&state).unwrap();
+    assert!(run("./A.diag", "--load-state", 0).contains("restore size="));
+    assert!(!run("B.diag", "--load-state", 1).contains("restore size="));
+    for flag in ["--load-state", "--save-state"] {
+        assert!(!run("A.rom", flag, 1).contains("restore size="));
+    }
+    assert_eq!(fs::read(state).unwrap(), saved);
 }
 
 #[test]

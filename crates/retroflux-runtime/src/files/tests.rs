@@ -1,0 +1,228 @@
+use super::*;
+
+fn id(bytes: &[u8]) -> ContentId {
+    ContentId::new(Some(bytes)).unwrap()
+}
+
+/// Start and end a session, returning whether the game may use these files.
+fn play(files: &GameFiles, content: ContentId, adopt: bool) -> bool {
+    let claim = files.claim(content, adopt).unwrap();
+    claim.is_some_and(|mut claim| claim.commit().is_ok())
+}
+
+/// Every file below a folder, relative to it.
+fn files(root: &Path) -> Vec<String> {
+    fn visit(root: &Path, folder: &Path, found: &mut Vec<String>) {
+        let Ok(entries) = fs::read_dir(folder) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(root, &path, found);
+            } else {
+                found.push(path.strip_prefix(root).unwrap().to_str().unwrap().into());
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(root, root, &mut found);
+    found.sort();
+    found
+}
+
+#[test]
+fn a_player_sees_only_named_saves_grouped_by_system_and_emulator() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = SaveFolders::within(root.path());
+    let name = Path::new("Homebrew/Moon Garden v1.1");
+    let game = folders.game(Some("gb"), name, "retroflux_gb").unwrap();
+    let mut claim = game.claim(id(b"rom"), false).unwrap().unwrap();
+    claim.commit().unwrap();
+    let mut ram = game.ram(1).unwrap();
+    for byte in [1, 2] {
+        ram.autosave(|bytes| {
+            bytes[0] = byte;
+            io::Result::Ok(())
+        })
+        .unwrap();
+    }
+    let states = game.states("Core", "1", id(b"rom")).unwrap();
+    for slot in [0, 9, StateSlots::RESUME] {
+        states.save(slot, b"state").unwrap();
+    }
+    assert_eq!(
+        files(&folders.saves),
+        [
+            "gb/Homebrew/Moon Garden v1.1.srm",
+            "gb/Homebrew/Moon Garden v1.1.srm.prev",
+        ]
+    );
+    assert_eq!(
+        files(&folders.states),
+        [
+            "gb/retroflux_gb/Homebrew/Moon Garden v1.1.state",
+            "gb/retroflux_gb/Homebrew/Moon Garden v1.1.state.auto",
+            "gb/retroflux_gb/Homebrew/Moon Garden v1.1.state9",
+        ]
+    );
+    // Another emulator continues the battery save but keeps its own states.
+    drop(ram);
+    let other = folders.game(Some("gb"), name, "gambatte").unwrap();
+    assert!(other.ram(1).unwrap().has_snapshot());
+    let other = other.states("Core", "1", id(b"rom")).unwrap();
+    assert_eq!(other.load(0).unwrap_err().kind(), ErrorKind::NotFound);
+}
+
+#[test]
+fn saves_belong_to_one_game_until_the_player_hands_them_over() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = SaveFolders::within(root.path());
+    let game = |emulator| {
+        folders
+            .game(Some("gb"), Path::new("Tetris"), emulator)
+            .unwrap()
+    };
+    let (first, second) = (id(b"first"), id(b"second"));
+    let files = game("one");
+    // Playing without saving leaves nothing to protect.
+    assert!(play(&files, first, false));
+    assert!(play(&files, second, false));
+    // Either a battery save or any emulator's state is worth protecting.
+    let save = folders.saves.join("gb/Tetris.srm");
+    fs::create_dir_all(save.parent().unwrap()).unwrap();
+    fs::write(&save, [1]).unwrap();
+    assert!(!play(&files, first, false));
+    fs::remove_file(&save).unwrap();
+    let states = files.states("One", "1", second).unwrap();
+    states.save(StateSlots::RESUME, b"state").unwrap();
+    assert!(!play(&game("two"), first, false));
+    assert!(play(&files, second, false), "still the owner");
+
+    assert!(play(&files, first, true));
+    assert!(play(&files, first, false));
+    assert!(!play(&files, second, false));
+}
+
+#[test]
+fn a_save_without_a_known_owner_goes_to_the_first_game() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = SaveFolders::within(root.path());
+    fs::create_dir_all(folders.saves.join("gb")).unwrap();
+    fs::write(folders.saves.join("gb/Tetris.srm"), [7]).unwrap();
+    let files = folders
+        .game(Some("gb"), Path::new("Tetris"), "core")
+        .unwrap();
+    assert!(play(&files, id(b"rom"), false));
+    assert!(!play(&files, id(b"other"), false));
+}
+
+#[test]
+fn a_damaged_record_still_protects_the_saves() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = SaveFolders::within(root.path());
+    let files = folders
+        .game(Some("gb"), Path::new("Tetris"), "core")
+        .unwrap();
+    assert!(play(&files, id(b"rom"), false));
+    let record = folders.private.join("saves/gb/Tetris.game");
+    for damage in [&b""[..], b"12"] {
+        fs::write(&record, damage).unwrap();
+        assert!(play(&files, id(b"other"), false), "nothing to protect");
+        fs::create_dir_all(folders.saves.join("gb")).unwrap();
+        fs::write(files.ram_path(), [7]).unwrap();
+        fs::write(&record, damage).unwrap();
+        assert!(!play(&files, id(b"rom"), false));
+        assert!(play(&files, id(b"rom"), true));
+        assert!(play(&files, id(b"rom"), false));
+        fs::remove_file(files.ram_path()).unwrap();
+    }
+}
+
+#[test]
+fn a_running_game_keeps_its_name_before_its_first_save() {
+    let root = tempfile::tempdir().unwrap();
+    let files = SaveFolders::within(root.path())
+        .game(Some("gb"), Path::new("Tetris"), "core")
+        .unwrap();
+    let mut running = files.claim(id(b"first"), false).unwrap().unwrap();
+    running.commit().unwrap();
+    for adopt in [false, true] {
+        let error = files.claim(id(b"second"), adopt).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::WouldBlock);
+    }
+    files
+        .ram(1)
+        .unwrap()
+        .autosave(|_| io::Result::Ok(()))
+        .unwrap();
+    drop(running);
+    assert!(!play(&files, id(b"second"), false));
+    assert!(play(&files, id(b"first"), false));
+}
+
+#[test]
+fn an_abandoned_claim_leaves_the_owner_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let files = SaveFolders::within(root.path())
+        .game(Some("gb"), Path::new("Tetris"), "core")
+        .unwrap();
+    assert!(play(&files, id(b"first"), false));
+    fs::create_dir_all(files.ram_path().parent().unwrap()).unwrap();
+    fs::write(files.ram_path(), [1]).unwrap();
+    // The second game can't use a save of this size, so its launch fails.
+    let claim = files.claim(id(b"second"), true).unwrap().unwrap();
+    assert!(files.ram(2).is_err());
+    drop(claim);
+    assert!(play(&files, id(b"first"), false));
+    assert!(!play(&files, id(b"second"), false));
+}
+
+#[test]
+fn names_cannot_leave_the_folders_or_exceed_the_file_name_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = SaveFolders::within(root.path());
+    let longest = "a".repeat(NAME_LIMIT - LONGEST_SUFFIX);
+    for name in [&longest, "Zelda: DX", "a\\b"] {
+        if cfg!(windows) && name != longest {
+            continue;
+        }
+        let files = folders.game(None, Path::new(name), "core").unwrap();
+        assert!(play(&files, id(b"rom"), false));
+        let mut ram = files.ram(1).unwrap();
+        for byte in [1, 2] {
+            ram.autosave(|bytes| {
+                bytes[0] = byte;
+                io::Result::Ok(())
+            })
+            .unwrap();
+        }
+        let states = files.states("Core", "1", id(b"rom")).unwrap();
+        for slot in [0, 1, 9, StateSlots::RESUME] {
+            states.save(slot, b"state").unwrap();
+        }
+    }
+    for (system, name, emulator) in [
+        (None, "", "core"),
+        (None, "../Game", "core"),
+        (None, "/Game", "core"),
+        (None, "a/../Game", "core"),
+        (Some(""), "Game", "core"),
+        (Some(".."), "Game", "core"),
+        (Some("a/b"), "Game", "core"),
+        (None, "Game", ""),
+        (None, "Game", ".."),
+        (None, "Game", "a/b"),
+        (None, &format!("{longest}a"), "core"),
+    ] {
+        assert!(
+            folders.game(system, Path::new(name), emulator).is_err(),
+            "{system:?} {name} {emulator}"
+        );
+    }
+}
+
+#[test]
+fn no_content_is_not_an_empty_game() {
+    assert_ne!(ContentId::new(None::<&[u8]>).unwrap(), id(b""));
+}

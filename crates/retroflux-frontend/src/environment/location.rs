@@ -14,7 +14,7 @@ use crate::{AppResult, Library};
 
 const FILE: &str = "library.toml";
 
-/// `files` holds BIOS, Saves and themes. Games are in its ROMs folder, unless
+/// `files` holds BIOS, Saves, States and themes. Games are in its ROMs folder, unless
 /// the player already keeps them somewhere else.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,7 +101,7 @@ impl Location {
     pub fn create(&self, cores: &InstalledCores) -> AppResult<()> {
         fs::create_dir_all(&self.files)?;
         let root = Root::open(&self.files)?;
-        for name in ["BIOS", "Saves"] {
+        for name in ["BIOS", "Saves", "States"] {
             let path = root.child(name)?;
             if !directory_exists(&path)? {
                 fs::create_dir(path)?;
@@ -221,7 +221,7 @@ mod tests {
             games: None,
         };
         location.create(&cores).unwrap();
-        assert_eq!(names(&location.files), ["BIOS", "ROMs", "Saves"]);
+        assert_eq!(names(&location.files), ["BIOS", "ROMs", "Saves", "States"]);
         assert_eq!(names(&location.files.join("ROMs")), ["gb", "gbc", "snes"]);
         assert!(names(&location.files.join("Saves")).is_empty());
         location.open(&cores).unwrap();
@@ -237,7 +237,7 @@ mod tests {
         fs::write(files.join("bios/scph.bin"), [1]).unwrap();
         let location = Location { files, games: None };
         location.create(&cores).unwrap();
-        assert_eq!(names(&location.files), ["Saves", "bios", "roms"]);
+        assert_eq!(names(&location.files), ["Saves", "States", "bios", "roms"]);
         assert_eq!(names(&location.files.join("roms")), ["nes"]);
         assert_eq!(fs::read(location.files.join("bios/scph.bin")).unwrap(), [1]);
     }
@@ -278,7 +278,7 @@ mod tests {
         };
         location.create(&cores).unwrap();
         location.open(&cores).unwrap();
-        assert_eq!(names(&location.files), ["BIOS", "Saves"]);
+        assert_eq!(names(&location.files), ["BIOS", "Saves", "States"]);
         assert_eq!(names(&games), ["gb"]);
     }
 

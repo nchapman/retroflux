@@ -37,6 +37,7 @@ impl Root {
                 "Cores",
                 "BIOS",
                 "Saves",
+                "States",
                 "retroflux.toml",
             ]
             .into_iter()

@@ -92,7 +92,8 @@ in `ES-DE/` and trusted [themes](emulationstation-themes.md#using-a-theme) in
 `Theme/` or `Themes/<name>/`, beside `ROMs/`.
 
 Use `.gb` or `.gbc` files for Game Boy, optionally [compressed](architecture.md#content)
-as ZIP, 7z or `.gb.zst`. No Game Boy game is included. Cores use the library's `BIOS/` and `Saves/`. Where
+as ZIP, 7z or `.gb.zst`. No Game Boy game is included. Cores use the library's `BIOS/`, and
+[saves](library.md#find-and-move-saves) go in `Saves/` and `States/`. Where
 supported, the frontend checkpoints battery RAM and RTC on pause and saves
 them at clean exit. The pause menu has ten manual state slots. **Play** can
 [resume the last clean exit](library.md#launch-games); **Start Fresh** skips

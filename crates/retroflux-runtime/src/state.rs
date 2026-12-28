@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use blake3::{Hash, Hasher};
 use retroflux_core::MAX_STATE_BYTES;
 
-use crate::{SaveFile, storage};
+use crate::files::with_suffix;
+use crate::{ContentId, SaveFile, storage};
 
 // V1: magic/version, compatibility digest, checksum of those fields and the
 // payload, then the payload up to EOF. No untrusted length field to allocate from.
@@ -34,65 +35,53 @@ struct StateFile {
 /// State slots for one core and game. Slot selection is frontend policy.
 #[derive(Clone)]
 pub struct StateSlots {
-    directory: PathBuf,
-    key: Hash,
+    stem: PathBuf,
+    record: PathBuf,
     compatibility: Hash,
 }
 
 impl StateSlots {
-    /// Stream the selected content once. No content is distinct from an empty game.
-    pub fn new(
-        directory: &Path,
+    /// Reserved for resuming the last clean exit, outside the manual slots.
+    pub const RESUME: u8 = u8::MAX;
+
+    /// Slots are named after `stem`, and their locks after `record`. As with
+    /// battery saves, create the folder before play rather than when saving.
+    pub(crate) fn open(
+        stem: PathBuf,
+        record: PathBuf,
         core: &str,
         version: &str,
-        content: Option<impl Read>,
+        content: ContentId,
     ) -> io::Result<Self> {
-        let mut key = Hasher::new();
-        key.update(&(core.len() as u64).to_le_bytes());
-        key.update(core.as_bytes());
-        key.update(&[u8::from(content.is_some())]);
-        if let Some(reader) = content {
-            key.update_reader(reader)?;
+        for path in [&stem, &record] {
+            std::fs::create_dir_all(path.parent().expect("state path has a directory"))?;
         }
-        Self::from_key(directory, version, key.finalize())
-    }
-
-    pub fn for_subsystem(
-        directory: &Path,
-        core: &str,
-        version: &str,
-        identity: crate::SubsystemIdentity,
-    ) -> io::Result<Self> {
-        Self::from_key(directory, version, identity.save_key(core))
-    }
-
-    fn from_key(directory: &Path, version: &str, key: Hash) -> io::Result<Self> {
-        let directory = directory.canonicalize()?;
-        if !directory.metadata()?.is_dir() {
-            return Err(io::Error::new(
-                ErrorKind::NotADirectory,
-                "expected a save directory",
-            ));
-        }
-
         let mut compatibility = Hasher::new();
-        compatibility.update(key.as_bytes());
-        for field in [version, OS, ARCH] {
+        for field in [core, version, OS, ARCH] {
             compatibility.update(&(field.len() as u64).to_le_bytes());
             compatibility.update(field.as_bytes());
         }
+        compatibility.update(content.as_bytes());
         compatibility.update(&[usize::BITS as u8, u8::from(cfg!(target_endian = "little"))]);
         Ok(Self {
-            directory,
-            key,
+            stem,
+            record,
             compatibility: compatibility.finalize(),
         })
     }
 
-    /// Version and platform affect compatibility, not discovery.
+    /// The same names as RetroArch, although its states aren't interchangeable.
+    pub(crate) fn extension(slot: u8) -> String {
+        match slot {
+            0 => "state".into(),
+            Self::RESUME => "state.auto".into(),
+            slot => format!("state{slot}"),
+        }
+    }
+
+    /// The core, version, content and platform affect compatibility, not discovery.
     pub fn path(&self, slot: u8) -> PathBuf {
-        self.directory
-            .join(format!("{}.state{slot}", self.key.to_hex()))
+        with_suffix(&self.stem, &Self::extension(slot))
     }
 
     /// Return only a complete, compatible and verified payload.
@@ -206,7 +195,8 @@ impl StateSlots {
             ));
         }
         let path = self.path(slot);
-        let _lock = storage::lock(&path)?;
+        let record = with_suffix(&self.record, &Self::extension(slot));
+        let _lock = storage::lock_with(&record, &path)?;
         let original = existing_digest(&path)?;
         let magic = if preview.is_some() { MAGIC_V2 } else { MAGIC };
         let checksum = self.checksum(magic, bytes);

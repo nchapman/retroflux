@@ -21,7 +21,7 @@ PRODUCTS = ("retroflux", "retroflux-nes", "retroflux-snes", "retroflux-gb",
             "retroflux-gba", "retroflux-psx", "retroflux-genesis", "retroflux-p8", "retroflux-pico")
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 GIT = re.compile(r"git\+https://github\.com/nchapman/(retroflux(?:-[a-z][a-z0-9]*)?)\.git\?rev=([a-f0-9]{40})#\2")
-PRIVATE_SUFFIXES = {".sav", ".srm", ".state", ".rfr", ".rfm", ".rft", ".gb", ".gbc", ".gba", ".nes", ".sfc",
+PRIVATE_SUFFIXES = {".sav", ".srm", ".rtc", ".prev", ".auto", ".rfr", ".rfm", ".rft", ".gb", ".gbc", ".gba", ".nes", ".sfc",
                     ".smc", ".chd", ".cue", ".iso", ".bin", ".rom", ".zip", ".7z", ".zst", ".pem", ".key"}
 PGO_BUILD = "python3 pgo/pgo.py build"
 HEADER = "crates/retroflux-libretro-sys/libretro.h"
@@ -53,9 +53,10 @@ def export(source, root, version):
         for item in tar:
             path = Path(item.name.lower())
             if (not (item.isfile() or item.isdir()) or path.parts[0] in {"vendor", "target", "notices", "revision", "rebuild.txt", "pgo"}
-                    or set(path.parts) & {".cargo", ".gitmodules", ".retroflux", "firmware", "roms", "saves", "recordings"}
+                    or set(path.parts) & {".cargo", ".gitmodules", ".retroflux", "firmware", "roms", "saves", "states", "recordings"}
                     or path.name.startswith(".env") and path.name != ".env.example"
-                    or path.name.endswith(".local.toml") or path.suffix in PRIVATE_SUFFIXES):
+                    or path.name.endswith(".local.toml")
+                    or path.suffix in PRIVATE_SUFFIXES or path.suffix.startswith(".state")):
                 raise ValueError("unexpected private or generated release input")
             tar.extract(item, root, filter="data")
     (root / "REVISION").write_text(revision + "\n", encoding="ascii")

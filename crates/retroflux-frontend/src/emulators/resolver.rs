@@ -9,6 +9,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use retroflux_library::Game;
+use retroflux_runtime::SaveFolders;
 
 use super::{Mapping, bundled_core, is_bundled_id, metadata};
 use crate::AppResult;
@@ -35,11 +36,7 @@ pub(crate) struct Format {
 
 impl SelectedCore {
     pub fn saves(&self) -> &Path {
-        match &self.storage {
-            Storage::Library { save, .. }
-            | Storage::Installed { save, .. }
-            | Storage::Managed(save) => save,
-        }
+        &self.storage.folders.saves
     }
 
     pub fn path(&self) -> &Path {
@@ -48,18 +45,53 @@ impl SelectedCore {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Storage {
-    Library {
-        system: PathBuf,
-        save: PathBuf,
-    },
-    /// A player's folders with the app's own cores. An update or a moved app
-    /// changes core paths, so they can't identify saved options.
-    Installed {
-        system: PathBuf,
-        save: PathBuf,
-    },
-    Managed(PathBuf),
+pub(crate) struct Storage {
+    pub(crate) folders: SaveFolders,
+    /// Firmware, supplied by the player or by the core itself.
+    pub(crate) system: PathBuf,
+    /// Whether a core's path identifies its options. An update or a moved app
+    /// changes the paths of its own cores, so they can't identify anything.
+    pub(crate) by_path: bool,
+}
+
+impl Storage {
+    fn library(root: &Root, by_path: bool) -> AppResult<Self> {
+        let folders = SaveFolders {
+            saves: root.child("Saves")?,
+            states: root.child("States")?,
+            ..SaveFolders::within(root.path())
+        };
+        let system = root.child("BIOS")?;
+        let storage = Self {
+            folders,
+            system,
+            by_path,
+        };
+        storage.check()?;
+        Ok(storage)
+    }
+
+    /// Never follow a link out of the library, even one added after startup.
+    fn check(&self) -> AppResult<()> {
+        let folders = &self.folders;
+        for path in [
+            &folders.saves,
+            &folders.states,
+            &folders.private,
+            &self.system,
+        ] {
+            directory_exists(path)?;
+        }
+        Ok(())
+    }
+
+    fn managed(root: &Path) -> Self {
+        Self {
+            folders: SaveFolders::within(root),
+            system: root.join("Libretro/system"),
+            by_path: false,
+        }
+    }
 }
 
 /// The installation's own cores, never a location that the player's library or
@@ -241,11 +273,8 @@ impl Resolver {
     /// Cores directory beside the canonical executable.
     pub fn new(root: &Root, bundled: PathBuf) -> AppResult<Self> {
         let directory = root.child("Cores")?;
-        let system = root.child("BIOS")?;
-        let save = root.child("Saves")?;
-        for path in [&directory, &system, &save] {
-            directory_exists(path)?;
-        }
+        directory_exists(&directory)?;
+        let storage = Storage::library(root, true)?;
         let path = root.child("retroflux.toml")?;
         let preferences = Preferences::read(&path)
             .map_err(|error| format!("emulator preferences {}: {error}", path.display()))?;
@@ -260,7 +289,7 @@ impl Resolver {
                     layout: Layout::Bundled,
                 },
             ],
-            storage: Storage::Library { system, save },
+            storage,
             preferences,
             extra: None,
         })
@@ -269,18 +298,20 @@ impl Resolver {
     /// Play a library that was chosen in the app. Choosing a folder of games
     /// doesn't authorize native code or preferences found inside it.
     pub(crate) fn installed(cores: &InstalledCores, root: &Root) -> AppResult<Self> {
-        let system = root.child("BIOS")?;
-        let save = root.child("Saves")?;
-        for path in [&system, &save] {
-            directory_exists(path)?;
-        }
+        let storage = Storage::library(root, false)?;
         let (directory, layout) = match cores {
             InstalledCores::Package(path) => (path, Layout::Package),
             InstalledCores::Bundled(path) => (path, Layout::Bundled),
         };
-        let mut resolver = Self::managed(directory.clone(), layout, &save, None);
-        resolver.storage = Storage::Installed { system, save };
-        Ok(resolver)
+        Ok(Self {
+            sources: vec![Source {
+                directory: directory.clone(),
+                layout,
+            }],
+            storage,
+            preferences: Preferences::default(),
+            extra: None,
+        })
     }
 
     /// Whether any source has a usable core with this ID. Never opens it.
@@ -313,24 +344,17 @@ impl Resolver {
     fn managed(directory: PathBuf, layout: Layout, saves: &Path, extra: Option<Mapping>) -> Self {
         Self {
             sources: vec![Source { directory, layout }],
-            storage: Storage::Managed(saves.to_owned()),
+            storage: Storage::managed(saves),
             preferences: Preferences::default(),
             extra,
         }
     }
 
-    fn save_root(&self) -> &Path {
-        match &self.storage {
-            Storage::Library { save, .. }
-            | Storage::Installed { save, .. }
-            | Storage::Managed(save) => save,
-        }
-    }
-
     fn selections(&self) -> Result<retroflux_runtime::OptionFile, String> {
-        let root = self.save_root();
-        directory_exists(root)?;
-        retroflux_runtime::OptionFile::open_emulators(root).map_err(|e| e.to_string())
+        directory_exists(&self.storage.folders.private)?;
+        let settings = self.storage.folders.settings();
+        directory_exists(&settings)?;
+        retroflux_runtime::OptionFile::open_emulators(&settings).map_err(|e| e.to_string())
     }
 
     fn key(game: &Game, system: bool) -> String {
@@ -360,10 +384,7 @@ impl Resolver {
         if let Some(id) = id {
             self.evaluate(game, Probe::Installed(id))?;
             values.insert(key, id.to_owned());
-            if !directory_exists(self.save_root())? {
-                fs::create_dir(self.save_root()).map_err(|e| e.to_string())?;
-                directory_exists(self.save_root())?;
-            }
+            fs::create_dir_all(self.storage.folders.settings()).map_err(|e| e.to_string())?;
         } else {
             values.remove(&key);
         }
@@ -381,9 +402,7 @@ impl Resolver {
     }
 
     pub fn resolve(&self, game: &Game) -> Result<SelectedCore, String> {
-        if let Storage::Library { system, .. } | Storage::Installed { system, .. } = &self.storage {
-            directory_exists(system)?;
-        }
+        self.storage.check().map_err(|e| e.to_string())?;
         let file = self.selections()?;
         let probe = if let Some(id) = file.values().get(&Self::key(game, false)) {
             Probe::Saved(id)
@@ -455,10 +474,8 @@ impl Resolver {
                 if matches!(probe, Probe::Installed(_)) {
                     return Ok(None);
                 }
-                let missing = match (&source.layout, &self.storage) {
-                    (Layout::Library, Storage::Library { system, .. }) => {
-                        metadata::check_firmware(&path, system).err()
-                    }
+                let missing = match source.layout {
+                    Layout::Library => metadata::check_firmware(&path, &self.storage.system).err(),
                     _ => None,
                 };
                 if let Probe::List(choices) = &mut probe {
@@ -498,13 +515,10 @@ impl Resolver {
             && let Some(mapping) = &self.extra
             && mapping.extensions().any(|ext| ext == extension)
         {
-            let stem = mapping
-                .path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy();
-            let name = stem.strip_suffix("_libretro").unwrap_or(&stem);
-            return Ok(selected(mapping.path.clone(), name.to_owned()));
+            return Ok(selected(
+                mapping.path.clone(),
+                super::core_id(&mapping.path),
+            ));
         }
         if ids.is_empty() {
             return Err(format!(

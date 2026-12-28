@@ -13,7 +13,7 @@ use retroflux_frontend::environment::Root;
 
 use retroflux_frontend::{Backend, Launch, Platform};
 use retroflux_libretro::LibretroCore;
-use retroflux_runtime::StateSlots;
+use retroflux_runtime::{ContentId, SaveFolders, StateSlots};
 
 const PHASE: &str = "RETROFLUX_TEST_UI_PHASE";
 
@@ -88,17 +88,27 @@ fn launcher_only_resume() {
     let seed = run("seed", Counters::default());
     assert!(root.join("BIOS").is_dir());
     assert!(!root.join(".retroflux/system").exists());
-    let slots =
-        StateSlots::new(&root.join("Saves"), "Save guest", "1", Some(&b"test"[..])).unwrap();
+    let slots = SaveFolders::within(root)
+        .game(Some("diag"), Path::new("game"), "guest")
+        .unwrap()
+        .states(
+            "Save guest",
+            "1",
+            ContentId::new(Some(&b"test"[..])).unwrap(),
+        )
+        .unwrap();
     slots.save(0, &[99]).unwrap();
     let resumed = run("resume", seed);
-    let checkpoint = fs::read(slots.path(255)).unwrap();
+    let checkpoint = fs::read(slots.path(StateSlots::RESUME)).unwrap();
     run("cancel-fresh", resumed);
-    assert_eq!(fs::read(slots.path(255)).unwrap(), checkpoint);
+    assert_eq!(
+        fs::read(slots.path(StateSlots::RESUME)).unwrap(),
+        checkpoint
+    );
     // Make timestamp ordering independent of filesystem granularity.
     fs::File::options()
         .write(true)
-        .open(slots.path(255))
+        .open(slots.path(StateSlots::RESUME))
         .unwrap()
         .set_modified(SystemTime::UNIX_EPOCH)
         .unwrap();
@@ -107,23 +117,25 @@ fn launcher_only_resume() {
     let resumed = run("resume", fresh);
     // A verified but oversized payload fails inside the core session, unlike
     // damage detected by the storage layer. Never step or re-save after it.
-    slots.save(255, &[1; 64]).unwrap();
+    slots.save(StateSlots::RESUME, &[1; 64]).unwrap();
     run("rejected", resumed);
-    assert_eq!(slots.load(255).unwrap(), [1; 64]);
-    fs::write(slots.path(255), b"damaged").unwrap();
+    assert_eq!(slots.load(StateSlots::RESUME).unwrap(), [1; 64]);
+    fs::write(slots.path(StateSlots::RESUME), b"damaged").unwrap();
     run("invalid", resumed.cold());
-    assert_eq!(fs::read(slots.path(255)).unwrap(), b"damaged");
+    assert_eq!(
+        fs::read(slots.path(StateSlots::RESUME)).unwrap(),
+        b"damaged"
+    );
     assert_eq!(slots.load(0).unwrap(), [99]);
 }
 
 #[test]
-fn playlists_with_identical_text_never_share_battery_or_resume() {
+fn games_in_separate_folders_never_share_battery_or_resume() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     install_guest(root);
+    // Identical content, as when two playlists list the same disc names.
     let playlist = b"Disc 1.chd\nDisc 2.chd\n";
-    // Reproduce the old, unscoped playlist key without relying on a path hash.
-    fs::write(root.join("ROMs/diag/game.diag"), playlist).unwrap();
     for name in ["A", "B"] {
         fs::create_dir(root.join("ROMs/diag").join(name)).unwrap();
         fs::write(root.join("ROMs/diag").join(name).join("Set.M3U"), playlist).unwrap();
@@ -132,10 +144,9 @@ fn playlists_with_identical_text_never_share_battery_or_resume() {
     let a = run("A/Set.M3U", Counters::default());
     let b = run("B/Set.M3U", Counters::default());
     run("./A/Set.M3U", a);
-    let direct = run("game.diag", Counters::default());
-    let direct = run("game.diag", direct);
     run("B/Set.M3U", b);
-    run("game.diag", direct);
+    assert!(root.join("Saves/diag/A/Set.srm").is_file());
+    assert!(root.join("States/diag/guest/B/Set.state.auto").is_file());
 }
 
 fn worker(phase: &str) -> crate::AppResult<()> {
@@ -152,6 +163,7 @@ fn worker(phase: &str) -> crate::AppResult<()> {
         game,
         platform: Platform::Desktop,
         fresh: matches!(phase, "fresh" | "cancel-fresh"),
+        adopt: false,
     };
     let (wake, wakes) = mpsc::channel();
     let mut player = resolver.plan(launch)?.start_with_audio(

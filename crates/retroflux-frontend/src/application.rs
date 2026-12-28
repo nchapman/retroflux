@@ -24,12 +24,18 @@ pub trait Backend {
     type Control: Control;
     fn screen(&mut self) -> Option<&mut GameScreen<Self::Control>>;
     fn set_active(&mut self, _active: bool) {}
+    /// Whether the game stopped rather than use another game's saves.
+    fn needs_consent(&self) -> bool {
+        false
+    }
     fn finish(self) -> Result<(), String>;
 }
 
 pub struct Launch {
     pub game: retroflux_library::Game,
     pub fresh: bool,
+    /// Use saves that belong to another game. Only the player can agree to it.
+    pub adopt: bool,
     pub platform: Platform,
 }
 
@@ -84,6 +90,8 @@ pub struct Application<B> {
     game: Option<B>,
     session: LibrarySession,
     system: Option<String>,
+    /// Kept to ask about its saves if the launch stops for that.
+    launched: Option<retroflux_library::Game>,
 }
 
 impl<B: Backend> Application<B> {
@@ -102,6 +110,7 @@ impl<B: Backend> Application<B> {
             game: None,
             session: LibrarySession::Idle,
             system: None,
+            launched: None,
         }
     }
 
@@ -193,8 +202,13 @@ impl<B: Backend> Application<B> {
     }
 
     pub fn finished(&mut self, presenter: Option<&mut impl Presentation>) {
+        let game = self.launched.take();
+        let needs_consent = self.game.as_ref().is_some_and(Backend::needs_consent);
         if let Err(error) = self.close() {
-            self.menu.failed(error);
+            match game {
+                Some(game) if needs_consent => self.menu.offer_saves(game),
+                _ => self.menu.failed(error),
+            }
         }
         if let Some(presenter) = presenter {
             presenter.clear_frame();
@@ -453,7 +467,7 @@ impl<B: Backend> Application<B> {
             Outcome::None | Outcome::Close => None,
             Outcome::Request(request) => Some(request),
             Outcome::Open(opened) => {
-                self.open_library(opened);
+                self.open_library(*opened);
                 None
             }
         }
@@ -555,9 +569,12 @@ impl<B: Backend> Application<B> {
         let game = game?;
         self.system = Some(game.system.name.clone());
         self.session = LibrarySession::AwaitingFrame;
+        self.launched = Some(game.clone());
         Some(Request::Launch(Launch {
             game,
-            fresh: fresh || message == Message::StartFresh,
+            // Another game's states can't be resumed, only its battery saves.
+            fresh: fresh || matches!(message, Message::StartFresh | Message::UseSaves),
+            adopt: message == Message::UseSaves,
             platform: self.platform,
         }))
     }

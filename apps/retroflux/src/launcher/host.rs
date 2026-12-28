@@ -86,14 +86,14 @@ struct App {
 }
 
 #[cfg(target_os = "linux")]
-enum Request {
+enum NativeRequest {
     Window(mpsc::Sender<Arc<Window>>),
     Gpu(mpsc::Sender<Result<GpuContext, String>>),
 }
 
 #[cfg(target_os = "linux")]
 struct NativeLaunch {
-    request: mpsc::Receiver<Request>,
+    request: mpsc::Receiver<NativeRequest>,
     display: NativeDisplay,
 }
 
@@ -310,7 +310,7 @@ impl Launcher {
                     let plan = plan.with_native(&display).with_gpu_fallback(move || {
                         let (reply, gpu) = mpsc::channel();
                         fallback
-                            .send(Request::Gpu(reply))
+                            .send(NativeRequest::Gpu(reply))
                             .map_err(|e| e.to_string())?;
                         proxy.send_event(()).map_err(|e| e.to_string())?;
                         // A dedicated wake (not a coalesced frame notice) serves
@@ -344,7 +344,7 @@ impl Launcher {
                             unsafe {
                                 core.request_native_window(move || {
                                     let (reply, window) = mpsc::channel();
-                                    request.send(Request::Window(reply)).ok()?;
+                                    request.send(NativeRequest::Window(reply)).ok()?;
                                     proxy.send_event(()).ok()?;
                                     super::wayland::native_window(window.recv().ok()?).ok()
                                 });
@@ -384,7 +384,7 @@ impl Launcher {
             && let Ok(request) = launch.request.try_recv()
         {
             match request {
-                Request::Window(reply) => {
+                NativeRequest::Window(reply) => {
                     self.frontend.prepare_native_launch(
                         &mut launch.display,
                         self.window.inner_size().into(),
@@ -392,7 +392,7 @@ impl Launcher {
                     self.presenter = None;
                     let _ = reply.send(self.window.clone());
                 }
-                Request::Gpu(reply) => {
+                NativeRequest::Gpu(reply) => {
                     let _ = reply.send(
                         Self::presenter(&mut self.presenter, &self.window)
                             .map(|p| p.video().gpu_context())

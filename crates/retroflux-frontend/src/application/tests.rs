@@ -64,6 +64,7 @@ struct Recorder {
     inputs: std::collections::VecDeque<pad::Input>,
     status: Option<Status>,
     finish_error: Option<String>,
+    needs_consent: bool,
 }
 
 impl Control for Recorder {
@@ -88,6 +89,9 @@ impl Backend for GameScreen<Recorder> {
     type Control = Recorder;
     fn screen(&mut self) -> Option<&mut Self> {
         Some(self)
+    }
+    fn needs_consent(&self) -> bool {
+        self.control.needs_consent
     }
     fn finish(self) -> Result<(), String> {
         self.control.finish_error.map_or(Ok(()), Err)
@@ -252,6 +256,53 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
         assert!(!retry.fresh);
         assert_eq!(retry.game.path, launch.game.path);
     }
+}
+
+#[test]
+fn a_player_can_decline_or_accept_another_games_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let games = dir.path().join("ROMs/gb");
+    std::fs::create_dir_all(&games).unwrap();
+    std::fs::write(games.join("Tetris.gb"), []).unwrap();
+    let library = Library {
+        root: dir.path().join("ROMs"),
+        options: Default::default(),
+    };
+    let mut app =
+        Application::<GameScreen<Recorder>>::new(Platform::Android, Menu::new(Some(library), true));
+    let mut surface = Surface::default();
+    app.draw(&mut surface, (640, 480), || {}).unwrap();
+    settle(&mut app);
+    let refuse = |app: &mut Application<GameScreen<Recorder>>, launch: Launch| {
+        assert!(!launch.adopt);
+        let (_, frames) = frame_channel();
+        let control = Recorder {
+            finish_error: Some("not this game's".into()),
+            needs_consent: true,
+            ..Recorder::default()
+        };
+        let screen = GameScreen::new(launch.platform, launch.game.name, frames, None, control);
+        app.start(Ok(screen));
+        app.finished(None::<&mut Surface>);
+    };
+    // Back has focus, so repeating A can't accept by accident.
+    let launch = press_play(&mut app, Button::A);
+    refuse(&mut app, launch);
+    assert!(app.input(Event::Button(Button::A, false)).is_none());
+    assert!(app.playable());
+
+    let launch = press_play(&mut app, Button::A);
+    refuse(&mut app, launch);
+    app.input(Event::Button(Button::Down, false));
+    let launch = press_play(&mut app, Button::A);
+    assert!(launch.adopt && launch.fresh);
+    assert_eq!(launch.game.path, games.join("Tetris.gb"));
+
+    // An ordinary failure offers nothing.
+    app.start(Err("broken".into()));
+    app.input(Event::Button(Button::Down, false));
+    assert!(app.input(Event::Button(Button::A, false)).is_none());
+    assert!(app.playable());
 }
 
 #[test]

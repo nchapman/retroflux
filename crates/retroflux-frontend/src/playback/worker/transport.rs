@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::preview::{Preview, SLOT_COUNT, Slot, capture};
@@ -17,7 +16,6 @@ use super::settings::Settings;
 pub(super) struct Actions {
     settings: Settings,
     snapshot: Arc<Snapshot>,
-    directory: PathBuf,
     slots: Option<StateSlots>,
     request: Option<FastForwardOverride>,
     slot: Slot,
@@ -28,7 +26,6 @@ pub(super) struct Actions {
 impl Actions {
     pub fn new(
         settings: Settings,
-        directory: PathBuf,
         saves: Saves,
         session: &mut LibretroSession,
         player: &Player,
@@ -36,8 +33,7 @@ impl Actions {
         Ok(Self {
             snapshot: settings.snapshot(session, player)?,
             settings,
-            directory,
-            slots: saves.resume.clone(),
+            slots: saves.states.clone(),
             request: None,
             slot: Slot::default(),
             keys: SpeedKeys::default(),
@@ -213,7 +209,10 @@ impl Actions {
             // The live backdrop belongs to the old timeline. Only the slot
             // card can show a saved image without running the core again.
             player.video_sink_mut().invalidate();
-            if paused && let Some(slots) = &self.slots {
+            if paused
+                && !matches!(self.slot.preview, Preview::Unavailable)
+                && let Some(slots) = &self.slots
+            {
                 self.slot.preview = Preview::read(slots, number);
             }
         }
@@ -237,24 +236,9 @@ impl Actions {
             self.slot.preview = Preview::Unavailable;
             return Ok("States unavailable".into());
         }
-        // Reuse the resume identity. Only hash here if auto-resume was unavailable.
-        let slots = match &self.slots {
-            Some(slots) => slots,
-            None => match session.content_reader().and_then(|reader| {
-                StateSlots::new(
-                    &self.directory,
-                    session.core_name(),
-                    session.core_version(),
-                    reader,
-                )
-            }) {
-                Ok(slots) => self.slots.insert(slots),
-                Err(error) => {
-                    eprintln!("Opening slots: {error}");
-                    self.slot.preview = Preview::Unavailable;
-                    return Ok("States unavailable".into());
-                }
-            },
+        let Some(slots) = &self.slots else {
+            self.slot.preview = Preview::Unavailable;
+            return Ok("States unavailable".into());
         };
         Ok(match action {
             Command::Preview => {

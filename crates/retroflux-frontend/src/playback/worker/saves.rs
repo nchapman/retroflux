@@ -1,38 +1,11 @@
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use retroflux_core::{Host, Rtc, SaveRam, SaveState};
 use retroflux_libretro::{CoreError, LibretroSession};
-use retroflux_runtime::{BatteryRam, PendingSave, SaveFile, StateSlots};
-
-/// Identical playlist text can refer to unrelated games in different folders.
-/// Scope frontend saves without changing core-owned directories.
-pub fn save_directory(base: PathBuf, path: &Path) -> std::io::Result<PathBuf> {
-    if !path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("m3u"))
-    {
-        return Ok(base);
-    }
-    let absolute = std::path::absolute(path)?;
-    let parent = absolute
-        .parent()
-        .ok_or_else(|| std::io::Error::other("invalid playlist path"))?;
-    let path = parent.canonicalize()?.join(absolute.file_name().unwrap());
-    let id = blake3::hash(path.as_os_str().as_encoded_bytes());
-    let directory = base.join(format!("playlist-{id}"));
-    match std::fs::create_dir(&directory) {
-        Ok(()) => (),
-        Err(error)
-            if error.kind() == std::io::ErrorKind::AlreadyExists
-                && directory.symlink_metadata()?.is_dir() => {}
-        Err(error) => return Err(error),
-    }
-    Ok(directory)
-}
+use retroflux_runtime::{BatteryRam, ContentId, GameFiles, PendingSave, SaveFile, StateSlots};
 
 /// Restore the initial image and track the core's visible RAM layout. The
 /// same content must use the same save format in library and headless runs.
@@ -52,20 +25,38 @@ pub fn restore_ram(
     }
 }
 
-// Outside the interactive 0–9 range, compatible with desktop libraries.
-const RESUME_SLOT: u8 = u8::MAX;
-
 // RetroArch 69a4f0e, config.def.h:1315–1323. One cadence across hosts.
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(10);
 
-/// Keep the runtime's content-keyed save locks across pause and resume.
+/// Keep the runtime's save locks across pause and resume.
 pub(super) struct Saves {
     pub warning: String,
     next_checkpoint: Option<Instant>,
     // None only while the writer owns both regions and their locks.
     battery: Option<BatteryFiles>,
     writer: Option<Writer>,
-    pub(super) resume: Option<StateSlots>,
+    /// Absent if the content couldn't be identified.
+    pub(super) states: Option<StateSlots>,
+    /// Present if exit should replace the resume state.
+    resume: Option<StateSlots>,
+}
+
+/// Hash the content once for its saves, states and their owner. Only battery
+/// data makes a failure fatal: without it, the game can still be played.
+pub(super) fn identify(
+    session: &mut LibretroSession,
+    host: &mut Host<'_>,
+) -> Result<Option<ContentId>, Box<dyn std::error::Error>> {
+    match session.content_reader().and_then(ContentId::new) {
+        Ok(content) => Ok(Some(content)),
+        Err(error) if session.save_ram_size(host)? > 0 || session.rtc_size(host)? > 0 => {
+            Err(error.into())
+        }
+        Err(error) => {
+            eprintln!("warning: states unavailable: {error}");
+            Ok(None)
+        }
+    }
 }
 
 struct BatteryFiles {
@@ -156,29 +147,19 @@ const WRITER_FAILED: &str = "Battery writer stopped unexpectedly";
 
 impl Saves {
     pub fn restore(
-        directory: &Path,
+        files: &GameFiles,
+        content: Option<ContentId>,
         fresh: bool,
         session: &mut LibretroSession,
         host: &mut Host<'_>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let ram = if let size @ 1.. = session.save_ram_size(host)? {
-            let file = SaveFile::open(
-                directory,
-                session.core_name(),
-                session.content_reader()?.ok_or("missing loaded content")?,
-                size,
-            )?;
-            Some(restore_ram(file, size, session, host)?)
+            Some(restore_ram(files.ram(size)?, size, session, host)?)
         } else {
             None
         };
         let rtc = if let size @ 1.. = session.rtc_size(host)? {
-            let file = SaveFile::open_rtc(
-                directory,
-                session.core_name(),
-                session.content_reader()?.ok_or("missing loaded content")?,
-                size,
-            )?;
+            let file = files.rtc(size)?;
             file.restore_rtc(session, host)?;
             Some(file)
         } else {
@@ -197,15 +178,22 @@ impl Saves {
             battery: Some(BatteryFiles { ram, rtc }),
             writer: None,
             warning,
+            states: content.and_then(|content| {
+                files
+                    .states(session.core_name(), session.core_version(), content)
+                    .inspect_err(|e| eprintln!("warning: states unavailable: {e}"))
+                    .ok()
+            }),
             resume: None,
         };
         // RetroArch 69a4f0e, runloop.c:4307–4366: load battery before auto-state.
         // Plus rejects pre-step restores; 0.78 can crash on CPS-2 restores.
         if !matches!(session.core_name(), "MAME 2003-Plus" | "MAME 2003 (0.78)")
             && session.supports_states(host)?
+            && let Some(slots) = saves.states.clone()
         {
-            match saves.prepare_resume(directory, session, fresh) {
-                Ok((slots, bytes)) => {
+            match saves.resume_state(&slots, fresh) {
+                Ok(bytes) => {
                     if let Some(bytes) = bytes {
                         // Rejection may have mutated the core. Only teardown is safe.
                         session.restore_state(host, &bytes).map_err(|e| {
@@ -221,26 +209,13 @@ impl Saves {
         Ok(saves)
     }
 
-    fn prepare_resume(
-        &self,
-        directory: &Path,
-        session: &LibretroSession,
-        fresh: bool,
-    ) -> std::io::Result<(StateSlots, Option<Vec<u8>>)> {
-        let slots = StateSlots::new(
-            directory,
-            session.core_name(),
-            session.core_version(),
-            session.content_reader()?,
-        )?;
-        let bytes = if fresh {
-            None
-        } else {
-            let files = self.battery.as_ref().unwrap();
-            let battery = [files.ram.as_ref().map(BatteryRam::file), files.rtc.as_ref()];
-            slots.load_if_current(RESUME_SLOT, battery.into_iter().flatten())?
-        };
-        Ok((slots, bytes))
+    fn resume_state(&self, slots: &StateSlots, fresh: bool) -> io::Result<Option<Vec<u8>>> {
+        if fresh {
+            return Ok(None);
+        }
+        let files = self.battery.as_ref().unwrap();
+        let battery = [files.ram.as_ref().map(BatteryRam::file), files.rtc.as_ref()];
+        slots.load_if_current(StateSlots::RESUME, battery.into_iter().flatten())
     }
 
     pub fn schedule(&mut self, now: Instant) {
@@ -418,23 +393,11 @@ impl Pending {
         }
         if let Some((slots, bytes)) = self.state {
             slots
-                .save(RESUME_SLOT, &bytes)
+                .save(StateSlots::RESUME, &bytes)
                 .map_err(|e| format!("saving resume state: {e}"))?;
         }
         Ok(())
     }
-}
-
-#[test]
-fn identical_playlists_in_separate_directories_get_independent_storage() {
-    let root = tempfile::tempdir().unwrap();
-    let directory = |game: &str| {
-        let folder = root.path().join(game);
-        std::fs::create_dir_all(&folder).unwrap();
-        save_directory(root.path().into(), &folder.join("game.M3U")).unwrap()
-    };
-    assert_ne!(directory("first"), directory("other"));
-    assert_eq!(directory("first"), directory("first"));
 }
 
 #[cfg(test)]
