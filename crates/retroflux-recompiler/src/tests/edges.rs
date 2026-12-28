@@ -458,6 +458,53 @@ fn blocks_go_on_after_code_memory_was_full() {
 }
 
 #[test]
+fn blocks_reach_each_other_all_over_code_memory() {
+    const BLOCKS: u32 = 6000;
+    let Some(code) = crate::memory::Code::new(8 << 20) else {
+        return;
+    };
+    let mut compiler = Compiler::within(code, layout());
+    compiler.set_patience(Patience::NONE);
+    let mut board = Board::new(&mut Random(1));
+    let (mut pc, mut now) = (0, 0);
+    board.registers[1] = 0;
+    // The first round links them, and the others go through the links.
+    for round in 1..=3 {
+        let end = u64::from(BLOCKS) * round;
+        while now < end {
+            let deadline = end.min(now + 5000);
+            let left = compiler.run(&mut board, pc, now, deadline, |_, builder| {
+                let mut value = builder.get(1).wrapping_add(Sym::Imm(pc));
+                for i in 0..40 {
+                    value = value.wrapping_add(value.shl(Sym::Imm(i % 5 + 1)));
+                }
+                // Nothing is there, which generated code finds out elsewhere.
+                let seen = builder.load(
+                    Sym::Imm(DEVICE) | value & Sym::Imm(0xff),
+                    false,
+                    plain(Some(0)),
+                );
+                builder.set(1, value ^ seen);
+                builder.exit(Sym::Imm((pc + 4) % (4 * BLOCKS)), 1, None);
+            });
+            (pc, now) = (left.pc, left.now);
+        }
+        let mut other = Board::new(&mut Random(1));
+        other.registers[1] = 0;
+        for at in (0..BLOCKS * round as u32).map(|i| i % BLOCKS * 4) {
+            let mut value = other.registers[1].wrapping_add(at);
+            for i in 0..40 {
+                value = value.wrapping_add(value << (i % 5 + 1));
+            }
+            other.registers[1] = value ^ other.read(0, DEVICE | value & 0xff, 4);
+        }
+        assert_eq!(board.registers[1], other.registers[1], "round {round}");
+    }
+    let stats = compiler.stats();
+    assert_eq!((stats.blocks, stats.emptied), (BLOCKS.into(), 0));
+}
+
+#[test]
 fn exact_deadlines_count_the_slower_region() {
     for mut compiler in both(Layout {
         exact: true,

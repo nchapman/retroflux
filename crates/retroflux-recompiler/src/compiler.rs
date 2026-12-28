@@ -69,11 +69,19 @@ pub struct Burst {
     pub needs: u32,
 }
 
+/// A branch to another block.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Branch {
+    pub site: u32,
+    /// Where it leads while there is no such block.
+    pub home: u32,
+}
+
 /// How generated code left, or can leave.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Way {
     /// Where the branch is that can go straight to another block, if any.
-    pub branch: Option<u32>,
+    pub branch: Option<Branch>,
     /// Without an address, if that is computed.
     pub to: At,
     pub next: Next,
@@ -1156,7 +1164,7 @@ impl Compiler {
         let block = &mut self.blocks[target as usize];
         if let Body::Generated(entry) = block.body {
             site.linked = true;
-            self.code.link(branch, entry);
+            self.code.link(branch.site, entry);
             block.incoming.push(id);
         }
     }

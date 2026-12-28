@@ -3,7 +3,7 @@
 mod encode;
 
 use crate::compiler::{Runtime, TARGETS, Target, scatter};
-use crate::emit::{Assembler, Function, Label, Operand, R};
+use crate::emit::{Assembler, Function, Label, Operand, Origin, R};
 use crate::ir::{Bin, Cond};
 use crate::{CodeMap, FloatMode, FloatOp, Region, Width};
 use encode::{Cc, D, Dp, Encoder, FAR, Fp, G, S, SP, Shift};
@@ -46,7 +46,7 @@ const SECOND_REGION: u32 = FRAME - 16;
 pub(crate) struct Asm {
     e: Encoder,
     // Where the block goes, in instructions.
-    origin: u32,
+    origin: Origin,
 }
 
 fn g(r: R) -> G {
@@ -158,17 +158,20 @@ impl Assembler for Asm {
     const STACK: u32 = SECOND_REGION / 4;
     // Some of these processors cannot.
     const DIVIDES: bool = false;
-    const SITE: u32 = 4;
 
     fn new(origin: u32, buffer: Vec<u8>) -> Self {
         Self {
             e: Encoder::new(buffer),
-            origin: origin / 4,
+            origin: Origin::new(origin / 4),
         }
     }
 
     fn here(&self) -> u32 {
-        (self.origin + self.e.len()) * 4
+        self.origin.at(self.e.len()) * 4
+    }
+
+    fn go_to(&mut self, place: u32) {
+        self.origin.go_to(place / 4, self.e.len());
     }
 
     fn finish(self) -> Vec<u8> {
@@ -448,11 +451,11 @@ impl Assembler for Asm {
     }
 
     fn bind(&mut self, label: Label) {
-        self.e.bind(label);
+        self.e.bind(label, self.origin.gap(label));
     }
 
     fn jump(&mut self, to: u32) {
-        let from = self.origin + self.e.len();
+        let from = self.origin.at(self.e.len());
         self.e.jump(from, to / 4);
     }
 

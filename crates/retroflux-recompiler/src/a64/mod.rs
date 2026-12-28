@@ -3,7 +3,7 @@
 mod encode;
 
 use crate::compiler::{MOST_BURSTS, Runtime, TARGETS, Target, scatter};
-use crate::emit::{Assembler, Function, Label, NEAR, Operand, Place, R};
+use crate::emit::{Assembler, Function, Label, NEAR, Operand, Origin, Place, R};
 use crate::ir::{Bin, Cond};
 use crate::{Burst, CodeMap, FloatMode, FloatOp, Region, Width};
 use encode::{Cc, Encoder, FAR, Fp, S, SP, W, ZERO};
@@ -34,7 +34,7 @@ const FRAME: u32 = 512;
 pub(crate) struct Asm {
     e: Encoder,
     // Where the block goes, in instructions.
-    origin: u32,
+    origin: Origin,
 }
 
 fn w(r: R) -> W {
@@ -146,17 +146,20 @@ impl Assembler for Asm {
     const NEAR: bool = true;
     const STACK: u32 = FRAME / 4;
     const DIVIDES: bool = true;
-    const SITE: u32 = 4;
 
     fn new(origin: u32, buffer: Vec<u8>) -> Self {
         Self {
             e: Encoder::new(buffer),
-            origin: origin / 4,
+            origin: Origin::new(origin / 4),
         }
     }
 
     fn here(&self) -> u32 {
-        (self.origin + self.e.len()) * 4
+        self.origin.at(self.e.len()) * 4
+    }
+
+    fn go_to(&mut self, place: u32) {
+        self.origin.go_to(place / 4, self.e.len());
     }
 
     fn finish(self) -> Vec<u8> {
@@ -596,11 +599,11 @@ impl Assembler for Asm {
     }
 
     fn bind(&mut self, label: Label) {
-        self.e.bind(label);
+        self.e.bind(label, self.origin.gap(label));
     }
 
     fn jump(&mut self, to: u32) {
-        let from = self.origin + self.e.len();
+        let from = self.origin.at(self.e.len());
         self.e.b_by((to / 4).wrapping_sub(from));
     }
 
