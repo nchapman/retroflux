@@ -4,7 +4,7 @@
 use crate::testing::Random;
 use crate::{
     Access, At, Builder, Burst, Clock, CodeMap, Compiler, FloatMode, FloatOp, Int, Layout, Left,
-    Machine, Next, Parts, Patience, Region, Sym, Width,
+    Machine, Next, Parts, Patience, Receives, Region, Sym, Width,
 };
 use retroflux_cpu::Word;
 
@@ -38,6 +38,8 @@ struct Board {
     received: usize,
     // Those that generated code kept for later.
     waited: usize,
+    // Whether bursts go to RAM.
+    copies: bool,
 }
 
 // Rust may leave anything in the registers that a function need not preserve.
@@ -83,6 +85,7 @@ impl Board {
             seen: Vec::new(),
             received: 0,
             waited: 0,
+            copies: r.below(3) == 0,
         }
     }
 
@@ -125,6 +128,14 @@ impl Board {
 
     fn answer(&mut self, now: u64, id: u32, arg: u32) -> u32 {
         assert_usual_arithmetic();
+        if id < 32 && self.copies && arg & 0x7fff_fc00 == SCRATCH {
+            let from = (arg & (SCRATCH_SIZE - 1) & !31) as usize;
+            let to = arg & (RAM - 1) & !31;
+            self.ram[to as usize..][..32].copy_from_slice(&self.scratch[from..][..32]);
+            (to..to + 32).step_by(4).for_each(|at| self.map.wrote(at));
+            self.received += 1;
+            return 0;
+        }
         if id < 32
             && let Some(burst) = self.burst(arg)
         {
@@ -190,9 +201,15 @@ impl Machine for Board {
         clobber();
         answer
     }
-    fn receives(&mut self) -> bool {
+    fn receives(&mut self) -> Receives {
         // Whether it does must not show.
-        !self.seen.len().is_multiple_of(4)
+        if self.seen.len().is_multiple_of(4) {
+            Receives::Calls
+        } else if self.copies {
+            Receives::Copies
+        } else {
+            Receives::Later
+        }
     }
     fn receive(&mut self, bursts: &[[u8; 32]]) {
         self.waited += bursts.len();
@@ -1481,12 +1498,12 @@ impl Machine for Moving {
         }
         0
     }
-    fn receives(&mut self) -> bool {
+    fn receives(&mut self) -> Receives {
         if let Some(left @ 1..) = &mut self.when_asked {
             *left -= 1;
             self.replace();
         }
-        false
+        Receives::Calls
     }
 }
 
@@ -1810,6 +1827,7 @@ fn bursts_wait_until_the_machine_is_asked() {
     compiler.set_patience(Patience::NONE);
     let mut board = Board::new(&mut Random(1));
     // It receives them.
+    board.copies = false;
     board.seen.push((0, 0, 0, 0));
     board.registers[1] = SCRATCH;
     board.scratch[..4].copy_from_slice(&0xe000_0000u32.to_le_bytes());
@@ -1853,6 +1871,48 @@ fn bursts_wait_until_the_machine_is_asked() {
     assert_eq!(calls, [(0, 7), (1, 7), (2, 7)]);
 }
 
+#[test]
+fn bursts_go_straight_to_the_first_region() {
+    let Some(mut compiler) = Compiler::new(layout()) else {
+        return;
+    };
+    compiler.set_patience(Patience::NONE);
+    let mut board = Board::new(&mut Random(1));
+    board.copies = true;
+    board.seen.push((0, 0, 0, 0));
+    // The low bits of the address do not matter, nor that this first word is
+    // of the kind that cannot wait.
+    board.scratch[32..36].copy_from_slice(&[0; 4]);
+    board.registers[1] = SCRATCH + 0x3a7;
+    let mut send = |board: &mut Board, pc| {
+        board.received = 0;
+        compiler.run(board, pc, 0, 1, |_, builder| {
+            builder.source(pc, pc + 4);
+            builder.prefetch(7, builder.get(1), 0);
+            builder.exit(Sym::Imm(pc), 1, None);
+        });
+    };
+    let to = ((SCRATCH + 0x3a0) & (RAM - 1)) as usize;
+    let mut expected = board.ram.clone();
+    expected[to..to + 32].copy_from_slice(&board.scratch[32..]);
+
+    send(&mut board, 0x100);
+    assert!(board.ram == expected);
+    let called = usize::from(!cfg!(target_arch = "aarch64"));
+    assert_eq!(board.received, called);
+
+    // It could overwrite code that is close by, so the machine is called.
+    send(&mut board, to as u32 & !0xff);
+    assert!(board.ram == expected);
+    assert_eq!(board.received, 1);
+
+    // Elsewhere it is not a burst.
+    board.registers[1] = 0x6000_0000;
+    send(&mut board, 0x100);
+    assert!(board.ram == expected);
+    assert_eq!((board.received, board.seen.len()), (0, 2));
+}
+
 /// Has no more of the second region than one burst.
 struct Small(Board);
 
@@ -1871,8 +1931,8 @@ impl Machine for Small {
     fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
         unreachable!("it receives everything")
     }
-    fn receives(&mut self) -> bool {
-        true
+    fn receives(&mut self) -> Receives {
+        Receives::Later
     }
     fn receive(&mut self, bursts: &[[u8; 32]]) {
         self.0.receive(bursts);

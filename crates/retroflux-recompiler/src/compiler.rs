@@ -69,6 +69,20 @@ pub struct Burst {
     pub needs: u32,
 }
 
+/// What a machine does with a [`Burst`], which lets generated code do it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Receives {
+    /// It has to be called for each.
+    Calls,
+    /// What [`Machine::call`] would do depends on nothing but the bytes of the
+    /// burst and of those before it, so [`Machine::receive`] can come later.
+    Later,
+    /// It writes any 32 bytes of the second region to the first, at the offset
+    /// that the address has there. This goes for all addresses of the second
+    /// region and whatever the first word is.
+    Copies,
+}
+
 /// A branch to another block.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Branch {
@@ -181,18 +195,17 @@ pub trait Machine {
     fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()>;
     /// Whatever the core chose to leave to Rust with [`Builder::call`].
     fn call(&mut self, clock: &mut Clock<'_>, id: u32, arg: u32) -> u32;
-    /// Whether [`Layout::burst`] applies now. Asked at the start and after
-    /// every other method. Until the next one, what [`Self::call`] would do for
-    /// a burst must depend on nothing but its bytes and those before it.
+    /// What to do with each [`Layout::burst`] now. Asked at the start and after
+    /// every other method, and holds until the next one.
     #[inline]
-    fn receives(&mut self) -> bool {
-        false
+    fn receives(&mut self) -> Receives {
+        Receives::Calls
     }
     /// Take bursts, the oldest first. This comes before any other method, and
     /// before [`Compiler::run`] returns, so the machine sees everything in
     /// order. It must neither overwrite code nor need the time.
     fn receive(&mut self, _bursts: &[[u8; 32]]) {
-        unreachable!("only after `receives`");
+        unreachable!("only after `Receives::Later`");
     }
 }
 
@@ -365,7 +378,11 @@ impl Runtime {
     // Before generated code goes on.
     #[inline(always)]
     fn collect<M: Machine>(&mut self, machine: &mut M) {
-        self.waiting = if machine.receives() { 0 } else { CLOSED };
+        self.waiting = match machine.receives() {
+            Receives::Later => 0,
+            Receives::Calls => CLOSED,
+            Receives::Copies => COPIES,
+        };
     }
 
     pub(crate) fn now(&self) -> u64 {
@@ -377,6 +394,8 @@ impl Runtime {
 pub(crate) const MOST_BURSTS: u32 = 32;
 // None may, and none do.
 const CLOSED: u32 = MOST_BURSTS + 1;
+// Nor here, where they go straight to the first region.
+pub(crate) const COPIES: u32 = MOST_BURSTS + 2;
 
 /// Where to find the block for an address that was computed. Hosts with 64 bits
 /// compare the first two at once.
