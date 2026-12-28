@@ -94,7 +94,7 @@ impl Lockstep {
         for patience in [recorded, Patience::default(), Patience::NONE] {
             let (expected, mut actual) = (make(), make());
             self.compiler.set_patience(patience);
-            self.compiler.clear(actual.code_map());
+            self.compiler.clear(actual.parts().code_map);
             self.compare(expected, actual, at, cycles, &mut Random::new(seed))?;
         }
         Ok(())

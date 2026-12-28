@@ -150,7 +150,7 @@ pub fn record(guest: &mut impl Guest, builder: &Builder, at: At, most: u32) {
             return stop(&here, at.pc);
         };
         assert!(
-            !builder.is_spoiled(),
+            !builder.is_spoiled() || matches!(step.flow, Flow::Interpret),
             "the instruction at {pc:#x} can fail after a call changed registers"
         );
         if builder.is_closed() {

@@ -60,7 +60,7 @@ pub mod testing;
 mod tests;
 
 pub use code_map::CodeMap;
-pub use compiler::{Clock, Compiler, Layout, Left, Machine, Patience, Region, Stats};
+pub use compiler::{Clock, Compiler, Layout, Left, Machine, Parts, Patience, Region, Stats};
 pub use float::{FloatMode, FloatOp};
 pub use guest::{Flow, Guest, Here, Source, Step, record};
 pub use int::Int;

@@ -168,14 +168,12 @@ impl Toy {
 }
 
 impl Machine for Toy {
-    fn registers(&mut self) -> &mut [u32] {
-        &mut self.regs
-    }
-    fn region(&mut self, _: usize) -> &mut [u8] {
-        &mut self.ram
-    }
-    fn code_map(&mut self) -> &mut CodeMap {
-        &mut self.map
+    fn parts(&mut self) -> Parts<'_> {
+        Parts {
+            registers: &mut self.regs,
+            regions: [&mut self.ram, &mut []],
+            code_map: &mut self.map,
+        }
     }
     fn load(&mut self, clock: &mut Clock<'_>, address: u32, _: u32, _: u8) -> Option<u32> {
         self.read(clock.now(), address)

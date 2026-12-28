@@ -4,7 +4,7 @@
 use crate::testing::Random;
 use crate::{
     Access, At, Builder, Clock, CodeMap, Compiler, FloatMode, FloatOp, Int, Layout, Machine, Next,
-    Patience, Region, Sym, Width,
+    Parts, Patience, Region, Sym, Width,
 };
 use retroflux_cpu::Word;
 
@@ -110,14 +110,12 @@ impl Board {
 }
 
 impl Machine for Board {
-    fn registers(&mut self) -> &mut [u32] {
-        &mut self.registers
-    }
-    fn region(&mut self, index: usize) -> &mut [u8] {
-        [&mut self.ram, &mut self.scratch][index]
-    }
-    fn code_map(&mut self) -> &mut CodeMap {
-        &mut self.map
+    fn parts(&mut self) -> Parts<'_> {
+        Parts {
+            registers: &mut self.registers,
+            regions: [&mut self.ram, &mut self.scratch],
+            code_map: &mut self.map,
+        }
     }
     fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> Option<u32> {
         assert_eq!(note, 0xa5);
@@ -1168,14 +1166,8 @@ impl Changing {
 }
 
 impl Machine for Changing {
-    fn registers(&mut self) -> &mut [u32] {
-        self.board.registers()
-    }
-    fn region(&mut self, index: usize) -> &mut [u8] {
-        self.board.region(index)
-    }
-    fn code_map(&mut self) -> &mut CodeMap {
-        self.board.code_map()
+    fn parts(&mut self) -> Parts<'_> {
+        self.board.parts()
     }
     fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> Option<u32> {
         Some(self.called())
@@ -1233,14 +1225,8 @@ struct Moving {
 }
 
 impl Machine for Moving {
-    fn registers(&mut self) -> &mut [u32] {
-        self.board.registers()
-    }
-    fn region(&mut self, index: usize) -> &mut [u8] {
-        self.board.region(index)
-    }
-    fn code_map(&mut self) -> &mut CodeMap {
-        self.board.code_map()
+    fn parts(&mut self) -> Parts<'_> {
+        self.board.parts()
     }
     fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> Option<u32> {
         Some(0)
@@ -1268,7 +1254,7 @@ fn dies(test: &str, case: &str, act: impl FnOnce()) -> Option<String> {
         Err(_) => {}
     }
     compiler()?;
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
+    let child = this_test()
         .args(["--exact", &format!("tests::{test}"), "--nocapture"])
         .env(CHILD, case)
         .output()
@@ -1535,4 +1521,17 @@ fn only_an_access_with_a_retry_can_be_refused() {
             assert!(said.contains("without a retry"), "{name}: {said}");
         }
     }
+}
+
+// Runs this program again, through an emulator if the tests need one.
+fn this_test() -> std::process::Command {
+    let this = std::env::current_exe().unwrap();
+    let runner = std::env::var("RECOMPILER_TEST_RUNNER").unwrap_or_default();
+    let mut words = runner.split_whitespace();
+    let Some(program) = words.next() else {
+        return std::process::Command::new(this);
+    };
+    let mut command = std::process::Command::new(program);
+    command.args(words).arg(this);
+    command
 }

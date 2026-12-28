@@ -57,9 +57,9 @@ impl<M: Machine> Direct<'_, M> {
     #[inline(always)]
     fn op(&mut self, op: &Op) -> Result<u32, u32> {
         Ok(match *op {
-            Op::Get(slot) => self.machine.registers()[usize::from(slot)],
+            Op::Get(slot) => self.machine.parts().registers[usize::from(slot)],
             Op::Put(slot, value) => {
-                self.machine.registers()[usize::from(slot)] = self.value(value);
+                self.machine.parts().registers[usize::from(slot)] = self.value(value);
                 0
             }
             Op::Bin(bin, a, b) => bin.apply(self.value(a), self.value(b)),
@@ -102,7 +102,7 @@ impl<M: Machine> Direct<'_, M> {
             }
             Op::Fetch(fetch) => {
                 let line = self.layout.slots + usize::from(fetch.line);
-                let holds = &mut self.machine.registers()[line];
+                let holds = &mut self.machine.parts().registers[line];
                 if holds.wrapping_sub(fetch.tag) > fetch.word.into() {
                     *holds = fetch.tag + u32::from(fetch.word);
                     self.charge(fetch.cycles.into());
@@ -123,7 +123,7 @@ impl<M: Machine> Direct<'_, M> {
         let leave = &self.block.leaves[leave as usize];
         for &(slot, value) in self.block.writes(leave) {
             let value = self.value(value);
-            self.machine.registers()[usize::from(slot)] = value;
+            self.machine.parts().registers[usize::from(slot)] = value;
         }
         self.charge(leave.cost as i32);
         self.runtime.pc = self.value(leave.target);
@@ -137,7 +137,7 @@ impl<M: Machine> Direct<'_, M> {
     fn ask<T>(&mut self, offset: u32, ask: impl FnOnce(&mut M, &mut Clock<'_>) -> T) -> T {
         let mut clock = Clock::new(self.runtime, offset);
         let answer = ask(self.machine, &mut clock);
-        clock.stop_if_stale(self.machine.code_map());
+        clock.stop_if_stale(self.machine.parts().code_map);
         answer
     }
 
@@ -194,7 +194,7 @@ impl<M: Machine> Direct<'_, M> {
         if let Some((region, at)) = self.find(access, arg, address) {
             let mut bytes = [0; 4];
             let size = width as usize;
-            bytes[..size].copy_from_slice(&self.machine.region(region)[at..at + size]);
+            bytes[..size].copy_from_slice(&self.machine.parts().regions[region][at..at + size]);
             self.charge_extra(access, region);
             return Some(u32::from_le_bytes(bytes));
         }
@@ -213,9 +213,9 @@ impl<M: Machine> Direct<'_, M> {
         let width = access.width.bytes();
         if let Some((region, at)) = self.find(access, arg, address) {
             let holds_code = self.layout.regions[region].holds_code;
-            if !holds_code || !self.machine.code_map().has_code(at as u32) {
+            if !holds_code || !self.machine.parts().code_map.has_code(at as u32) {
                 let size = width as usize;
-                self.machine.region(region)[at..at + size]
+                self.machine.parts().regions[region][at..at + size]
                     .copy_from_slice(&value.to_le_bytes()[..size]);
                 self.charge_extra(access, region);
                 return Some(());
@@ -235,9 +235,9 @@ impl<M: Machine> Direct<'_, M> {
             return None;
         }
         let changed = self.ask(access.clock, |machine, clock| {
-            let before = machine.code_map().hits();
+            let before = machine.parts().code_map.hits();
             let done = machine.store(clock, address, width, value);
-            let changed = machine.code_map().hits_since(before);
+            let changed = machine.parts().code_map.hits_since(before);
             done.map(|()| changed.iter().any(|&offset| is_ours(offset)))
         });
         if access.retry.is_none() {

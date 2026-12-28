@@ -35,14 +35,12 @@ impl Board {
 }
 
 impl Machine for Board {
-    fn registers(&mut self) -> &mut [u32] {
-        &mut self.regs
-    }
-    fn region(&mut self, _: usize) -> &mut [u8] {
-        &mut self.ram
-    }
-    fn code_map(&mut self) -> &mut CodeMap {
-        &mut self.map
+    fn parts(&mut self) -> Parts<'_> {
+        Parts {
+            registers: &mut self.regs,
+            regions: [&mut self.ram, &mut []],
+            code_map: &mut self.map,
+        }
     }
     fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> Option<u32> {
         None
@@ -289,7 +287,7 @@ fn a_machine_cannot_shrink_its_memory_during_a_call() {
         return;
     }
     let name = "a_machine_cannot_shrink_its_memory_during_a_call";
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
+    let child = this_test()
         .args(["--exact", name, "--nocapture"])
         .env(CHILD, "1")
         .output()
@@ -303,14 +301,8 @@ fn a_machine_cannot_shrink_its_memory_during_a_call() {
 struct Late(Board);
 
 impl Machine for Late {
-    fn registers(&mut self) -> &mut [u32] {
-        self.0.registers()
-    }
-    fn region(&mut self, index: usize) -> &mut [u8] {
-        self.0.region(index)
-    }
-    fn code_map(&mut self) -> &mut CodeMap {
-        self.0.code_map()
+    fn parts(&mut self) -> Parts<'_> {
+        self.0.parts()
     }
     fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> Option<u32> {
         None
@@ -354,4 +346,53 @@ fn shrinking_leaves_only_what_fails() {
     let left: Vec<_> = least.iter().filter(|op| **op != 0).collect();
     assert_eq!((least.len(), left), (50, vec![&7, &41]));
     assert_eq!(shrink(Vec::new(), &0, |_| true), []);
+}
+
+#[test]
+fn a_call_can_read_what_an_earlier_instruction_changed() {
+    for mut compiler in compilers(false) {
+        let mut board = Board::new(Device::Nothing);
+        let left = run(&mut compiler, &mut board, 2, |builder, here| {
+            if here.pc == START {
+                builder.set(2, Sym::Imm(9));
+                return Flow::Next;
+            }
+            // The access can still go back: r2 is as it was before this one.
+            let retry = here.retry(false);
+            builder.set(1, Sym::Imm(7));
+            builder.call_with(0, Sym::Imm(0), here.clock, &[2], &[]);
+            tell_device(builder, Some(retry));
+            Flow::End
+        });
+        assert_eq!((left.pc, left.now), (START + 8, 2));
+        assert_eq!(board.regs[1..3], [7, 9]);
+    }
+}
+
+#[test]
+fn what_a_declined_instruction_recorded_does_not_count() {
+    for mut compiler in compilers(false) {
+        let mut board = Board::new(Device::Nothing);
+        let left = run(&mut compiler, &mut board, 1, |builder, here| {
+            let retry = here.retry(false);
+            builder.call_with(0, Sym::Imm(0), 0, &[], &[3]);
+            tell_device(builder, Some(retry));
+            Flow::Interpret
+        });
+        assert_eq!((left.pc, left.now, left.next), (START, 0, Next::Interpret));
+        assert_eq!(board.regs[3], 0);
+    }
+}
+
+// Runs this program again, through an emulator if the tests need one.
+fn this_test() -> std::process::Command {
+    let this = std::env::current_exe().unwrap();
+    let runner = std::env::var("RECOMPILER_TEST_RUNNER").unwrap_or_default();
+    let mut words = runner.split_whitespace();
+    let Some(program) = words.next() else {
+        return std::process::Command::new(this);
+    };
+    let mut command = std::process::Command::new(program);
+    command.args(words).arg(this);
+    command
 }

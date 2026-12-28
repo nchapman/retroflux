@@ -286,6 +286,8 @@ struct Slot {
     dirty: bool,
     // Differs from what it was at the start of the block.
     changed: bool,
+    // The count of changes after it last did.
+    since: usize,
 }
 
 #[derive(Default)]
@@ -468,6 +470,7 @@ impl Builder {
                 value: Some(value),
                 dirty: true,
                 changed: true,
+                since: inner.changes + 1,
             };
             inner.change(slot, new);
             inner.changes += 1;
@@ -651,17 +654,18 @@ impl Builder {
                 };
                 let mut inner = self.0.borrow_mut();
                 inner.change(slot, clean);
-                inner.given = inner.changes;
+                inner.given = inner.given.max(current.since);
             }
         }
         let result = self.call(id, arg, clock);
         for &slot in changes {
+            let mut inner = self.0.borrow_mut();
             let unknown = Slot {
                 value: None,
                 dirty: false,
                 changed: true,
+                since: inner.changes + 1,
             };
-            let mut inner = self.0.borrow_mut();
             inner.change(slot, unknown);
             inner.changes += 1;
             inner.given = inner.changes;

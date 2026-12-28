@@ -75,9 +75,13 @@ impl Toy {
 
 // 2. How generated code reaches the machine.
 impl Machine for Toy {
-    fn registers(&mut self) -> &mut [u32] { &mut self.regs }
-    fn region(&mut self, _: usize) -> &mut [u8] { &mut self.ram }
-    fn code_map(&mut self) -> &mut CodeMap { &mut self.map }
+    fn parts(&mut self) -> Parts<'_> {
+        Parts {
+            registers: &mut self.regs,
+            regions: [&mut self.ram, &mut []],
+            code_map: &mut self.map,
+        }
+    }
     // Devices would go here.
     fn load(&mut self, _: &mut Clock<'_>, at: u32, _: u32, _: u8) -> Option<u32> {
         Some(self.word(at))

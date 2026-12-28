@@ -77,20 +77,30 @@ pub struct Layout {
     pub exact: bool,
 }
 
-/// A core, as generated code sees it.
-///
-/// Generated code keeps pointers into the first three. They must return the
-/// same memory for as long as one [`Compiler::run`] lasts, whatever the others
-/// do, so replacing it during a call panics. A panic in any of them ends the
-/// process, because it cannot pass through generated code.
-pub trait Machine {
+/// What generated code reaches without asking.
+pub struct Parts<'a> {
     /// Every register that a block can name, by slot. Then one word for each
     /// line of the instruction cache.
-    fn registers(&mut self) -> &mut [u32];
-    /// The memory behind `layout.regions[index]`.
-    fn region(&mut self, index: usize) -> &mut [u8];
+    pub registers: &'a mut [u32],
+    /// The memory behind each of `layout.regions`. Leave the rest empty, as
+    /// with `&mut []`.
+    pub regions: [&'a mut [u8]; 2],
     /// Compiled words of the region that holds code.
-    fn code_map(&mut self) -> &mut CodeMap;
+    pub code_map: &'a mut CodeMap,
+}
+
+/// A core, as generated code sees it.
+///
+/// A panic in any of these ends the process, because it cannot pass through
+/// generated code.
+pub trait Machine {
+    /// Everything at once, so that getting one cannot move another. Mark it
+    /// `#[inline]`: it is called often.
+    ///
+    /// Generated code keeps pointers into these. They must be the same memory
+    /// for as long as one [`Compiler::run`] lasts, whatever the other methods
+    /// do, so replacing it during a call panics.
+    fn parts(&mut self) -> Parts<'_>;
     /// A read that missed its region. Return the low bytes of the result.
     ///
     /// `None` refuses: nothing happened, and the core will interpret the
@@ -361,16 +371,15 @@ pub(crate) fn describe(access: &crate::Access) -> u32 {
 fn return_to_code<M: Machine>(machine: &mut M, mut clock: Clock<'_>) {
     let runtime = &*clock.runtime;
     // Generated code has these addresses in registers, and checks no lengths.
-    let registers = machine.registers();
-    let mut same = std::ptr::eq(registers.as_ptr(), runtime.registers);
-    same &= registers.len() == runtime.words;
-    for (index, &region) in runtime.regions.iter().enumerate() {
-        if !region.is_null() {
-            let memory = machine.region(index);
-            same &= std::ptr::eq(memory.as_ptr(), region) && memory.len() == runtime.sizes[index];
-        }
+    let parts = machine.parts();
+    let mut same = std::ptr::eq(parts.registers.as_ptr(), runtime.registers);
+    same &= parts.registers.len() == runtime.words;
+    for (index, memory) in parts.regions.iter().enumerate() {
+        let region = runtime.regions[index];
+        same &= region.is_null()
+            || std::ptr::eq(memory.as_ptr(), region) && memory.len() == runtime.sizes[index];
     }
-    let map = machine.code_map();
+    let map = parts.code_map;
     same &= runtime.pages.is_null()
         || std::ptr::eq(map.pages().as_ptr(), runtime.pages) && map.size() == runtime.sizes[0];
     assert!(same, "a machine replaced its memory while it ran");
@@ -462,9 +471,9 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
                 }
             }
             Kind::Store { .. } => {
-                let before = machine.code_map().hits();
+                let before = machine.parts().code_map.hits();
                 let done = machine.store(&mut clock, address, width, value);
-                let changed = machine.code_map().hits_since(before);
+                let changed = machine.parts().code_map.hits_since(before);
                 let ours = |again| changed.iter().any(|&at| misses.in_block(again, at));
                 refused = done.is_none() || again.is_some_and(ours);
             }
@@ -473,7 +482,7 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
         return_to_code(machine, clock);
     }
     if let (true, Some(again)) = (refused, again) {
-        let registers = machine.registers();
+        let registers = machine.parts().registers;
         for &(slot, kept) in misses.writes(again) {
             registers[usize::from(slot)] = read(kept);
         }
@@ -727,8 +736,8 @@ impl Compiler {
         translate: impl FnOnce(&mut M, &Builder),
     ) -> Left {
         let at = at.into();
-        if machine.code_map().is_stale() {
-            self.discard(machine.code_map());
+        if machine.parts().code_map.is_stale() {
+            self.discard(machine.parts().code_map);
         }
         let block = match self.by_start.get(&at) {
             Some(&block) => block,
@@ -736,7 +745,7 @@ impl Compiler {
                 let mut builder = std::mem::take(&mut self.builder);
                 builder.reset(self.layout.slots, self.layout.lines, at.context);
                 translate(machine, &builder);
-                let block = self.add(at, builder.block(), machine.code_map());
+                let block = self.add(at, builder.block(), machine.parts().code_map);
                 self.builder = builder;
                 block
             }
@@ -773,7 +782,7 @@ impl Compiler {
         };
         let mut next = block;
         loop {
-            let block = self.lose_patience(next, machine.code_map());
+            let block = self.lose_patience(next, machine.parts().code_map);
             let Compiled { body, longest, .. } = &self.blocks[block as usize];
             let fits = i64::from(*longest) <= i64::from(runtime.budget);
             match body {
@@ -835,17 +844,20 @@ impl Compiler {
         runtime.targets = self.targets.as_ptr();
         // Generated code checks no bounds, so these checks are what makes it
         // stay inside.
-        let registers = machine.registers();
+        let Parts {
+            registers,
+            regions,
+            code_map: map,
+        } = machine.parts();
         assert!(registers.len() >= self.layout.slots + self.layout.lines);
         runtime.registers = registers.as_mut_ptr();
         runtime.words = registers.len();
         for (i, region) in self.layout.regions.iter().enumerate() {
-            let memory = machine.region(i);
+            let memory = &mut *regions[i];
             assert_eq!(memory.len(), region.size as usize);
             runtime.regions[i] = memory.as_mut_ptr();
             runtime.sizes[i] = memory.len();
             if region.holds_code {
-                let map = machine.code_map();
                 assert_eq!(map.size(), region.size as usize);
                 runtime.pages = map.pages().as_ptr();
             }
