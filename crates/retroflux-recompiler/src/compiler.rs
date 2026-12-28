@@ -18,7 +18,7 @@ use std::ffi::c_void;
 #[derive(Clone, Copy, Debug)]
 pub struct Region {
     /// Addresses belong to it if `address & mask == value`. No address can
-    /// belong to two regions.
+    /// belong to two regions. It has no bits below `size`.
     pub mask: u32,
     /// See `mask`, which has every bit that is set here.
     pub value: u32,
@@ -32,6 +32,11 @@ pub struct Region {
 impl Region {
     pub(crate) fn contains(&self, address: u32) -> bool {
         address & self.mask == self.value
+    }
+
+    /// Whether [`crate::Builder::prefetch`] needs no machine for `address`.
+    pub(crate) fn can_prefetch(&self, address: u32) -> bool {
+        address & 3 == 0 && self.contains(address)
     }
 
     /// The offset of what is at `address`, if code can be there.
@@ -48,11 +53,83 @@ impl Region {
     };
 }
 
-/// How generated code left, or can leave.
+/// Instructions that send 32 bytes from the second region to a device, as store
+/// queues do. Generated code can keep those bytes and go on, and hand over
+/// several at once with [`Machine::receive`]. The first region has to hold code.
+#[derive(Clone, Copy, Debug)]
+pub struct Burst {
+    /// What [`crate::Builder::prefetch`] sends if `address & mask == value`.
+    /// It names 32 bytes by their offset in the region, and its low bits do not
+    /// matter. None of these addresses is in the first region.
+    pub mask: u32,
+    /// See `mask`.
+    pub value: u32,
+    /// Only if the first word has any of these bits. The machine is called at
+    /// once for the others.
+    pub needs: u32,
+}
+
+/// What a machine does with a [`Burst`], which lets generated code do it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Receives {
+    /// It has to be called for each.
+    Calls,
+    /// What [`Machine::call`] would do depends on nothing but the bytes of the
+    /// burst and of those before it, so [`Machine::receive`] can come later.
+    Later,
+    /// It writes any 32 bytes of the second region to the first, at the offset
+    /// that the address has there. This goes for all addresses of the second
+    /// region and whatever the first word is.
+    Copies,
+}
+
+/// A branch to another block.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Branch {
+    pub site: u32,
+    /// Where it leads while there is no such block.
+    pub home: u32,
+    /// For one that does not reach everything: where the branch at `home` goes
+    /// meanwhile. That one does.
+    pub over: Option<u32>,
+}
+
+/// By which site generated code left, and what comes next, in one number. The
+/// code says so itself, because the runtime would have to look it up in memory
+/// that left the caches long ago.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub(crate) struct Out(pub u32);
+
+impl Out {
+    /// Not by a site. Then the runtime has said the rest.
+    const ELSEWHERE: Self = Self(0);
+
+    pub fn new(site: u32, next: Next) -> Self {
+        let next = match next {
+            Next::Run => 1,
+            Next::Interpret => 2,
+            Next::Finish => 3,
+        };
+        Self(site << 2 | next)
+    }
+
+    fn get(self) -> Option<(u32, Next)> {
+        let next = match self.0 & 3 {
+            0 => return None,
+            1 => Next::Run,
+            2 => Next::Interpret,
+            _ => Next::Finish,
+        };
+        Some((self.0 >> 2, next))
+    }
+}
+
+/// How generated code can leave.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Way {
     /// Where the branch is that can go straight to another block, if any.
-    pub branch: Option<u32>,
+    pub branch: Option<Branch>,
     /// Without an address, if that is computed.
     pub to: At,
     pub next: Next,
@@ -69,6 +146,8 @@ pub struct Layout {
     pub lines: usize,
     /// At most two. Put the busiest first. Only the first can hold code.
     pub regions: Vec<Region>,
+    /// What generated code may keep for later, if anything.
+    pub burst: Option<Burst>,
     /// Bytes in the shortest instruction, a power of two of at most 16.
     pub shortest: u32,
     /// Whether to start only blocks that end by the deadline. The core
@@ -119,6 +198,20 @@ pub trait Machine {
     fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()>;
     /// Whatever the core chose to leave to Rust with [`Builder::call`].
     fn call(&mut self, clock: &mut Clock<'_>, id: u32, arg: u32) -> u32;
+    /// What to do with each [`Layout::burst`] now. Asked at the start and after
+    /// every other method, and holds until the next one.
+    #[inline]
+    fn receives(&mut self) -> Receives {
+        Receives::Calls
+    }
+    /// Take bursts, the oldest first. This comes before any other method, and
+    /// before [`Compiler::run`] returns, so the machine sees everything in
+    /// order. It must neither overwrite code nor need the time, and it must not
+    /// touch the registers or regions in [`Self::parts`], which generated code may
+    /// have used since.
+    fn receive(&mut self, _bursts: &[[u8; 32]]) {
+        unreachable!("only after `Receives::Later`");
+    }
 }
 
 // Cycles that one run gets at most, however far away the deadline is.
@@ -174,8 +267,8 @@ impl<'a> Clock<'a> {
 // Windows has its own convention for x86-64. Use one for every system there.
 #[cfg(target_arch = "x86_64")]
 macro_rules! callable {
-    ($(fn $name:ident $(<$machine:ident>)? ($($arg:ident: $kind:ty),*) $(-> $result:ty)? $body:block)*) => {
-        $(extern "sysv64" fn $name$(<$machine: Machine>)?($($arg: $kind),*) $(-> $result)? $body)*
+    ($(fn $name:ident $(<$machine:ident, $bursts:ident>)? ($($arg:ident: $kind:ty),*) $(-> $result:ty)? $body:block)*) => {
+        $(extern "sysv64" fn $name$(<$machine: Machine, const $bursts: bool>)?($($arg: $kind),*) $(-> $result)? $body)*
     };
     (type $name:ident = fn($($kind:ty),*) $(-> $result:ty)?) => {
         type $name = extern "sysv64" fn($($kind),*) $(-> $result)?;
@@ -183,8 +276,8 @@ macro_rules! callable {
 }
 #[cfg(not(target_arch = "x86_64"))]
 macro_rules! callable {
-    ($(fn $name:ident $(<$machine:ident>)? ($($arg:ident: $kind:ty),*) $(-> $result:ty)? $body:block)*) => {
-        $(extern "C" fn $name$(<$machine: Machine>)?($($arg: $kind),*) $(-> $result)? $body)*
+    ($(fn $name:ident $(<$machine:ident, $bursts:ident>)? ($($arg:ident: $kind:ty),*) $(-> $result:ty)? $body:block)*) => {
+        $(extern "C" fn $name$(<$machine: Machine, const $bursts: bool>)?($($arg: $kind),*) $(-> $result)? $body)*
     };
     (type $name:ident = fn($($kind:ty),*) $(-> $result:ty)?) => {
         type $name = extern "C" fn($($kind),*) $(-> $result)?;
@@ -202,11 +295,10 @@ callable!(type MulAddFn = fn(*mut Runtime, u32, u32, u32) -> u32);
 #[repr(C)]
 pub(crate) struct Runtime {
     pub budget: i32,
-    // Where generated code left, and by which site plus one. Zero if it was
-    // not generated code, which then says more below.
+    // Where generated code left, and how.
     pub pc: u32,
-    pub site: u32,
     pub context: u32,
+    pub site: Out,
     pub next: Next,
     pub deadline: u64,
     pub load: LoadFn,
@@ -215,11 +307,17 @@ pub(crate) struct Runtime {
     pub miss: MissFn,
     divide: [DivideFn; 2],
     mul_add: [MulAddFn; 2],
+    // The mask of the first region, and the two lowest bits, for hosts that
+    // keep it in a register.
+    pub first_mask: u32,
     // How the host computes now, by `FloatMode::number`, and the register
     // that says so for each. The first is what Rust expects.
     pub mode: u32,
     pub controls: [u32; FloatMode::COUNT],
     pub targets: *const Target,
+    // How many bursts wait there, or `CLOSED`.
+    pub waiting: u32,
+    pub bursts: *mut [u8; 32],
     // Of generated code, while it runs.
     pub stack: *mut u32,
     // For misses.
@@ -270,10 +368,39 @@ impl Runtime {
         crate::memory::set_control(self.controls[0], values)
     }
 
+    // Hand over what generated code kept, before the machine does anything else.
+    #[inline(always)]
+    fn deliver<M: Machine>(&mut self, machine: &mut M) {
+        let count = std::mem::take(&mut self.waiting);
+        if (1..=MOST_BURSTS).contains(&count) {
+            // SAFETY: generated code wrote so many, to memory that `enter` lent
+            // for as long as it runs. Nothing writes there during this call.
+            let bursts = unsafe { std::slice::from_raw_parts(self.bursts, count as usize) };
+            machine.receive(bursts);
+        }
+    }
+
+    // Before generated code goes on.
+    #[inline(always)]
+    fn collect<M: Machine>(&mut self, machine: &mut M) {
+        self.waiting = match machine.receives() {
+            Receives::Later => 0,
+            Receives::Calls => CLOSED,
+            Receives::Copies => COPIES,
+        };
+    }
+
     pub(crate) fn now(&self) -> u64 {
         self.deadline.wrapping_sub_signed(i64::from(self.budget))
     }
 }
+
+/// More than this do not wait at once.
+pub(crate) const MOST_BURSTS: u32 = 32;
+// None may, and none do.
+const CLOSED: u32 = MOST_BURSTS + 1;
+// Nor here, where they go straight to the first region.
+pub(crate) const COPIES: u32 = MOST_BURSTS + 2;
 
 /// Where to find the block for an address that was computed. Hosts with 64 bits
 /// compare the first two at once.
@@ -299,7 +426,9 @@ impl Target {
     }
 }
 
-pub(crate) const TARGETS: usize = 4096;
+// Code this many instructions apart shares an entry, and only entries in use take
+// room in the caches.
+pub(crate) const TARGETS: usize = 65536;
 
 /// Said when a machine breaks the rule on [`Machine::load`].
 pub(crate) const REFUSED: &str = "a machine refused an access that was recorded without a retry";
@@ -373,7 +502,11 @@ pub(crate) fn describe(access: &crate::Access) -> u32 {
 
 /// What has to hold before generated code goes on after a call.
 #[inline(always)]
-fn return_to_code<M: Machine>(machine: &mut M, mut clock: Clock<'_>) {
+fn return_to_code<M: Machine, const BURSTS: bool>(machine: &mut M, mut clock: Clock<'_>) {
+    // First, because this may change the machine too.
+    if BURSTS {
+        clock.runtime.collect(machine);
+    }
     let runtime = &*clock.runtime;
     // Generated code has these addresses in registers, and checks no lengths.
     let parts = machine.parts();
@@ -408,46 +541,56 @@ fn return_to_code<M: Machine>(machine: &mut M, mut clock: Clock<'_>) {
 }
 
 callable! {
-fn load<M>(runtime: *mut Runtime, address: u32, about: u32) -> u32 {
+fn load<M, BURSTS>(runtime: *mut Runtime, address: u32, about: u32) -> u32 {
     // SAFETY: `run` made the runtime and its machine pointer from exclusive
     // borrows of these types, which last until generated code returns.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
     let [address] = runtime.compute_as_usual([address]);
+    if BURSTS {
+        runtime.deliver(machine);
+    }
     let mut clock = Clock {
         runtime,
         offset: about >> 16,
     };
     let value = machine.load(&mut clock, address, about & 0xff, (about >> 8) as u8);
-    return_to_code(machine, clock);
+    return_to_code::<M, BURSTS>(machine, clock);
     value.expect(REFUSED)
 }
 
-fn store<M>(runtime: *mut Runtime, address: u32, about: u32, value: u32) {
+fn store<M, BURSTS>(runtime: *mut Runtime, address: u32, about: u32, value: u32) {
     // SAFETY: as for `load`.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
     let [address, value] = runtime.compute_as_usual([address, value]);
+    if BURSTS {
+        runtime.deliver(machine);
+    }
     let mut clock = Clock {
         runtime,
         offset: about >> 16,
     };
     let done = machine.store(&mut clock, address, about & 0xff, value);
-    return_to_code(machine, clock);
+    return_to_code::<M, BURSTS>(machine, clock);
     done.expect(REFUSED);
 }
 
-fn call<M>(runtime: *mut Runtime, id: u32, offset: u32, arg: u32) -> u32 {
+fn call<M, BURSTS>(runtime: *mut Runtime, id: u32, offset: u32, arg: u32) -> u32 {
     // SAFETY: as for `load`.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
     let [arg] = runtime.compute_as_usual([arg]);
+    if BURSTS {
+        runtime.deliver(machine);
+    }
     let mut clock = Clock { runtime, offset };
     let value = machine.call(&mut clock, id, arg);
-    return_to_code(machine, clock);
+    return_to_code::<M, BURSTS>(machine, clock);
     value
 }
 
-// An access that generated code could not do, with every register on the stack.
+// An access that generated code could not do, with the registers that matter on
+// the stack.
 // Returns where to go on.
-fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
+fn miss<M, BURSTS>(runtime: *mut Runtime, number: u32) -> usize {
     // SAFETY: as for `load`.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
     // SAFETY: `run` made this from what the compiler keeps, which nothing
@@ -466,6 +609,9 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
         Kind::Store { value } => read(value),
     };
     let [address, value] = runtime.compute_as_usual([read(miss.address), value]);
+    if BURSTS {
+        runtime.deliver(machine);
+    }
     let again = miss.again.as_ref();
     let mut refused = again.is_some_and(|again| {
         let computed = matches!(miss.address, Kept::Word(_));
@@ -492,15 +638,19 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
                 }
             }
             Kind::Store { .. } => {
-                let before = machine.parts().code_map.hits();
-                let done = machine.store(&mut clock, address, width, value);
-                let changed = machine.parts().code_map.hits_since(before);
-                let ours = |again| changed.iter().any(|&at| misses.in_block(again, at));
-                refused = done.is_none() || again.is_some_and(ours);
+                // Only an access with a retry can do anything about it.
+                if again.is_some() {
+                    machine.parts().code_map.listen();
+                }
+                refused = machine.store(&mut clock, address, width, value).is_none();
+                if let Some(again) = again {
+                    let written = machine.parts().code_map.heard();
+                    refused |= written.iter().any(|&at| misses.in_block(again, at));
+                }
             }
         }
         assert!(!refused || again.is_some(), "{REFUSED}");
-        return_to_code(machine, clock);
+        return_to_code::<M, BURSTS>(machine, clock);
     }
     if let (true, Some(again)) = (refused, again) {
         let registers = machine.parts().registers;
@@ -509,12 +659,26 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
         }
         runtime.budget = runtime.budget.wrapping_sub(again.cost as i32);
         (runtime.pc, runtime.context) = (again.at.pc, again.at.context);
-        (runtime.site, runtime.next) = (0, Next::Interpret);
+        (runtime.site, runtime.next) = (Out::ELSEWHERE, Next::Interpret);
         return runtime.left;
     }
     runtime.base + miss.back as usize
 }
 
+}
+
+// Most machines have no bursts, and calls are frequent. So those that have none
+// do not look for any.
+fn functions<M: Machine, const BURSTS: bool>() -> (LoadFn, StoreFn, CallFn, MissFn) {
+    (
+        load::<M, BURSTS>,
+        store::<M, BURSTS>,
+        call::<M, BURSTS>,
+        miss::<M, BURSTS>,
+    )
+}
+
+callable! {
 // For hosts that round the product too.
 fn mul_add_flushed(runtime: *mut Runtime, a: u32, b: u32, c: u32) -> u32 {
     // SAFETY: `run` made the runtime.
@@ -605,6 +769,8 @@ struct Compiled {
     // The most cycles that it can take.
     longest: u32,
     sources: Vec<(u32, u32)>,
+    // See `Block::read`.
+    read: Vec<u32>,
     // Sites that jump straight here.
     incoming: Vec<u32>,
 }
@@ -636,10 +802,18 @@ pub struct Compiler {
     operations: usize,
     // Results of the operations in one of them.
     values: Vec<u32>,
+    // For generated code, see `Burst`.
+    bursts: Box<[[u8; 32]]>,
     stats: Stats,
     // Kept for the memory it has.
     builder: Builder,
+    // How often blocks had to go because a word changed.
+    changes: HashMap<u32, u32, Spread>,
 }
+
+/// A constant that changed so often is read instead. That must make no
+/// difference to the guest, for a loaded state does not tell what changed.
+const OFTEN: u32 = 16;
 
 /// Addresses are already distinct. Spread them without the cost of `SipHash`.
 #[derive(Clone, Copy, Default)]
@@ -689,8 +863,25 @@ impl Compiler {
             assert!(region.size.is_power_of_two() && region.size >= least);
             assert!(!region.holds_code || i == 0, "code outside region 0");
             assert!(
+                region.mask & (region.size - 1) == 0,
+                "a mask with bits below the size"
+            );
+            assert!(
                 region.value & !region.mask == 0,
                 "a region that no address belongs to"
+            );
+        }
+        if let Some(burst) = layout.burst {
+            let [first, from] = layout.regions[..] else {
+                panic!("bursts come from a second region");
+            };
+            assert!(from.size >= 32, "no room for a burst");
+            // Then it has room as well, and copies can look at the code map.
+            assert!(first.holds_code, "bursts need code in the first region");
+            assert!(burst.value & !burst.mask == 0, "a burst without an address");
+            assert!(
+                (burst.value ^ first.value) & burst.mask & first.mask != 0,
+                "a burst from the first region"
             );
         }
         if let [a, b] = layout.regions[..] {
@@ -720,8 +911,10 @@ impl Compiler {
             recorded: VecDeque::new(),
             operations: 0,
             values: Vec::new(),
+            bursts: vec![[0; 32]; MOST_BURSTS as usize].into(),
             stats: Stats::default(),
             builder: Builder::default(),
+            changes: HashMap::default(),
         }
     }
 
@@ -758,7 +951,8 @@ impl Compiler {
     /// Run guest code from `at` until about `deadline`.
     ///
     /// `translate` is called for a start that has not come up before. If it
-    /// records nothing then the answer is to interpret, now and later.
+    /// records nothing then the answer is to interpret, now and later. It may be
+    /// called again right away, and then has to record the same.
     ///
     /// # Panics
     /// If the machine does not match the layout, or `translate` records a block
@@ -769,40 +963,37 @@ impl Compiler {
         at: impl Into<At>,
         now: u64,
         deadline: u64,
-        translate: impl FnOnce(&mut M, &Builder),
+        mut translate: impl FnMut(&mut M, &Builder),
     ) -> Left {
         let at = at.into();
         if machine.parts().code_map.is_stale() {
             self.discard(machine.parts().code_map);
         }
-        let block = match self.by_start.get(&at) {
-            Some(&block) => block,
-            None => {
-                let mut builder = std::mem::take(&mut self.builder);
-                builder.reset(self.layout.slots, self.layout.lines, at.context);
-                translate(machine, &builder);
-                let block = self.add(at, builder.block(), machine.parts().code_map);
-                self.builder = builder;
-                block
-            }
-        };
         let budget = deadline.saturating_sub(now).min(MOST_TIME) as i32;
+        let (load, store, call, miss) = if self.layout.burst.is_some() {
+            functions::<M, true>()
+        } else {
+            functions::<M, false>()
+        };
         let mut runtime = Runtime {
             budget,
             pc: at.pc,
-            site: 0,
+            site: Out::ELSEWHERE,
             context: at.context,
             next: Next::Run,
             deadline: now + u64::from(budget.unsigned_abs()),
-            load: load::<M>,
-            store: store::<M>,
-            call: call::<M>,
-            miss: miss::<M>,
+            load,
+            store,
+            call,
+            miss,
             divide: [divide_unsigned, divide_signed],
             mul_add: [mul_add, mul_add_flushed],
+            first_mask: self.layout.regions.first().map_or(0, |r| r.mask | 3),
             mode: 0,
             controls: [0; FloatMode::COUNT],
             targets: std::ptr::null(),
+            waiting: CLOSED,
+            bursts: std::ptr::null_mut(),
             stack: std::ptr::null_mut(),
             code: self.layout.regions.first().copied().unwrap_or(Region::NONE),
             misses: std::ptr::null(),
@@ -816,9 +1007,27 @@ impl Compiler {
             sizes: [0; 2],
             follows: 0,
         };
-        let mut next = block;
+        let mut is_first = true;
         loop {
-            let mut block = next;
+            let at = At {
+                pc: runtime.pc,
+                context: runtime.context,
+            };
+            if let Some(code) = self.find(at) {
+                self.enter(&mut runtime, machine, code);
+                if runtime.next != Next::Run || runtime.budget <= 0 {
+                    break;
+                }
+                is_first = false;
+                continue;
+            }
+            let mut block = match self.by_start.get(&at) {
+                Some(&block) => block,
+                None if is_first => self.record(at, machine, &mut translate),
+                // Anything new is for the core to record.
+                None => break,
+            };
+            is_first = false;
             if let Body::Recorded(recorded) = &self.blocks[block as usize].body
                 && recorded.runs.is_some()
             {
@@ -836,21 +1045,14 @@ impl Compiler {
                     direct::run(block, &self.layout, machine, &mut runtime, values, missed);
                 }
                 Body::Generated(entry) => {
-                    let entry = *entry;
-                    self.enter(&mut runtime, machine, entry);
+                    let code = self.code.address(*entry);
+                    let index = target_index(at, self.layout.shortest.ilog2());
+                    self.targets[index] = Target::new(at, code);
+                    self.enter(&mut runtime, machine, code);
                 }
             }
             if runtime.next != Next::Run || runtime.budget <= 0 {
                 break;
-            }
-            // Anything new is for the core to record.
-            let at = At {
-                pc: runtime.pc,
-                context: runtime.context,
-            };
-            match self.by_start.get(&at) {
-                Some(&block) => next = block,
-                None => break,
             }
         }
         let after = runtime.now();
@@ -870,22 +1072,60 @@ impl Compiler {
         }
     }
 
-    // Run generated code from `entry`, which is that of the block at
-    // `runtime.pc`.
-    fn enter<M: Machine>(&mut self, runtime: &mut Runtime, machine: &mut M, entry: u32) {
-        let code = self.code.address(entry);
-        let at = At {
-            pc: runtime.pc,
-            context: runtime.context,
-        };
-        let shift = self.layout.shortest.ilog2();
-        self.targets[target_index(at, shift)] = Target::new(at, code);
-        runtime.site = 0;
+    #[cold]
+    fn record<M: Machine>(
+        &mut self,
+        at: At,
+        machine: &mut M,
+        translate: &mut impl FnMut(&mut M, &Builder),
+    ) -> u32 {
+        let mut builder = std::mem::take(&mut self.builder);
+        builder.reset(self.layout.slots, self.layout.lines, at.context);
+        translate(machine, &builder);
+        let block = builder.block();
+        let variable = |at: &u32| self.changes.get(at).is_some_and(|&n| n >= OFTEN);
+        let read: Vec<u32> = block.constants.iter().copied().filter(variable).collect();
+        let regions = self.layout.regions.iter();
+        let home = regions.zip(0..).find(|(region, _)| region.holds_code);
+        if let (false, false, Some((region, i))) = (read.is_empty(), block.ops.is_empty(), home) {
+            let held = block.clone();
+            builder.reset(self.layout.slots, self.layout.lines, at.context);
+            builder.read_first(&read, (i, region.value));
+            translate(machine, &builder);
+            if !builder.block().stands_for(&held) {
+                let id = self.add(at, &held, machine.parts().code_map);
+                self.builder = builder;
+                return id;
+            }
+        }
+        let id = self.add(at, builder.block(), machine.parts().code_map);
+        self.builder = builder;
+        id
+    }
+
+    // The code for `at`, if generated code could go there by itself. Unlike
+    // everything else about a block, this is likely to be in the caches.
+    #[inline]
+    fn find(&self, at: At) -> Option<usize> {
+        // Then there also has to be time for all of the block.
+        if self.layout.exact {
+            return None;
+        }
+        let target = &self.targets[target_index(at, self.layout.shortest.ilog2())];
+        (target.at() == at).then_some(target.code)
+    }
+
+    // Run generated code, which is that of the block at `runtime.pc`.
+    fn enter<M: Machine>(&mut self, runtime: &mut Runtime, machine: &mut M, code: usize) {
+        runtime.site = Out::ELSEWHERE;
         self.stats.runs += 1;
         if self.has_floats {
             runtime.controls = crate::memory::controls();
         }
         runtime.targets = self.targets.as_ptr();
+        if self.layout.burst.is_some() {
+            runtime.collect(machine);
+        }
         // Generated code checks no bounds, so these checks are what makes it
         // stay inside.
         let Parts {
@@ -906,13 +1146,20 @@ impl Compiler {
         }
         runtime.pages = map.pages().as_ptr();
         runtime.follows = map.size();
+        runtime.bursts = self.bursts.as_mut_ptr();
         runtime.machine = std::ptr::from_mut(machine).cast();
         self.code.run(runtime, code);
         runtime.compute_as_usual([]);
-        if let Some(id) = runtime.site.checked_sub(1) {
-            let Way { to, next, .. } = self.sites[id as usize].way;
-            (runtime.context, runtime.next) = (to.context, next);
-            self.link(id);
+        if self.layout.burst.is_some() {
+            runtime.deliver(machine);
+        }
+        if let Some((site, next)) = runtime.site.get() {
+            runtime.next = next;
+            // Without any time left, that may be why it is here. Then there is
+            // nothing to link, or there will be another chance.
+            if next == Next::Run && runtime.budget > 0 {
+                self.link(site);
+            }
         }
     }
 
@@ -937,24 +1184,22 @@ impl Compiler {
                 missed: vec![false; block.ops.len()].into(),
             }))
         };
-        self.insert(at, body, block.longest(), &block.sources, map)
+        self.insert(at, body, block, map)
     }
 
-    fn insert(
-        &mut self,
-        at: At,
-        body: Body,
-        longest: u32,
-        sources: &[(u32, u32)],
-        map: &mut CodeMap,
-    ) -> u32 {
+    fn insert(&mut self, at: At, body: Body, block: &Block, map: &mut CodeMap) -> u32 {
         let id = self.blocks.len() as u32;
         if let Body::Recorded(recorded) = &body {
             self.make_room(recorded.block.ops.len(), map);
             self.recorded.push_back(id);
         }
-        for &(start, end) in sources {
+        for &(start, end) in &block.sources {
             map.mark(start, end);
+        }
+        for &at in &block.read {
+            map.watch(at);
+        }
+        for (start, end) in block.itself() {
             for page in CodeMap::page(start)..=CodeMap::page(end - 4) {
                 let blocks = self.by_page.entry(page).or_default();
                 if blocks.last() != Some(&id) {
@@ -965,8 +1210,9 @@ impl Compiler {
         self.blocks.push(Compiled {
             at,
             body,
-            longest,
-            sources: sources.to_vec(),
+            longest: block.longest(),
+            sources: block.sources.clone(),
+            read: block.read.clone(),
             incoming: Vec::new(),
         });
         self.by_start.insert(at, id);
@@ -1019,7 +1265,7 @@ impl Compiler {
         }
         self.credit = self.credit.saturating_sub(operations);
         let compiled = &mut self.blocks[id as usize];
-        let (at, longest) = (compiled.at, compiled.longest);
+        let at = compiled.at;
         let body = std::mem::replace(&mut compiled.body, Body::Declined);
         let Body::Recorded(mut recorded) = body else {
             unreachable!("just seen")
@@ -1031,7 +1277,7 @@ impl Compiler {
         let mut id = id;
         if matches!(emitted, Err(Refused::Full)) {
             self.clear(map);
-            id = self.insert(at, Body::Declined, longest, &block.sources, map);
+            id = self.insert(at, Body::Declined, block, map);
             emitted = self.code.emit(at, block, missed, &self.layout, 0);
         }
         self.blocks[id as usize].body = if let Ok(entry) = emitted {
@@ -1039,7 +1285,7 @@ impl Compiler {
             self.has_floats |= block
                 .ops
                 .iter()
-                .any(|op| matches!(op, Op::Float(..) | Op::Dot(..)));
+                .any(|op| matches!(op, Op::Float(..) | Op::Dot(..) | Op::Transform(..)));
             let sites = self.code.sites().iter();
             self.sites
                 .extend(sites.map(|&way| Site { way, linked: false }));
@@ -1085,6 +1331,9 @@ impl Compiler {
                     .any(|&(start, end)| (start..end).contains(&offset))
             };
             let dead: Vec<u32> = ids.iter().copied().filter(hit).collect();
+            if !dead.is_empty() {
+                *self.changes.entry(offset).or_default() += 1;
+            }
             for id in dead {
                 self.stats.discarded += 1;
                 self.remove(id, map);
@@ -1094,7 +1343,9 @@ impl Compiler {
 
     fn remove(&mut self, id: u32, map: &mut CodeMap) {
         let block = &mut self.blocks[id as usize];
-        let (at, sources) = (block.at, std::mem::take(&mut block.sources));
+        let (at, mut sources) = (block.at, std::mem::take(&mut block.sources));
+        let read = std::mem::take(&mut block.read);
+        sources.extend(read.into_iter().map(|at| (at, at + 4)));
         let body = std::mem::replace(&mut block.body, Body::Declined);
         if let Body::Recorded(recorded) = body {
             self.operations -= recorded.block.ops.len();
@@ -1124,8 +1375,12 @@ impl Compiler {
                     (page + 1) << CodeMap::PAGE_SHIFT,
                 );
                 for &other in ids.iter() {
-                    for &(start, end) in &self.blocks[other as usize].sources {
+                    let other = &self.blocks[other as usize];
+                    for &(start, end) in &other.sources {
                         map.mark(start.max(first), end.min(last));
+                    }
+                    for &at in other.read.iter().filter(|&&at| CodeMap::page(at) == page) {
+                        map.watch(at);
                     }
                 }
             }

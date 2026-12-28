@@ -3,7 +3,7 @@
 mod encode;
 
 use crate::compiler::{Runtime, TARGETS, Target, scatter};
-use crate::emit::{Assembler, Function, Label, Operand, R};
+use crate::emit::{Assembler, Function, Label, Operand, Origin, R};
 use crate::ir::{Bin, Cond};
 use crate::{CodeMap, FloatMode, FloatOp, Region, Width};
 use encode::{AX, Alu, BP, BX, CX, Cc, DI, DX, E, Encoder, F, Fp, SI, SP, Shift, Unary};
@@ -29,7 +29,7 @@ const BUDGET: u32 = offset_of!(Runtime, budget) as u32;
 
 pub(crate) struct Asm {
     e: Encoder,
-    origin: u32,
+    origin: Origin,
 }
 
 fn r(r: R) -> E {
@@ -85,7 +85,7 @@ impl Asm {
         self.e.fp(Fp::Compare, d, d);
         let number = self.e.branch(Cc::Np);
         self.number_from(d, 0x7fc0_0000);
-        self.e.bind(number);
+        self.e.bind(number, 0);
     }
 
     // It also has one answer for everything that is out of range.
@@ -181,15 +181,15 @@ impl Asm {
         }
         let done = self.e.jump_ahead();
         let negated = negate.map(|negate| {
-            self.e.bind(negate);
+            self.e.bind(negate, 0);
             self.e.unary(Unary::Neg, AX);
             self.e.jump_ahead()
         });
-        self.e.bind(zero);
+        self.e.bind(zero, 0);
         self.e.imm(AX, 0);
-        self.e.bind(done);
+        self.e.bind(done, 0);
         if let Some(negated) = negated {
-            self.e.bind(negated);
+            self.e.bind(negated, 0);
         }
         self.e.mov(d, AX);
     }
@@ -215,19 +215,23 @@ impl Assembler for Asm {
     ];
     // Not every processor can.
     const FUSES: bool = false;
+    const TRANSFORMS: bool = false;
     const STACK: u32 = FRAME / 4;
     const DIVIDES: bool = true;
-    const SITE: u32 = 5;
 
     fn new(origin: u32, buffer: Vec<u8>) -> Self {
         Self {
             e: Encoder::new(buffer),
-            origin,
+            origin: Origin::new(origin),
         }
     }
 
     fn here(&self) -> u32 {
-        self.origin + self.e.len()
+        self.origin.at(self.e.len())
+    }
+
+    fn go_to(&mut self, place: u32) {
+        self.origin.go_to(place, self.e.len());
     }
 
     fn finish(self) -> Vec<u8> {
@@ -250,6 +254,8 @@ impl Assembler for Asm {
         let leave = self.here();
         self.e.store(RUNTIME, offset_of!(Runtime, pc) as u32, AX);
         self.e.store(RUNTIME, offset_of!(Runtime, site) as u32, SI);
+        let context = offset_of!(Runtime, context) as u32;
+        self.e.store(RUNTIME, context, r(Self::SCRATCH[2]));
         let left = self.here();
         self.e.alu_imm_wide(Alu::Add, SP, FRAME);
         for r in SAVED.into_iter().rev() {
@@ -259,8 +265,13 @@ impl Assembler for Asm {
         (leave, left)
     }
 
-    fn link(site: u32, to: u32) -> (u32, [u8; 4]) {
+    // The last four bytes of a branch say where to, whatever its first ones are.
+    fn link(site: u32, to: u32, _: [u8; 4]) -> (u32, [u8; 4]) {
         (site + 1, to.wrapping_sub(site + 5).to_le_bytes())
+    }
+
+    fn site(&self, label: Label) -> u32 {
+        self.origin.at(label.0) - 5
     }
 
     fn set(&mut self, d: R, n: u32) {
@@ -439,7 +450,13 @@ impl Assembler for Asm {
         self.e.set_control(RUNTIME, control);
     }
 
-    fn enter_region(&mut self, region: &Region, address: R, width: Width, low: u32) -> Label {
+    fn enter_region(
+        &mut self,
+        (_, region): (usize, &Region),
+        address: R,
+        width: Width,
+        low: u32,
+    ) -> Label {
         let mask = (region.size - 1) & !(width.bytes() - 1);
         let bits = region.mask | low;
         if region.value == 0 {
@@ -494,7 +511,7 @@ impl Assembler for Asm {
     }
 
     fn bind(&mut self, label: Label) {
-        self.e.bind(label);
+        self.e.bind(label, self.origin.gap(label));
     }
 
     fn jump(&mut self, to: u32) {

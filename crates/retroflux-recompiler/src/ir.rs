@@ -3,6 +3,7 @@
 use crate::{FloatMode, FloatOp, Int};
 use retroflux_cpu::Word;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::{BitAnd, BitOr, BitXor, Not};
 
@@ -61,7 +62,7 @@ impl Bin {
 }
 
 impl Cond {
-    fn negate(self) -> Self {
+    pub(crate) fn negate(self) -> Self {
         match self {
             Self::Eq => Self::Ne,
             Self::Ne => Self::Eq,
@@ -215,10 +216,14 @@ pub(crate) enum Op {
     Float(FloatOp, FloatMode, [Arg; 3]),
     // Which of the lists of products to add.
     Dot(FloatMode, u32),
+    // Slots: four columns of a matrix, a vector, and where the result goes.
+    Transform(FloatMode, [u8; 3]),
     Load(Access, Arg, bool),
     // The machine may be called for either.
     Store(Access, Arg, Arg),
     Call { id: u32, arg: Arg, clock: u32 },
+    // A call unless the address is in the first region.
+    Prefetch { id: u32, arg: Arg, clock: u32 },
     Fetch(Line),
     ExitIf(Cond, Arg, Arg, u32),
     Exit(u32),
@@ -228,7 +233,9 @@ impl Op {
     // See `Block::dots` and `Block::leaves` for the others.
     pub(crate) fn args(&self) -> [Option<Arg>; 4] {
         match *self {
-            Self::Get(_) | Self::Exit(_) | Self::Dot(..) | Self::Fetch(_) => [None; 4],
+            Self::Get(_) | Self::Exit(_) | Self::Dot(..) | Self::Transform(..) | Self::Fetch(_) => {
+                [None; 4]
+            }
             Self::Bin(_, a, b) | Self::Test(_, a, b) | Self::Store(_, a, b) => {
                 [Some(a), Some(b), None, None]
             }
@@ -238,9 +245,10 @@ impl Op {
                 let used = |i: usize| (i < op.operands()).then(|| args[i]);
                 [used(0), used(1), used(2), None]
             }
-            Self::Load(_, a, _) | Self::Call { arg: a, .. } | Self::Put(_, a) => {
-                [Some(a), None, None, None]
-            }
+            Self::Load(_, a, _)
+            | Self::Call { arg: a, .. }
+            | Self::Prefetch { arg: a, .. }
+            | Self::Put(_, a) => [Some(a), None, None, None],
         }
     }
 
@@ -388,11 +396,46 @@ pub(crate) struct Block {
     writes: Vec<(u8, Arg)>,
     pub dots: Vec<Vec<[Arg; 2]>>,
     pub sources: Vec<(u32, u32)>,
+    /// Words beside the code that it uses, by offset.
+    pub constants: Vec<u32>,
+    /// Those of them that it reads whenever it starts, and so need not go for.
+    /// `sources` has the rest.
+    pub read: Vec<u32>,
     // When the last instruction starts. It may take no time.
     last_start: u32,
 }
 
 impl Block {
+    /// All memory that it may not write to and go on.
+    pub fn itself(&self) -> impl Iterator<Item = (u32, u32)> {
+        let read = self.read.iter().map(|&at| (at, at + 4));
+        self.sources.iter().copied().chain(read)
+    }
+
+    /// Whether the guest cannot tell this block, which reads constants, from
+    /// `other`, which holds them all. It can if one of them decides how the
+    /// block goes on.
+    pub fn stands_for(&self, other: &Self) -> bool {
+        let same = |a: Arg, b: Arg| match (a, b) {
+            (Arg::Imm(a), Arg::Imm(b)) => a == b,
+            (Arg::Val(_), Arg::Val(_)) => true,
+            _ => false,
+        };
+        let words = |block: &Self| -> BTreeSet<u32> {
+            let sources = block.itself();
+            sources
+                .flat_map(|(start, end)| (start..end).step_by(4))
+                .collect()
+        };
+        words(self) == words(other)
+            && self.longest() == other.longest()
+            && self.leaves.len() == other.leaves.len()
+            && self.leaves.iter().zip(&other.leaves).all(|(a, b)| {
+                let rest = |leave: &Leave| (leave.context, leave.cost, leave.next);
+                same(a.target, b.target) && rest(a) == rest(b)
+            })
+    }
+
     /// The registers to write back, and with what.
     pub fn writes(&self, leave: &Leave) -> &[(u8, Arg)] {
         let (start, end) = leave.writes;
@@ -444,6 +487,8 @@ impl Builder {
         block.writes.clear();
         block.dots.clear();
         block.sources.clear();
+        block.constants.clear();
+        block.read.clear();
         block.last_start = 0;
         inner.slots.clear();
         inner.slots.resize(slots, Slot::default());
@@ -451,6 +496,23 @@ impl Builder {
         inner.undo.clear();
         inner.slower.clear();
         inner.later.clear();
+    }
+
+    /// Read these constants as the block starts, instead of holding them. What
+    /// writes to them while it runs then makes no difference, as if it did.
+    pub(crate) fn read_first(&self, constants: &[u32], (region, base): (u8, u32)) {
+        for &at in constants {
+            let access = Access {
+                width: Width::Word,
+                region: Some(region),
+                extra: None,
+                clock: 0,
+                note: 0,
+                retry: None,
+            };
+            self.load(Sym::Imm(base | at), false, access);
+            self.0.borrow_mut().block.read.push(at);
+        }
     }
 
     pub(crate) fn block(&mut self) -> &Block {
@@ -568,6 +630,29 @@ impl Builder {
         self.push(Op::Dot(mode, index))
     }
 
+    /// Multiply a matrix with a vector: set each of the four slots from `to` to
+    /// the [`Self::dot`] of the vector from slot `vector` and a row. The matrix
+    /// is in the 16 slots from `matrix`, the first column first.
+    pub fn transform(&self, mode: FloatMode, matrix: usize, vector: usize, to: usize) {
+        if !crate::TRANSFORMS {
+            let row = |i| [0, 1, 2, 3].map(|j| [vector + j, matrix + 4 * j + i]);
+            let result = [0, 1, 2, 3]
+                .map(|i| self.dot(mode, &row(i).map(|term| term.map(|slot| self.get(slot)))));
+            for (i, value) in result.into_iter().enumerate() {
+                self.set(to + i, value);
+            }
+            return;
+        }
+        for first in [matrix, matrix + 4, matrix + 8, matrix + 12, vector, to] {
+            self.settle(first..first + 4);
+        }
+        self.push(Op::Transform(
+            mode,
+            [matrix, vector, to].map(|slot| slot as u8),
+        ));
+        self.forget(to..to + 4);
+    }
+
     /// Where to go if the next access cannot be done right: the core has to
     /// interpret from `pc`, having spent `cost` cycles. Name the start of the
     /// instruction, before it changed anything. This happens
@@ -682,6 +767,23 @@ impl Builder {
         })
     }
 
+    /// The program will soon use what is at `address`. If that is in the first
+    /// region, have the host fetch it, which changes nothing. Otherwise do as
+    /// [`Self::call`] with the address, for the machine to do what the
+    /// instruction does elsewhere. It is also asked about addresses that are not
+    /// a multiple of 4. If [`crate::Layout::burst`] has the address, that can
+    /// wait, and [`crate::Machine::receive`] can do it instead.
+    ///
+    /// # Panics
+    /// When the block is compiled, if the layout has no region.
+    pub fn prefetch(&self, id: u32, address: Sym<'_>, clock: u32) {
+        self.push(Op::Prefetch {
+            id,
+            arg: address.arg(),
+            clock,
+        });
+    }
+
     /// As [`Self::call`], for one that reads and changes registers of the
     /// machine. Name every slot that it does either to, but only those: the
     /// others stay in host registers. It need not change all of `changes`.
@@ -693,7 +795,15 @@ impl Builder {
         reads: &[usize],
         changes: &[usize],
     ) -> Sym<'b> {
-        for &slot in reads.iter().chain(changes) {
+        self.settle(reads.iter().chain(changes).copied());
+        let result = self.call(id, arg, clock);
+        self.forget(changes.iter().copied());
+        result
+    }
+
+    // Bring slots up to date for something that uses them itself.
+    fn settle(&self, slots: impl IntoIterator<Item = usize>) {
+        for slot in slots {
             let current = self.0.borrow().slots[slot];
             if let (true, Some(value)) = (current.dirty, current.value) {
                 self.push(Op::Put(slot as u8, value));
@@ -706,8 +816,11 @@ impl Builder {
                 inner.given = inner.given.max(current.since);
             }
         }
-        let result = self.call(id, arg, clock);
-        for &slot in changes {
+    }
+
+    // Something else changed these.
+    fn forget(&self, slots: impl IntoIterator<Item = usize>) {
+        for slot in slots {
             let mut inner = self.0.borrow_mut();
             let unknown = Slot {
                 value: None,
@@ -719,7 +832,6 @@ impl Builder {
             inner.changes += 1;
             inner.given = inner.changes;
         }
-        result
     }
 
     fn leave(&self, target: Sym<'_>, cost: u32, last: Option<(usize, Sym<'_>)>) -> u32 {
@@ -857,6 +969,30 @@ impl Builder {
             Some(last) if last.1 == start => last.1 = end,
             _ => inner.block.sources.push((start, end)),
         }
+    }
+
+    /// A word beside the code that is not expected to change, by offset into
+    /// the [`crate::CodeMap`], and what is there now. Use this rather than
+    /// [`Self::source`] and the value itself: some programs keep variables
+    /// there, and then the block reads it whenever it starts. So how long an
+    /// instruction takes must not depend on whether its operands are known.
+    ///
+    /// # Panics
+    /// If the offset is not that of a word.
+    pub fn constant(&self, at: u32, value: u32) -> Sym<'_> {
+        assert!(at.is_multiple_of(4), "constants are whole words");
+        let mut inner = self.0.borrow_mut();
+        let block = &mut inner.block;
+        if !block.constants.contains(&at) {
+            block.constants.push(at);
+        }
+        // They are the first operations, in the same order.
+        if let Some(i) = block.read.iter().position(|&read| read == at) {
+            return Sym::Val(self, i as u32);
+        }
+        drop(inner);
+        self.source(at, at + 4);
+        Sym::Imm(value)
     }
 
     /// Remember this point, in case what follows cannot be recorded. This is

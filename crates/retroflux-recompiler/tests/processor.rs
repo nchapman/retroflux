@@ -338,6 +338,7 @@ fn layout(exact: bool) -> Layout {
     Layout {
         slots: 8,
         lines: 0,
+        burst: None,
         regions: vec![Region {
             mask: !(RAM - 1),
             value: 0,

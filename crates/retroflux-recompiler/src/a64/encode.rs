@@ -30,6 +30,8 @@ pub(super) enum Fp {
 }
 
 pub(super) const ZERO: W = W(31);
+/// Free within an instruction of the assembler.
+pub(super) const FAR: u32 = 16;
 /// The stack pointer, where an instruction takes one.
 pub(super) const SP: u32 = 31;
 
@@ -41,6 +43,7 @@ pub(super) enum Cc {
     Hs = 2,
     Lo = 3,
     Mi = 4,
+    Ls = 9,
     Ge = 10,
     Lt = 11,
     Le = 13,
@@ -256,6 +259,14 @@ impl Encoder {
         self.rrr(0x1a80_0000 | (cc as u32) << 12, d, yes, no);
     }
 
+    pub(super) fn csel_x(&mut self, d: u32, yes: u32, no: u32, cc: Cc) {
+        self.put(0x9a80_0000 | no << 16 | (cc as u32) << 12 | yes << 5 | d);
+    }
+    /// If `cc`, compare with zero. Otherwise it is `Ne`.
+    pub(super) fn and_is_zero(&mut self, n: W, cc: Cc) {
+        self.put(0x7a40_0800 | (cc as u32) << 12 | n.0 << 5);
+    }
+
     pub(super) fn ldr(&mut self, t: W, base: u32, offset: u32) {
         debug_assert!(offset.is_multiple_of(4) && offset < 4096 * 4);
         self.put(0xb940_0000 | (offset / 4) << 10 | base << 5 | t.0);
@@ -268,17 +279,25 @@ impl Encoder {
         debug_assert!(offset.is_multiple_of(4) && offset < 256);
         self.put(0x2900_0000 | (offset / 4) << 15 | u.0 << 10 | base << 5 | t.0);
     }
+    pub(super) fn stp_s(&mut self, t: S, u: S, base: u32, offset: u32) {
+        debug_assert!(offset.is_multiple_of(4) && offset < 256);
+        self.put(0x2d00_0000 | (offset / 4) << 15 | u.0 << 10 | base << 5 | t.0);
+    }
     pub(super) fn ldr_x(&mut self, t: u32, base: u32, offset: u32) {
         debug_assert!(offset.is_multiple_of(8) && offset < 4096 * 8);
         self.put(0xf940_0000 | (offset / 8) << 10 | base << 5 | t);
     }
-    /// Read one of 256-byte pages' flags.
     pub(super) fn str_x(&mut self, t: u32, base: u32, offset: u32) {
         debug_assert!(offset.is_multiple_of(8) && offset < 4096 * 8);
         self.put(0xf900_0000 | (offset / 8) << 10 | base << 5 | t);
     }
+    /// Read one of 256-byte pages' flags.
     pub(super) fn ldrb_at(&mut self, t: W, base: u32, index: W) {
         self.put(0x3860_6800 | index.0 << 16 | base << 5 | t.0);
+    }
+    /// Bring the line there closer, to be read.
+    pub(super) fn prefetch_at(&mut self, base: u32, index: W) {
+        self.put(0xf8a0_4800 | index.0 << 16 | base << 5);
     }
     pub(super) fn load_at(&mut self, t: W, base: u32, index: W, bytes: u32, signed: bool) {
         let op = match (bytes, signed) {
@@ -299,6 +318,40 @@ impl Encoder {
         self.put(op | index.0 << 16 | base << 5 | t.0);
     }
 
+    /// As `load_at`, but `offset` bytes from `base`, at most 255.
+    pub(super) fn load_near(&mut self, t: W, base: u32, offset: u32, bytes: u32, signed: bool) {
+        debug_assert!(offset < 256);
+        let op = match (bytes, signed) {
+            (1, false) => 0x3840_0000,
+            (1, true) => 0x38c0_0000,
+            (2, false) => 0x7840_0000,
+            (2, true) => 0x78c0_0000,
+            _ => 0xb840_0000,
+        };
+        self.put(op | offset << 12 | base << 5 | t.0);
+    }
+    pub(super) fn store_near(&mut self, t: W, base: u32, offset: u32, bytes: u32) {
+        debug_assert!(offset < 256);
+        let op = match bytes {
+            1 => 0x3800_0000,
+            2 => 0x7800_0000,
+            _ => 0xb800_0000,
+        };
+        self.put(op | offset << 12 | base << 5 | t.0);
+    }
+    pub(super) fn load_float_near(&mut self, t: S, base: u32, offset: u32) {
+        debug_assert!(offset < 256);
+        self.put(0xbc40_0000 | offset << 12 | base << 5 | t.0);
+    }
+    pub(super) fn store_float_near(&mut self, t: S, base: u32, offset: u32) {
+        debug_assert!(offset < 256);
+        self.put(0xbc00_0000 | offset << 12 | base << 5 | t.0);
+    }
+    /// Read two neighbouring bytes.
+    pub(super) fn ldrh_at(&mut self, t: W, base: u32, index: W) {
+        self.put(0x7860_6800 | index.0 << 16 | base << 5 | t.0);
+    }
+
     pub(super) fn fp(&mut self, op: Fp, d: S, n: S) {
         self.put(op as u32 | n.0 << 5 | d.0);
     }
@@ -312,6 +365,53 @@ impl Encoder {
     /// As `mul_add`, in double precision.
     pub(super) fn mul_add_wide(&mut self, d: S, n: S, m: S, a: S) {
         self.put(0x1f40_0000 | m.0 << 16 | a.0 << 10 | n.0 << 5 | d.0);
+    }
+    /// Two of double precision, times one of the two in `m`. Adds to `d` if
+    /// `adds`, without rounding before that.
+    pub(super) fn mul_pair(&mut self, d: S, n: S, m: S, element: u8, adds: bool) {
+        let op = if adds { 0x4fc0_1000 } else { 0x4fc0_9000 };
+        self.put(op | u32::from(element) << 11 | m.0 << 16 | n.0 << 5 | d.0);
+    }
+    /// The first two of four, to double precision.
+    pub(super) fn widen_low(&mut self, d: S, n: S) {
+        self.put(0x0e61_7800 | n.0 << 5 | d.0);
+    }
+    /// The last two.
+    pub(super) fn widen_high(&mut self, d: S, n: S) {
+        self.put(0x4e61_7800 | n.0 << 5 | d.0);
+    }
+    /// Two of double precision, to the first two of `d`. Clears the others.
+    pub(super) fn narrow_low(&mut self, d: S, n: S) {
+        self.put(0x0e61_6800 | n.0 << 5 | d.0);
+    }
+    /// To the last two of `d`. Keeps the others.
+    pub(super) fn narrow_high(&mut self, d: S, n: S) {
+        self.put(0x4e61_6800 | n.0 << 5 | d.0);
+    }
+    /// Four of 32 bits. The address is a multiple of 4, not always of 16.
+    pub(super) fn ldr_vector(&mut self, t: S, base: u32, offset: u32) {
+        debug_assert!(offset < 1024);
+        let (base, offset) = self.near(base, offset);
+        self.put(0x3dc0_0000 | (offset / 16) << 10 | base << 5 | t.0);
+    }
+    pub(super) fn str_vector(&mut self, t: S, base: u32, offset: u32) {
+        debug_assert!(offset < 1024);
+        let (base, offset) = self.near(base, offset);
+        self.put(0x3d80_0000 | (offset / 16) << 10 | base << 5 | t.0);
+    }
+    pub(super) fn ldp_vector(&mut self, t: S, u: S, base: u32) {
+        self.put(0xad40_0000 | u.0 << 10 | base << 5 | t.0);
+    }
+    pub(super) fn stp_vector(&mut self, t: S, u: S, base: u32) {
+        self.put(0xad00_0000 | u.0 << 10 | base << 5 | t.0);
+    }
+    // Vectors can only be at a multiple of their size from a register.
+    fn near(&mut self, base: u32, offset: u32) -> (u32, u32) {
+        if offset.is_multiple_of(16) {
+            return (base, offset);
+        }
+        self.add_x(FAR, base, offset);
+        (FAR, 0)
     }
     /// `Mi` if less, and neither that nor `Eq` for a NaN.
     pub(super) fn fcmp(&mut self, n: S, m: S) {
@@ -327,7 +427,11 @@ impl Encoder {
     pub(super) fn number(&mut self, d: S, n: W) {
         self.put(0x1e27_0000 | n.0 << 5 | d.0);
     }
-    /// Copy them back.
+    /// 0 in double precision.
+    pub(super) fn zero_wide(&mut self, d: S) {
+        self.put(0x9e67_03e0 | d.0);
+    }
+    /// Copy the bits of such a register back.
     pub(super) fn bits(&mut self, d: W, n: S) {
         self.put(0x1e26_0000 | n.0 << 5 | d.0);
     }
@@ -390,8 +494,14 @@ impl Encoder {
         self.put(0xd65f_03c0);
     }
 
-    pub(super) fn branch(from: u32, to: u32) -> u32 {
-        0x1400_0000 | to.wrapping_sub(from) & 0x03ff_ffff
+    /// The same branch to another place.
+    pub(super) fn redirect(branch: u32, from: u32, to: u32) -> u32 {
+        let distance = to.wrapping_sub(from);
+        if branch >> 26 == 5 {
+            0x1400_0000 | distance & 0x03ff_ffff
+        } else {
+            branch & !(0x7_ffff << 5) | (distance & 0x7_ffff) << 5
+        }
     }
     /// Branch by a distance in instructions.
     pub(super) fn b_by(&mut self, distance: u32) {
@@ -405,13 +515,17 @@ impl Encoder {
         self.put(0x3400_0000 | t.0);
         Label(self.len() - 1)
     }
+    pub(super) fn cbz_x(&mut self, t: u32) -> Label {
+        self.put(0xb400_0000 | t);
+        Label(self.len() - 1)
+    }
     pub(super) fn cbnz(&mut self, t: W) -> Label {
         self.put(0x3500_0000 | t.0);
         Label(self.len() - 1)
     }
-    /// Point an earlier branch here.
-    pub(super) fn bind(&mut self, label: Label) {
-        let distance = self.len() - label.0;
+    /// Point an earlier branch here, or so much further.
+    pub(super) fn bind(&mut self, label: Label, more: u32) {
+        let distance = self.len() - label.0 + more;
         let word = &mut self.0.as_chunks_mut::<4>().0[label.0 as usize];
         let branch = u32::from_le_bytes(*word);
         let distance = if branch >> 26 == 5 {

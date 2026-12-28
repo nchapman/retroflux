@@ -51,6 +51,10 @@ mod host;
 #[cfg(generates)]
 mod emit;
 #[cfg(generates)]
+const TRANSFORMS: bool = <host::Asm as emit::Assembler>::TRANSFORMS;
+#[cfg(not(generates))]
+const TRANSFORMS: bool = false;
+#[cfg(generates)]
 mod memory;
 #[cfg(not(generates))]
 #[path = "unsupported.rs"]
@@ -60,7 +64,9 @@ pub mod testing;
 mod tests;
 
 pub use code_map::CodeMap;
-pub use compiler::{Clock, Compiler, Layout, Left, Machine, Parts, Patience, Region, Stats};
+pub use compiler::{
+    Burst, Clock, Compiler, Layout, Left, Machine, Parts, Patience, Receives, Region, Stats,
+};
 pub use float::{FloatMode, FloatOp};
 pub use guest::{Flow, Guest, Here, Source, Step, record};
 pub use int::Int;

@@ -7,10 +7,14 @@ const PAGE: u32 = 8;
 /// Keep it beside the memory it describes and call [`CodeMap::wrote`] for
 /// every write, whoever makes it: the CPU, DMA or a debugger.
 pub struct CodeMap {
-    // Generated stores test one byte per 256 bytes of guest memory.
+    // Generated stores test one byte per 256 bytes of guest memory, or two
+    // neighbours at once. So there is one more, always zero.
     pages: Box<[u8]>,
     words: Box<[u64]>,
     hits: Vec<u32>,
+    // Every word written near compiled ones while it listens.
+    heard: Vec<u32>,
+    listens: bool,
 }
 
 impl CodeMap {
@@ -19,9 +23,11 @@ impl CodeMap {
     pub fn new(size: usize) -> Self {
         assert!(size.is_multiple_of(1 << PAGE), "whole pages");
         Self {
-            pages: vec![0; size >> PAGE].into(),
+            pages: vec![0; (size >> PAGE) + 1].into(),
             words: vec![0; size.div_ceil(256)].into(),
             hits: Vec::new(),
+            heard: Vec::new(),
+            listens: false,
         }
     }
 
@@ -35,6 +41,9 @@ impl CodeMap {
 
     #[cold]
     fn wrote_page(&mut self, offset: u32) {
+        if self.listens {
+            self.heard.push(offset & !3);
+        }
         let word = offset >> 2;
         let (words, bit) = (&mut self.words[(word >> 6) as usize], 1 << (word & 63));
         if *words & bit != 0 {
@@ -51,14 +60,18 @@ impl CodeMap {
         !self.hits.is_empty()
     }
 
-    /// How many compiled words were overwritten and not yet discarded.
-    pub(crate) fn hits(&self) -> usize {
-        self.hits.len()
+    /// Note every write near compiled words until [`Self::heard`]. Hits are not
+    /// enough to tell what a store overwrote: they leave out watched words, and
+    /// those that were overwritten before.
+    pub(crate) fn listen(&mut self) {
+        self.heard.clear();
+        self.listens = true;
     }
 
-    /// The words that were overwritten after there were `before`.
-    pub(crate) fn hits_since(&self, before: usize) -> &[u32] {
-        self.hits.get(before..).unwrap_or_default()
+    /// The words written since [`Self::listen`], and maybe others beside them.
+    pub(crate) fn heard(&mut self) -> &[u32] {
+        self.listens = false;
+        &self.heard
     }
 
     pub(crate) fn take_hits(&mut self) -> Vec<u32> {
@@ -78,6 +91,12 @@ impl CodeMap {
         }
     }
 
+    /// Have generated code ask before it writes anywhere near `offset`, though
+    /// nothing has to go if that changes.
+    pub(crate) fn watch(&mut self, offset: u32) {
+        self.pages[(offset >> PAGE) as usize] = 1;
+    }
+
     pub(crate) fn clear_page(&mut self, page: u32) {
         self.pages[page as usize] = 0;
         self.words[page as usize] = 0;
@@ -90,8 +109,9 @@ impl CodeMap {
         self.hits.clear();
     }
 
-    /// Whether there may be compiled words around `offset`.
-    pub(crate) fn has_code(&self, offset: u32) -> bool {
+    /// Whether there may be compiled words in the 256 bytes around `offset`. If
+    /// not, there is no need to tell of writes there.
+    pub fn has_code(&self, offset: u32) -> bool {
         self.pages[(offset >> PAGE) as usize] != 0
     }
 
@@ -100,7 +120,7 @@ impl CodeMap {
     }
 
     pub(crate) fn size(&self) -> usize {
-        self.pages.len() << PAGE
+        (self.pages.len() - 1) << PAGE
     }
 }
 
