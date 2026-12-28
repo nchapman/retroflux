@@ -42,7 +42,11 @@ fn block(r: &mut Random, builder: &Builder) {
             retry: Some(builder.retry(rounds, 0x2000 + at * 4, at, Some((9, value)))),
             ..access(width, Some(0), at)
         };
-        match r.below(16) {
+        // Known to be in the region, in the other, or in neither.
+        let known = [0x40, SCRATCH + 8, DEVICE + 0x10][r.below(3) as usize];
+        match r.below(18) {
+            16 => values.push(builder.load(Sym::Imm(known), false, access())),
+            17 => builder.store(Sym::Imm(known), value, access()),
             0 => values.push(builder.call(1, value, at)),
             1 => builder.prefetch(2, address, at),
             2 => builder.exit_if(value.equals(Sym::Imm(0)), 0x1000 + at * 4, at, None),
@@ -99,4 +103,37 @@ fn accesses_close_to_each_other_do_what_each_does_alone() {
             assert!(actual.1.scratch == expected.1.scratch, "{listing}");
         }
     }
+}
+
+#[test]
+fn accesses_past_the_end_of_a_large_region_go_on_at_its_start() {
+    const SIZE: u32 = 1 << 25;
+    let mut large = layout();
+    large.regions[0] = Region {
+        mask: 0x7c00_0000,
+        size: SIZE,
+        ..large.regions[0]
+    };
+    let Some(mut compiler) = Compiler::new(large) else {
+        return;
+    };
+    compiler.set_patience(Patience::NONE);
+    let mut board = Board::new(&mut Random(1));
+    board.ram = vec![0; SIZE as usize];
+    board.map = CodeMap::new(SIZE as usize);
+    board.ram[8..12].copy_from_slice(&7u32.to_le_bytes());
+    board.registers[1] = SIZE - 8;
+    compiler.run(&mut board, 0x100, 0, 1, |_, builder| {
+        for (slot, adds) in [(2, 0), (3, 16)] {
+            let address = builder.get(1).wrapping_add(Sym::Imm(adds));
+            let access = Access {
+                retry: Some(builder.retry(false, 0x100, 0, None)),
+                ..access(Width::Word, Some(0), 0)
+            };
+            let value = builder.load(address, false, access);
+            builder.set(slot, value);
+        }
+        builder.exit(Sym::Imm(0), 1, None);
+    });
+    assert_eq!(board.registers[2..4], [0, 7]);
 }
