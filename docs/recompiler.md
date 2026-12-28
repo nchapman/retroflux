@@ -39,9 +39,23 @@ These are sketches from the instruction sets, not tested ports, except PSX.
 | Guest | Context | Notes |
 |---|---|---|
 | PSX (R3000A) | GTE enabled | Uses the `Builder` directly, for load delays and instruction cache timing. Accepts late events |
-| Dreamcast (SH-4) | FPSCR `PR`, `SZ`, `FR`, and the privilege and register bank bits of SR | 16-bit instructions, branch slots. RAM and its mirrors fit one masked region. Store queues and devices go through `Machine`. Double precision needs `call` at first |
-| N64 CPU (VR4300) | Address width, FPU mode | Needs 64-bit values. Branch-likely skips its slot, which `Flow` does not have yet. A TLB would need a page table |
+| Dreamcast (SH-4) | FPSCR `PR`, `SZ`, `FR`, `DN`, `RM`; SR `FD` and its privilege and register bank bits; what the last instruction can pair with | 16-bit instructions, branch slots. RAM and its mirrors fit one masked region, and the store queues the other. The second of a pair costs 0 cycles. Double precision needs `call` at first |
+| N64 CPU (VR4300) | Address width, FPU mode | Needs 64-bit values, and all four rounding modes in `FloatMode`. Branch-likely is an `exit_if` past the slot, then a `Jump` with it. A TLB would need a page table |
 | N64 RSP | None | 32-bit scalar part fits. Vector part needs 128-bit values. Instruction memory is small and often replaced, where reuse by content would help |
+
+A sketch of single-precision SH-4 on the public interface agreed with its own
+interpreter on random programs. What it needed, for the real one:
+
+- Instructions with two accesses, such as `MAC.L`, repeat both if the second is
+  refused. Interpret them unless the first is sure to reach plain memory.
+- A slot that uses `PR` goes to the interpreter if the core sets `PR` after the
+  slot. `Flow` has nothing that happens after a slot.
+- An instruction that sets FPSCR can guess the next context and interpret if the
+  guess is wrong. One that can let an interrupt in has to stop the clock with
+  `Clock::stop` and end the block.
+- The test kit does not raise interrupts, so a core tests their timing itself.
+- Results that are not a number are always `7fc00000`. Check what the real
+  processor gives.
 
 ## Hosts
 
@@ -86,9 +100,9 @@ times of whole games, against a second copy of the old build to see the noise.
 
 ### Accepted cost
 
-Contexts, exact exits and refused stores cost PSX 2 to 3% of frame time on
-Crash Bandicoot and 1.7% on Spyro, against the engine as imported (macOS ARM64,
-600 frames, 3 to 4 trials, identical digests, 0.5% between two copies of the
-same build). Whole frames still run 2.3 to 6.4 times as fast as with the
+Contexts, exact exits and refused stores cost PSX about 1% of frame time on
+Tekken 3 and 3 to 4% on Crash Bandicoot, Wipeout and Spyro, against the engine as
+imported (macOS ARM64, 600 frames, 2 trials, identical digests, 0.5% between two
+copies of the same build). Whole frames still run 2.3 to 6.4 times as fast as with the
 interpreter, measured before that change. Checking the code map before looking
 for a store in its own block did not help.

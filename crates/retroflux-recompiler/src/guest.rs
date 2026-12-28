@@ -36,7 +36,8 @@ pub struct Step<'b> {
     /// How long it is, in bytes. This has to be right even for an instruction
     /// that is left to the interpreter.
     pub size: u32,
-    /// Cycles that it takes.
+    /// Cycles that it takes. Can be none, for example if it runs along with the
+    /// one before.
     pub cost: u32,
     /// Where the program goes on.
     pub flow: Flow<'b>,
@@ -104,7 +105,8 @@ impl<'b> Here<'b> {
     }
 
     /// For [`crate::Access::retry`]: have the core interpret this instruction
-    /// if an access cannot be done. See [`Builder::retry`] for `rounds`.
+    /// if an access cannot be done. All of it, so see [`crate::Access::retry`]
+    /// if there is more than one. See [`Builder::retry`] for `rounds`.
     ///
     /// # Panics
     /// If the instruction changed a register or the context before it first
@@ -155,6 +157,9 @@ pub fn record(guest: &mut impl Guest, builder: &Builder, at: At, most: u32) {
         );
         if builder.is_closed() {
             return;
+        }
+        if !matches!(step.flow, Flow::Interpret) {
+            builder.starts_at(clock);
         }
         (pc, clock) = (pc.wrapping_add(step.size), clock + step.cost);
         match step.flow {

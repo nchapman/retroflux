@@ -8,6 +8,8 @@ use crate::{
 };
 use retroflux_cpu::Word;
 
+mod edges;
+
 const RAM: u32 = 1 << 16;
 const SLOTS: usize = 100;
 const LINES: usize = 4;
@@ -253,18 +255,18 @@ impl<'b> Recording<'b> {
     ) -> Option<Access> {
         let known = address.known();
         let home = |n| (0..2).find(|&i| layout().regions[i as usize].contains(n));
-        if known.is_some_and(|n| {
-            let misaligned = n & (width.bytes() - 1) != 0;
-            let refused = !or.rounds && misaligned || or.rounds && loads && home(n).is_none();
-            region.is_some() && refused
-        }) {
+        if region.is_some() && or.rounds && loads && known.is_some_and(|n| home(n).is_none()) {
             self.0.interpret(or.target, at, Some(or.last));
             return None;
         }
         Some(Access {
             extra: Some([0; 2]),
             retry: Some(self.0.retry(or.rounds, or.target, at, Some(or.last))),
-            ..access(width, known.map_or(region, home), at)
+            ..access(
+                width,
+                region.map(|region| known.and_then(home).unwrap_or(region)),
+                at,
+            )
         })
     }
 }

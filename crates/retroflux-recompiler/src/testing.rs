@@ -17,8 +17,9 @@ pub trait Subject: Machine {
     const CHARGES: bool = false;
 
     /// Interpret one instruction, or a branch together with its slot. Returns
-    /// where to go on, and when. That has to be later than `now`: time is how
-    /// both ways know that they are at the same place.
+    /// where to go on, and when. Some may take no time, but a program must not
+    /// come back to the same place in no time: place and time are how both ways
+    /// know that they are equally far.
     fn interpret(&mut self, at: At, now: u64) -> (At, u64);
 
     /// Record a block, as for [`Compiler::run`].
@@ -42,7 +43,11 @@ pub struct Mismatch {
     pub expected: String,
     /// What generated code did.
     pub actual: String,
-    /// The operations of the block at `from`, as recorded now.
+    /// Whether going through the recorded operations agreed, and only generated
+    /// code does not. If not, the mistake is likely in what was recorded.
+    pub only_generated: bool,
+    /// The operations of the block at `from`, as recorded now. The mistake can
+    /// also be in one that it went on to, or in one that has changed since.
     pub block: String,
 }
 
@@ -76,8 +81,14 @@ impl Lockstep {
     /// often that is. Goes through recorded operations first, then through
     /// code for the same.
     ///
+    /// A mistake can also end the process, or never return. So print what makes
+    /// the program, such as a seed, before running it.
+    ///
     /// # Errors
     /// If they disagree.
+    ///
+    /// # Panics
+    /// If the program goes on and on without taking time.
     pub fn run<S: Subject>(
         &mut self,
         make: impl Fn() -> S,
@@ -91,11 +102,18 @@ impl Lockstep {
             most: u32::MAX,
             cycles: 1,
         };
-        for patience in [recorded, Patience::default(), Patience::NONE] {
+        for (pass, patience) in [recorded, Patience::default(), Patience::NONE]
+            .into_iter()
+            .enumerate()
+        {
             let (expected, mut actual) = (make(), make());
             self.compiler.set_patience(patience);
             self.compiler.clear(actual.parts().code_map);
-            self.compare(expected, actual, at, cycles, &mut Random::new(seed))?;
+            let result = self.compare(expected, actual, at, cycles, &mut Random::new(seed));
+            result.map_err(|mut mismatch| {
+                mismatch.only_generated = pass > 0;
+                mismatch
+            })?;
         }
         Ok(())
     }
@@ -110,6 +128,7 @@ impl Lockstep {
     ) -> Result<(), Box<Mismatch>> {
         let mut here = (at, 0);
         let mut reference = here;
+        let mut idle = 0;
         while here.1 < cycles {
             let from = here;
             // Mostly a block or a few, and sometimes many.
@@ -123,18 +142,41 @@ impl Lockstep {
             let late = self.compiler.layout().exact && !S::CHARGES && left.now > deadline;
             if left.next != Next::Run {
                 here = actual.interpret(here.0, here.1);
-                while left.next == Next::Finish && here.1 < deadline {
+                for _ in 0..MOST_STEPS {
+                    if left.next != Next::Finish || here.1 >= deadline {
+                        break;
+                    }
                     here = actual.interpret(here.0, here.1);
                 }
             }
+            idle = if here.1 > from.1 { 0 } else { idle + 1 };
+            assert!(idle < 1000, "the program at {here:x?} takes no time");
             for _ in 0..MOST_STEPS {
                 if reference.1 >= here.1 {
                     break;
                 }
                 reference = expected.interpret(reference.0, reference.1);
             }
-            let states = (expected.state(), actual.state());
+            let first = reference;
+            let mut states = (expected.state(), actual.state());
+            // Generated code may have done more that takes no time, but not
+            // once an exact deadline is there.
+            let is_due = self.compiler.layout().exact && !S::CHARGES && here.1 >= deadline;
+            if reference != here && !is_due {
+                for _ in 0..MOST_STEPS {
+                    if reference == here || reference.1 != here.1 {
+                        break;
+                    }
+                    reference = expected.interpret(reference.0, reference.1);
+                }
+                if reference == here {
+                    states.0 = expected.state();
+                }
+            }
             if late || reference != here || states.0 != states.1 {
+                if reference != here {
+                    reference = first;
+                }
                 let describe = |(at, now): (At, u64), state| {
                     let mut text = String::new();
                     // Writing to a string cannot fail.
@@ -151,6 +193,7 @@ impl Lockstep {
                     from,
                     expected,
                     actual: describe(here, states.1),
+                    only_generated: false,
                     block: format!("{builder:?}"),
                 }));
             }
@@ -160,7 +203,8 @@ impl Lockstep {
 }
 
 /// Replace as much of a program that fails with `nothing` as still leaves it
-/// failing. Every instruction stays where it was.
+/// failing. Every instruction stays where it was. What is left can fail for
+/// another reason, unless `fails` looks at that.
 pub fn shrink<T: Clone + PartialEq>(
     mut program: Vec<T>,
     nothing: &T,

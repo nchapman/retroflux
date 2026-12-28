@@ -396,3 +396,221 @@ fn this_test() -> std::process::Command {
     command.args(words).arg(this);
     command
 }
+
+fn with_regions(places: [(u32, u32); 2]) {
+    let regions = places.map(|(mask, value)| Region {
+        mask,
+        value,
+        size: 1 << 10,
+        holds_code: false,
+    });
+    let _ = Compiler::new(Layout {
+        regions: regions.to_vec(),
+        ..layout(false)
+    });
+}
+
+#[test]
+fn regions_can_be_told_apart_by_any_bit_that_both_look_at() {
+    with_regions([(0xff80_0000, 0), (0xffff_fc00, 0x1f80_0000)]);
+}
+
+#[test]
+#[should_panic(expected = "two regions share addresses")]
+fn regions_cannot_share_addresses() {
+    with_regions([(0x8000_0000, 0), (0x4000_0000, 0)]);
+}
+
+#[test]
+#[should_panic(expected = "a region that no address belongs to")]
+fn a_region_has_to_have_addresses() {
+    with_regions([(0x8000_0000, 1), (0x8000_0000, 0x8000_0000)]);
+}
+
+/// Instructions that do nothing and take this long. Goes to r1 after them.
+struct Costs(&'static [u32]);
+
+impl Guest for Costs {
+    fn source(&self, pc: u32) -> Source {
+        Source::Ram(pc)
+    }
+    fn translate<'b>(&mut self, builder: &'b Builder, here: &Here<'b>) -> Step<'b> {
+        let index = (here.pc - START) as usize / 4;
+        let target = builder.get(1);
+        Step {
+            size: 4,
+            cost: self.0[index],
+            flow: if index + 1 < self.0.len() {
+                Flow::Next
+            } else {
+                Flow::Jump {
+                    target,
+                    slot: false,
+                }
+            },
+        }
+    }
+}
+
+fn run_costs(exact: bool, costs: &'static [u32], deadline: u64) -> Vec<Left> {
+    let run = |mut compiler: Compiler| {
+        let mut board = Board::new(Device::Nothing);
+        board.regs[1] = 0x300;
+        compiler.run(&mut board, START, 0, deadline, |_, builder| {
+            record(&mut Costs(costs), builder, START.into(), 8);
+        })
+    };
+    compilers(exact).map(run).collect()
+}
+
+#[test]
+fn a_block_that_takes_no_time_does_not_run_on() {
+    for left in run_costs(false, &[0, 0], 10) {
+        // The core interprets what follows, so this cannot go round for ever.
+        assert_eq!((left.pc, left.now, left.next), (0x300, 0, Next::Interpret));
+    }
+}
+
+#[test]
+fn an_exact_deadline_comes_before_an_instruction_that_takes_no_time() {
+    for left in run_costs(true, &[1, 0], 1) {
+        assert_eq!((left.pc, left.now, left.next), (START, 0, Next::Finish));
+    }
+    for left in run_costs(true, &[1, 0], 2) {
+        assert_eq!((left.pc, left.now), (0x300, 1));
+    }
+}
+
+#[test]
+fn a_misaligned_address_is_refused_whether_or_not_it_is_known() {
+    for is_known in [false, true] {
+        for is_load in [false, true] {
+            for mut compiler in compilers(false) {
+                let mut board = Board::new(Device::Nothing);
+                board.regs[1] = 0x201;
+                board.ram[0x200] = 7;
+                let left = run(&mut compiler, &mut board, 100, |builder, here| {
+                    let address = if is_known {
+                        Sym::Imm(0x201)
+                    } else {
+                        builder.get(1)
+                    };
+                    let access = Access {
+                        width: Width::Half,
+                        region: Some(0),
+                        extra: None,
+                        clock: here.clock,
+                        note: 0,
+                        retry: Some(here.retry(false)),
+                    };
+                    if is_load {
+                        let value = builder.load(address, false, access);
+                        builder.set(2, value.wrapping_add(builder.get(3)));
+                    } else {
+                        builder.store(address, Sym::Imm(9), access);
+                    }
+                    Flow::End
+                });
+                assert_eq!((left.pc, left.now, left.next), (START, 0, Next::Interpret));
+                assert_eq!((board.regs[2], board.ram[0x200]), (0, 7));
+            }
+        }
+    }
+}
+
+/// Steps between two instructions that set r1, and records them wrongly.
+struct Wrong {
+    board: Board,
+    how: How,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum How {
+    Right,
+    Register,
+    Address,
+    Time,
+}
+
+impl Machine for Wrong {
+    fn parts(&mut self) -> Parts<'_> {
+        self.board.parts()
+    }
+    fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> Option<u32> {
+        None
+    }
+    fn store(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u32) -> Option<()> {
+        None
+    }
+    fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
+        0
+    }
+}
+
+impl Subject for Wrong {
+    type State = u32;
+    fn interpret(&mut self, at: At, now: u64) -> (At, u64) {
+        self.board.regs[1] = 5;
+        (At::from(at.pc ^ 4), now + 1)
+    }
+    fn record(&mut self, at: At, builder: &Builder) {
+        let is = |how| self.how == how;
+        builder.set(1, Sym::Imm(if is(How::Register) { 6 } else { 5 }));
+        let next = at.pc ^ if is(How::Address) { 8 } else { 4 };
+        builder.exit(Sym::Imm(next), if is(How::Time) { 2 } else { 1 }, None);
+    }
+    fn state(&mut self) -> u32 {
+        self.board.regs[1]
+    }
+}
+
+#[test]
+fn lockstep_notices_whatever_is_wrong() {
+    let Some(mut lockstep) = Lockstep::new(layout(false)) else {
+        return;
+    };
+    for how in [How::Right, How::Register, How::Address, How::Time] {
+        let make = || Wrong {
+            board: Board::new(Device::Nothing),
+            how,
+        };
+        let result = lockstep.run(make, START, 50, 1);
+        assert_eq!(result.is_ok(), how == How::Right, "{how:?}");
+        // The recording is wrong already, not only the code for it.
+        assert!(result.err().is_none_or(|mismatch| !mismatch.only_generated));
+    }
+}
+
+/// Goes round without taking time, which no program may.
+struct Stuck(Board);
+
+impl Machine for Stuck {
+    fn parts(&mut self) -> Parts<'_> {
+        self.0.parts()
+    }
+    fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> Option<u32> {
+        None
+    }
+    fn store(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u32) -> Option<()> {
+        None
+    }
+    fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
+        0
+    }
+}
+
+impl Subject for Stuck {
+    type State = ();
+    fn interpret(&mut self, at: At, now: u64) -> (At, u64) {
+        (at, now)
+    }
+    fn record(&mut self, _: At, _: &Builder) {}
+    fn state(&mut self) {}
+}
+
+#[test]
+#[should_panic(expected = "takes no time")]
+fn lockstep_does_not_wait_for_a_program_that_takes_no_time() {
+    let mut lockstep = Lockstep::new(layout(true)).expect("takes no time");
+    let _ = lockstep.run(|| Stuck(Board::new(Device::Nothing)), START, 50, 1);
+}

@@ -29,6 +29,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install 1.99.0 --profile minimal
       - run: cargo test --locked --release -p retroflux-recompiler
+      # Again with the assertions that check what is encoded.
+      - run: cargo test --locked -p retroflux-recompiler
 
   arm:
     name: Generated code (32-bit ARM, emulated)

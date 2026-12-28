@@ -17,9 +17,10 @@ use std::ffi::c_void;
 /// A range of guest addresses backed by plain host memory.
 #[derive(Clone, Copy, Debug)]
 pub struct Region {
-    /// Addresses belong to it if `address & mask == value`.
+    /// Addresses belong to it if `address & mask == value`. No address can
+    /// belong to two regions.
     pub mask: u32,
-    /// See `mask`.
+    /// See `mask`, which has every bit that is set here.
     pub value: u32,
     /// Bytes in the region, a power of two of at least 16, or 256 if it holds
     /// code. Its addresses repeat every `size`.
@@ -73,7 +74,9 @@ pub struct Layout {
     /// Whether to start only blocks that end by the deadline. The core
     /// interprets the rest of the way, which [`Next::Finish`] tells it.
     /// Otherwise the last block can go past it. Time that the machine adds
-    /// with [`Clock::charge`] is not foreseen.
+    /// with [`Clock::charge`] is not foreseen. [`crate::record`] also stops
+    /// before instructions that take no time, if the time is up by then. A
+    /// core that uses the [`Builder`] itself has to end the block there.
     pub exact: bool,
 }
 
@@ -662,6 +665,16 @@ impl Compiler {
             let least = if region.holds_code { 256 } else { 16 };
             assert!(region.size.is_power_of_two() && region.size >= least);
             assert!(!region.holds_code || i == 0, "code outside region 0");
+            assert!(
+                region.value & !region.mask == 0,
+                "a region that no address belongs to"
+            );
+        }
+        if let [a, b] = layout.regions[..] {
+            assert!(
+                (a.value ^ b.value) & a.mask & b.mask != 0,
+                "two regions share addresses"
+            );
         }
         let shortest = layout.shortest;
         assert!(shortest.is_power_of_two() && shortest <= 16);

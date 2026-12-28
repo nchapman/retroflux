@@ -588,6 +588,17 @@ pub(crate) unsafe fn set_control(control: u32) {
     unsafe { std::arch::asm!("ldmxcsr [{}]", in(reg) &raw const control, options(nostack)) };
 }
 
-/// The processor notices by itself.
+/// The processor notices by itself, if we write where the code runs. If not, it
+/// has to finish everything first, which `cpuid` makes it do.
 #[allow(unsafe_code, reason = "the other hosts need it")]
-pub(crate) unsafe fn synchronize(_: *mut u8, _: *mut u8, _: usize) {}
+pub(crate) unsafe fn synchronize(written: *mut u8, run: *mut u8, _len: usize) {
+    if !std::ptr::eq(written, run) {
+        std::hint::black_box(std::arch::x86_64::__cpuid(0));
+    }
+    // The system documents that it wants to know, whatever the processor.
+    #[cfg(windows)]
+    // SAFETY: the caller passes a range of our own mapping.
+    unsafe {
+        crate::memory::flush(run, _len);
+    }
+}

@@ -269,10 +269,22 @@ mod windows {
     unsafe extern "system" {
         pub(super) fn VirtualAlloc(at: *mut u8, bytes: usize, kind: u32, access: u32) -> *mut u8;
         pub(super) fn VirtualFree(at: *mut u8, bytes: usize, kind: u32) -> i32;
+        pub(super) fn GetCurrentProcess() -> *mut u8;
+        pub(super) fn FlushInstructionCache(process: *mut u8, at: *const u8, bytes: usize) -> i32;
     }
     pub(super) const COMMIT_AND_RESERVE: u32 = 0x3000;
     pub(super) const RELEASE: u32 = 0x8000;
     pub(super) const EXECUTE_READ_WRITE: u32 = 0x40;
+}
+
+/// Tells the system that code changed.
+///
+/// # Safety
+/// The range must be mapped.
+#[cfg(windows)]
+pub(crate) unsafe fn flush(at: *const u8, bytes: usize) {
+    // SAFETY: see above. The handle needs no closing.
+    unsafe { windows::FlushInstructionCache(windows::GetCurrentProcess(), at, bytes) };
 }
 
 #[cfg(windows)]

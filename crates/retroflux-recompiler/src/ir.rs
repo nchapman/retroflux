@@ -176,7 +176,21 @@ pub struct Access {
     /// refuse, the low bits of an address are ignored, though a machine that is
     /// called gets them, and a store over the block that it is in shows only
     /// when the block runs again.
+    ///
+    /// The core repeats the whole instruction. If it makes two accesses, the
+    /// first happens twice, which a device can notice. So have the core
+    /// interpret it, with [`crate::Here::interpret_if`], unless the first is
+    /// sure to reach plain memory.
     pub retry: Option<Retry>,
+}
+
+impl Access {
+    // Where to go if the address is known to be misaligned and that matters.
+    fn always_fails(&self, address: Sym<'_>) -> Option<u32> {
+        let is_odd = address.known()? & (self.width.bytes() - 1) != 0;
+        let retry = self.retry.filter(|retry| !retry.rounds)?;
+        (is_odd && self.region.is_some()).then_some(retry.leave)
+    }
 }
 
 /// Have the core interpret an access that generated code cannot do right. See
@@ -311,6 +325,8 @@ struct Inner {
     dirty: u128,
     // What slots held before each change, to go back to a mark.
     undo: Vec<(u8, Slot)>,
+    // Operations as they were before they were made to take longer.
+    slower: Vec<(usize, Op)>,
     // Reads of registers after a call changed them.
     later: Vec<u32>,
 }
@@ -320,6 +336,12 @@ impl Inner {
         let old = std::mem::replace(&mut self.slots[slot], new);
         self.undo.push((slot as u8, old));
         self.track(slot);
+    }
+
+    fn slow_down(&mut self, id: u32, how: impl FnOnce(&mut Op)) {
+        let id = id as usize;
+        self.slower.push((id, self.block.ops[id]));
+        how(&mut self.block.ops[id]);
     }
 
     fn track(&mut self, slot: usize) {
@@ -355,6 +377,7 @@ pub struct Mark {
     leaves: usize,
     writes: usize,
     undo: usize,
+    slower: usize,
 }
 
 /// The finished block.
@@ -365,6 +388,8 @@ pub(crate) struct Block {
     writes: Vec<(u8, Arg)>,
     pub dots: Vec<Vec<[Arg; 2]>>,
     pub sources: Vec<(u32, u32)>,
+    // When the last instruction starts. It may take no time.
+    last_start: u32,
 }
 
 impl Block {
@@ -384,7 +409,9 @@ impl Block {
             Op::Fetch(line) => line.cycles.into(),
             _ => 0,
         });
-        more.fold(cost.unwrap_or(0), u32::saturating_add)
+        // At a deadline, nothing more may start.
+        let least = cost.unwrap_or(0).max(self.last_start + 1);
+        more.fold(least, u32::saturating_add)
     }
 }
 
@@ -417,10 +444,12 @@ impl Builder {
         block.writes.clear();
         block.dots.clear();
         block.sources.clear();
+        block.last_start = 0;
         inner.slots.clear();
         inner.slots.resize(slots, Slot::default());
         inner.dirty = 0;
         inner.undo.clear();
+        inner.slower.clear();
         inner.later.clear();
     }
 
@@ -428,7 +457,16 @@ impl Builder {
         &self.0.get_mut().block
     }
 
+    // An instruction starts that no longer runs if the time is up by then.
+    pub(crate) fn starts_at(&self, clock: u32) {
+        self.0.borrow_mut().block.last_start = clock;
+    }
+
     fn push(&self, op: Op) -> Sym<'_> {
+        // Nothing gets here any more, so any value will do.
+        if self.is_closed() {
+            return Sym::Imm(0);
+        }
         let mut inner = self.0.borrow_mut();
         inner.block.ops.push(op);
         Sym::Val(self, inner.block.ops.len() as u32 - 1)
@@ -543,7 +581,7 @@ impl Builder {
     ///   something that the machine cannot be asked for.
     ///
     /// The last two are for accesses that name a region. For an address that is
-    /// known already the core has to check them itself, while recording.
+    /// known already, the core has to check the last one itself.
     pub fn retry(&self, rounds: bool, pc: u32, cost: u32, last: Option<(usize, Sym<'_>)>) -> Retry {
         let leave = self.leave(Sym::Imm(pc), cost, last);
         self.interpret_there(cost);
@@ -555,11 +593,14 @@ impl Builder {
     /// # Panics
     /// If that comes to more than an `i8` holds.
     pub fn charge(&self, load: Sym<'_>, region: usize, cycles: i8) {
-        if let Sym::Val(_, id) = load
-            && let Op::Load(access, ..) = &mut self.0.borrow_mut().block.ops[id as usize]
-            && let Some(extra) = &mut access.extra
-        {
-            extra[region] = extra[region].checked_add(cycles).expect("few cycles");
+        if let Sym::Val(_, id) = load {
+            self.0.borrow_mut().slow_down(id, |op| {
+                if let Op::Load(access, ..) = op
+                    && let Some(extra) = &mut access.extra
+                {
+                    extra[region] = extra[region].checked_add(cycles).expect("few cycles");
+                }
+            });
         }
     }
 
@@ -589,21 +630,29 @@ impl Builder {
     /// # Panics
     /// If that comes to more than 255 cycles.
     pub fn delay(&self, fetch: Fetch, more: u8) {
-        if let Op::Fetch(line) = &mut self.0.borrow_mut().block.ops[fetch.0 as usize] {
-            line.cycles = line.cycles.checked_add(more).expect("few cycles");
-        }
+        self.0.borrow_mut().slow_down(fetch.0, |op| {
+            if let Op::Fetch(line) = op {
+                line.cycles = line.cycles.checked_add(more).expect("few cycles");
+            }
+        });
     }
 
     /// Read memory, extending the result with its sign if `signed`.
     pub fn load<'b>(&'b self, address: Sym<'b>, signed: bool, access: Access) -> Sym<'b> {
         self.check(access.retry);
+        if let Some(leave) = access.always_fails(address) {
+            return self.push(Op::Exit(leave));
+        }
         self.push(Op::Load(access, address.arg(), signed))
     }
 
     /// Write the low bytes of `value` to memory.
     pub fn store(&self, address: Sym<'_>, value: Sym<'_>, access: Access) {
         self.check(access.retry);
-        self.push(Op::Store(access, address.arg(), value.arg()));
+        self.push(match access.always_fails(address) {
+            Some(leave) => Op::Exit(leave),
+            None => Op::Store(access, address.arg(), value.arg()),
+        });
     }
 
     // Whether going there still finds registers as they were.
@@ -719,7 +768,7 @@ impl Builder {
             Flag::Known(false) => {}
             Flag::Known(true) => self.exit(Sym::Imm(target), cost, last),
             Flag::Test(cond, a, b) => {
-                let leave = self.leave(Sym::Imm(target), cost.max(1), last);
+                let leave = self.leave_for(Sym::Imm(target), cost, last);
                 self.push(Op::ExitIf(cond, a.arg(), b.arg(), leave));
             }
         }
@@ -761,11 +810,20 @@ impl Builder {
         }
     }
 
-    /// End the block and go on at the guest address `target`.
+    /// End the block and go on at the guest address `target`. If all of it took
+    /// no time, the core interprets the instruction there.
     pub fn exit(&self, target: Sym<'_>, cost: u32, last: Option<(usize, Sym<'_>)>) {
-        // Blocks that take no time could go round for ever.
-        let leave = self.leave(target, cost.max(1), last);
+        let leave = self.leave_for(target, cost, last);
         self.push(Op::Exit(leave));
+    }
+
+    fn leave_for(&self, target: Sym<'_>, cost: u32, last: Option<(usize, Sym<'_>)>) -> u32 {
+        let leave = self.leave(target, cost, last);
+        // Blocks that take no time could go round for ever.
+        if cost == 0 {
+            self.interpret_there(0);
+        }
+        leave
     }
 
     /// The context as of now. A block starts in its own.
@@ -812,6 +870,7 @@ impl Builder {
             leaves: inner.block.leaves.len(),
             writes: inner.block.writes.len(),
             undo: inner.undo.len(),
+            slower: inner.slower.len(),
         }
     }
 
@@ -830,6 +889,11 @@ impl Builder {
         inner.given = inner.given.min(mark.changes);
         inner.since.truncate(mark.leaves);
         inner.spoiled = false;
+        while inner.slower.len() > mark.slower {
+            if let Some((id, old)) = inner.slower.pop() {
+                inner.block.ops[id] = old;
+            }
+        }
         inner.block.ops.truncate(mark.ops);
         inner.block.leaves.truncate(mark.leaves);
         inner.block.writes.truncate(mark.writes);

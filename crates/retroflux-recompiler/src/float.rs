@@ -220,6 +220,16 @@ mod tests {
     }
 
     #[test]
+    fn a_product_is_not_rounded_before_it_is_added_to() {
+        // The product lies halfway between two values, so the sign of a tiny
+        // number decides. Rounding twice loses it.
+        for (tiny, result) in [(0x1780_0000, 0x3f80_1001), (0x9780_0000, 0x3f80_1000)] {
+            let sum = NEAREST.apply(FloatOp::MulAdd, [0x3f80_0800, 0x3f80_0800, tiny]);
+            assert_eq!(sum, result);
+        }
+    }
+
+    #[test]
     fn denormal_numbers_become_zero_only_if_asked() {
         let tiny = f32::from_bits(1);
         assert_eq!(compute(NEAREST, FloatOp::Add, tiny, tiny, 0.).to_bits(), 2);

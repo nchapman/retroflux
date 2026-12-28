@@ -46,6 +46,9 @@ impl Op {
     fn cost(self) -> u32 {
         match self.code {
             4 => 3,
+            // Finishes along with the one before. Not for branches, or a loop
+            // could take no time at all.
+            2 | 6 | 8 | 9 => 0,
             _ => 1,
         }
     }
@@ -212,8 +215,7 @@ impl Guest for Toy {
         let address = s.wrapping_add(Sym::Imm(op.offset()));
         let access = || Access {
             width: Width::Word,
-            // A known address says itself whether it is in the region.
-            region: address.known().is_none_or(|n| n & 3 == 0).then_some(0),
+            region: Some(0),
             extra: None,
             clock: here.clock,
             note: 0,

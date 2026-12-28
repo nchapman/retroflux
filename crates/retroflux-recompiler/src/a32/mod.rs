@@ -35,6 +35,8 @@ const LINK: u32 = 1 << 14;
 const COUNTER: u32 = 1 << 15;
 
 const FRAME: u32 = 512;
+// Whatever we call expects this alignment.
+const _: () = assert!(((SAVED | LINK).count_ones() * 4 + FRAME).is_multiple_of(8));
 // Pointers with no register of their own, at the end of the frame.
 const RUNTIME: u32 = FRAME - 4;
 const PAGES: u32 = FRAME - 8;
