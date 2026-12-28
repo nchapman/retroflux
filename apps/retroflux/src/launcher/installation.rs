@@ -38,7 +38,6 @@ pub fn find() -> crate::AppResult<Installation> {
         home: user.join("Retroflux"),
         storage_access: true,
         choosing: false,
-        previous: None,
     })
 }
 

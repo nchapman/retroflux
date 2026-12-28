@@ -14,9 +14,6 @@ use crate::{AppResult, Library};
 
 const FILE: &str = "library.toml";
 
-/// The state written on a clean exit, which Play restores without asking.
-const RESUME: &str = "state255";
-
 /// `files` holds BIOS, Saves and themes. Games are in its ROMs folder, unless
 /// the player already keeps them somewhere else.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,58 +163,6 @@ impl Opened {
         }
         menu
     }
-}
-
-/// Early Android builds kept saves in private storage that players couldn't
-/// reach. Copy them to the first chosen library without replacing any file;
-/// the originals stay where they were.
-pub(crate) fn copy_private_saves(from: &Path, location: &Location) -> AppResult<()> {
-    if !from.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-        return Ok(());
-    }
-    let root = Root::open(&location.files)?;
-    let saves = root.child("Saves")?;
-    // Those builds separated core-owned files. The chosen library doesn't.
-    let cores = from.join("Libretro");
-    copy_missing(from, &saves, Some(&cores))?;
-    copy_missing(&cores.join("save"), &saves, None)?;
-    copy_missing(&cores.join("system"), &root.child("BIOS")?, None)?;
-    Ok(())
-}
-
-fn copy_missing(from: &Path, to: &Path, skip: Option<&Path>) -> io::Result<()> {
-    let entries = match fs::read_dir(from) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    fs::create_dir_all(to)?;
-    for entry in entries {
-        let entry = entry?;
-        let (source, target) = (entry.path(), to.join(entry.file_name()));
-        let kind = entry.file_type()?;
-        if skip == Some(source.as_path()) {
-            continue;
-        } else if kind.is_dir() {
-            copy_missing(&source, &target, None)?;
-        } else if kind.is_file() && !target.try_exists()? {
-            // An interrupted copy must not look like a finished save.
-            let mut file = tempfile::NamedTempFile::new_in(to)?;
-            let mut original = fs::File::open(&source)?;
-            io::copy(&mut original, &mut file)?;
-            // Resuming is safe only if the state is newer than the battery
-            // save. Leave the state behind if its age can't be kept.
-            let aged = file
-                .as_file()
-                .set_modified(original.metadata()?.modified()?);
-            if aged.is_err() && source.extension().is_some_and(|slot| slot == RESUME) {
-                continue;
-            }
-            file.as_file().sync_all()?;
-            file.persist(target)?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -374,63 +319,5 @@ mod tests {
         assert_eq!(names(&data), [FILE]);
         fs::write(data.join(FILE), "files = 3").unwrap();
         assert!(Location::load(&data).is_err());
-    }
-
-    #[test]
-    fn private_saves_are_copied_once_without_replacing_anything() {
-        let temp = tempfile::tempdir().unwrap();
-        let private = temp.path().join("private");
-        for (path, data) in [
-            ("a.srm", 1),
-            ("both.srm", 1),
-            ("Core/x.options.toml", 1),
-            ("Libretro/save/card.mcr", 1),
-            ("Libretro/system/bios.bin", 1),
-        ] {
-            let path = private.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, [data]).unwrap();
-        }
-        let files = temp.path().join("Retroflux");
-        fs::create_dir_all(files.join("Saves")).unwrap();
-        fs::write(files.join("Saves/both.srm"), [2]).unwrap();
-        let location = Location {
-            files: files.clone(),
-            games: None,
-        };
-        copy_private_saves(&private, &location).unwrap();
-        assert_eq!(
-            names(&files.join("Saves")),
-            ["Core", "a.srm", "both.srm", "card.mcr"]
-        );
-        assert_eq!(fs::read(files.join("Saves/both.srm")).unwrap(), [2]);
-        assert_eq!(names(&files.join("BIOS")), ["bios.bin"]);
-        assert_eq!(fs::read(private.join("a.srm")).unwrap(), [1]);
-        copy_private_saves(&temp.path().join("none"), &location).unwrap();
-    }
-
-    /// Resuming compares these times, so a fresh time on an old state would
-    /// bring back progress from before the latest battery save.
-    #[test]
-    fn copied_saves_keep_their_age() {
-        let temp = tempfile::tempdir().unwrap();
-        let private = temp.path().join("private");
-        fs::create_dir(&private).unwrap();
-        let time = |seconds| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
-        let files = [("a.srm", time(2_000)), ("a.state255", time(1_000))];
-        for (name, modified) in files {
-            let file = fs::File::create(private.join(name)).unwrap();
-            file.set_modified(modified).unwrap();
-        }
-        let location = Location {
-            files: temp.path().canonicalize().unwrap().join("Retroflux"),
-            games: None,
-        };
-        fs::create_dir(&location.files).unwrap();
-        copy_private_saves(&private, &location).unwrap();
-        for (name, modified) in files {
-            let copy = location.files.join("Saves").join(name);
-            assert_eq!(copy.metadata().unwrap().modified().unwrap(), modified);
-        }
     }
 }
