@@ -43,6 +43,7 @@ pub(super) enum Cc {
     Hs = 2,
     Lo = 3,
     Mi = 4,
+    Ls = 9,
     Ge = 10,
     Lt = 11,
     Le = 13,
@@ -258,6 +259,14 @@ impl Encoder {
         self.rrr(0x1a80_0000 | (cc as u32) << 12, d, yes, no);
     }
 
+    pub(super) fn csel_x(&mut self, d: u32, yes: u32, no: u32, cc: Cc) {
+        self.put(0x9a80_0000 | no << 16 | (cc as u32) << 12 | yes << 5 | d);
+    }
+    /// If `cc`, compare with zero. Otherwise it is `Ne`.
+    pub(super) fn and_is_zero(&mut self, n: W, cc: Cc) {
+        self.put(0x7a40_0800 | (cc as u32) << 12 | n.0 << 5);
+    }
+
     pub(super) fn ldr(&mut self, t: W, base: u32, offset: u32) {
         debug_assert!(offset.is_multiple_of(4) && offset < 4096 * 4);
         self.put(0xb940_0000 | (offset / 4) << 10 | base << 5 | t.0);
@@ -303,6 +312,40 @@ impl Encoder {
             _ => 0xb820_6800,
         };
         self.put(op | index.0 << 16 | base << 5 | t.0);
+    }
+
+    /// As `load_at`, but `offset` bytes from `base`, at most 255.
+    pub(super) fn load_near(&mut self, t: W, base: u32, offset: u32, bytes: u32, signed: bool) {
+        debug_assert!(offset < 256);
+        let op = match (bytes, signed) {
+            (1, false) => 0x3840_0000,
+            (1, true) => 0x38c0_0000,
+            (2, false) => 0x7840_0000,
+            (2, true) => 0x78c0_0000,
+            _ => 0xb840_0000,
+        };
+        self.put(op | offset << 12 | base << 5 | t.0);
+    }
+    pub(super) fn store_near(&mut self, t: W, base: u32, offset: u32, bytes: u32) {
+        debug_assert!(offset < 256);
+        let op = match bytes {
+            1 => 0x3800_0000,
+            2 => 0x7800_0000,
+            _ => 0xb800_0000,
+        };
+        self.put(op | offset << 12 | base << 5 | t.0);
+    }
+    pub(super) fn load_float_near(&mut self, t: S, base: u32, offset: u32) {
+        debug_assert!(offset < 256);
+        self.put(0xbc40_0000 | offset << 12 | base << 5 | t.0);
+    }
+    pub(super) fn store_float_near(&mut self, t: S, base: u32, offset: u32) {
+        debug_assert!(offset < 256);
+        self.put(0xbc00_0000 | offset << 12 | base << 5 | t.0);
+    }
+    /// Read two neighbouring bytes.
+    pub(super) fn ldrh_at(&mut self, t: W, base: u32, index: W) {
+        self.put(0x7860_6800 | index.0 << 16 | base << 5 | t.0);
     }
 
     pub(super) fn fp(&mut self, op: Fp, d: S, n: S) {
@@ -460,6 +503,10 @@ impl Encoder {
     }
     pub(super) fn cbz(&mut self, t: W) -> Label {
         self.put(0x3400_0000 | t.0);
+        Label(self.len() - 1)
+    }
+    pub(super) fn cbz_x(&mut self, t: u32) -> Label {
+        self.put(0xb400_0000 | t);
         Label(self.len() - 1)
     }
     pub(super) fn cbnz(&mut self, t: W) -> Label {

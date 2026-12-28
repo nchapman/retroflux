@@ -79,6 +79,8 @@ pub(crate) trait Assembler: Sized {
     /// For floating point. Calls destroy these. At least eight, for one
     /// operation can read as many.
     const FLOATS: &'static [R];
+    /// Whether there are [`Self::stay`] and what goes with it.
+    const NEAR: bool = false;
     /// Words on the stack.
     const STACK: u32;
     /// Whether [`Self::bin`] can divide. Otherwise [`Function::Divide`] does.
@@ -169,6 +171,26 @@ pub(crate) trait Assembler: Sized {
     /// As `load`.
     fn store(&mut self, value: Operand, region: usize, width: Width);
 
+    /// Have the host address of what is `before` bytes before the offset in the
+    /// second scratch register in `base`, for accesses to the [`NEAR`] bytes
+    /// from there. Zero if they can leave the region or, with `code`, be close
+    /// to code.
+    fn stay(&mut self, _base: R, _region: (usize, &Region), _before: u32, _code: bool) {
+        unreachable!("see `NEAR`")
+    }
+    /// Branch if `base` is zero.
+    fn strays(&mut self, _base: R) -> Label {
+        unreachable!("see `NEAR`")
+    }
+    /// So many bytes from what `stay` left.
+    fn load_near(&mut self, _d: R, _from: (R, u32), _width: Width, _signed: bool) {
+        unreachable!("see `NEAR`")
+    }
+    /// As `load_near`.
+    fn store_near(&mut self, _value: Operand, _to: (R, u32), _width: Width) {
+        unreachable!("see `NEAR`")
+    }
+
     /// Keeps the clock where a [`crate::Clock`] finds it. [`Function::Store`]
     /// answers as [`CodeMap::changed`] does.
     fn call(&mut self, function: Function);
@@ -211,6 +233,33 @@ struct Exit {
     writes: Range<usize>,
 }
 
+/// How far apart accesses can be that share a check, in bytes.
+pub(crate) const NEAR: u32 = 256;
+
+/// Accesses that differ only in a constant that they add to the same value. The
+/// first to hit its region finds out about all of them.
+struct Group {
+    // The operation whose result they add to.
+    root: u32,
+    region: u8,
+    // Of the lowest and the one after the highest, from the first.
+    low: i32,
+    high: i32,
+    // What the first adds, and how much of it has to be aligned.
+    first: u32,
+    aligned: u32,
+    stores: bool,
+    last: u32,
+    members: u32,
+}
+
+/// The group of an access, and what it adds.
+#[derive(Clone, Copy)]
+struct Member {
+    group: u32,
+    adds: u32,
+}
+
 struct Miss {
     at: [Option<Label>; 2],
     back: u32,
@@ -225,6 +274,10 @@ struct Miss {
     floats: bool,
     // Whether the block tried a region first.
     tried: bool,
+    // Whether it relied on another access for that.
+    near: bool,
+    // Registers of groups after `back`, which this can destroy.
+    bases: Set,
     // If this is likely, volatile registers that a call must not lose.
     live: Option<Set>,
 }
@@ -306,6 +359,10 @@ struct Set(u64);
 impl Set {
     fn insert(&mut self, n: usize) {
         self.0 |= 1 << n;
+    }
+
+    fn is_empty(self) -> bool {
+        self.0 == 0
     }
 
     fn contains(self, n: usize) -> bool {
@@ -402,6 +459,11 @@ pub(crate) struct Buffers {
     asides: Vec<Aside>,
     switches: Vec<Switch>,
     absent: Vec<Absent>,
+    groups: Vec<Group>,
+    // By operation. Empty without any groups.
+    members: Vec<Option<Member>>,
+    // What each operation adds to which other.
+    sums: Vec<(u32, u32)>,
 }
 
 impl Buffers {
@@ -417,6 +479,9 @@ impl Buffers {
         self.asides.clear();
         self.switches.clear();
         self.absent.clear();
+        self.groups.clear();
+        self.members.clear();
+        self.sums.clear();
     }
 }
 
@@ -454,6 +519,9 @@ pub(crate) fn block(
     buffers.clear();
     lifetimes(block, buffers);
     floats(block, &mut buffers.values);
+    if Asm::NEAR {
+        find_groups(block, missed, layout, buffers);
+    }
     let mut e = Emit {
         a: Asm::new(origin, std::mem::take(&mut buffers.code)),
         block,
@@ -487,8 +555,8 @@ pub(crate) fn block(
         e.a.bind(exit.at);
         e.exit(exit.leave, exit.target, &writes[exit.writes.clone()]);
     }
-    let misses = std::mem::take(&mut e.b.misses);
-    for miss in &misses {
+    let mut misses = std::mem::take(&mut e.b.misses);
+    for miss in &mut misses {
         e.miss(miss, &writes);
     }
     (e.b.writes, e.b.exits, e.b.misses) = (writes, exits, misses);
@@ -555,6 +623,94 @@ fn lifetimes(block: &Block, buffers: &mut Buffers) {
         let last = value.last as usize;
         value.crosses = last > i && calls[last] > calls[i + 1];
     }
+}
+
+// Accesses that can share a check. The register for that is one more value,
+// which follows those of the operations.
+fn find_groups(block: &Block, missed: &[bool], layout: &Layout, buffers: &mut Buffers) {
+    let Buffers {
+        values,
+        groups,
+        members,
+        sums,
+        ..
+    } = buffers;
+    // Groups before this one are closed.
+    let mut open = 0;
+    for (i, op) in block.ops.iter().enumerate() {
+        sums.push(match *op {
+            Op::Bin(Bin::Add, Arg::Val(to), Arg::Imm(n)) => {
+                let (root, adds) = sums[to as usize];
+                (root, adds.wrapping_add(n))
+            }
+            _ => (i as u32, 0),
+        });
+        members.push(None);
+        // Those lose the register.
+        if calls_out(op) || matches!(op, Op::Prefetch { .. }) {
+            open = groups.len();
+        }
+        let (Op::Load(access, address, _) | Op::Store(access, address, _)) = op else {
+            continue;
+        };
+        if missed[i] {
+            open = groups.len();
+            continue;
+        }
+        let (Some(region), &Arg::Val(address)) = (access.region, address) else {
+            continue;
+        };
+        let small = |region: &Region| region.size < 2 * NEAR;
+        // Then an access that hits is where the others think it is.
+        let aligned = unwanted(access) + 1 == access.width.bytes();
+        if !aligned || layout.regions.get(usize::from(region)).is_none_or(small) {
+            continue;
+        }
+        let (root, adds) = sums[address as usize];
+        let bytes = access.width.bytes();
+        let stores = matches!(op, Op::Store(..));
+        let near = groups[open..]
+            .iter_mut()
+            .zip(open as u32..)
+            .find(|(group, _)| {
+                let from = adds.wrapping_sub(group.first) as i32;
+                let (low, high) = (
+                    group.low.min(from),
+                    group.high.max(from.saturating_add(bytes as i32)),
+                );
+                (group.root, group.region) == (root, region)
+                    && from as u32 & (bytes - 1) == 0
+                    && bytes <= group.aligned
+                    && i64::from(high) - i64::from(low) <= NEAR.into()
+            });
+        let group = if let Some((group, number)) = near {
+            let from = adds.wrapping_sub(group.first) as i32;
+            group.low = group.low.min(from);
+            group.high = group.high.max(from + bytes as i32);
+            group.stores |= stores;
+            group.last = i as u32;
+            group.members += 1;
+            number
+        } else {
+            groups.push(Group {
+                root,
+                region,
+                low: 0,
+                high: bytes as i32,
+                first: adds,
+                aligned: bytes,
+                stores,
+                last: i as u32,
+                members: 1,
+            });
+            groups.len() as u32 - 1
+        };
+        members[i] = Some(Member { group, adds });
+    }
+    values.extend(groups.iter().map(|group| Value {
+        last: if group.members > 1 { group.last } else { 0 },
+        ..Value::default()
+    }));
 }
 
 fn fuses_in_rust(op: FloatOp, mode: FloatMode) -> bool {
@@ -641,7 +797,8 @@ impl Emit<'_> {
             .filter(|r| r.is_float() == float && !pinned.contains(r.0.into()))
             .filter_map(|&r| self.owner[usize::from(r.0)].map(|id| (r, id)))
             .max_by_key(|&(_, id)| self.b.values[id as usize].last)?;
-        if self.b.values[id as usize].spilled.is_none() {
+        // Without that of a group, accesses check for themselves.
+        if !self.is_base(id) && self.b.values[id as usize].spilled.is_none() {
             let word = self.b.free_spills.pop().or_else(|| {
                 let word = SPILLS + self.spills;
                 self.spills += 1;
@@ -747,13 +904,82 @@ impl Emit<'_> {
     // the stack.
     fn live(&self, i: u32) -> Set {
         let lost = |r: &R| {
-            self.owner[usize::from(r.0)].is_some_and(|id| self.b.values[id as usize].last > i)
+            self.owner[usize::from(r.0)]
+                .is_some_and(|id| !self.is_base(id) && self.b.values[id as usize].last > i)
         };
         let mut live = Set::default();
         for n in (0..LOST).filter(|&n| lost(&volatile(n))) {
             live.insert(n);
         }
         live
+    }
+
+    // --- Groups ---
+
+    // Whether this value is what `Assembler::stay` leaves.
+    fn is_base(&self, id: u32) -> bool {
+        id as usize >= self.block.ops.len()
+    }
+
+    fn base_of(&self, member: Member) -> u32 {
+        self.block.ops.len() as u32 + member.group
+    }
+
+    // Where access `i` can go without a check, unless that register is zero.
+    fn near(&self, i: u32) -> Option<(R, u32)> {
+        let member = (*self.b.members.get(i as usize)?)?;
+        let group = &self.b.groups[member.group as usize];
+        let base = self.b.values[self.base_of(member) as usize].held?;
+        let low = group.first.wrapping_add(group.low as u32);
+        Some((base, member.adds.wrapping_sub(low)))
+    }
+
+    // Access `i` left its offset. Find out about the others if there are any,
+    // and a register is free: nothing may move to the stack here, because a
+    // miss does not come this way.
+    fn stay(&mut self, i: u32, (index, region): (usize, &Region), pins: Set) {
+        let Some(&Some(member)) = self.b.members.get(i as usize) else {
+            return;
+        };
+        let id = self.base_of(member);
+        if self.b.values[id as usize].last <= i {
+            return;
+        }
+        let free = VOLATILE
+            .iter()
+            .chain(PRESERVED)
+            .copied()
+            .find(|r| self.owner[usize::from(r.0)].is_none() && !pins.contains(r.0.into()));
+        let Some(base) = free else {
+            return;
+        };
+        self.owner[usize::from(base.0)] = Some(id);
+        self.b.values[id as usize].held = Some(base);
+        let group = &self.b.groups[member.group as usize];
+        let low = group.first.wrapping_add(group.low as u32);
+        let code = group.stores && region.holds_code;
+        self.a
+            .stay(base, (index, region), member.adds.wrapping_sub(low), code);
+    }
+
+    // After the last access of a group.
+    fn release_base(&mut self, i: u32) {
+        if let Some(&Some(member)) = self.b.members.get(i as usize) {
+            self.release_arg(i, Arg::Val(self.base_of(member)));
+        }
+    }
+
+    // The registers that groups have.
+    fn bases(&self) -> Set {
+        let mut bases = Set::default();
+        if !self.b.groups.is_empty() {
+            for r in VOLATILE.iter().chain(PRESERVED) {
+                if self.owner[usize::from(r.0)].is_some_and(|id| self.is_base(id)) {
+                    bases.insert(r.0.into());
+                }
+            }
+        }
+        bases
     }
 
     // --- Operations ---
@@ -1007,8 +1233,18 @@ impl Emit<'_> {
             self.release_retry(i, &access);
             return Some(());
         };
-        let miss = self.offset((index, &region), address, &access);
-        self.a.load(d, index, access.width, signed);
+        let near = self.near(i);
+        let miss = if let Some(near) = near {
+            let miss = self.a.strays(near.0);
+            self.a.load_near(d, near, access.width, signed);
+            Some(miss)
+        } else {
+            let miss = self.offset((index, &region), address, &access);
+            self.a.load(d, index, access.width, signed);
+            self.stay(i, (index, &region), pins);
+            miss
+        };
+        self.release_base(i);
         self.charge(&access, index);
         if let Some(miss) = miss {
             self.b.misses.push(Miss {
@@ -1021,6 +1257,8 @@ impl Emit<'_> {
                 mode: self.mode,
                 floats: self.has_floats(),
                 tried: true,
+                near: near.is_some(),
+                bases: self.bases(),
                 live: self.missed[i as usize].then(|| self.live(i)),
             });
         }
@@ -1048,9 +1286,19 @@ impl Emit<'_> {
             self.release_retry(i, &access);
             return Some(());
         };
-        let outside = self.offset((index, &region), address, &access);
-        let at = [outside, region.holds_code.then(|| self.a.avoid_code())];
-        self.a.store(value, index, access.width);
+        let near = self.near(i);
+        let at = if let Some(near) = near {
+            let miss = self.a.strays(near.0);
+            self.a.store_near(value, near, access.width);
+            [Some(miss), None]
+        } else {
+            let outside = self.offset((index, &region), address, &access);
+            let at = [outside, region.holds_code.then(|| self.a.avoid_code())];
+            self.a.store(value, index, access.width);
+            self.stay(i, (index, &region), pins);
+            at
+        };
+        self.release_base(i);
         self.charge(&access, index);
         if at.iter().any(Option::is_some) {
             self.b.misses.push(Miss {
@@ -1065,6 +1313,8 @@ impl Emit<'_> {
                 mode: self.mode,
                 floats: self.has_floats(),
                 tried: true,
+                near: near.is_some(),
+                bases: self.bases(),
                 live: self.missed[i as usize].then(|| self.live(i)),
             });
         }
@@ -1142,6 +1392,8 @@ impl Emit<'_> {
             mode: None,
             floats: self.has_floats(),
             tried: false,
+            near: false,
+            bases: Set::default(),
             live: Some(self.live(i)),
         };
         let writes = std::mem::take(&mut self.b.writes);
@@ -1151,9 +1403,27 @@ impl Emit<'_> {
         self.mode = Some(USUAL);
     }
 
-    fn miss(&mut self, miss: &Miss, writes: &[(u8, Place)]) {
+    fn miss(&mut self, miss: &mut Miss, writes: &[(u8, Place)]) {
+        // Calls destroy the registers of groups, and an access that missed
+        // knows nothing about the others.
+        let back = miss.back;
+        if !miss.bases.is_empty() {
+            miss.back = self.a.here();
+            for r in miss.bases.iter() {
+                self.a.set(R(r as u8), 0);
+            }
+            self.a.jump(back);
+        }
         for at in miss.at.into_iter().flatten() {
             self.a.bind(at);
+        }
+        if miss.near
+            && let Some(index) = miss.access.region
+        {
+            let missed = self.try_region(miss, index.into(), back);
+            for at in missed.into_iter().flatten() {
+                self.a.bind(at);
+            }
         }
         let missed_again = self.try_other_region(miss);
         for at in missed_again.into_iter().flatten() {
@@ -1292,8 +1562,16 @@ impl Emit<'_> {
     fn try_other_region(&mut self, miss: &Miss) -> [Option<Label>; 2] {
         let access = &miss.access;
         let other = access.region.map(|index| usize::from(index ^ 1));
-        let (Some(_), Some(index), Place::Held(address)) = (access.extra, other, miss.address)
-        else {
+        match other.filter(|_| access.extra.is_some()) {
+            Some(index) => self.try_region(miss, index, miss.back),
+            None => [None; 2],
+        }
+    }
+
+    // The same for one region, and where to go on if that was of use.
+    fn try_region(&mut self, miss: &Miss, index: usize, back: u32) -> [Option<Label>; 2] {
+        let access = &miss.access;
+        let Place::Held(address) = miss.address else {
             return [None; 2];
         };
         let Some(region) = self.layout.regions.get(index).copied() else {
@@ -1318,7 +1596,7 @@ impl Emit<'_> {
             }
         }
         self.charge(access, index);
-        self.a.jump(miss.back);
+        self.a.jump(back);
         at
     }
 

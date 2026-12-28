@@ -3,7 +3,7 @@
 mod encode;
 
 use crate::compiler::{MOST_BURSTS, Runtime, TARGETS, Target, scatter};
-use crate::emit::{Assembler, Function, Label, Operand, Place, R};
+use crate::emit::{Assembler, Function, Label, NEAR, Operand, Place, R};
 use crate::ir::{Bin, Cond};
 use crate::{Burst, CodeMap, FloatMode, FloatOp, Region, Width};
 use encode::{Cc, Encoder, FAR, Fp, S, SP, W, ZERO};
@@ -143,6 +143,7 @@ impl Assembler for Asm {
     ];
     const FUSES: bool = true;
     const TRANSFORMS: bool = true;
+    const NEAR: bool = true;
     const STACK: u32 = FRAME / 4;
     const DIVIDES: bool = true;
     const SITE: u32 = 4;
@@ -532,6 +533,55 @@ impl Assembler for Asm {
         }
         let value = self.reg(value, T3);
         self.e.store_at(value, REGIONS[region], T1, width.bytes());
+    }
+
+    fn stay(&mut self, base: R, (index, region): (usize, &Region), before: u32, code: bool) {
+        let e = &mut self.e;
+        let start = if before == 0 { T1 } else { T2 };
+        if before != 0 {
+            let done = e.add_imm(T2, T1, before.wrapping_neg());
+            debug_assert!(done, "a small number");
+        }
+        if code {
+            let bits = region.size.ilog2() - CodeMap::PAGE_SHIFT;
+            e.field(T3, start, CodeMap::PAGE_SHIFT, bits);
+            e.ldrh_at(T3, PAGES, T3);
+        }
+        // Less than what fits, for the sake of a constant.
+        let last = region.size - if region.size > 4096 { 4096 } else { NEAR };
+        let done = e.cmp_imm(start, last);
+        debug_assert!(done, "few bits");
+        let mut cc = Cc::Ls;
+        if code {
+            e.and_is_zero(T3, cc);
+            cc = Cc::Eq;
+        }
+        let base = u32::from(base.0);
+        e.add_x_shifted(base, REGIONS[index], start.0, 0);
+        e.csel_x(base, base, ZERO.0, cc);
+    }
+
+    fn strays(&mut self, base: R) -> Label {
+        self.e.cbz_x(base.0.into())
+    }
+
+    fn load_near(&mut self, d: R, (base, offset): (R, u32), width: Width, signed: bool) {
+        let base = base.0.into();
+        if d.is_float() {
+            return self.e.load_float_near(s(d), base, offset);
+        }
+        self.e.load_near(w(d), base, offset, width.bytes(), signed);
+    }
+
+    fn store_near(&mut self, value: Operand, (base, offset): (R, u32), width: Width) {
+        let base = base.0.into();
+        if let (Operand::Reg(r), Width::Word) = (value, width)
+            && r.is_float()
+        {
+            return self.e.store_float_near(s(r), base, offset);
+        }
+        let value = self.reg(value, T3);
+        self.e.store_near(value, base, offset, width.bytes());
     }
 
     fn call(&mut self, function: Function) {
