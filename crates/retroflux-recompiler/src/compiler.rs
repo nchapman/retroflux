@@ -234,6 +234,8 @@ pub(crate) struct Runtime {
     // Lengths of what these lead to.
     words: usize,
     sizes: [usize; 2],
+    // How much memory the pages stand for.
+    follows: usize,
 }
 
 impl Runtime {
@@ -375,17 +377,33 @@ fn return_to_code<M: Machine>(machine: &mut M, mut clock: Clock<'_>) {
     let runtime = &*clock.runtime;
     // Generated code has these addresses in registers, and checks no lengths.
     let parts = machine.parts();
-    let mut same = std::ptr::eq(parts.registers.as_ptr(), runtime.registers);
-    same &= parts.registers.len() == runtime.words;
-    for (index, memory) in parts.regions.iter().enumerate() {
-        let region = runtime.regions[index];
-        same &= region.is_null()
-            || std::ptr::eq(memory.as_ptr(), region) && memory.len() == runtime.sizes[index];
+    // Without a branch for each, because this follows every call.
+    let differs = |memory: *const u8, size: usize, was: *const u8, had: usize| {
+        (memory as usize ^ was as usize) | (size ^ had)
+    };
+    let registers = parts.registers;
+    let mut moved = differs(
+        registers.as_ptr().cast(),
+        registers.len(),
+        runtime.registers.cast(),
+        runtime.words,
+    );
+    for (i, memory) in parts.regions.iter().enumerate() {
+        let (was, had) = (runtime.regions[i], runtime.sizes[i]);
+        moved |= if memory.is_empty() {
+            had
+        } else {
+            differs(memory.as_ptr(), memory.len(), was, had)
+        };
     }
     let map = parts.code_map;
-    same &= runtime.pages.is_null()
-        || std::ptr::eq(map.pages().as_ptr(), runtime.pages) && map.size() == runtime.sizes[0];
-    assert!(same, "a machine replaced its memory while it ran");
+    moved |= differs(
+        map.pages().as_ptr(),
+        map.size(),
+        runtime.pages,
+        runtime.follows,
+    );
+    assert!(moved == 0, "a machine replaced its memory while it ran");
     clock.stop_if_stale(map);
 }
 
@@ -567,15 +585,20 @@ enum Body {
     /// The core will interpret from here.
     Declined,
     /// Go through the operations.
-    Recorded {
-        block: Box<Block>,
-        // How often it ran. None: there can be no code for it.
-        runs: Option<u32>,
-    },
+    Recorded(Box<Recorded>),
     /// Where its code is.
     Generated(u32),
 }
 
+struct Recorded {
+    block: Block,
+    // How often it ran. None: there can be no code for it.
+    runs: Option<u32>,
+    // Which of its operations missed their region meanwhile.
+    missed: Box<[bool]>,
+}
+
+/// Small, for every run looks at one.
 struct Compiled {
     at: At,
     body: Body,
@@ -763,7 +786,6 @@ impl Compiler {
                 block
             }
         };
-        self.earn(now);
         let budget = deadline.saturating_sub(now).min(MOST_TIME) as i32;
         let mut runtime = Runtime {
             budget,
@@ -792,17 +814,26 @@ impl Compiler {
             pages: std::ptr::null(),
             words: 0,
             sizes: [0; 2],
+            follows: 0,
         };
         let mut next = block;
         loop {
-            let block = self.lose_patience(next, machine.parts().code_map);
-            let Compiled { body, longest, .. } = &self.blocks[block as usize];
+            let mut block = next;
+            if let Body::Recorded(recorded) = &self.blocks[block as usize].body
+                && recorded.runs.is_some()
+            {
+                self.earn(now);
+                block = self.lose_patience(block, machine.parts().code_map);
+            }
+            let Compiled { body, longest, .. } = &mut self.blocks[block as usize];
             let fits = i64::from(*longest) <= i64::from(runtime.budget);
             match body {
                 Body::Declined => runtime.next = Next::Interpret,
                 _ if self.layout.exact && !fits => runtime.next = Next::Finish,
-                Body::Recorded { block, .. } => {
-                    direct::run(block, &self.layout, machine, &mut runtime, &mut self.values);
+                Body::Recorded(recorded) => {
+                    let Recorded { block, missed, .. } = &mut **recorded;
+                    let values = &mut self.values;
+                    direct::run(block, &self.layout, machine, &mut runtime, values, missed);
                 }
                 Body::Generated(entry) => {
                     let entry = *entry;
@@ -865,16 +896,16 @@ impl Compiler {
         assert!(registers.len() >= self.layout.slots + self.layout.lines);
         runtime.registers = registers.as_mut_ptr();
         runtime.words = registers.len();
-        for (i, region) in self.layout.regions.iter().enumerate() {
-            let memory = &mut *regions[i];
-            assert_eq!(memory.len(), region.size as usize);
+        for (i, memory) in regions.into_iter().enumerate() {
+            if let Some(region) = self.layout.regions.get(i) {
+                assert_eq!(memory.len(), region.size as usize);
+                assert!(!region.holds_code || map.size() == memory.len());
+            }
             runtime.regions[i] = memory.as_mut_ptr();
             runtime.sizes[i] = memory.len();
-            if region.holds_code {
-                assert_eq!(map.size(), region.size as usize);
-                runtime.pages = map.pages().as_ptr();
-            }
         }
+        runtime.pages = map.pages().as_ptr();
+        runtime.follows = map.size();
         runtime.machine = std::ptr::from_mut(machine).cast();
         self.code.run(runtime, code);
         runtime.compute_as_usual([]);
@@ -900,10 +931,11 @@ impl Compiler {
             Body::Declined
         } else {
             self.stats.recorded += 1;
-            Body::Recorded {
-                block: Box::new(block.clone()),
+            Body::Recorded(Box::new(Recorded {
+                block: block.clone(),
                 runs: Some(0),
-            }
+                missed: vec![false; block.ops.len()].into(),
+            }))
         };
         self.insert(at, body, block.longest(), &block.sources, map)
     }
@@ -917,8 +949,8 @@ impl Compiler {
         map: &mut CodeMap,
     ) -> u32 {
         let id = self.blocks.len() as u32;
-        if let Body::Recorded { block, .. } = &body {
-            self.make_room(block.ops.len(), map);
+        if let Body::Recorded(recorded) = &body {
+            self.make_room(recorded.block.ops.len(), map);
             self.recorded.push_back(id);
         }
         for &(start, end) in sources {
@@ -947,12 +979,13 @@ impl Compiler {
         while self.operations > MOST_OPERATIONS
             && let Some(id) = self.recorded.pop_front()
         {
-            if matches!(self.blocks[id as usize].body, Body::Recorded { .. }) {
+            if matches!(self.blocks[id as usize].body, Body::Recorded(_)) {
                 self.remove(id, map);
             }
         }
     }
 
+    // Only when it matters, for most runs start with generated code.
     fn earn(&mut self, now: u64) {
         let cycles = u64::from(self.patience.cycles);
         match now.checked_sub(self.credited) {
@@ -971,11 +1004,11 @@ impl Compiler {
     // Count one more run of a recorded block, or generate code for it. That can
     // give the block another number.
     fn lose_patience(&mut self, id: u32, map: &mut CodeMap) -> u32 {
-        let Body::Recorded {
-            runs: Some(runs),
-            block,
-        } = &mut self.blocks[id as usize].body
-        else {
+        let Body::Recorded(recorded) = &mut self.blocks[id as usize].body else {
+            return id;
+        };
+        let Recorded { block, runs, .. } = &mut **recorded;
+        let Some(runs) = runs else {
             return id;
         };
         let Patience { least, most, .. } = self.patience;
@@ -988,17 +1021,18 @@ impl Compiler {
         let compiled = &mut self.blocks[id as usize];
         let (at, longest) = (compiled.at, compiled.longest);
         let body = std::mem::replace(&mut compiled.body, Body::Declined);
-        let Body::Recorded { block, .. } = body else {
+        let Body::Recorded(mut recorded) = body else {
             unreachable!("just seen")
         };
+        let Recorded { block, missed, .. } = &*recorded;
         self.operations -= block.ops.len();
         let first = self.sites.len() as u32;
-        let mut emitted = self.code.emit(at, &block, &self.layout, first);
+        let mut emitted = self.code.emit(at, block, missed, &self.layout, first);
         let mut id = id;
         if matches!(emitted, Err(Refused::Full)) {
             self.clear(map);
             id = self.insert(at, Body::Declined, longest, &block.sources, map);
-            emitted = self.code.emit(at, &block, &self.layout, 0);
+            emitted = self.code.emit(at, block, missed, &self.layout, 0);
         }
         self.blocks[id as usize].body = if let Ok(entry) = emitted {
             self.stats.blocks += 1;
@@ -1014,7 +1048,8 @@ impl Compiler {
             // It must not start to behave in another way now.
             self.operations += block.ops.len();
             self.recorded.push_back(id);
-            Body::Recorded { block, runs: None }
+            recorded.runs = None;
+            Body::Recorded(recorded)
         };
         id
     }
@@ -1061,8 +1096,8 @@ impl Compiler {
         let block = &mut self.blocks[id as usize];
         let (at, sources) = (block.at, std::mem::take(&mut block.sources));
         let body = std::mem::replace(&mut block.body, Body::Declined);
-        if let Body::Recorded { block, .. } = body {
-            self.operations -= block.ops.len();
+        if let Body::Recorded(recorded) = body {
+            self.operations -= recorded.block.ops.len();
         }
         for site in std::mem::take(&mut block.incoming) {
             let site = &mut self.sites[site as usize];

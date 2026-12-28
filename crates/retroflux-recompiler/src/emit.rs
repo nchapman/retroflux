@@ -204,6 +204,8 @@ struct Miss {
     floats: bool,
     // Whether the block tried a region first.
     tried: bool,
+    // If this is likely, volatile registers that a call must not lose.
+    live: Option<Set>,
 }
 
 /// Code that every block shares.
@@ -385,6 +387,7 @@ impl Buffers {
 struct Emit<'a> {
     a: Asm,
     block: &'a Block,
+    missed: &'a [bool],
     layout: &'a Layout,
     b: &'a mut Buffers,
     owner: [Option<u32>; 64],
@@ -404,6 +407,7 @@ struct Emit<'a> {
 pub(crate) fn block(
     at: At,
     block: &Block,
+    missed: &[bool],
     layout: &Layout,
     first_site: u32,
     origin: u32,
@@ -417,6 +421,7 @@ pub(crate) fn block(
     let mut e = Emit {
         a: Asm::new(origin, std::mem::take(&mut buffers.code)),
         block,
+        missed,
         layout,
         b: buffers,
         owner: [None; 64],
@@ -947,7 +952,7 @@ impl Emit<'_> {
         let unused = self.b.values[i as usize].last == 0;
         let d = if unused { RESULT } else { self.alloc(i, pins)? };
         let Some((index, region)) = expected else {
-            self.ask(access, address, MissKind::Load { d, signed }, retry);
+            self.ask(i, access, address, MissKind::Load { d, signed }, retry);
             self.release_retry(i, &access);
             return Some(());
         };
@@ -965,6 +970,7 @@ impl Emit<'_> {
                 mode: self.mode,
                 floats: self.has_floats(),
                 tried: true,
+                live: self.missed[i as usize].then(|| self.live(i)),
             });
         }
         // Not before the result has a register, which can move others to
@@ -986,7 +992,7 @@ impl Emit<'_> {
         let retry = self.retry(&access)?;
         let Some((index, region)) = expected else {
             let value = settled(value);
-            self.ask(access, address, MissKind::Store { value }, retry);
+            self.ask(i, access, address, MissKind::Store { value }, retry);
             self.release(i);
             self.release_retry(i, &access);
             return Some(());
@@ -1008,6 +1014,7 @@ impl Emit<'_> {
                 mode: self.mode,
                 floats: self.has_floats(),
                 tried: true,
+                live: self.missed[i as usize].then(|| self.live(i)),
             });
         }
         self.release(i);
@@ -1018,6 +1025,7 @@ impl Emit<'_> {
     // Go to the machine at once, as after a miss, for it may refuse.
     fn ask(
         &mut self,
+        i: u32,
         access: Access,
         address: Operand,
         kind: MissKind,
@@ -1033,12 +1041,11 @@ impl Emit<'_> {
             mode: None,
             floats: self.has_floats(),
             tried: false,
+            live: Some(self.live(i)),
         };
         let writes = std::mem::take(&mut self.b.writes);
-        let number = self.record(&miss, &writes);
+        let number = self.record_and_go(&miss, &writes);
         self.b.writes = writes;
-        self.a.set(RESULT, number);
-        self.a.jump(self.ways.miss[usize::from(miss.floats)]);
         self.table.get_mut(number).back = self.a.here();
         self.mode = Some(USUAL);
     }
@@ -1053,14 +1060,84 @@ impl Emit<'_> {
         }
         // Most need nothing else before they go on.
         let mode = miss.mode.filter(|&mode| mode != USUAL);
-        let number = self.record(miss, writes);
-        self.a.set(RESULT, number);
-        self.a.jump(self.ways.miss[usize::from(miss.floats)]);
+        if let (Some(live), None) = (miss.live, &miss.retry) {
+            self.call_machine(miss, live);
+            if let Some(mode) = mode {
+                self.a.enter_mode(mode);
+            }
+            return self.a.jump(miss.back);
+        }
+        let number = self.record_and_go(miss, writes);
         if let Some(mode) = mode {
             self.table.get_mut(number).back = self.a.here();
             self.a.enter_mode(mode);
             self.a.jump(miss.back);
         }
+    }
+
+    // An access that the machine cannot refuse needs no more than a call.
+    fn call_machine(&mut self, miss: &Miss, live: Set) {
+        self.save(live);
+        self.fetch(ARGS[0], miss.address);
+        self.a.set(ARGS[1], describe(&miss.access));
+        match miss.kind {
+            MissKind::Load { d, signed } => {
+                self.a.call(Function::Load);
+                self.restore(live);
+                self.a.extend(d, RESULT, miss.access.width, signed);
+            }
+            MissKind::Store { value } => {
+                self.fetch(ARGS[2], value);
+                self.a.call(Function::Store);
+                self.restore(live);
+            }
+        }
+    }
+
+    // Returns the number of the access.
+    fn record_and_go(&mut self, miss: &Miss, writes: &[(u8, Place)]) -> u32 {
+        let number = self.record(miss, writes);
+        if let Some(live) = miss.live {
+            self.miss_here(miss, writes, live, number);
+        } else {
+            self.a.set(RESULT, number);
+            self.a.jump(self.ways.miss[usize::from(miss.floats)]);
+        }
+        number
+    }
+
+    // What the shared routine does, but only for registers that matter.
+    fn miss_here(&mut self, miss: &Miss, writes: &[(u8, Place)], live: Set, number: u32) {
+        let mut before = live;
+        let mut need = |place| {
+            if let Place::Held(r) = place {
+                before.insert(word(r) as usize);
+            }
+        };
+        need(miss.address);
+        if let MissKind::Store { value } = miss.kind {
+            need(value);
+        }
+        if let Some((_, range)) = &miss.retry {
+            for &(_, place) in &writes[range.clone()] {
+                need(place);
+            }
+        }
+        let mut after = live;
+        if let MissKind::Load { d, .. } = miss.kind
+            && d != RESULT
+        {
+            after.insert(word(d) as usize);
+        }
+        for n in before.iter() {
+            self.a.write_stack(n as u32, keeps(n));
+        }
+        self.a.set(ARGS[0], number);
+        self.a.call(Function::Miss);
+        for n in after.iter() {
+            self.a.read_stack(keeps(n), n as u32);
+        }
+        self.a.jump_to_result();
     }
 
     // What the routine for misses has to know. Returns the number of this one.
