@@ -37,10 +37,11 @@ fn block(r: &mut Random, builder: &Builder) {
         let adds = (r.below(reach) & !(width.bytes() - 1)).wrapping_sub(reach / 8 * 4);
         let address = bases[which].wrapping_add(Sym::Imm(adds));
         let rounds = at % 7 == 0;
+        let region = u8::from(r.below(4) == 0);
         let access = || Access {
             extra: (at % 3 != 0).then_some([1, 3]),
             retry: Some(builder.retry(rounds, 0x2000 + at * 4, at, Some((9, value)))),
-            ..access(width, Some(0), at)
+            ..access(width, Some(region), at)
         };
         // Known to be in the region, in the other, or in neither.
         let known = [0x40, SCRATCH + 8, DEVICE + 0x10][r.below(3) as usize];

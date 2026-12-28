@@ -20,7 +20,8 @@ const DEVICE: u32 = 0x4000_0000;
 // The board refuses whatever is here.
 const FORBIDDEN: u32 = 0x5000_0000;
 // Repeats within the addresses of its region.
-const SCRATCH_SIZE: u32 = 64;
+// Enough to check accesses to it together.
+const SCRATCH_SIZE: u32 = 1024;
 // Marks a call that uses registers. Which ones follow in the low bytes.
 const USES: u32 = 1 << 16;
 
@@ -2093,7 +2094,7 @@ fn bursts_go_straight_to_the_first_region() {
     board.seen.push((0, 0, 0, 0));
     // The low bits of the address do not matter, nor that this first word is
     // of the kind that cannot wait.
-    board.scratch[32..36].copy_from_slice(&[0; 4]);
+    board.scratch[0x3a0..0x3a4].copy_from_slice(&[0; 4]);
     board.registers[1] = SCRATCH + 0x3a7;
     let mut send = |board: &mut Board, pc| {
         board.received = 0;
@@ -2105,7 +2106,7 @@ fn bursts_go_straight_to_the_first_region() {
     };
     let to = ((SCRATCH + 0x3a0) & (RAM - 1)) as usize;
     let mut expected = board.ram.clone();
-    expected[to..to + 32].copy_from_slice(&board.scratch[32..]);
+    expected[to..to + 32].copy_from_slice(&board.scratch[0x3a0..0x3c0]);
 
     send(&mut board, 0x100);
     assert!(board.ram == expected);
