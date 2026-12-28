@@ -404,8 +404,8 @@ impl Encoder {
         Label(self.len())
     }
     /// Point an earlier branch here. Its label is the end of the branch.
-    pub(super) fn bind(&mut self, label: Label) {
-        let distance = self.len() - label.0;
+    pub(super) fn bind(&mut self, label: Label, more: u32) {
+        let distance = self.len() - label.0 + more;
         let end = label.0 as usize;
         self.0[end - 4..end].copy_from_slice(&distance.to_le_bytes());
     }

@@ -3,12 +3,13 @@
 
 use crate::testing::Random;
 use crate::{
-    Access, At, Builder, Clock, CodeMap, Compiler, FloatMode, FloatOp, Int, Layout, Machine, Next,
-    Parts, Patience, Region, Sym, Width,
+    Access, At, Builder, Burst, Clock, CodeMap, Compiler, FloatMode, FloatOp, Int, Layout, Left,
+    Machine, Next, Parts, Patience, Receives, Region, Sym, Width,
 };
 use retroflux_cpu::Word;
 
 mod edges;
+mod near;
 
 const RAM: u32 = 1 << 16;
 const SLOTS: usize = 100;
@@ -33,7 +34,34 @@ struct Board {
     scratch: Vec<u8>,
     map: CodeMap,
     seen: Vec<(u64, u32, u32, u32)>,
+    // Bursts that anybody sent.
+    received: usize,
+    // Those that generated code kept for later.
+    waited: usize,
+    // Whether bursts go to RAM.
+    copies: bool,
 }
+
+// Rust may leave anything in the registers that a function need not preserve.
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code, reason = "nothing else can say what is in a register")]
+fn clobber() {
+    // SAFETY: it changes nothing but registers that it says it does.
+    unsafe {
+        std::arch::asm!(
+            "mov x4, #1", "mov x5, #1", "mov x6, #1", "mov x7, #1",
+            "mov x8, #1", "mov x9, #1", "mov x10, #1", "mov x11, #1",
+            "mov x12, #1", "mov x13, #1", "mov x14, #1", "mov x15, #1",
+            out("x4") _, out("x5") _, out("x6") _, out("x7") _,
+            out("x8") _, out("x9") _, out("x10") _, out("x11") _,
+            out("x12") _, out("x13") _, out("x14") _, out("x15") _,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn clobber() {}
 
 // Generated code can leave the host's own arithmetic in another state.
 fn assert_usual_arithmetic() {
@@ -55,6 +83,9 @@ impl Board {
             scratch: (0..SCRATCH_SIZE).map(|_| r.next() as u8).collect(),
             map: CodeMap::new(RAM as usize),
             seen: Vec::new(),
+            received: 0,
+            waited: 0,
+            copies: r.below(3) == 0,
         }
     }
 
@@ -97,6 +128,20 @@ impl Board {
 
     fn answer(&mut self, now: u64, id: u32, arg: u32) -> u32 {
         assert_usual_arithmetic();
+        if id < 32 && self.copies && arg & 0x7fff_fc00 == SCRATCH {
+            let from = (arg & (SCRATCH_SIZE - 1) & !31) as usize;
+            let to = arg & (RAM - 1) & !31;
+            self.ram[to as usize..][..32].copy_from_slice(&self.scratch[from..][..32]);
+            (to..to + 32).step_by(4).for_each(|at| self.map.wrote(at));
+            self.received += 1;
+            return 0;
+        }
+        if id < 32
+            && let Some(burst) = self.burst(arg)
+        {
+            self.take(&[burst]);
+            return 0;
+        }
         let mut arg = arg;
         if id & USES != 0 {
             let (read, changed) = ((id >> 8 & 0xff) as usize, (id & 0xff) as usize);
@@ -111,6 +156,25 @@ impl Board {
     }
 }
 
+impl Board {
+    fn take(&mut self, bursts: &[[u8; 32]]) {
+        assert_usual_arithmetic();
+        self.received += bursts.len();
+        let words = bursts.as_flattened().as_chunks().0;
+        let words = words.iter().map(|&word| u32::from_le_bytes(word));
+        self.seen.extend(words.map(|word| (0, 0, 32, word)));
+    }
+
+    // What a prefetch from there sends, if that can wait.
+    fn burst(&self, address: u32) -> Option<[u8; 32]> {
+        let burst = layout().burst?;
+        let from = (address & (SCRATCH_SIZE - 1) & !31) as usize;
+        let bytes: [u8; 32] = self.scratch[from..from + 32].try_into().unwrap();
+        let first = u32::from_le_bytes(*bytes.first_chunk().unwrap());
+        (address & burst.mask == burst.value && first & burst.needs != 0).then_some(bytes)
+    }
+}
+
 impl Machine for Board {
     fn parts(&mut self) -> Parts<'_> {
         Parts {
@@ -121,15 +185,35 @@ impl Machine for Board {
     }
     fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> Option<u32> {
         assert_eq!(note, 0xa5);
-        (!is_forbidden(address)).then(|| self.read(clock.now(), address, width))
+        let value = (!is_forbidden(address)).then(|| self.read(clock.now(), address, width));
+        clobber();
+        value
     }
     fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()> {
         // Only stores that ignore the low bits get here with any.
         let address = address & !(width - 1);
-        (!is_forbidden(address)).then(|| self.write(clock.now(), address, width, value))
+        let done = (!is_forbidden(address)).then(|| self.write(clock.now(), address, width, value));
+        clobber();
+        done
     }
     fn call(&mut self, clock: &mut Clock<'_>, id: u32, arg: u32) -> u32 {
-        self.answer(clock.now(), id, arg)
+        let answer = self.answer(clock.now(), id, arg);
+        clobber();
+        answer
+    }
+    fn receives(&mut self) -> Receives {
+        // Whether it does must not show.
+        if self.seen.len().is_multiple_of(4) {
+            Receives::Calls
+        } else if self.copies {
+            Receives::Copies
+        } else {
+            Receives::Later
+        }
+    }
+    fn receive(&mut self, bursts: &[[u8; 32]]) {
+        self.waited += bursts.len();
+        self.take(bursts);
     }
 }
 
@@ -153,6 +237,11 @@ fn layout() -> Layout {
                 holds_code: false,
             },
         ],
+        burst: Some(Burst {
+            mask: 0x7fff_fe00,
+            value: SCRATCH,
+            needs: 0xe000_0000,
+        }),
     }
 }
 
@@ -193,10 +282,12 @@ trait Stage<I: Int> {
     fn set(&mut self, slot: usize, value: I);
     fn float(&mut self, op: FloatOp, mode: FloatMode, args: [I; 3]) -> I;
     fn dot(&mut self, mode: FloatMode, terms: &[[I; 2]]) -> I;
+    fn transform(&mut self, mode: FloatMode, matrix: usize, vector: usize, to: usize);
     fn load(&mut self, address: I, width: Width, signed: bool, region: Option<u8>, at: u32) -> I;
     fn store(&mut self, address: I, value: I, width: Width, region: Option<u8>, at: u32);
     fn call(&mut self, id: u32, arg: I, at: u32) -> I;
     fn call_with(&mut self, id: u32, arg: I, at: u32, reads: usize, changes: usize) -> I;
+    fn prefetch(&mut self, id: u32, address: I, at: u32);
     /// As the two above, but `None` if it has to be repeated.
     fn try_load(
         &mut self,
@@ -284,6 +375,9 @@ impl<'b> Stage<Sym<'b>> for Recording<'b> {
     fn dot(&mut self, mode: FloatMode, terms: &[[Sym<'b>; 2]]) -> Sym<'b> {
         self.0.dot(mode, terms)
     }
+    fn transform(&mut self, mode: FloatMode, matrix: usize, vector: usize, to: usize) {
+        self.0.transform(mode, matrix, vector, to);
+    }
     fn load(
         &mut self,
         address: Sym<'b>,
@@ -330,6 +424,9 @@ impl<'b> Stage<Sym<'b>> for Recording<'b> {
     }
     fn call(&mut self, id: u32, arg: Sym<'b>, at: u32) -> Sym<'b> {
         self.0.call(id, arg, at)
+    }
+    fn prefetch(&mut self, id: u32, address: Sym<'b>, at: u32) {
+        self.0.prefetch(id, address, at);
     }
     fn fetch(&mut self, line: usize, tag: u32, word: u8, cycles: u8) {
         let fetch = self.0.fetch(line, tag, word, cycles - 1);
@@ -388,6 +485,9 @@ impl Stage<u32> for Direct<'_> {
     }
     fn dot(&mut self, mode: FloatMode, terms: &[[u32; 2]]) -> u32 {
         mode.dot(terms)
+    }
+    fn transform(&mut self, mode: FloatMode, matrix: usize, vector: usize, to: usize) {
+        transform(&mut self.board.registers, mode, [matrix, vector, to]);
     }
     fn load(&mut self, address: u32, width: Width, signed: bool, _: Option<u8>, at: u32) -> u32 {
         let value = self
@@ -454,6 +554,11 @@ impl Stage<u32> for Direct<'_> {
     fn call(&mut self, id: u32, arg: u32, at: u32) -> u32 {
         self.board.answer(self.start + u64::from(at), id, arg)
     }
+    fn prefetch(&mut self, id: u32, address: u32, at: u32) {
+        if !address.is_multiple_of(4) || !layout().regions[0].contains(address) {
+            self.call(id, address, at);
+        }
+    }
     fn fetch(&mut self, line: usize, tag: u32, word: u8, cycles: u8) {
         let holds = &mut self.board.registers[SLOTS + line];
         if !(tag..=tag + u32::from(word)).contains(holds) {
@@ -474,6 +579,12 @@ impl Stage<u32> for Direct<'_> {
     fn leave(&mut self, target: u32, cost: u32) {
         self.left = Some((target, cost));
     }
+}
+
+fn transform(registers: &mut [u32], mode: FloatMode, [matrix, vector, to]: [usize; 3]) {
+    let row = |i| [0, 1, 2, 3].map(|j| [vector + j, matrix + 4 * j + i]);
+    let result = [0, 1, 2, 3].map(|i| mode.dot(&row(i).map(|term| term.map(|i| registers[i]))));
+    registers[to..to + 4].copy_from_slice(&result);
 }
 
 fn arithmetic<I: Int>(r: &mut Random, a: I, b: I, values: &mut Vec<I>) {
@@ -570,6 +681,14 @@ fn program<I: Int>(r: &mut Random, stage: &mut impl Stage<I>, next: Option<u32>)
                 0 => I::constant(r.float()),
                 _ => arg,
             });
+            if r.below(12) == 0 {
+                let first = |r: &mut Random, count| r.below(SLOTS as u32 - count) as usize;
+                let (matrix, vector) = (first(r, 15), first(r, 3));
+                let to = if r.below(2) == 0 { vector } else { first(r, 3) };
+                stage.transform(mode, matrix, vector, to);
+                values.push(stage.get(to + r.below(4) as usize));
+                continue;
+            }
             if r.below(8) == 0 {
                 let [x, y, z] = args;
                 let terms = [[x, y], [y, z], [z, z], [x, pick(r, &values)]];
@@ -639,6 +758,10 @@ fn program<I: Int>(r: &mut Random, stage: &mut impl Stage<I>, next: Option<u32>)
                 let reads = r.below(SLOTS as u32);
                 let id = USES | reads << 8 | slot as u32;
                 values.push(stage.call_with(id, a, at, reads as usize, slot));
+            }
+            13 if r.below(2) == 0 => {
+                let low = I::constant([0, 0, 0, 3][r.below(4) as usize]);
+                stage.prefetch(at % 32, address.wrapping_add(a & low), at);
             }
             _ => arithmetic(r, a, b, &mut values),
         }
@@ -884,6 +1007,30 @@ fn hosts_agree_about_floating_point() {
             assert_eq!(board.registers[8], expected, "{mode:?} {args:08x?}");
         }
     }
+    for mode in 0..4 {
+        let mode = FloatMode {
+            toward_zero: mode & 1 != 0,
+            flush: mode & 2 != 0,
+        };
+        // On a multiple of four or not, in place, and over the matrix.
+        for slots in [[0, 16, 20], [1, 18, 23], [4, 0, 0], [2, 20, 5]] {
+            pc += 4;
+            for _ in 0..20_000 {
+                let mut expected: [u32; 32] = std::array::from_fn(|_| r.float());
+                board.registers[..32].copy_from_slice(&expected);
+                compiler.run(&mut board, pc, 0, 1, |_, builder| {
+                    let [matrix, vector, to] = slots;
+                    // One that is not in memory yet.
+                    builder.set(vector, builder.get(31));
+                    builder.transform(mode, matrix, vector, to);
+                    builder.exit(Sym::Imm(0), 1, None);
+                });
+                expected[slots[1]] = expected[31];
+                transform(&mut expected, mode, slots);
+                assert_eq!(board.registers[..32], expected, "{mode:?} {slots:?}");
+            }
+        }
+    }
     assert_usual_arithmetic();
 }
 
@@ -941,6 +1088,83 @@ fn blocks_go_straight_to_each_other() {
     }
 }
 
+/// Goes on from 0x100 to 0x200 or, for odd counts, to 0x400, and back. What the
+/// latter adds to a register is in `odd`. Ends at 0x300 and returns when.
+fn part(compiler: &mut Compiler, board: &mut Board, turns: u32, costs: [u32; 2], odd: u32) -> u64 {
+    board.registers[1..4].copy_from_slice(&[turns, 0, 0]);
+    let (mut pc, mut now) = (0x100, 0);
+    // Without turns, only the first is of interest.
+    let deadline = if turns == 0 { 1 } else { 1 << 30 };
+    loop {
+        let left = compiler.run(board, pc, now, deadline, |_, builder| {
+            let add = |slot, n| builder.set(slot, builder.get(slot).wrapping_add(Sym::Imm(n)));
+            builder.source(pc, pc + 4);
+            match pc {
+                0x100 => {
+                    let is_odd = (builder.get(1) & Sym::Imm(1)).equals(Sym::Imm(1));
+                    builder.exit_if(is_odd, 0x400, costs[0], None);
+                    builder.exit(Sym::Imm(0x200), costs[1], None);
+                    return;
+                }
+                0x200 => add(2, 1),
+                _ => add(3, odd),
+            }
+            add(1, u32::MAX);
+            builder.interpret_if(builder.get(1).is_zero(), 0x300, 10);
+            builder.exit(Sym::Imm(0x100), 10, None);
+        });
+        (pc, now) = (left.pc, left.now);
+        if left.next == Next::Interpret || now >= deadline {
+            return now;
+        }
+    }
+}
+
+// Make the block at 0x100 and then so much else that others are out of reach
+// for some branches.
+fn separate(compiler: &mut Compiler, board: &mut Board, costs: [u32; 2]) {
+    part(compiler, board, 0, costs, 0);
+    board.registers[1] = DEVICE;
+    for i in 1..4 {
+        compiler.run(board, 0x1000 * i, 0, 1, |_, builder| {
+            for at in 0..20_000 {
+                let ram = access(Width::Word, Some(0), at);
+                builder.set(2, builder.load(builder.get(1), false, ram));
+            }
+            builder.exit(Sym::Imm(0x300), 1, None);
+        });
+    }
+}
+
+#[test]
+fn a_block_can_part_to_blocks_anywhere() {
+    const TURNS: u32 = 10_000;
+    // The last difference fits no immediate.
+    for costs in [[3, 3], [3, 5], [5, 3], [3, 5000]] {
+        for far in [false, true] {
+            let Some(mut compiler) = compiler() else {
+                return;
+            };
+            let mut board = Board::new(&mut Random(1));
+            if far {
+                separate(&mut compiler, &mut board, costs);
+            }
+            let before = compiler.stats().runs;
+            for odd in [7, 9] {
+                let now = part(&mut compiler, &mut board, TURNS, costs, odd);
+                let half = TURNS / 2;
+                assert_eq!(board.registers[1..4], [0, half, half * odd]);
+                let expected = half * (costs[0] + costs[1]) + TURNS * 10;
+                assert_eq!(now, expected.into(), "{costs:?} {far}");
+                // Have only the other one made again.
+                board.write(0, 0x400, 4, 0);
+            }
+            let runs = compiler.stats().runs - before;
+            assert!(runs < 40, "{runs}: they are not linked");
+        }
+    }
+}
+
 #[test]
 fn a_changed_block_is_made_again_wherever_it_was_reached_from() {
     let Some(mut compiler) = compiler() else {
@@ -995,6 +1219,211 @@ fn generated_code_notices_that_it_overwrites_generated_code() {
     compiler.run(&mut board, 0x200, 0, 1, block);
     assert_eq!(compiler.stats().discarded, 1);
     assert_eq!(compiler.stats().blocks, 3);
+}
+
+/// What [`near_a_constant`] does with the word at 0x204.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Use {
+    Add,
+    /// Overwrites it from the same block first.
+    AddAfterWriting,
+    /// The core only goes on if it knows what it is.
+    Know,
+    /// The block takes longer if the core knows what it is.
+    Wait,
+    /// It is code as well.
+    Run,
+}
+
+/// Goes round until the time is up, adding what is at 0x204 to register 1.
+fn near_a_constant(compiler: &mut Compiler, board: &mut Board, uses: Use, time: u64) -> Left {
+    compiler.run(board, 0x100, 0, time, |board, builder| {
+        builder.source(0x100, 0x104);
+        if uses == Use::AddAfterWriting {
+            let ram = Access {
+                retry: Some(builder.retry(false, 0x100, 0, None)),
+                ..access(Width::Word, Some(0), 0)
+            };
+            builder.store(builder.get(2), builder.get(1), ram);
+        }
+        if uses == Use::Run {
+            builder.source(0x204, 0x208);
+        }
+        let value = u32::from_le_bytes(board.ram[0x204..0x208].try_into().unwrap());
+        let value = builder.constant(0x204, value);
+        builder.set(1, builder.get(1).wrapping_add(value));
+        if uses == Use::Know && !matches!(value, Sym::Imm(_)) {
+            return builder.interpret(0x100, 1, None);
+        }
+        let known = matches!(value, Sym::Imm(_));
+        let cost = if uses == Use::Wait && known { 2 } else { 1 };
+        builder.exit(Sym::Imm(0x100), cost, None);
+    })
+}
+
+#[test]
+fn a_constant_that_keeps_changing_does_not_cost_a_block_each_time() {
+    for patience in [Patience::NONE, after(u32::MAX)] {
+        let Some(mut compiler) = compiler() else {
+            return;
+        };
+        compiler.set_patience(patience);
+        let mut board = Board::new(&mut Random(1));
+        for n in 0..1000 {
+            board.write(0, 0x204, 4, n);
+            board.registers[1] = 0;
+            let left = near_a_constant(&mut compiler, &mut board, Use::Add, 3);
+            assert_eq!((left.now, board.registers[1]), (3, 3 * n));
+        }
+        assert!(compiler.stats().discarded < 100);
+        // Its code still counts.
+        let discarded = compiler.stats().discarded;
+        board.write(0, 0x100, 4, 0);
+        near_a_constant(&mut compiler, &mut board, Use::Add, 3);
+        assert_eq!(compiler.stats().discarded, discarded + 1);
+    }
+}
+
+#[test]
+fn a_block_treats_its_constants_the_same_however_often_they_changed() {
+    for uses in [
+        Use::Add,
+        Use::AddAfterWriting,
+        Use::Know,
+        Use::Wait,
+        Use::Run,
+    ] {
+        for patience in [Patience::NONE, after(u32::MAX)] {
+            let Some(mut old) = compiler() else {
+                return;
+            };
+            old.set_patience(patience);
+            let mut board = Board::new(&mut Random(1));
+            for n in 0..100 {
+                let value = 0x300 + n % 7 * 4;
+                board.write(0, 0x204, 4, value);
+                let Some(mut new) = compiler() else {
+                    return;
+                };
+                new.set_patience(patience);
+                let mut other = Board::new(&mut Random(1));
+                other.write(0, 0x204, 4, value);
+                for at in [0x204, 0x208] {
+                    let runs = [(&mut old, &mut board), (&mut new, &mut other)];
+                    let [a, b] = runs.map(|(compiler, board)| {
+                        (board.registers[1], board.registers[2]) = (5, at);
+                        let left = near_a_constant(compiler, board, uses, 10);
+                        let word: [u8; 4] = board.ram[0x204..0x208].try_into().unwrap();
+                        (left.at(), left.now, left.next, board.registers[1], word)
+                    });
+                    assert_eq!(a, b, "{uses:?} {n} {at:#x}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_block_still_guards_its_constant_after_a_neighbor_went() {
+    for patience in [Patience::NONE, after(u32::MAX)] {
+        let Some(mut compiler) = compiler() else {
+            return;
+        };
+        compiler.set_patience(patience);
+        let mut board = Board::new(&mut Random(1));
+        let neighbor = |compiler: &mut Compiler, board: &mut Board| {
+            compiler.run(board, 0x400, 0, 1, |board, builder| {
+                builder.source(0x400, 0x404);
+                let value = board.ram[0x208..0x20c].try_into().unwrap();
+                let value = builder.constant(0x208, u32::from_le_bytes(value));
+                builder.set(3, value);
+                builder.exit(Sym::Imm(0x400), 1, None);
+            });
+        };
+        // Elsewhere, so that the block itself is not in the way.
+        board.registers[2] = 0x300;
+        for n in 0..40 {
+            board.write(0, 0x204, 4, n);
+            board.write(0, 0x208, 4, n);
+            near_a_constant(&mut compiler, &mut board, Use::AddAfterWriting, 1);
+            neighbor(&mut compiler, &mut board);
+        }
+        // Discards only the neighbor.
+        board.write(0, 0x400, 4, 0);
+        board.registers[2] = 0x204;
+        let left = near_a_constant(&mut compiler, &mut board, Use::AddAfterWriting, 1);
+        assert_eq!(left.next, Next::Interpret, "{patience:?}");
+    }
+}
+
+/// Writes to 0x204 when anything is stored to a device, as a transfer would.
+struct Transfers(Board);
+
+impl Machine for Transfers {
+    fn parts(&mut self) -> Parts<'_> {
+        self.0.parts()
+    }
+    fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> Option<u32> {
+        self.0.load(clock, address, width, note)
+    }
+    fn store(&mut self, _: &mut Clock<'_>, _: u32, _: u32, value: u32) -> Option<()> {
+        self.0.write(0, 0x204, 4, value);
+        Some(())
+    }
+    fn call(&mut self, _: &mut Clock<'_>, _: u32, value: u32) -> u32 {
+        self.0.write(0, 0x204, 4, value);
+        0
+    }
+}
+
+#[test]
+fn a_block_notices_a_transfer_over_its_constant_however_often_that_changed() {
+    // Something else in the block may have written there already.
+    for twice in [false, true] {
+        for patience in [Patience::NONE, after(u32::MAX)] {
+            let Some(mut compiler) = compiler() else {
+                return;
+            };
+            compiler.set_patience(patience);
+            let mut machine = Transfers(Board::new(&mut Random(1)));
+            for n in 0..40 {
+                machine.0.write(0, 0x204, 4, n);
+                machine.0.registers[1] = 0x6000_0000;
+                let left = compiler.run(&mut machine, 0x100, 0, 1, |machine, builder| {
+                    builder.source(0x100, 0x104);
+                    if twice {
+                        builder.call(0, Sym::Imm(1000), 0);
+                    }
+                    let device = Access {
+                        retry: Some(builder.retry(false, 0x100, 0, None)),
+                        ..access(Width::Word, Some(0), 0)
+                    };
+                    builder.store(builder.get(1), Sym::Imm(2000), device);
+                    let value = machine.0.ram[0x204..0x208].try_into().unwrap();
+                    let value = builder.constant(0x204, u32::from_le_bytes(value));
+                    builder.set(2, value);
+                    builder.exit(Sym::Imm(0x100), 1, None);
+                });
+                assert_eq!(left.next, Next::Interpret, "{twice} {patience:?} {n}");
+            }
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "bursts need code in the first region")]
+fn bursts_need_a_first_region_with_code() {
+    let mut layout = layout();
+    layout.regions[0].holds_code = false;
+    let _ = Compiler::new(layout);
+}
+
+#[test]
+#[should_panic(expected = "a mask with bits below the size")]
+fn a_region_repeats_within_its_addresses() {
+    let mut layout = layout();
+    layout.regions[0].mask |= layout.regions[0].size >> 1;
+    let _ = Compiler::new(layout);
 }
 
 #[test]
@@ -1224,6 +1653,23 @@ fn code_that_changes_during_any_call_does_not_run_again() {
 struct Moving {
     board: Board,
     old: Vec<Vec<u8>>,
+    /// Rather when asked what it receives, and then only so many times.
+    when_asked: Option<u32>,
+}
+
+impl Moving {
+    fn new(when_asked: Option<u32>) -> Self {
+        Self {
+            board: Board::new(&mut Random(1)),
+            old: Vec::new(),
+            when_asked,
+        }
+    }
+
+    fn replace(&mut self) {
+        let new = self.board.ram.clone();
+        self.old.push(std::mem::replace(&mut self.board.ram, new));
+    }
 }
 
 impl Machine for Moving {
@@ -1237,9 +1683,17 @@ impl Machine for Moving {
         Some(())
     }
     fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
-        let new = self.board.ram.clone();
-        self.old.push(std::mem::replace(&mut self.board.ram, new));
+        if self.when_asked.is_none() {
+            self.replace();
+        }
         0
+    }
+    fn receives(&mut self) -> Receives {
+        if let Some(left @ 1..) = &mut self.when_asked {
+            *left -= 1;
+            self.replace();
+        }
+        Receives::Calls
     }
 }
 
@@ -1265,26 +1719,43 @@ fn dies(test: &str, case: &str, act: impl FnOnce()) -> Option<String> {
     Some(String::from_utf8_lossy(&child.stderr).into_owned())
 }
 
+fn call_and_store(machine: &mut Moving) {
+    compiler().unwrap().run(machine, 0x100, 0, 1, |_, b| {
+        b.call(0, Sym::Imm(0), 0);
+        b.store(
+            Sym::Imm(16),
+            Sym::Imm(0x1234),
+            access(Width::Word, Some(0), 0),
+        );
+        b.exit(Sym::Imm(0), 1, None);
+    });
+}
+
 #[test]
 fn a_machine_cannot_replace_its_memory_during_a_call() {
-    let said = dies(
-        "a_machine_cannot_replace_its_memory_during_a_call",
-        "replace",
-        || {
-            let mut machine = Moving {
-                board: Board::new(&mut Random(1)),
-                old: Vec::new(),
-            };
-            compiler().unwrap().run(&mut machine, 0x100, 0, 1, |_, b| {
-                b.call(0, Sym::Imm(0), 0);
-                b.store(Sym::Imm(16), Sym::Imm(1), access(Width::Word, Some(0), 0));
-                b.exit(Sym::Imm(0), 1, None);
-            });
-        },
-    );
-    if let Some(said) = said {
-        assert!(said.contains("replaced its memory"), "{said}");
+    // The first time it is asked is before generated code starts.
+    for (case, when_asked) in [("replace", None), ("replace when asked", Some(2))] {
+        let said = dies(
+            "a_machine_cannot_replace_its_memory_during_a_call",
+            case,
+            || call_and_store(&mut Moving::new(when_asked)),
+        );
+        if let Some(said) = said {
+            assert!(said.contains("replaced its memory"), "{case}: {said}");
+        }
     }
+}
+
+#[test]
+fn a_machine_can_replace_its_memory_before_generated_code_runs() {
+    if compiler().is_none() {
+        return;
+    }
+    let mut machine = Moving::new(Some(1));
+    machine.board.ram[16..20].fill(0);
+    call_and_store(&mut machine);
+    assert_eq!(machine.old.len(), 1);
+    assert_eq!(machine.board.ram[16..20], 0x1234u32.to_le_bytes());
 }
 
 #[test]
@@ -1536,4 +2007,149 @@ fn this_test() -> std::process::Command {
     let mut command = std::process::Command::new(program);
     command.args(words).arg(this);
     command
+}
+
+#[test]
+fn bursts_wait_until_the_machine_is_asked() {
+    let Some(mut compiler) = Compiler::new(layout()) else {
+        return;
+    };
+    compiler.set_patience(Patience::NONE);
+    let mut board = Board::new(&mut Random(1));
+    // It receives them.
+    board.copies = false;
+    board.seen.push((0, 0, 0, 0));
+    board.registers[1] = SCRATCH;
+    board.scratch[..4].copy_from_slice(&0xe000_0000u32.to_le_bytes());
+    let send = |board: &mut Board, compiler: &mut Compiler, blocks: u64| {
+        board.seen.truncate(1);
+        board.received = 0;
+        compiler.run(board, 0x100, 0, blocks, |_, builder| {
+            builder.set(2, builder.get(2).wrapping_add(Sym::Imm(1)));
+            builder.store(
+                Sym::Imm(SCRATCH + 4),
+                builder.get(2),
+                access(Width::Word, Some(1), 0),
+            );
+            builder.prefetch(7, builder.get(1), 0);
+            builder.exit(Sym::Imm(0x100), 1, None);
+        });
+        board.received
+    };
+    let first = board.registers[2];
+    for blocks in [1, 31, 32, 33, 100] {
+        board.registers[2] = first;
+        board.waited = 0;
+        assert_eq!(send(&mut board, &mut compiler, blocks), blocks as usize);
+        if cfg!(target_arch = "aarch64") {
+            // Each call makes room again.
+            assert_eq!(board.waited, (blocks - blocks / 33) as usize);
+        }
+        // In order, none twice.
+        let second = |i: usize| board.seen[1 + 8 * i + 1].3;
+        for i in 0..blocks as usize {
+            assert_eq!(second(i), first.wrapping_add(i as u32 + 1));
+        }
+    }
+    // The machine is called at once for one that cannot wait.
+    board.scratch[..4].copy_from_slice(&[0; 4]);
+    assert_eq!(send(&mut board, &mut compiler, 3), 0);
+    let calls: Vec<_> = board.seen[1..]
+        .iter()
+        .map(|&(now, id, ..)| (now, id))
+        .collect();
+    assert_eq!(calls, [(0, 7), (1, 7), (2, 7)]);
+}
+
+#[test]
+fn bursts_go_straight_to_the_first_region() {
+    let Some(mut compiler) = Compiler::new(layout()) else {
+        return;
+    };
+    compiler.set_patience(Patience::NONE);
+    let mut board = Board::new(&mut Random(1));
+    board.copies = true;
+    board.seen.push((0, 0, 0, 0));
+    // The low bits of the address do not matter, nor that this first word is
+    // of the kind that cannot wait.
+    board.scratch[32..36].copy_from_slice(&[0; 4]);
+    board.registers[1] = SCRATCH + 0x3a7;
+    let mut send = |board: &mut Board, pc| {
+        board.received = 0;
+        compiler.run(board, pc, 0, 1, |_, builder| {
+            builder.source(pc, pc + 4);
+            builder.prefetch(7, builder.get(1), 0);
+            builder.exit(Sym::Imm(pc), 1, None);
+        });
+    };
+    let to = ((SCRATCH + 0x3a0) & (RAM - 1)) as usize;
+    let mut expected = board.ram.clone();
+    expected[to..to + 32].copy_from_slice(&board.scratch[32..]);
+
+    send(&mut board, 0x100);
+    assert!(board.ram == expected);
+    let called = usize::from(!cfg!(target_arch = "aarch64"));
+    assert_eq!(board.received, called);
+
+    // It could overwrite code that is close by, so the machine is called.
+    send(&mut board, to as u32 & !0xff);
+    assert!(board.ram == expected);
+    assert_eq!(board.received, 1);
+
+    // Elsewhere it is not a burst.
+    board.registers[1] = 0x6000_0000;
+    send(&mut board, 0x100);
+    assert!(board.ram == expected);
+    assert_eq!((board.received, board.seen.len()), (0, 2));
+}
+
+/// Has no more of the second region than one burst.
+#[cfg(target_arch = "aarch64")]
+struct Small(Board);
+
+#[cfg(target_arch = "aarch64")]
+impl Machine for Small {
+    fn parts(&mut self) -> Parts<'_> {
+        let mut parts = self.0.parts();
+        parts.regions[1] = &mut std::mem::take(&mut parts.regions[1])[..32];
+        parts
+    }
+    fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> Option<u32> {
+        self.0.load(clock, address, width, note)
+    }
+    fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()> {
+        self.0.store(clock, address, width, value)
+    }
+    fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
+        unreachable!("it receives everything")
+    }
+    fn receives(&mut self) -> Receives {
+        Receives::Later
+    }
+    fn receive(&mut self, bursts: &[[u8; 32]]) {
+        self.0.receive(bursts);
+    }
+}
+
+#[test]
+#[cfg(target_arch = "aarch64")]
+fn a_region_can_be_as_small_as_a_burst() {
+    let mut small = layout();
+    small.regions[1].size = 32;
+    let mut compiler = Compiler::new(small).unwrap();
+    compiler.set_patience(Patience::NONE);
+    let mut machine = Small(Board::new(&mut Random(1)));
+    let burst: [u8; 32] = std::array::from_fn(|i| 0xff - i as u8);
+    machine.0.scratch[..32].copy_from_slice(&burst);
+    // Every address leads to the only burst there is.
+    machine.0.registers[1] = SCRATCH + 96;
+    compiler.run(&mut machine, 0x100, 0, 1, |_, builder| {
+        builder.prefetch(7, builder.get(1), 0);
+        builder.exit(Sym::Imm(0x100), 1, None);
+    });
+    assert_eq!(machine.0.waited, 1);
+    assert_eq!(
+        machine.0.seen[0].3,
+        u32::from_le_bytes([0xff, 0xfe, 0xfd, 0xfc])
+    );
 }

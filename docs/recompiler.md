@@ -6,7 +6,7 @@ to add a CPU. This page records what the crate decides, what a core decides,
 and what we left out until a guest needs it.
 
 The first user is PSX, where the engine was developed. Dreamcast (SH-4) is
-expected next, and N64 later. A core keeps its interpreter: it is the
+the second, and N64 may follow. A core keeps its interpreter: it is the
 reference in tests, runs whatever the recorder declines, and is all there is on
 hosts without generated code.
 
@@ -34,7 +34,7 @@ interpreted again after it happened.
 
 ### How guests fit
 
-These are sketches from the instruction sets, not tested ports, except PSX.
+These are sketches from the instruction sets, not tested ports, except PSX and Dreamcast.
 
 | Guest | Context | Notes |
 |---|---|---|
@@ -70,8 +70,9 @@ These rules keep it from holding the rest back:
 - A value never spans two host registers. When 64-bit values arrive, 32-bit ARM
   will not have them.
 - A host that lacks an operation says so in one place, and those instructions
-  go to the interpreter. Today every host has every operation, so there is no
-  such mechanism. The first 64-bit value should add it.
+  go to the interpreter. Today every host can do every operation, some of them
+  with a call, so there is no such mechanism. The first 64-bit value should add
+  it. Only ARM64 checks nearby accesses together and keeps bursts.
 - If 32-bit ARM ever costs a 64-bit host speed or a feature, it loses.
 
 ## Not built yet
@@ -106,3 +107,10 @@ imported (macOS ARM64, 600 frames, 2 trials, identical digests, 0.5% between two
 copies of the same build). Whole frames still run 2.3 to 6.4 times as fast as with the
 interpreter, measured before that change. Checking the code map before looking
 for a store in its own block did not help.
+
+The changes for Dreamcast moved PSX by -0.5% to +0.9% in host instructions, in six
+games with identical digests (macOS ARM64, 300 frames, 2 trials, both builds with
+one codegen unit). Generating a block takes longer, and accesses that were
+checked together but miss take a longer way. Compare such builds with one
+codegen unit: otherwise the compiler divides the core differently, which alone
+moved these games by about 1%.

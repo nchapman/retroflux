@@ -4,12 +4,13 @@
 //! on the stack if they run out. The rare way through an operation (a missed
 //! region, an exit) goes after the block, so that the usual way falls through.
 
-use crate::compiler::{LAST_CLOCK, Way, describe};
+use crate::compiler::{Branch, LAST_CLOCK, Out, Way, describe};
 use crate::direct::unwanted;
 use crate::host::Asm;
 use crate::ir::{Access, Arg, At, Bin, Block, Cond, Leave, Line, Next, Op, Retry};
+use crate::memory::Refused;
 use crate::miss::{self, Kept, Misses};
-use crate::{FloatMode, FloatOp, Layout, Region, Width};
+use crate::{Burst, FloatMode, FloatOp, Layout, Region, Width};
 use std::ops::Range;
 
 /// A host register, numbered as the host does. Those for floating point
@@ -42,6 +43,37 @@ pub(crate) enum Place {
 /// A branch to bind later.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Label(pub u32);
+
+/// Where the instructions of a block are, in whatever unit labels are. They can
+/// go on in another place once.
+pub(crate) struct Origin {
+    start: u32,
+    // How many came before that, and how far away the rest are.
+    moved: Option<(u32, u32)>,
+}
+
+impl Origin {
+    pub(crate) fn new(start: u32) -> Self {
+        Self { start, moved: None }
+    }
+
+    /// Where the next instruction is, after so many.
+    pub(crate) fn at(&self, len: u32) -> u32 {
+        self.start + len + self.moved.map_or(0, |(_, by)| by)
+    }
+
+    pub(crate) fn go_to(&mut self, place: u32, len: u32) {
+        debug_assert!(self.moved.is_none() && place >= self.at(len), "once, ahead");
+        self.moved = Some((len, place - self.at(len)));
+    }
+
+    /// How much further a label from before the move is from here.
+    pub(crate) fn gap(&self, label: Label) -> u32 {
+        // A label is at its branch or at the end of it.
+        self.moved
+            .map_or(0, |(before, by)| if label.0 <= before { by } else { 0 })
+    }
+}
 
 /// What generated code calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,25 +111,39 @@ pub(crate) trait Assembler: Sized {
     /// For floating point. Calls destroy these. At least eight, for one
     /// operation can read as many.
     const FLOATS: &'static [R];
+    /// Whether there are [`Self::stay`] and what goes with it.
+    const NEAR: bool = false;
     /// Words on the stack.
     const STACK: u32;
     /// Whether [`Self::bin`] can divide. Otherwise [`Function::Divide`] does.
     const DIVIDES: bool;
+    /// Whether conditional branches reach all of the code memory.
+    const REACHES_ALL: bool = true;
     /// Whether [`Self::float`] can round `a * b + c` to the nearest.
     const FUSES: bool;
-    /// Bytes of a linked branch, see [`Way::branch`].
-    const SITE: u32;
+    /// Whether there is [`Self::transform`].
+    const TRANSFORMS: bool;
 
     /// Writes to `buffer`, which is empty, and gives it back in the end.
     fn new(origin: u32, buffer: Vec<u8>) -> Self;
+    /// Told before the code of a block, but not before that of [`ways`].
+    fn prepare(&mut self, _layout: &Layout) {}
     fn here(&self) -> u32;
+    /// Place what follows there, further ahead. Only once.
+    fn go_to(&mut self, place: u32);
     fn finish(self) -> Vec<u8>;
 
     /// The way in and out of generated code. Returns where to leave, and where
     /// if the runtime knows already for what address and site.
     fn trampoline(&mut self) -> (u32, u32);
     /// What to write at which position to make a site jump to `to`.
-    fn link(site: u32, to: u32) -> (u32, [u8; 4]);
+    fn link(site: u32, to: u32, was: [u8; 4]) -> (u32, [u8; 4]);
+    /// Whether a conditional branch at `site` can do that.
+    fn reaches(_site: u32, _to: u32) -> bool {
+        true
+    }
+    /// Where the branch is that has just been written.
+    fn site(&self, label: Label) -> u32;
 
     fn set(&mut self, d: R, n: u32);
     fn copy(&mut self, d: R, from: R);
@@ -133,20 +179,65 @@ pub(crate) trait Assembler: Sized {
     fn float(&mut self, op: FloatOp, mode: FloatMode, d: R, args: &[Operand]);
     /// The sum of products in double precision. Needs the mode too.
     fn dot(&mut self, d: R, terms: &[[Operand; 2]]);
+    /// As [`crate::Builder::transform`], with the same slots. Needs the mode.
+    fn transform(&mut self, _slots: [u8; 3]) {
+        unreachable!("the builder asks first")
+    }
     /// Branch if the host is not in a mode, by [`FloatMode::number`].
     fn expect_mode(&mut self, number: u32) -> Label;
     fn enter_mode(&mut self, number: u32);
 
     /// Branch if `address` is outside the region or has any of the bits `low`.
     /// Otherwise leave the offset within it in the second scratch register.
-    fn enter_region(&mut self, region: &Region, address: R, width: Width, low: u32) -> Label;
+    /// The region comes with its number.
+    fn enter_region(
+        &mut self,
+        region: (usize, &Region),
+        address: R,
+        width: Width,
+        low: u32,
+    ) -> Label;
     /// Branch if the offset in the second scratch register is close to code.
     /// Keeps the first, second and fourth.
     fn avoid_code(&mut self) -> Label;
+    /// Have the host fetch the line at the offset in the second scratch
+    /// register, if it can.
+    fn prefetch(&mut self, _region: usize) {}
+    /// Keep a [`Burst`] from the second region. Branch if it is not one or if
+    /// none may wait. The first of these is where to go if they are to be
+    /// copied.
+    fn keep(&mut self, _burst: &Burst, _address: R, _size: u32) -> Option<[Label; 4]> {
+        None
+    }
+    /// Copy one from the second region to the first instead. Branch if it is not
+    /// there or could overwrite code.
+    fn copy_burst(&mut self, _address: R, _regions: &[Region]) -> [Label; 2] {
+        unreachable!("see `keep`")
+    }
     /// At the offset in the second scratch register.
     fn load(&mut self, d: R, region: usize, width: Width, signed: bool);
     /// As `load`.
     fn store(&mut self, value: Operand, region: usize, width: Width);
+
+    /// Have the host address of what is `before` bytes before the offset in the
+    /// second scratch register in `base`, for accesses to the [`NEAR`] bytes
+    /// from there. Zero if they can leave the region or, with `code`, be close
+    /// to code.
+    fn stay(&mut self, _base: R, _region: (usize, &Region), _before: u32, _code: bool) {
+        unreachable!("see `NEAR`")
+    }
+    /// Branch if `base` is zero.
+    fn strays(&mut self, _base: R) -> Label {
+        unreachable!("see `NEAR`")
+    }
+    /// So many bytes from what `stay` left.
+    fn load_near(&mut self, _d: R, _from: (R, u32), _width: Width, _signed: bool) {
+        unreachable!("see `NEAR`")
+    }
+    /// As `load_near`.
+    fn store_near(&mut self, _value: Operand, _to: (R, u32), _width: Width) {
+        unreachable!("see `NEAR`")
+    }
 
     /// Keeps the clock where a [`crate::Clock`] finds it. [`Function::Store`]
     /// answers as [`CodeMap::changed`] does.
@@ -178,9 +269,40 @@ const ARGS: [R; 3] = [Asm::SCRATCH[1], Asm::SCRATCH[2], Asm::SCRATCH[3]];
 const LOST: usize = VOLATILE.len() + FLOATS.len();
 const SPILLS: u32 = (LOST + PRESERVED.len()) as u32;
 
-// Every branch within a block reaches this far, in bytes. ARM64 has the
-// shortest.
-const LONGEST: u32 = 1 << 20;
+/// Every branch within a block reaches this far, in bytes. ARM64 has the
+/// shortest.
+pub(crate) const LONGEST: u32 = 1 << 20;
+
+/// The end of a block that can go to another, if there is time left and we know
+/// where it is.
+struct End {
+    // If not.
+    at: [Option<Label>; 2],
+    site: Option<u32>,
+    target: Place,
+    to: At,
+}
+
+/// The end of a block that goes one of two ways. They take the time of the
+/// longer one before they part, and the other gives some back.
+struct Fork {
+    // If there is not enough.
+    late: Label,
+    cond: Cond,
+    compare: [Operand; 2],
+    // Where the first way parts from the second, if it has anything to do.
+    parts: Option<Label>,
+    // The first is for when the condition holds.
+    sides: [Side; 2],
+}
+
+struct Side {
+    to: At,
+    writes: Range<usize>,
+    refund: u32,
+    // Where it branches to the next block.
+    site: u32,
+}
 
 struct Exit {
     at: Label,
@@ -188,6 +310,33 @@ struct Exit {
     target: Place,
     // Where these are in the list of all exits.
     writes: Range<usize>,
+}
+
+/// How far apart accesses can be that share a check, in bytes.
+pub(crate) const NEAR: u32 = 256;
+
+/// Accesses that differ only in a constant that they add to the same value. The
+/// first to hit its region finds out about all of them.
+struct Group {
+    // The operation whose result they add to.
+    root: u32,
+    region: u8,
+    // Of the lowest and the one after the highest, from the first.
+    low: i32,
+    high: i32,
+    // What the first adds, and how much of it has to be aligned.
+    first: u32,
+    aligned: u32,
+    stores: bool,
+    last: u32,
+    members: u32,
+}
+
+/// The group of an access, and what it adds.
+#[derive(Clone, Copy)]
+struct Member {
+    group: u32,
+    adds: u32,
 }
 
 struct Miss {
@@ -204,6 +353,10 @@ struct Miss {
     floats: bool,
     // Whether the block tried a region first.
     tried: bool,
+    // Whether it relied on another access for that.
+    near: bool,
+    // Registers of groups after `back`, which this can destroy.
+    bases: Set,
     // If this is likely, volatile registers that a call must not lose.
     live: Option<Set>,
 }
@@ -240,6 +393,19 @@ pub(crate) fn ways(a: &mut Asm) -> Ways {
     Ways { leave, left, miss }
 }
 
+/// Something for the machine to do that is not the usual way.
+struct Aside {
+    at: Label,
+    back: u32,
+    id: u32,
+    clock: u32,
+    address: Place,
+    // What the code after `back` expects, by number.
+    mode: Option<u32>,
+    // Volatile registers that a call must not lose.
+    live: Set,
+}
+
 /// Leaves the usual way to change how the host computes.
 struct Switch {
     at: Label,
@@ -272,6 +438,10 @@ struct Set(u64);
 impl Set {
     fn insert(&mut self, n: usize) {
         self.0 |= 1 << n;
+    }
+
+    fn is_empty(self) -> bool {
+        self.0 == 0
     }
 
     fn contains(self, n: usize) -> bool {
@@ -356,6 +526,8 @@ struct Value {
 pub(crate) struct Buffers {
     /// The code of the block.
     pub code: Vec<u8>,
+    /// How much of it is the usual way through. The rest goes elsewhere.
+    pub usual: usize,
     /// Every way out of it.
     pub sites: Vec<Way>,
     values: Vec<Value>,
@@ -363,10 +535,17 @@ pub(crate) struct Buffers {
     calls: Vec<u32>,
     free_spills: Vec<u32>,
     exits: Vec<Exit>,
+    ends: Vec<End>,
     writes: Vec<(u8, Place)>,
     misses: Vec<Miss>,
+    asides: Vec<Aside>,
     switches: Vec<Switch>,
     absent: Vec<Absent>,
+    groups: Vec<Group>,
+    // By operation. Empty without any groups.
+    members: Vec<Option<Member>>,
+    // What each operation adds to which other.
+    sums: Vec<(u32, u32)>,
 }
 
 impl Buffers {
@@ -377,10 +556,15 @@ impl Buffers {
         self.calls.clear();
         self.free_spills.clear();
         self.exits.clear();
+        self.ends.clear();
         self.writes.clear();
         self.misses.clear();
+        self.asides.clear();
         self.switches.clear();
         self.absent.clear();
+        self.groups.clear();
+        self.members.clear();
+        self.sums.clear();
     }
 }
 
@@ -399,10 +583,13 @@ struct Emit<'a> {
     table: &'a mut Misses,
     // Those of the block in the table, once something needs them.
     sources: Option<(u32, u32)>,
+    // Slots that both ways out of the end were written before they part, by bit.
+    shared: u128,
+    fork: Option<Fork>,
 }
 
 /// `at` is where the guest has the block, and `origin` where to place it.
-/// `None` if it needs more stack than we have, or longer branches.
+/// What is rarely needed goes to `aside`, to keep the rest together.
 #[allow(clippy::too_many_arguments, reason = "each comes from somewhere else")]
 pub(crate) fn block(
     at: At,
@@ -410,16 +597,21 @@ pub(crate) fn block(
     missed: &[bool],
     layout: &Layout,
     first_site: u32,
-    origin: u32,
+    [origin, aside]: [u32; 2],
     ways: Ways,
     table: &mut Misses,
     buffers: &mut Buffers,
-) -> Option<()> {
+) -> Result<(), Refused> {
     buffers.clear();
-    lifetimes(block, buffers);
+    lifetimes(block, layout, buffers);
     floats(block, &mut buffers.values);
+    if Asm::NEAR {
+        find_groups(block, missed, layout, buffers);
+    }
+    let mut a = Asm::new(origin, std::mem::take(&mut buffers.code));
+    a.prepare(layout);
     let mut e = Emit {
-        a: Asm::new(origin, std::mem::take(&mut buffers.code)),
+        a,
         block,
         missed,
         layout,
@@ -431,10 +623,44 @@ pub(crate) fn block(
         ways,
         table,
         sources: None,
+        shared: 0,
+        fork: None,
     };
     let late = layout.exact.then(|| e.a.expect_time(block.longest()));
     for i in 0..block.ops.len() as u32 {
-        e.op(i)?;
+        e.op(i).ok_or(Refused::TooLarge)?;
+    }
+    let writes = std::mem::take(&mut e.b.writes);
+    let exits = std::mem::take(&mut e.b.exits);
+    // Leaving for another block is as usual as going on.
+    let runs = |exit: &&Exit| block.leaves[exit.leave as usize].next == Next::Run;
+    for exit in exits.iter().filter(runs) {
+        e.a.bind(exit.at);
+        e.exit(exit.leave, exit.target, &writes[exit.writes.clone()]);
+    }
+    let mut fork = e.fork.take();
+    if let Some(fork) = &mut fork
+        && let Some(parts) = fork.parts
+    {
+        e.a.bind(parts);
+        e.side(&mut fork.sides[0], &writes);
+    }
+    let usual = e.a.here() - origin;
+    if usual > aside - origin {
+        return Err(Refused::Full);
+    }
+    e.a.go_to(aside);
+    for exit in exits.iter().filter(|exit| !runs(exit)) {
+        e.a.bind(exit.at);
+        e.exit(exit.leave, exit.target, &writes[exit.writes.clone()]);
+    }
+    let ends = std::mem::take(&mut e.b.ends);
+    for end in &ends {
+        e.end(end);
+    }
+    e.b.ends = ends;
+    if let Some(fork) = &fork {
+        e.out_of_time(fork, &writes);
     }
     if let Some(late) = late {
         e.a.bind(late);
@@ -445,17 +671,16 @@ pub(crate) fn block(
         };
         e.leave(Place::Known(at.pc), way);
     }
-    let writes = std::mem::take(&mut e.b.writes);
-    let exits = std::mem::take(&mut e.b.exits);
-    for exit in &exits {
-        e.a.bind(exit.at);
-        e.exit(exit.leave, exit.target, &writes[exit.writes.clone()]);
-    }
-    let misses = std::mem::take(&mut e.b.misses);
-    for miss in &misses {
+    let mut misses = std::mem::take(&mut e.b.misses);
+    for miss in &mut misses {
         e.miss(miss, &writes);
     }
     (e.b.writes, e.b.exits, e.b.misses) = (writes, exits, misses);
+    let asides = std::mem::take(&mut e.b.asides);
+    for aside in &asides {
+        e.aside(aside);
+    }
+    e.b.asides = asides;
     let switches = std::mem::take(&mut e.b.switches);
     for switch in &switches {
         e.a.bind(switch.at);
@@ -471,12 +696,19 @@ pub(crate) fn block(
         e.a.jump(line.back);
     }
     e.b.absent = absent;
-    let length = e.a.here() - origin;
-    e.b.code = e.a.finish();
-    (length <= LONGEST).then_some(())
+    let mut code = e.a.finish();
+    // Until they are linked, those lead to the runtime.
+    for branch in e.b.sites.iter().filter_map(|way| way.branch) {
+        let at = (branch.site - origin) as usize;
+        let was = *code[at..].first_chunk().expect("a branch");
+        let (at, bytes) = Asm::link(branch.site, branch.home, was);
+        code[(at - origin) as usize..][..bytes.len()].copy_from_slice(&bytes);
+    }
+    (e.b.code, e.b.usual) = (code, usual as usize);
+    Ok(())
 }
 
-fn lifetimes(block: &Block, buffers: &mut Buffers) {
+fn lifetimes(block: &Block, layout: &Layout, buffers: &mut Buffers) {
     let count = block.ops.len();
     let Buffers { values, calls, .. } = buffers;
     values.resize(count, Value::default());
@@ -508,12 +740,100 @@ fn lifetimes(block: &Block, buffers: &mut Buffers) {
     }
     calls.push(0);
     for (i, op) in block.ops.iter().enumerate() {
-        calls.push(calls[i] + u32::from(calls_out(op)));
+        calls.push(calls[i] + u32::from(calls_out(op, layout)));
     }
     for (i, value) in values.iter_mut().enumerate() {
         let last = value.last as usize;
         value.crosses = last > i && calls[last] > calls[i + 1];
     }
+}
+
+// Accesses that can share a check. The register for that is one more value,
+// which follows those of the operations.
+fn find_groups(block: &Block, missed: &[bool], layout: &Layout, buffers: &mut Buffers) {
+    let Buffers {
+        values,
+        groups,
+        members,
+        sums,
+        ..
+    } = buffers;
+    // Groups before this one are closed.
+    let mut open = 0;
+    for (i, op) in block.ops.iter().enumerate() {
+        sums.push(match *op {
+            Op::Bin(Bin::Add, Arg::Val(to), Arg::Imm(n)) => {
+                let (root, adds) = sums[to as usize];
+                (root, adds.wrapping_add(n))
+            }
+            _ => (i as u32, 0),
+        });
+        members.push(None);
+        // Those lose the register.
+        if calls_out(op, layout) || matches!(op, Op::Prefetch { .. }) {
+            open = groups.len();
+        }
+        let (Op::Load(access, address, _) | Op::Store(access, address, _)) = op else {
+            continue;
+        };
+        if missed[i] {
+            open = groups.len();
+            continue;
+        }
+        let (Some(region), &Arg::Val(address)) = (access.region, address) else {
+            continue;
+        };
+        let small = |region: &Region| region.size < 2 * NEAR;
+        // Then an access that hits is where the others think it is.
+        let aligned = unwanted(access) + 1 == access.width.bytes();
+        if !aligned || layout.regions.get(usize::from(region)).is_none_or(small) {
+            continue;
+        }
+        let (root, adds) = sums[address as usize];
+        let bytes = access.width.bytes();
+        let stores = matches!(op, Op::Store(..));
+        let near = groups[open..]
+            .iter_mut()
+            .zip(open as u32..)
+            .find(|(group, _)| {
+                let from = adds.wrapping_sub(group.first) as i32;
+                let (low, high) = (
+                    group.low.min(from),
+                    group.high.max(from.saturating_add(bytes as i32)),
+                );
+                (group.root, group.region) == (root, region)
+                    && from as u32 & (bytes - 1) == 0
+                    && bytes <= group.aligned
+                    && i64::from(high) - i64::from(low) <= NEAR.into()
+            });
+        let group = if let Some((group, number)) = near {
+            let from = adds.wrapping_sub(group.first) as i32;
+            group.low = group.low.min(from);
+            group.high = group.high.max(from + bytes as i32);
+            group.stores |= stores;
+            group.last = i as u32;
+            group.members += 1;
+            number
+        } else {
+            groups.push(Group {
+                root,
+                region,
+                low: 0,
+                high: bytes as i32,
+                first: adds,
+                aligned: bytes,
+                stores,
+                last: i as u32,
+                members: 1,
+            });
+            groups.len() as u32 - 1
+        };
+        members[i] = Some(Member { group, adds });
+    }
+    values.extend(groups.iter().map(|group| Value {
+        last: if group.members > 1 { group.last } else { 0 },
+        ..Value::default()
+    }));
 }
 
 fn fuses_in_rust(op: FloatOp, mode: FloatMode) -> bool {
@@ -552,12 +872,25 @@ fn floats(block: &Block, values: &mut [Value]) {
     }
 }
 
-fn calls_out(op: &Op) -> bool {
+// The region an access should hit, unless a known address says otherwise. Without
+// one it goes to the machine at once.
+fn expected(layout: &Layout, access: &Access, address: Arg) -> Option<(usize, Region)> {
+    let index = usize::from(access.region?);
+    let region = *layout.regions.get(index)?;
+    match address {
+        Arg::Imm(n) if !region.contains(n) => None,
+        _ => Some((index, region)),
+    }
+}
+
+fn calls_out(op: &Op, layout: &Layout) -> bool {
     match op {
         Op::Call { .. } => true,
         Op::Float(op, mode, _) => fuses_in_rust(*op, *mode),
         Op::Bin(Bin::DivSigned | Bin::DivUnsigned, ..) => !Asm::DIVIDES,
-        Op::Load(access, ..) | Op::Store(access, ..) => access.region.is_none(),
+        Op::Load(access, address, _) | Op::Store(access, address, _) => {
+            expected(layout, access, *address).is_none()
+        }
         _ => false,
     }
 }
@@ -600,7 +933,8 @@ impl Emit<'_> {
             .filter(|r| r.is_float() == float && !pinned.contains(r.0.into()))
             .filter_map(|&r| self.owner[usize::from(r.0)].map(|id| (r, id)))
             .max_by_key(|&(_, id)| self.b.values[id as usize].last)?;
-        if self.b.values[id as usize].spilled.is_none() {
+        // Without that of a group, accesses check for themselves.
+        if !self.is_base(id) && self.b.values[id as usize].spilled.is_none() {
             let word = self.b.free_spills.pop().or_else(|| {
                 let word = SPILLS + self.spills;
                 self.spills += 1;
@@ -706,13 +1040,82 @@ impl Emit<'_> {
     // the stack.
     fn live(&self, i: u32) -> Set {
         let lost = |r: &R| {
-            self.owner[usize::from(r.0)].is_some_and(|id| self.b.values[id as usize].last > i)
+            self.owner[usize::from(r.0)]
+                .is_some_and(|id| !self.is_base(id) && self.b.values[id as usize].last > i)
         };
         let mut live = Set::default();
         for n in (0..LOST).filter(|&n| lost(&volatile(n))) {
             live.insert(n);
         }
         live
+    }
+
+    // --- Groups ---
+
+    // Whether this value is what `Assembler::stay` leaves.
+    fn is_base(&self, id: u32) -> bool {
+        id as usize >= self.block.ops.len()
+    }
+
+    fn base_of(&self, member: Member) -> u32 {
+        self.block.ops.len() as u32 + member.group
+    }
+
+    // Where access `i` can go without a check, unless that register is zero.
+    fn near(&self, i: u32) -> Option<(R, u32)> {
+        let member = (*self.b.members.get(i as usize)?)?;
+        let group = &self.b.groups[member.group as usize];
+        let base = self.b.values[self.base_of(member) as usize].held?;
+        let low = group.first.wrapping_add(group.low as u32);
+        Some((base, member.adds.wrapping_sub(low)))
+    }
+
+    // Access `i` left its offset. Find out about the others if there are any,
+    // and a register is free: nothing may move to the stack here, because a
+    // miss does not come this way.
+    fn stay(&mut self, i: u32, (index, region): (usize, &Region), pins: Set) {
+        let Some(&Some(member)) = self.b.members.get(i as usize) else {
+            return;
+        };
+        let id = self.base_of(member);
+        if self.b.values[id as usize].last <= i {
+            return;
+        }
+        let free = VOLATILE
+            .iter()
+            .chain(PRESERVED)
+            .copied()
+            .find(|r| self.owner[usize::from(r.0)].is_none() && !pins.contains(r.0.into()));
+        let Some(base) = free else {
+            return;
+        };
+        self.owner[usize::from(base.0)] = Some(id);
+        self.b.values[id as usize].held = Some(base);
+        let group = &self.b.groups[member.group as usize];
+        let low = group.first.wrapping_add(group.low as u32);
+        let code = group.stores && region.holds_code;
+        self.a
+            .stay(base, (index, region), member.adds.wrapping_sub(low), code);
+    }
+
+    // After the last access of a group.
+    fn release_base(&mut self, i: u32) {
+        if let Some(&Some(member)) = self.b.members.get(i as usize) {
+            self.release_arg(i, Arg::Val(self.base_of(member)));
+        }
+    }
+
+    // The registers that groups have.
+    fn bases(&self) -> Set {
+        let mut bases = Set::default();
+        if !self.b.groups.is_empty() {
+            for r in VOLATILE.iter().chain(PRESERVED) {
+                if self.owner[usize::from(r.0)].is_some_and(|id| self.is_base(id)) {
+                    bases.insert(r.0.into());
+                }
+            }
+        }
+        bases
     }
 
     // --- Operations ---
@@ -768,16 +1171,29 @@ impl Emit<'_> {
             }
             Op::Float(op, mode, args) => self.float(i, op, mode, &args[..op.operands()])?,
             Op::Dot(mode, terms) => self.dot(i, mode, terms)?,
+            Op::Transform(mode, slots) => {
+                self.switch(mode.number());
+                self.a.transform(slots);
+            }
             Op::Load(access, address, signed) => self.load(i, access, address, signed)?,
             Op::Store(access, address, value) => self.store(i, access, address, value)?,
+            Op::Prefetch { id, arg, clock } => self.prefetch(i, id, arg, clock)?,
             Op::Call { id, arg, clock } => {
                 let args = [Place::Known(id), Place::Known(clock), self.place(arg)?];
                 self.call(i, Function::Call, &args)?;
                 self.result(i, None)?;
             }
             Op::ExitIf(cond, a, b, leave) => {
+                if let Some(&Op::Exit(other)) = self.block.ops.get(i as usize + 1) {
+                    self.write_shared(leave, other)?;
+                }
                 let a = self.read(a, &mut pins)?;
                 let b = self.read(b, &mut pins)?;
+                if let Some(&Op::Exit(other)) = self.block.ops.get(i as usize + 1)
+                    && self.fork(cond, [a, b], [leave, other])?
+                {
+                    return Some(());
+                }
                 let at = self.a.branch_if(cond, a, b);
                 let (target, writes) = self.places(leave)?;
                 self.b.exits.push(Exit {
@@ -789,6 +1205,7 @@ impl Emit<'_> {
                 self.release(i);
                 self.release_leave(i, leave);
             }
+            Op::Exit(_) if self.fork.is_some() => {}
             Op::Exit(leave) => {
                 let (target, writes) = self.places(leave)?;
                 let all = std::mem::take(&mut self.b.writes);
@@ -890,18 +1307,13 @@ impl Emit<'_> {
 
     // --- Memory ---
 
-    // The region an access should hit, unless a known address says otherwise.
-    fn expected(&self, access: Access, address: Arg) -> Option<(usize, Region)> {
-        let index = usize::from(access.region?);
-        let region = *self.layout.regions.get(index)?;
-        match address {
-            Arg::Imm(n) if !region.contains(n) => None,
-            _ => Some((index, region)),
-        }
-    }
-
     // Leave the offset within the region in the second scratch register.
-    fn offset(&mut self, region: &Region, address: Operand, access: &Access) -> Option<Label> {
+    fn offset(
+        &mut self,
+        (index, region): (usize, &Region),
+        address: Operand,
+        access: &Access,
+    ) -> Option<Label> {
         let width = access.width;
         match address {
             Operand::Imm(n) => {
@@ -912,7 +1324,7 @@ impl Emit<'_> {
             Operand::Reg(address) => {
                 Some(
                     self.a
-                        .enter_region(region, address, width, unwanted(access)),
+                        .enter_region((index, region), address, width, unwanted(access)),
                 )
             }
         }
@@ -939,7 +1351,7 @@ impl Emit<'_> {
     }
 
     fn load(&mut self, i: u32, access: Access, address: Arg, signed: bool) -> Option<()> {
-        let expected = self.expected(access, address);
+        let expected = expected(self.layout, &access, address);
         if expected.is_none() && access.retry.is_none() {
             let args = [self.place(address)?, Place::Known(describe(&access))];
             self.call(i, Function::Load, &args)?;
@@ -956,8 +1368,18 @@ impl Emit<'_> {
             self.release_retry(i, &access);
             return Some(());
         };
-        let miss = self.offset(&region, address, &access);
-        self.a.load(d, index, access.width, signed);
+        let near = self.near(i);
+        let miss = if let Some(near) = near {
+            let miss = self.a.strays(near.0);
+            self.a.load_near(d, near, access.width, signed);
+            Some(miss)
+        } else {
+            let miss = self.offset((index, &region), address, &access);
+            self.a.load(d, index, access.width, signed);
+            self.stay(i, (index, &region), pins);
+            miss
+        };
+        self.release_base(i);
         self.charge(&access, index);
         if let Some(miss) = miss {
             self.b.misses.push(Miss {
@@ -970,6 +1392,8 @@ impl Emit<'_> {
                 mode: self.mode,
                 floats: self.has_floats(),
                 tried: true,
+                near: near.is_some(),
+                bases: self.bases(),
                 live: self.missed[i as usize].then(|| self.live(i)),
             });
         }
@@ -980,7 +1404,7 @@ impl Emit<'_> {
     }
 
     fn store(&mut self, i: u32, access: Access, address: Arg, value: Arg) -> Option<()> {
-        let expected = self.expected(access, address);
+        let expected = expected(self.layout, &access, address);
         if expected.is_none() && access.retry.is_none() {
             let about = Place::Known(describe(&access));
             let args = [self.place(address)?, about, self.place(value)?];
@@ -997,9 +1421,19 @@ impl Emit<'_> {
             self.release_retry(i, &access);
             return Some(());
         };
-        let outside = self.offset(&region, address, &access);
-        let at = [outside, region.holds_code.then(|| self.a.avoid_code())];
-        self.a.store(value, index, access.width);
+        let near = self.near(i);
+        let at = if let Some(near) = near {
+            let miss = self.a.strays(near.0);
+            self.a.store_near(value, near, access.width);
+            [Some(miss), None]
+        } else {
+            let outside = self.offset((index, &region), address, &access);
+            let at = [outside, region.holds_code.then(|| self.a.avoid_code())];
+            self.a.store(value, index, access.width);
+            self.stay(i, (index, &region), pins);
+            at
+        };
+        self.release_base(i);
         self.charge(&access, index);
         if at.iter().any(Option::is_some) {
             self.b.misses.push(Miss {
@@ -1014,12 +1448,69 @@ impl Emit<'_> {
                 mode: self.mode,
                 floats: self.has_floats(),
                 tried: true,
+                near: near.is_some(),
+                bases: self.bases(),
                 live: self.missed[i as usize].then(|| self.live(i)),
             });
         }
         self.release(i);
         self.release_retry(i, &access);
         Some(())
+    }
+
+    // From the first region. The machine sees every other address.
+    fn prefetch(&mut self, i: u32, id: u32, arg: Arg, clock: u32) -> Option<()> {
+        let region = self.layout.regions[0];
+        let mut pins = Set::default();
+        let address = self.read(arg, &mut pins)?;
+        if let Operand::Imm(n) = address {
+            if !region.can_prefetch(n) {
+                let args = [Place::Known(id), Place::Known(clock), Place::Known(n)];
+                self.call(i, Function::Call, &args)?;
+            }
+            return Some(());
+        }
+        let Operand::Reg(register) = address else {
+            unreachable!("not known")
+        };
+        let at = self.a.enter_region((0, &region), register, Width::Word, 3);
+        self.a.prefetch(0);
+        self.b.asides.push(Aside {
+            at,
+            back: self.a.here(),
+            id,
+            clock,
+            address: settled(address),
+            mode: self.mode,
+            live: self.live(i),
+        });
+        self.release(i);
+        Some(())
+    }
+
+    fn aside(&mut self, aside: &Aside) {
+        self.a.bind(aside.at);
+        if let (Some(burst), Place::Held(address)) = (&self.layout.burst, aside.address)
+            && let Some([copies, at @ ..]) =
+                (self.a).keep(burst, address, self.layout.regions[1].size)
+        {
+            self.a.jump(aside.back);
+            self.a.bind(copies);
+            let elsewhere = self.a.copy_burst(address, &self.layout.regions);
+            self.a.jump(aside.back);
+            let calls = at.into_iter().chain(elsewhere);
+            calls.for_each(|at| self.a.bind(at));
+        }
+        self.save(aside.live);
+        self.fetch(ARGS[2], aside.address);
+        self.a.set(ARGS[0], aside.id);
+        self.a.set(ARGS[1], aside.clock);
+        self.a.call(Function::Call);
+        self.restore(aside.live);
+        if let Some(mode) = aside.mode.filter(|&mode| mode != USUAL) {
+            self.a.enter_mode(mode);
+        }
+        self.a.jump(aside.back);
     }
 
     // Go to the machine at once, as after a miss, for it may refuse.
@@ -1041,6 +1532,8 @@ impl Emit<'_> {
             mode: None,
             floats: self.has_floats(),
             tried: false,
+            near: false,
+            bases: Set::default(),
             live: Some(self.live(i)),
         };
         let writes = std::mem::take(&mut self.b.writes);
@@ -1050,9 +1543,27 @@ impl Emit<'_> {
         self.mode = Some(USUAL);
     }
 
-    fn miss(&mut self, miss: &Miss, writes: &[(u8, Place)]) {
+    fn miss(&mut self, miss: &mut Miss, writes: &[(u8, Place)]) {
+        // Calls destroy the registers of groups, and an access that missed
+        // knows nothing about the others.
+        let back = miss.back;
+        if !miss.bases.is_empty() {
+            miss.back = self.a.here();
+            for r in miss.bases.iter() {
+                self.a.set(R(r as u8), 0);
+            }
+            self.a.jump(back);
+        }
         for at in miss.at.into_iter().flatten() {
             self.a.bind(at);
+        }
+        if miss.near
+            && let Some(index) = miss.access.region
+        {
+            let missed = self.try_region(miss, index.into(), back);
+            for at in missed.into_iter().flatten() {
+                self.a.bind(at);
+            }
         }
         let missed_again = self.try_other_region(miss);
         for at in missed_again.into_iter().flatten() {
@@ -1150,7 +1661,7 @@ impl Emit<'_> {
             };
             let sources = *self
                 .sources
-                .get_or_insert_with(|| self.table.add_sources(&block.sources));
+                .get_or_insert_with(|| self.table.add_sources(block.itself()));
             let writes = writes[range.clone()]
                 .iter()
                 .map(|&(slot, place)| (slot, kept(place)));
@@ -1191,16 +1702,24 @@ impl Emit<'_> {
     fn try_other_region(&mut self, miss: &Miss) -> [Option<Label>; 2] {
         let access = &miss.access;
         let other = access.region.map(|index| usize::from(index ^ 1));
-        let (Some(_), Some(index), Place::Held(address)) = (access.extra, other, miss.address)
-        else {
+        match other.filter(|_| access.extra.is_some()) {
+            Some(index) => self.try_region(miss, index, miss.back),
+            None => [None; 2],
+        }
+    }
+
+    // The same for one region, and where to go on if that was of use.
+    fn try_region(&mut self, miss: &Miss, index: usize, back: u32) -> [Option<Label>; 2] {
+        let access = &miss.access;
+        let Place::Held(address) = miss.address else {
             return [None; 2];
         };
         let Some(region) = self.layout.regions.get(index).copied() else {
             return [None; 2];
         };
-        let outside = self
-            .a
-            .enter_region(&region, address, access.width, unwanted(access));
+        let outside =
+            self.a
+                .enter_region((index, &region), address, access.width, unwanted(access));
         let mut at = [Some(outside), None];
         match miss.kind {
             MissKind::Load { d, signed } => self.a.load(d, index, access.width, signed),
@@ -1217,7 +1736,7 @@ impl Emit<'_> {
             }
         }
         self.charge(access, index);
-        self.a.jump(miss.back);
+        self.a.jump(back);
         at
     }
 
@@ -1268,10 +1787,30 @@ impl Emit<'_> {
         let leave = &block.leaves[leave as usize];
         let start = self.b.writes.len();
         for &(slot, value) in block.writes(leave) {
-            let place = self.place(value)?;
-            self.b.writes.push((slot, place));
+            if self.shared >> slot & 1 == 0 {
+                let place = self.place(value)?;
+                self.b.writes.push((slot, place));
+            }
         }
         Some((self.place(leave.target)?, start..self.b.writes.len()))
+    }
+
+    // Write what a block leaves with either way once, instead of in both.
+    fn write_shared(&mut self, leave: u32, other: u32) -> Option<()> {
+        let block = self.block;
+        let [writes, others] =
+            [leave, other].map(|leave| block.writes(&block.leaves[leave as usize]));
+        let start = self.b.writes.len();
+        let mut shared = 0;
+        for write in writes.iter().filter(|write| others.contains(write)) {
+            let place = self.place(write.1)?;
+            self.b.writes.push((write.0, place));
+            shared |= 1 << write.0;
+        }
+        self.a.write_slots(&self.b.writes[start..]);
+        self.b.writes.truncate(start);
+        self.shared = shared;
+        Some(())
     }
 
     fn exit(&mut self, leave: u32, target: Place, writes: &[(u8, Place)]) {
@@ -1290,36 +1829,145 @@ impl Emit<'_> {
             self.fetch(RESULT, target);
         }
         let out = self.a.spend(cost);
-        let branch = match (next, known) {
-            (Next::Run, Some(_)) => {
-                // Goes on to the next instruction until it is linked.
-                let site = self.a.here();
-                self.a.jump(site + Asm::SITE);
-                Some(site)
-            }
-            (Next::Run, None) => {
-                let shift = self.layout.shortest.ilog2();
-                let missing = self.a.jump_to_target(context, shift);
-                self.a.bind(missing);
-                None
-            }
-            _ => None,
-        };
-        self.a.bind(out);
         let pc = known.unwrap_or(0);
         let to = At { pc, context };
         // What was computed is in `RESULT` already.
         let target = known.map_or(Place::Held(RESULT), Place::Known);
-        self.leave(target, Way { branch, to, next });
+        if next != Next::Run {
+            self.a.bind(out);
+            let branch = None;
+            return self.leave(target, Way { branch, to, next });
+        }
+        let (site, missing) = if known.is_some() {
+            // Where to is for later.
+            let site = self.a.here();
+            self.a.jump(site);
+            (Some(site), None)
+        } else {
+            let shift = self.layout.shortest.ilog2();
+            (None, Some(self.a.jump_to_target(context, shift)))
+        };
+        let at = [Some(out), missing];
+        self.b.ends.push(End {
+            at,
+            site,
+            target,
+            to,
+        });
     }
 
-    // Goes to the runtime with the guest address in `RESULT` and the number of
-    // the site in the first argument.
+    fn end(&mut self, end: &End) {
+        for at in end.at.into_iter().flatten() {
+            self.a.bind(at);
+        }
+        let home = self.a.here();
+        let branch = end.site.map(|site| Branch {
+            site,
+            home,
+            over: None,
+        });
+        let (to, next) = (end.to, Next::Run);
+        self.leave(end.target, Way { branch, to, next });
+    }
+
+    // Leave in one of two ways, if both go to blocks that we can know.
+    fn fork(&mut self, cond: Cond, compare: [Operand; 2], leaves: [u32; 2]) -> Option<bool> {
+        let block = self.block;
+        let [first, second] = leaves.map(|leave| &block.leaves[leave as usize]);
+        if first.next != Next::Run || second.next != Next::Run {
+            return Some(false);
+        }
+        let cost = first.cost.max(second.cost);
+        let mut side = |i: usize, leave: &Leave| {
+            let (target, writes) = self.places(leaves[i])?;
+            let Place::Known(pc) = target else {
+                return Some(None);
+            };
+            let context = leave.context;
+            Some(Some(Side {
+                to: At { pc, context },
+                writes,
+                refund: cost - leave.cost,
+                site: 0,
+            }))
+        };
+        let (Some(first), Some(second)) = (side(0, first)?, side(1, second)?) else {
+            return Some(false);
+        };
+        let is_plain = |side: &Side| side.writes.is_empty() && side.refund == 0;
+        // Only a way with nothing to do can go there from the condition.
+        let (cond, mut sides) = if is_plain(&second) && !is_plain(&first) {
+            (cond.negate(), [second, first])
+        } else {
+            (cond, [first, second])
+        };
+        let late = self.a.spend(cost);
+        let branch = self.a.branch_if(cond, compare[0], compare[1]);
+        let direct = is_plain(&sides[0]);
+        if direct {
+            sides[0].site = self.a.site(branch);
+        }
+        let writes = std::mem::take(&mut self.b.writes);
+        self.side(&mut sides[1], &writes);
+        self.b.writes = writes;
+        self.fork = Some(Fork {
+            late,
+            cond,
+            compare,
+            parts: (!direct).then_some(branch),
+            sides,
+        });
+        Some(true)
+    }
+
+    fn side(&mut self, side: &mut Side, writes: &[(u8, Place)]) {
+        self.finish_side(side, writes);
+        side.site = self.a.here();
+        self.a.jump(side.site);
+    }
+
+    fn finish_side(&mut self, side: &Side, writes: &[(u8, Place)]) {
+        self.a.write_slots(&writes[side.writes.clone()]);
+        if side.refund != 0 {
+            self.a.charge(-(side.refund as i32));
+        }
+    }
+
+    // What to do at the end of a fork without time to go on, or a block that
+    // goes on from there.
+    fn out_of_time(&mut self, fork: &Fork, writes: &[(u8, Place)]) {
+        let ways = [0, 1].map(|i| {
+            let Side { to, site, .. } = fork.sides[i];
+            let home = self.a.here();
+            let is_short = i == 0 && fork.parts.is_none() && !Asm::REACHES_ALL;
+            if is_short {
+                self.a.jump(home + 4);
+            }
+            let over = is_short.then(|| self.a.here());
+            let branch = Some(Branch { site, home, over });
+            let next = Next::Run;
+            self.leave(Place::Known(to.pc), Way { branch, to, next });
+            over.unwrap_or(home)
+        });
+        self.a.bind(fork.late);
+        let first = self
+            .a
+            .branch_if(fork.cond, fork.compare[0], fork.compare[1]);
+        self.finish_side(&fork.sides[1], writes);
+        self.a.jump(ways[1]);
+        self.a.bind(first);
+        self.finish_side(&fork.sides[0], writes);
+        self.a.jump(ways[0]);
+    }
+
+    // Goes to the runtime with the guest address in `RESULT`, the number of the
+    // site in the first argument and the context in the second.
     fn leave(&mut self, target: Place, way: Way) {
+        let site = Out::new(self.first_site + self.b.sites.len() as u32, way.next);
         self.b.sites.push(way);
-        let site = self.first_site + self.b.sites.len() as u32;
         self.fetch(RESULT, target);
-        self.a.set(ARGS[0], site);
+        self.a.set(ARGS[0], site.0);
+        self.a.set(ARGS[1], way.to.context);
         self.a.jump(self.ways.leave);
     }
 }

@@ -91,6 +91,15 @@ impl<M: Machine> Direct<'_, M> {
                 }
                 mode.dot(&known[..terms.len()])
             }
+            Op::Transform(mode, slots) => {
+                let [matrix, vector, to] = slots.map(usize::from);
+                let registers = &mut *self.machine.parts().registers;
+                let row = |i| [0, 1, 2, 3].map(|j| [vector + j, matrix + 4 * j + i]);
+                let result = [0, 1, 2, 3]
+                    .map(|i| mode.dot(&row(i).map(|term| term.map(|slot| registers[slot]))));
+                registers[to..to + 4].copy_from_slice(&result);
+                0
+            }
             Op::Load(access, address, signed) => {
                 let value = self.load(i, &access, address);
                 let value = value.ok_or_else(|| repeat(&access))?;
@@ -103,6 +112,13 @@ impl<M: Machine> Direct<'_, M> {
             Op::Call { id, arg, clock } => {
                 let arg = self.value(arg);
                 self.ask(clock, |machine, clock| machine.call(clock, id, arg))
+            }
+            Op::Prefetch { id, arg, clock } => {
+                let arg = self.value(arg);
+                if !self.layout.regions[0].can_prefetch(arg) {
+                    self.ask(clock, |machine, clock| machine.call(clock, id, arg));
+                }
+                0
             }
             Op::Fetch(fetch) => {
                 let line = self.layout.slots + usize::from(fetch.line);
@@ -230,26 +246,27 @@ impl<M: Machine> Direct<'_, M> {
         if self.is_refused(access, arg, address, false) {
             return None;
         }
-        let sources = &self.block.sources;
-        let is_ours = |offset: u32| {
-            let within = |&(start, end): &(u32, u32)| (start..end).contains(&offset);
-            sources.iter().any(within)
-        };
+        let block = &self.block;
+        let is_ours =
+            |offset: u32| (block.itself()).any(|(start, end)| (start..end).contains(&offset));
         let region = self.layout.regions.first();
         let offset = region.and_then(|region| region.code_at(address));
         if access.retry.is_some() && offset.is_some_and(is_ours) {
             return None;
         }
-        let changed = self.ask(access.clock, |machine, clock| {
-            let before = machine.parts().code_map.hits();
-            let done = machine.store(clock, address, width, value);
-            let changed = machine.parts().code_map.hits_since(before);
-            done.map(|()| changed.iter().any(|&offset| is_ours(offset)))
-        });
         if access.retry.is_none() {
-            assert!(changed.is_some(), "{REFUSED}");
+            let done = self.ask(access.clock, |machine, clock| {
+                machine.store(clock, address, width, value)
+            });
+            assert!(done.is_some(), "{REFUSED}");
             return Some(());
         }
+        let changed = self.ask(access.clock, |machine, clock| {
+            machine.parts().code_map.listen();
+            let done = machine.store(clock, address, width, value);
+            let written = machine.parts().code_map.heard();
+            done.map(|()| written.iter().any(|&offset| is_ours(offset)))
+        });
         (!changed?).then_some(())
     }
 }

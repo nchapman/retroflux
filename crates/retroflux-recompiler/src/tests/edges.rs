@@ -458,6 +458,53 @@ fn blocks_go_on_after_code_memory_was_full() {
 }
 
 #[test]
+fn blocks_reach_each_other_all_over_code_memory() {
+    const BLOCKS: u32 = 6000;
+    let Some(code) = crate::memory::Code::new(8 << 20) else {
+        return;
+    };
+    let mut compiler = Compiler::within(code, layout());
+    compiler.set_patience(Patience::NONE);
+    let mut board = Board::new(&mut Random(1));
+    let (mut pc, mut now) = (0, 0);
+    board.registers[1] = 0;
+    // The first round links them, and the others go through the links.
+    for round in 1..=3 {
+        let end = u64::from(BLOCKS) * round;
+        while now < end {
+            let deadline = end.min(now + 5000);
+            let left = compiler.run(&mut board, pc, now, deadline, |_, builder| {
+                let mut value = builder.get(1).wrapping_add(Sym::Imm(pc));
+                for i in 0..40 {
+                    value = value.wrapping_add(value.shl(Sym::Imm(i % 5 + 1)));
+                }
+                // Nothing is there, which generated code finds out elsewhere.
+                let seen = builder.load(
+                    Sym::Imm(DEVICE) | value & Sym::Imm(0xff),
+                    false,
+                    plain(Some(0)),
+                );
+                builder.set(1, value ^ seen);
+                builder.exit(Sym::Imm((pc + 4) % (4 * BLOCKS)), 1, None);
+            });
+            (pc, now) = (left.pc, left.now);
+        }
+        let mut other = Board::new(&mut Random(1));
+        other.registers[1] = 0;
+        for at in (0..BLOCKS * round as u32).map(|i| i % BLOCKS * 4) {
+            let mut value = other.registers[1].wrapping_add(at);
+            for i in 0..40 {
+                value = value.wrapping_add(value << (i % 5 + 1));
+            }
+            other.registers[1] = value ^ other.read(0, DEVICE | value & 0xff, 4);
+        }
+        assert_eq!(board.registers[1], other.registers[1], "round {round}");
+    }
+    let stats = compiler.stats();
+    assert_eq!((stats.blocks, stats.emptied), (BLOCKS.into(), 0));
+}
+
+#[test]
 fn exact_deadlines_count_the_slower_region() {
     for mut compiler in both(Layout {
         exact: true,
@@ -587,5 +634,63 @@ fn a_branch_that_took_no_time_goes_to_the_interpreter() {
             builder.exit(Sym::Imm(0x400), 5, None);
         });
         assert_eq!((left.pc, left.now, left.next), (0x300, 0, Next::Interpret));
+    }
+}
+
+// The first region of most guests does not start at zero, nor is its mask a
+// run of ones.
+#[test]
+fn a_region_is_told_from_everything_else() {
+    const START: u32 = 0x0c00_0000;
+    let mut other = layout();
+    other.regions[0] = Region {
+        mask: 0x5c00_0000,
+        value: START,
+        size: RAM,
+        holds_code: true,
+    };
+    let widths = [Width::Byte, Width::Half, Width::Word];
+    let calls = [false, true];
+    for mut compiler in both(other) {
+        for (bit, width, picky, called) in (0..33).flat_map(|bit| {
+            widths.into_iter().flat_map(move |width| {
+                calls
+                    .into_iter()
+                    .flat_map(move |picky| calls.map(|called| (bit, width, picky, called)))
+            })
+        }) {
+            let address = START ^ 1u32.checked_shl(bit).unwrap_or(0);
+            let mut board = Board::new(&mut Random(1));
+            board.registers[1] = address;
+            board.ram.fill(0x5a);
+            compiler.clear(&mut board.map);
+            let left = compiler.run(&mut board, 0x100, 0, 1, |_, builder| {
+                let at = builder.get(1);
+                // Whatever the check relies on has to survive this.
+                if called {
+                    builder.call(0, Sym::Imm(0), 0);
+                }
+                let access = Access {
+                    retry: picky.then(|| builder.retry(false, 0x300, 1, None)),
+                    ..access(width, Some(0), 1)
+                };
+                builder.set(2, builder.load(at, false, access));
+                builder.prefetch(9, at, 1);
+                builder.exit(Sym::Imm(0x200), 1, None);
+            });
+            let case = format!("{address:#x} {width:?} {picky} {called}");
+            let odd = address & (width.bytes() - 1) != 0;
+            let inside = address & 0x5c00_0000 == START;
+            if picky && odd {
+                assert_eq!(left.pc, 0x300, "{case}");
+                continue;
+            }
+            assert_eq!(left.pc, 0x200, "{case}");
+            let value = 0x5a5a_5a5a & (u32::MAX >> (32 - width.bytes() * 8));
+            assert_eq!(board.registers[2] == value, inside, "{case}");
+            let asked = board.seen.iter().filter(|seen| seen.1 == 9).count();
+            let near = inside && address.is_multiple_of(4);
+            assert_eq!(asked, usize::from(!near), "{case}");
+        }
     }
 }

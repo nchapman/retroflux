@@ -3,7 +3,7 @@
 mod encode;
 
 use crate::compiler::{Runtime, TARGETS, Target, scatter};
-use crate::emit::{Assembler, Function, Label, Operand, R};
+use crate::emit::{Assembler, Function, Label, Operand, Origin, R};
 use crate::ir::{Bin, Cond};
 use crate::{CodeMap, FloatMode, FloatOp, Region, Width};
 use encode::{Cc, D, Dp, Encoder, FAR, Fp, G, S, SP, Shift};
@@ -46,7 +46,7 @@ const SECOND_REGION: u32 = FRAME - 16;
 pub(crate) struct Asm {
     e: Encoder,
     // Where the block goes, in instructions.
-    origin: u32,
+    origin: Origin,
 }
 
 fn g(r: R) -> G {
@@ -154,20 +154,24 @@ impl Assembler for Asm {
     ];
     // Some of these processors cannot.
     const FUSES: bool = false;
+    const TRANSFORMS: bool = false;
     const STACK: u32 = SECOND_REGION / 4;
     // Some of these processors cannot.
     const DIVIDES: bool = false;
-    const SITE: u32 = 4;
 
     fn new(origin: u32, buffer: Vec<u8>) -> Self {
         Self {
             e: Encoder::new(buffer),
-            origin: origin / 4,
+            origin: Origin::new(origin / 4),
         }
     }
 
     fn here(&self) -> u32 {
-        (self.origin + self.e.len()) * 4
+        self.origin.at(self.e.len()) * 4
+    }
+
+    fn go_to(&mut self, place: u32) {
+        self.origin.go_to(place / 4, self.e.len());
     }
 
     fn finish(self) -> Vec<u8> {
@@ -196,9 +200,10 @@ impl Assembler for Asm {
         e.bx(T1);
         let leave = self.here();
         let e = &mut self.e;
-        e.ldr(T2, SP, RUNTIME);
-        e.str(T0, T2, offset_of!(Runtime, pc) as u32);
-        e.str(T1, T2, offset_of!(Runtime, site) as u32);
+        e.ldr(T3, SP, RUNTIME);
+        e.str(T0, T3, offset_of!(Runtime, pc) as u32);
+        e.str(T1, T3, offset_of!(Runtime, site) as u32);
+        e.str(T2, T3, offset_of!(Runtime, context) as u32);
         let left = self.here();
         let e = &mut self.e;
         e.ldr(T2, SP, RUNTIME);
@@ -208,8 +213,14 @@ impl Assembler for Asm {
         (leave, left)
     }
 
-    fn link(site: u32, to: u32) -> (u32, [u8; 4]) {
-        (site, Encoder::branch(site / 4, to / 4).to_le_bytes())
+    fn link(site: u32, to: u32, was: [u8; 4]) -> (u32, [u8; 4]) {
+        let [.., condition] = was;
+        let [a, b, c, _] = Encoder::branch(site / 4, to / 4).to_le_bytes();
+        (site, [a, b, c, condition])
+    }
+
+    fn site(&self, label: Label) -> u32 {
+        self.origin.at(label.0) * 4
     }
 
     fn set(&mut self, d: R, n: u32) {
@@ -377,7 +388,13 @@ impl Assembler for Asm {
         self.e.set_control(FAR);
     }
 
-    fn enter_region(&mut self, region: &Region, address: R, width: Width, low: u32) -> Label {
+    fn enter_region(
+        &mut self,
+        (_, region): (usize, &Region),
+        address: R,
+        width: Width,
+        low: u32,
+    ) -> Label {
         let (address, e) = (g(address), &mut self.e);
         let bits = region.mask | low;
         if region.value == 0 {
@@ -441,11 +458,11 @@ impl Assembler for Asm {
     }
 
     fn bind(&mut self, label: Label) {
-        self.e.bind(label);
+        self.e.bind(label, self.origin.gap(label));
     }
 
     fn jump(&mut self, to: u32) {
-        let from = self.origin + self.e.len();
+        let from = self.origin.at(self.e.len());
         self.e.jump(from, to / 4);
     }
 
@@ -463,8 +480,10 @@ impl Assembler for Asm {
 
     fn charge(&mut self, cycles: i32) {
         let op = if cycles < 0 { Dp::Add } else { Dp::Sub };
-        let done = self.e.dp_imm(op, BUDGET, BUDGET, cycles.unsigned_abs());
-        debug_assert!(done, "charges are small");
+        if !self.e.dp_imm(op, BUDGET, BUDGET, cycles.unsigned_abs()) {
+            self.e.imm(FAR, cycles.unsigned_abs());
+            self.e.dp(op, BUDGET, BUDGET, FAR);
+        }
     }
 
     fn expect_time(&mut self, cycles: u32) -> Label {
