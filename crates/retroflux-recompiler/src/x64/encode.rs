@@ -289,9 +289,19 @@ impl Encoder {
     }
     /// Turn an index into the address of its element, of 16 bytes.
     pub(super) fn element(&mut self, d: E, base: E) {
-        self.rr(WIDE, false, &[0xc1], E(Shift::Left as u8), d);
-        self.put(&[4]);
+        self.shift_left_wide(d, 4);
         self.rr(WIDE, false, &[0x01], base, d);
+    }
+    pub(super) fn shift_left_wide(&mut self, d: E, by: u8) {
+        self.rr(WIDE, false, &[0xc1], E(Shift::Left as u8), d);
+        self.put(&[by]);
+    }
+    pub(super) fn or_wide(&mut self, d: E, m: E) {
+        self.rr(WIDE, false, &[0x09], m, d);
+    }
+    /// Compare with [base + offset], of 64 bits.
+    pub(super) fn compare_wide(&mut self, n: E, base: E, offset: u32) {
+        self.rm(WIDE, &[0x3b], n, base, offset);
     }
 
     fn fp_prefix(&mut self, op: Fp) -> [u8; 2] {

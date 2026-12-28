@@ -8,7 +8,7 @@
 use crate::CodeMap;
 use crate::direct;
 use crate::float::{FloatMode, FloatOp};
-use crate::ir::{Block, Builder, Op};
+use crate::ir::{At, Block, Builder, Next, Op};
 use crate::memory::{Code, Refused};
 use crate::miss::{Kept, Kind, Misses};
 use std::collections::{HashMap, VecDeque};
@@ -34,6 +34,16 @@ impl Region {
     }
 }
 
+/// How generated code left, or can leave.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Way {
+    /// Where the branch is that can go straight to another block, if any.
+    pub branch: Option<u32>,
+    /// Without an address, if that is computed.
+    pub to: At,
+    pub next: Next,
+}
+
 /// What generated code can reach directly.
 #[derive(Clone, Debug)]
 pub struct Layout {
@@ -45,6 +55,13 @@ pub struct Layout {
     pub lines: usize,
     /// At most two. Put the busiest first. Only the first can hold code.
     pub regions: Vec<Region>,
+    /// Bytes in the shortest instruction, a power of two of at most 16.
+    pub shortest: u32,
+    /// Whether to start only blocks that end by the deadline. The core
+    /// interprets the rest of the way, which [`Next::Finish`] tells it.
+    /// Otherwise the last block can go past it. Time that the machine adds
+    /// with [`Clock::charge`] is not foreseen.
+    pub exact: bool,
 }
 
 /// A core, as generated code sees it.
@@ -62,9 +79,14 @@ pub trait Machine {
     /// Compiled words of the region that holds code.
     fn code_map(&mut self) -> &mut CodeMap;
     /// A read that missed its region. Return the low bytes of the result.
-    fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> u32;
-    /// A write that missed its region or touches compiled code.
-    fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32);
+    ///
+    /// `None` refuses: nothing happened, and the core will interpret the
+    /// instruction, for example to raise an exception. The access needs a
+    /// [`retry`](crate::Access::retry) for that. Without one it panics.
+    fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> Option<u32>;
+    /// A write that missed its region or touches compiled code. `None` refuses,
+    /// as for [`Self::load`].
+    fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()>;
     /// Whatever the core chose to leave to Rust with [`Builder::call`].
     fn call(&mut self, clock: &mut Clock<'_>, id: u32, arg: u32) -> u32;
 }
@@ -137,7 +159,7 @@ macro_rules! callable {
 }
 
 callable!(type LoadFn = fn(*mut Runtime, u32, u32) -> u32);
-callable!(type StoreFn = fn(*mut Runtime, u32, u32, u32) -> u32);
+callable!(type StoreFn = fn(*mut Runtime, u32, u32, u32));
 callable!(type CallFn = fn(*mut Runtime, u32, u32, u32) -> u32);
 callable!(type MissFn = fn(*mut Runtime, u32) -> usize);
 callable!(type DivideFn = fn(*mut Runtime, u32, u32) -> u32);
@@ -147,9 +169,12 @@ callable!(type MulAddFn = fn(*mut Runtime, u32, u32, u32) -> u32);
 #[repr(C)]
 pub(crate) struct Runtime {
     pub budget: i32,
-    // Where generated code left, and why.
+    // Where generated code left, and by which site plus one. Zero if it was
+    // not generated code, which then says more below.
     pub pc: u32,
     pub site: u32,
+    pub context: u32,
+    pub next: Next,
     pub deadline: u64,
     pub load: LoadFn,
     pub store: StoreFn,
@@ -211,18 +236,35 @@ impl Runtime {
     }
 }
 
-/// Where to find the block for an address that was computed.
-#[repr(C)]
+/// Where to find the block for an address that was computed. Hosts with 64 bits
+/// compare the first two at once.
+#[repr(C, align(16))]
 #[derive(Clone, Copy)]
 pub(crate) struct Target {
     pub pc: u32,
+    pub context: u32,
     pub code: usize,
 }
 
-/// In place of a site, when the core has to interpret.
-pub(crate) const INTERPRET: u32 = u32::MAX;
+impl Target {
+    fn new(at: At, code: usize) -> Self {
+        let At { pc, context } = at;
+        Self { pc, context, code }
+    }
+
+    fn at(&self) -> At {
+        At {
+            pc: self.pc,
+            context: self.context,
+        }
+    }
+}
 
 pub(crate) const TARGETS: usize = 4096;
+
+/// Said when a machine breaks the rule on [`Machine::load`].
+pub(crate) const REFUSED: &str = "a machine refused an access that was recorded without a retry";
+
 // Many times what a game has in use.
 const MOST_BLOCKS: usize = 1 << 16;
 /// When to generate code for a block.
@@ -262,17 +304,24 @@ const MOST_CREDIT: u32 = 4096;
 // Room for thousands of blocks that did not run often enough yet.
 const MOST_OPERATIONS: usize = 1 << 17;
 
-/// Fill an entry that is not in use. The guest can go to any address at all,
-/// so this has to be one that belongs in another entry.
-fn vacate(targets: &mut [Target], index: usize) {
-    let pc = u32::from(index == 0) << 2;
-    targets[index] = Target { pc, code: 0 };
+/// An entry that is not in use. The guest can go to any address at all, so this
+/// has to be one that belongs in another entry.
+fn vacant(index: usize, shift: u32) -> Target {
+    Target::new(At::from(u32::from(index == 0) << shift), 0)
 }
 
-fn no_targets() -> Box<[Target]> {
-    let mut targets = vec![Target { pc: 0, code: 0 }; TARGETS];
-    vacate(&mut targets, 0);
-    targets.into()
+fn no_targets(shift: u32) -> Box<[Target]> {
+    (0..TARGETS).map(|index| vacant(index, shift)).collect()
+}
+
+/// What a context adds to the index of a target. Nothing for the first.
+pub(crate) fn scatter(context: u32) -> u32 {
+    context.wrapping_mul(0x9e37_79b1) >> (32 - TARGETS.ilog2())
+}
+
+/// Generated code computes the same.
+pub(crate) fn target_index(at: At, shift: u32) -> usize {
+    ((at.pc >> shift) as usize & (TARGETS - 1)) ^ scatter(at.context) as usize
 }
 
 /// The last cycle of a block that an access can happen at.
@@ -310,10 +359,10 @@ fn load<M>(runtime: *mut Runtime, address: u32, about: u32) -> u32 {
     };
     let value = machine.load(&mut clock, address, about & 0xff, (about >> 8) as u8);
     return_to_code(machine, clock);
-    value
+    value.expect(REFUSED)
 }
 
-fn store<M>(runtime: *mut Runtime, address: u32, about: u32, value: u32) -> u32 {
+fn store<M>(runtime: *mut Runtime, address: u32, about: u32, value: u32) {
     // SAFETY: as for `load`.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
     let [address, value] = runtime.compute_as_usual([address, value]);
@@ -321,11 +370,9 @@ fn store<M>(runtime: *mut Runtime, address: u32, about: u32, value: u32) -> u32 
         runtime,
         offset: about >> 16,
     };
-    let before = machine.code_map().hits();
-    machine.store(&mut clock, address, about & 0xff, value);
-    let changed = machine.code_map().changed(before);
+    let done = machine.store(&mut clock, address, about & 0xff, value);
     return_to_code(machine, clock);
-    changed
+    done.expect(REFUSED);
 }
 
 fn call<M>(runtime: *mut Runtime, id: u32, offset: u32, arg: u32) -> u32 {
@@ -374,18 +421,21 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
         match miss.kind {
             Kind::Load { to, signed, width: size } => {
                 let value = machine.load(&mut clock, address, width, note);
-                if let Some(to) = to {
+                refused = value.is_none();
+                if let (Some(to), Some(value)) = (to, value) {
                     // SAFETY: as for `read`.
                     unsafe { stack.add(to as usize).write(size.extend(value, signed)) };
                 }
             }
             Kind::Store { .. } => {
                 let before = machine.code_map().hits();
-                machine.store(&mut clock, address, width, value);
+                let done = machine.store(&mut clock, address, width, value);
                 let changed = machine.code_map().changed(before);
-                refused = again.is_some_and(|again| misses.in_block(again, changed));
+                refused = done.is_none()
+                    || again.is_some_and(|again| misses.in_block(again, changed));
             }
         }
+        assert!(!refused || again.is_some(), "{REFUSED}");
         return_to_code(machine, clock);
     }
     if let (true, Some(again)) = (refused, again) {
@@ -394,7 +444,8 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
             registers[usize::from(slot)] = read(kept);
         }
         runtime.budget = runtime.budget.wrapping_sub(again.cost as i32);
-        (runtime.pc, runtime.site) = (again.pc, INTERPRET);
+        (runtime.pc, runtime.context) = (again.at.pc, again.at.context);
+        (runtime.site, runtime.next) = (0, Next::Interpret);
         return runtime.left;
     }
     runtime.base + miss.back as usize
@@ -428,10 +479,24 @@ fn divide_signed(_runtime: *mut Runtime, a: u32, b: u32) -> u32 {
 pub struct Left {
     /// The guest address to go on from.
     pub pc: u32,
-    /// The cycle at that point. It can be past the deadline.
+    /// The [context](At::context) there.
+    pub context: u32,
+    /// The cycle at that point. It can be past the deadline, unless the layout
+    /// is [`exact`](Layout::exact).
     pub now: u64,
-    /// The core has to interpret the instruction there.
-    pub interpret: bool,
+    /// What to do there.
+    pub next: Next,
+}
+
+impl Left {
+    /// Both parts of where to go on from.
+    #[must_use]
+    pub fn at(&self) -> At {
+        At {
+            pc: self.pc,
+            context: self.context,
+        }
+    }
 }
 
 /// Counts for tuning. They never influence execution.
@@ -466,16 +531,18 @@ enum Body {
 }
 
 struct Compiled {
-    pc: u32,
+    at: At,
     body: Body,
+    // The most cycles that it can take.
+    longest: u32,
     sources: Vec<(u32, u32)>,
     // Sites that jump straight here.
     incoming: Vec<u32>,
 }
 
+/// One of the ways out of generated code, by number.
 struct Site {
-    branch: u32,
-    pc: u32,
+    way: Way,
     linked: bool,
 }
 
@@ -484,7 +551,7 @@ pub struct Compiler {
     code: Code,
     layout: Layout,
     blocks: Vec<Compiled>,
-    by_pc: HashMap<u32, u32, Spread>,
+    by_start: HashMap<At, u32, Spread>,
     by_page: HashMap<u32, Vec<u32>, Spread>,
     sites: Vec<Site>,
     targets: Box<[Target]>,
@@ -525,11 +592,11 @@ impl std::hash::Hasher for Spreader {
     }
     fn write(&mut self, bytes: &[u8]) {
         for &byte in bytes {
-            self.write_u32(self.0 as u32 ^ u32::from(byte));
+            self.write_u32(byte.into());
         }
     }
     fn write_u32(&mut self, n: u32) {
-        self.0 = u64::from(n)
+        self.0 = (self.0 ^ u64::from(n))
             .wrapping_mul(0x9e37_79b9_7f4a_7c15)
             .rotate_left(20);
     }
@@ -550,18 +617,20 @@ impl Compiler {
             assert!(region.size.is_power_of_two() && region.size >= least);
             assert!(!region.holds_code || i == 0, "code outside region 0");
         }
+        let shortest = layout.shortest;
+        assert!(shortest.is_power_of_two() && shortest <= 16);
         Code::new(16 << 20).map(|code| Self::within(code, layout))
     }
 
     pub(crate) fn within(code: Code, layout: Layout) -> Self {
         Self {
             code,
+            targets: no_targets(layout.shortest.ilog2()),
             layout,
             blocks: Vec::new(),
-            by_pc: HashMap::default(),
+            by_start: HashMap::default(),
             by_page: HashMap::default(),
             sites: Vec::new(),
-            targets: no_targets(),
             has_floats: false,
             patience: Patience::default(),
             credit: MOST_CREDIT,
@@ -591,20 +660,19 @@ impl Compiler {
         map.clear();
         self.code.clear();
         self.blocks.clear();
-        self.by_pc.clear();
+        self.by_start.clear();
         self.by_page.clear();
         self.sites.clear();
         self.recorded.clear();
         self.operations = 0;
-        self.targets = no_targets();
+        self.targets = no_targets(self.layout.shortest.ilog2());
         self.stats.emptied += 1;
     }
 
-    /// Run guest code from `pc` until about `deadline`.
+    /// Run guest code from `at` until about `deadline`.
     ///
-    /// `translate` is called for an address that has not come up before. If it
-    /// records nothing then the answer is `None`, now and later: interpret at
-    /// least one instruction instead.
+    /// `translate` is called for a start that has not come up before. If it
+    /// records nothing then the answer is to interpret, now and later.
     ///
     /// # Panics
     /// If the machine does not match the layout, or `translate` records a block
@@ -612,21 +680,22 @@ impl Compiler {
     pub fn run<M: Machine>(
         &mut self,
         machine: &mut M,
-        pc: u32,
+        at: impl Into<At>,
         now: u64,
         deadline: u64,
         translate: impl FnOnce(&mut M, &Builder),
-    ) -> Option<Left> {
+    ) -> Left {
+        let at = at.into();
         if machine.code_map().is_stale() {
             self.discard(machine.code_map());
         }
-        let block = match self.by_pc.get(&pc) {
+        let block = match self.by_start.get(&at) {
             Some(&block) => block,
             None => {
                 let mut builder = std::mem::take(&mut self.builder);
-                builder.reset(self.layout.slots, self.layout.lines);
+                builder.reset(self.layout.slots, self.layout.lines, at.context);
                 translate(machine, &builder);
-                let block = self.add(pc, builder.block(), machine.code_map());
+                let block = self.add(at, builder.block(), machine.code_map());
                 self.builder = builder;
                 block
             }
@@ -635,8 +704,10 @@ impl Compiler {
         let budget = deadline.saturating_sub(now).min(1 << 30) as i32;
         let mut runtime = Runtime {
             budget,
-            pc,
+            pc: at.pc,
             site: 0,
+            context: at.context,
+            next: Next::Run,
             deadline: now + u64::from(budget.unsigned_abs()),
             load: load::<M>,
             store: store::<M>,
@@ -659,9 +730,11 @@ impl Compiler {
         let mut next = block;
         loop {
             let block = self.lose_patience(next, machine.code_map());
-            match &self.blocks[block as usize].body {
-                Body::Declined if runtime.pc == pc => return None,
-                Body::Declined => break,
+            let Compiled { body, longest, .. } = &self.blocks[block as usize];
+            let fits = i64::from(*longest) <= i64::from(runtime.budget);
+            match body {
+                Body::Declined => runtime.next = Next::Interpret,
+                _ if self.layout.exact && !fits => runtime.next = Next::Finish,
                 Body::Recorded { block, .. } => {
                     direct::run(block, &self.layout, machine, &mut runtime, &mut self.values);
                 }
@@ -670,33 +743,38 @@ impl Compiler {
                     self.enter(&mut runtime, machine, entry);
                 }
             }
-            let Runtime {
-                pc, site, budget, ..
-            } = runtime;
-            if site == INTERPRET || budget <= 0 {
+            if runtime.next != Next::Run || runtime.budget <= 0 {
                 break;
             }
             // Anything new is for the core to record.
-            match self.by_pc.get(&pc) {
+            let at = At {
+                pc: runtime.pc,
+                context: runtime.context,
+            };
+            match self.by_start.get(&at) {
                 Some(&block) => next = block,
                 None => break,
             }
         }
-        Some(Left {
+        Left {
             pc: runtime.pc,
+            context: runtime.context,
             now: runtime.now(),
-            interpret: runtime.site == INTERPRET,
-        })
+            next: runtime.next,
+        }
     }
 
     // Run generated code from `entry`, which is that of the block at
     // `runtime.pc`.
     fn enter<M: Machine>(&mut self, runtime: &mut Runtime, machine: &mut M, entry: u32) {
         let code = self.code.address(entry);
-        self.targets[target_index(runtime.pc)] = Target {
+        let at = At {
             pc: runtime.pc,
-            code,
+            context: runtime.context,
         };
+        let shift = self.layout.shortest.ilog2();
+        self.targets[target_index(at, shift)] = Target::new(at, code);
+        runtime.site = 0;
         self.stats.runs += 1;
         if self.has_floats {
             runtime.controls = crate::memory::controls();
@@ -720,15 +798,18 @@ impl Compiler {
         runtime.machine = std::ptr::from_mut(machine).cast();
         self.code.run(runtime, code);
         runtime.compute_as_usual([]);
-        if runtime.site != 0 && runtime.site != INTERPRET {
-            self.link(runtime.site - 1);
+        if let Some(id) = runtime.site.checked_sub(1) {
+            let Way { to, next, .. } = self.sites[id as usize].way;
+            (runtime.context, runtime.next) = (to.context, next);
+            self.link(id);
         }
     }
 
-    fn add(&mut self, pc: u32, block: &Block, map: &mut CodeMap) -> u32 {
+    fn add(&mut self, at: At, block: &Block, map: &mut CodeMap) -> u32 {
         assert!(
             matches!(block.ops.last(), None | Some(Op::Exit(_))),
-            "the block at {pc:#x} was recorded without an exit"
+            "the block at {:#x} was recorded without an exit",
+            at.pc
         );
         // Discarded and declined addresses use entries too, but no code memory.
         if self.blocks.len() >= MOST_BLOCKS {
@@ -744,10 +825,17 @@ impl Compiler {
                 runs: Some(0),
             }
         };
-        self.insert(pc, body, &block.sources, map)
+        self.insert(at, body, block.longest(), &block.sources, map)
     }
 
-    fn insert(&mut self, pc: u32, body: Body, sources: &[(u32, u32)], map: &mut CodeMap) -> u32 {
+    fn insert(
+        &mut self,
+        at: At,
+        body: Body,
+        longest: u32,
+        sources: &[(u32, u32)],
+        map: &mut CodeMap,
+    ) -> u32 {
         let id = self.blocks.len() as u32;
         if let Body::Recorded { block, .. } = &body {
             self.make_room(block.ops.len(), map);
@@ -763,12 +851,13 @@ impl Compiler {
             }
         }
         self.blocks.push(Compiled {
-            pc,
+            at,
             body,
+            longest,
             sources: sources.to_vec(),
             incoming: Vec::new(),
         });
-        self.by_pc.insert(pc, id);
+        self.by_start.insert(at, id);
         id
     }
 
@@ -817,20 +906,19 @@ impl Compiler {
         }
         self.credit = self.credit.saturating_sub(operations);
         let compiled = &mut self.blocks[id as usize];
-        let pc = compiled.pc;
+        let (at, longest) = (compiled.at, compiled.longest);
         let body = std::mem::replace(&mut compiled.body, Body::Declined);
         let Body::Recorded { block, .. } = body else {
             unreachable!("just seen")
         };
         self.operations -= block.ops.len();
-        let mut emitted = self
-            .code
-            .emit(&block, &self.layout, self.sites.len() as u32);
+        let first = self.sites.len() as u32;
+        let mut emitted = self.code.emit(at, &block, &self.layout, first);
         let mut id = id;
         if matches!(emitted, Err(Refused::Full)) {
             self.clear(map);
-            id = self.insert(pc, Body::Declined, &block.sources, map);
-            emitted = self.code.emit(&block, &self.layout, 0);
+            id = self.insert(at, Body::Declined, longest, &block.sources, map);
+            emitted = self.code.emit(at, &block, &self.layout, 0);
         }
         self.blocks[id as usize].body = if let Ok(entry) = emitted {
             self.stats.blocks += 1;
@@ -838,12 +926,9 @@ impl Compiler {
                 .ops
                 .iter()
                 .any(|op| matches!(op, Op::Float(..) | Op::Dot(..)));
+            let sites = self.code.sites().iter();
             self.sites
-                .extend(self.code.sites().iter().map(|&(branch, pc)| Site {
-                    branch,
-                    pc,
-                    linked: false,
-                }));
+                .extend(sites.map(|&way| Site { way, linked: false }));
             Body::Generated(entry)
         } else {
             // It must not start to behave in another way now.
@@ -856,16 +941,16 @@ impl Compiler {
 
     fn link(&mut self, id: u32) {
         let site = &mut self.sites[id as usize];
-        if site.linked {
+        let Some(branch) = site.way.branch.filter(|_| !site.linked) else {
             return;
-        }
-        let Some(&target) = self.by_pc.get(&site.pc) else {
+        };
+        let Some(&target) = self.by_start.get(&site.way.to) else {
             return;
         };
         let block = &mut self.blocks[target as usize];
         if let Body::Generated(entry) = block.body {
             site.linked = true;
-            self.code.link(site.branch, entry);
+            self.code.link(branch, entry);
             block.incoming.push(id);
         }
     }
@@ -894,7 +979,7 @@ impl Compiler {
 
     fn remove(&mut self, id: u32, map: &mut CodeMap) {
         let block = &mut self.blocks[id as usize];
-        let (pc, sources) = (block.pc, std::mem::take(&mut block.sources));
+        let (at, sources) = (block.at, std::mem::take(&mut block.sources));
         let body = std::mem::replace(&mut block.body, Body::Declined);
         if let Body::Recorded { block, .. } = body {
             self.operations -= block.ops.len();
@@ -902,11 +987,15 @@ impl Compiler {
         for site in std::mem::take(&mut block.incoming) {
             let site = &mut self.sites[site as usize];
             site.linked = false;
-            self.code.unlink(site.branch);
+            if let Some(branch) = site.way.branch {
+                self.code.unlink(branch);
+            }
         }
-        self.by_pc.remove(&pc);
-        if self.targets[target_index(pc)].pc == pc {
-            vacate(&mut self.targets, target_index(pc));
+        self.by_start.remove(&at);
+        let shift = self.layout.shortest.ilog2();
+        let index = target_index(at, shift);
+        if self.targets[index].at() == at {
+            self.targets[index] = vacant(index, shift);
         }
         for (start, end) in sources {
             for page in CodeMap::page(start)..=CodeMap::page(end - 4) {
@@ -927,8 +1016,4 @@ impl Compiler {
             }
         }
     }
-}
-
-pub(crate) fn target_index(pc: u32) -> usize {
-    (pc >> 2) as usize & (TARGETS - 1)
 }

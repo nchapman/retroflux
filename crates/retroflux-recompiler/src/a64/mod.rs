@@ -2,7 +2,7 @@
 
 mod encode;
 
-use crate::compiler::{Runtime, TARGETS, Target};
+use crate::compiler::{Runtime, TARGETS, Target, scatter};
 use crate::emit::{Assembler, Function, Label, Operand, Place, R};
 use crate::ir::{Bin, Cond};
 use crate::{CodeMap, FloatMode, FloatOp, Region, Width};
@@ -480,14 +480,31 @@ impl Assembler for Asm {
         debug_assert!(done, "charges are small");
     }
 
-    fn jump_to_target(&mut self) -> Label {
+    fn expect_time(&mut self, cycles: u32) -> Label {
+        if !self.e.cmp_imm(BUDGET, cycles) {
+            self.e.imm(T2, cycles);
+            self.e.cmp(BUDGET, T2);
+        }
+        self.e.b_cond(Cc::Lt)
+    }
+
+    fn jump_to_target(&mut self, context: u32, shift: u32) -> Label {
+        const {
+            assert!(offset_of!(Target, pc) == 0 && offset_of!(Target, context) == 4);
+        };
         let e = &mut self.e;
-        e.field(T1, T0, 2, TARGETS.ilog2());
+        e.field(T1, T0, shift, TARGETS.ilog2());
+        if scatter(context) != 0 {
+            e.imm(T2, scatter(context));
+            e.eor(T1, T1, T2);
+        }
         e.ldr_x(2, RUNTIME, offset_of!(Runtime, targets) as u32);
         e.add_x_shifted(2, 2, 1, size_of::<Target>().ilog2());
-        e.ldr(T3, 2, offset_of!(Target, pc) as u32);
+        e.ldr_x(3, 2, 0);
         e.ldr_x(FAR, 2, offset_of!(Target, code) as u32);
-        e.cmp(T3, T0);
+        // Whatever put the address in T0 cleared the high half.
+        e.high_half(0, context);
+        e.cmp_x(3, 0);
         let missing = e.b_cond(Cc::Ne);
         e.br(FAR);
         missing

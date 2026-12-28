@@ -353,6 +353,17 @@ impl Encoder {
     pub(super) fn mov_x(&mut self, d: u32, m: u32) {
         self.put(0xaa00_03e0 | m << 16 | d);
     }
+    pub(super) fn cmp_x(&mut self, n: u32, m: u32) {
+        self.put(0xeb00_001f | m << 16 | n << 5);
+    }
+    /// Set the high half of a register in which it is zero.
+    pub(super) fn high_half(&mut self, d: u32, n: u32) {
+        for (half, op) in [(n & 0xffff, 0xf2c0_0000), (n >> 16, 0xf2e0_0000)] {
+            if half != 0 {
+                self.put(op | half << 5 | d);
+            }
+        }
+    }
     pub(super) fn add_x(&mut self, d: u32, n: u32, imm: u32) {
         self.put(0x9100_0000 | imm << 10 | n << 5 | d);
     }

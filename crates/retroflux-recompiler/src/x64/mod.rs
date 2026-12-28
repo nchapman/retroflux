@@ -2,7 +2,7 @@
 
 mod encode;
 
-use crate::compiler::{Runtime, TARGETS, Target};
+use crate::compiler::{Runtime, TARGETS, Target, scatter};
 use crate::emit::{Assembler, Function, Label, Operand, R};
 use crate::ir::{Bin, Cond};
 use crate::{CodeMap, FloatMode, FloatOp, Region, Width};
@@ -515,16 +515,33 @@ impl Assembler for Asm {
         self.e.alu_memory(Alu::Sub, RUNTIME, BUDGET, cycles as u32);
     }
 
-    fn jump_to_target(&mut self) -> Label {
-        const { assert!(size_of::<Target>() == 16) };
+    fn expect_time(&mut self, cycles: u32) -> Label {
+        self.e.alu_memory(Alu::Cmp, RUNTIME, BUDGET, cycles);
+        self.e.branch(Cc::L)
+    }
+
+    fn jump_to_target(&mut self, context: u32, shift: u32) -> Label {
+        const {
+            assert!(size_of::<Target>() == 16);
+            assert!(offset_of!(Target, pc) == 0 && offset_of!(Target, context) == 4);
+        };
         self.e.mov(SI, AX);
-        self.e.shift_imm(Shift::Right, SI, 2);
+        self.e.shift_imm(Shift::Right, SI, shift);
         self.e.alu_imm(Alu::And, SI, TARGETS as u32 - 1);
+        if scatter(context) != 0 {
+            self.e.alu_imm(Alu::Xor, SI, scatter(context));
+        }
         self.e
             .load_wide(DI, RUNTIME, offset_of!(Runtime, targets) as u32);
         self.e.element(SI, DI);
-        self.e.load(DX, SI, offset_of!(Target, pc) as u32);
-        self.e.alu(Alu::Cmp, DX, AX);
+        // Clears the high half too.
+        self.e.mov(DX, AX);
+        if context != 0 {
+            self.e.imm(CX, context);
+            self.e.shift_left_wide(CX, 32);
+            self.e.or_wide(DX, CX);
+        }
+        self.e.compare_wide(DX, SI, 0);
         let missing = self.e.branch(Cc::Ne);
         self.e.jump_at(SI, offset_of!(Target, code) as u32);
         missing

@@ -2,8 +2,8 @@
 //! because no [`Code`] can be made.
 
 use crate::FloatMode;
-use crate::compiler::Runtime;
-use crate::ir::Block;
+use crate::compiler::{Runtime, Way};
+use crate::ir::{At, Block};
 
 pub(crate) enum Code {}
 
@@ -23,10 +23,16 @@ impl Code {
     pub(crate) fn new(_: usize) -> Option<Self> {
         None
     }
-    pub(crate) fn emit(&mut self, _: &Block, _: &crate::Layout, _: u32) -> Result<u32, Refused> {
+    pub(crate) fn emit(
+        &mut self,
+        _: At,
+        _: &Block,
+        _: &crate::Layout,
+        _: u32,
+    ) -> Result<u32, Refused> {
         match *self {}
     }
-    pub(crate) fn sites(&self) -> &[(u32, u32)] {
+    pub(crate) fn sites(&self) -> &[Way] {
         match *self {}
     }
     pub(crate) fn clear(&mut self) {

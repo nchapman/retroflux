@@ -96,6 +96,7 @@ pub(super) enum Dp {
     Cmp = 10 << 21 | 1 << 20,
     Cmn = 11 << 21 | 1 << 20,
     Orr = 12 << 21,
+    OrrFlags = 12 << 21 | 1 << 20,
     Mov = 13 << 21,
     Bic = 14 << 21,
     Mvn = 15 << 21,

@@ -118,6 +118,36 @@ impl Width {
     }
 }
 
+/// Where a block starts, and what else it depends on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct At {
+    /// Guest address.
+    pub pc: u32,
+    /// Whatever the core knew while recording that is not in memory, such as
+    /// a mode that changes what instructions do. This crate only compares it.
+    /// Each value has blocks of its own, so going back to one is cheap.
+    pub context: u32,
+}
+
+/// Context 0, for a core without any.
+impl From<u32> for At {
+    fn from(pc: u32) -> Self {
+        Self { pc, context: 0 }
+    }
+}
+
+/// What the core has to do after generated code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// Run again when there is time.
+    Run,
+    /// Interpret at least one instruction.
+    Interpret,
+    /// Interpret until the deadline. Only if the layout is
+    /// [`exact`](crate::Layout::exact).
+    Finish,
+}
+
 /// How to reach memory, and what the guest needs to know if that goes wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Access {
@@ -133,8 +163,9 @@ pub struct Access {
     pub clock: u32,
     /// Passed to the machine unchanged, up to 255.
     pub note: u8,
-    /// Otherwise the low bits of an address are ignored, though a machine that
-    /// is called gets them, and a store over the block that it is in shows only
+    /// Where to go if this cannot be done. Without it the machine must not
+    /// refuse, the low bits of an address are ignored, though a machine that is
+    /// called gets them, and a store over the block that it is in shows only
     /// when the block runs again.
     pub retry: Option<Retry>,
 }
@@ -232,9 +263,9 @@ pub struct Fetch(u32);
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Leave {
     pub target: Arg,
+    pub context: u32,
     pub cost: u32,
-    /// The core has to interpret the instruction there.
-    pub interpret: bool,
+    pub next: Next,
     // Where these are in the list for the whole block.
     writes: (u32, u32),
 }
@@ -251,6 +282,8 @@ struct Slot {
 #[derive(Default)]
 struct Inner {
     block: Block,
+    // Of whatever comes after the block.
+    context: u32,
     slots: Vec<Slot>,
     // Lines of the instruction cache.
     lines: usize,
@@ -294,7 +327,9 @@ impl fmt::Debug for Builder {
 }
 
 /// A point to go back to with [`Builder::rewind`].
+#[derive(Clone, Copy)]
 pub struct Mark {
+    context: u32,
     ops: usize,
     leaves: usize,
     writes: usize,
@@ -317,19 +352,33 @@ impl Block {
         let (start, end) = leave.writes;
         &self.writes[start as usize..end as usize]
     }
+
+    /// The most cycles that it can take, but for those that the machine adds.
+    pub fn longest(&self) -> u32 {
+        let cost = self.leaves.iter().map(|leave| leave.cost).max();
+        let more = self.ops.iter().map(|op| match op {
+            Op::Load(access, ..) | Op::Store(access, ..) => access
+                .extra
+                .map_or(0, |[a, b]| a.max(b).max(0).unsigned_abs().into()),
+            Op::Fetch(line) => line.cycles.into(),
+            _ => 0,
+        });
+        more.fold(cost.unwrap_or(0), u32::saturating_add)
+    }
 }
 
 impl Builder {
     #[cfg(test)]
     pub(crate) fn new(slots: usize) -> Self {
         let mut builder = Self::default();
-        builder.reset(slots, 0);
+        builder.reset(slots, 0, 0);
         builder
     }
 
     /// Start another block, in the memory of the last one.
-    pub(crate) fn reset(&mut self, slots: usize, lines: usize) {
+    pub(crate) fn reset(&mut self, slots: usize, lines: usize, context: u32) {
         let inner = self.0.get_mut();
+        inner.context = context;
         inner.lines = lines;
         let block = &mut inner.block;
         block.ops.clear();
@@ -452,13 +501,14 @@ impl Builder {
     /// interpret from `pc`, having spent `cost` cycles. Name the start of the
     /// instruction, before it changed anything. This happens
     ///
+    /// - if the [`crate::Machine`] refuses it;
+    /// - after a store to the source of this very block. It will be repeated;
     /// - if the address is not a multiple of the width, unless `rounds`;
     /// - if `rounds` and a load misses every region, because then it is part of
-    ///   something that the machine cannot be asked for;
-    /// - after a store to the source of this very block. It will be repeated.
+    ///   something that the machine cannot be asked for.
     ///
-    /// None of that is checked for an address that is known already, unless it
-    /// is in the region that the access names. Its alignment never is.
+    /// The last two are for accesses that name a region. For an address that is
+    /// known already the core has to check them itself, while recording.
     pub fn retry(&self, rounds: bool, pc: u32, cost: u32, last: Option<(usize, Sym<'_>)>) -> Retry {
         let leave = self.leave(Sym::Imm(pc), cost, last);
         self.interpret_there(cost);
@@ -572,8 +622,10 @@ impl Builder {
             block,
             slots,
             dirty,
+            context,
             ..
         } = &mut *inner;
+        let context = *context;
         let start = block.writes.len() as u32;
         let mut rest = *dirty;
         while rest != 0 {
@@ -589,8 +641,9 @@ impl Builder {
         }
         block.leaves.push(Leave {
             target: target.arg(),
+            context,
             cost,
-            interpret: false,
+            next: Next::Run,
             writes: (start, block.writes.len() as u32),
         });
         block.leaves.len() as u32 - 1
@@ -627,7 +680,7 @@ impl Builder {
     fn interpret_there(&self, cost: u32) {
         if let Some(leave) = self.0.borrow_mut().block.leaves.last_mut() {
             leave.cost = cost;
-            leave.interpret = true;
+            leave.next = Next::Interpret;
         }
     }
 
@@ -636,6 +689,18 @@ impl Builder {
         // Blocks that take no time could go round for ever.
         let leave = self.leave(target, cost.max(1), last);
         self.push(Op::Exit(leave));
+    }
+
+    /// The context as of now. A block starts in its own.
+    pub fn context(&self) -> u32 {
+        self.0.borrow().context
+    }
+
+    /// Have whatever leaves the block from here on do so in another
+    /// [context](At::context). If the new one is not known while recording,
+    /// leave the instruction to the interpreter.
+    pub fn set_context(&self, context: u32) {
+        self.0.borrow_mut().context = context;
     }
 
     /// Whether the block has been left on every path.
@@ -664,6 +729,7 @@ impl Builder {
     pub fn mark(&self) -> Mark {
         let inner = self.0.borrow();
         Mark {
+            context: inner.context,
             ops: inner.block.ops.len(),
             leaves: inner.block.leaves.len(),
             writes: inner.block.writes.len(),
@@ -675,6 +741,7 @@ impl Builder {
     /// Marks from after it are no longer any use.
     pub fn rewind(&self, mark: Mark) {
         let mut inner = self.0.borrow_mut();
+        inner.context = mark.context;
         inner.block.ops.truncate(mark.ops);
         inner.block.leaves.truncate(mark.leaves);
         inner.block.writes.truncate(mark.writes);

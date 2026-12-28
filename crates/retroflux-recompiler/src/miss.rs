@@ -2,7 +2,7 @@
 //!
 //! Most accesses never miss, so generated code only has a number for each.
 
-use crate::Width;
+use crate::{At, Width};
 
 /// Where generated code left a value.
 #[derive(Clone, Copy, Debug)]
@@ -28,7 +28,7 @@ pub(crate) enum Kind {
 /// Have the core interpret the instruction instead.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Again {
-    pub pc: u32,
+    pub at: At,
     pub cost: u32,
     /// Whether to do so for every load.
     pub loads: bool,
@@ -105,7 +105,7 @@ impl Misses {
 
     pub(crate) fn again(
         &mut self,
-        (pc, cost): (u32, u32),
+        (at, cost): (At, u32),
         loads: bool,
         low: u32,
         writes: impl Iterator<Item = (u8, Kept)>,
@@ -114,7 +114,7 @@ impl Misses {
         let start = self.writes.len() as u32;
         self.writes.extend(writes);
         Again {
-            pc,
+            at,
             cost,
             loads,
             low,

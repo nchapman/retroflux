@@ -102,8 +102,13 @@ impl Machine for Toy {
     fn region(&mut self, _: usize) -> &mut [u8] { &mut self.ram }
     fn code_map(&mut self) -> &mut CodeMap { &mut self.map }
     // Devices would go here.
-    fn load(&mut self, _: &mut Clock<'_>, at: u32, _: u32, _: u8) -> u32 { self.word(at & 0xffc) }
-    fn store(&mut self, _: &mut Clock<'_>, at: u32, _: u32, value: u32) { self.write(at, value); }
+    fn load(&mut self, _: &mut Clock<'_>, at: u32, _: u32, _: u8) -> Option<u32> {
+        Some(self.word(at & 0xffc))
+    }
+    fn store(&mut self, _: &mut Clock<'_>, at: u32, _: u32, value: u32) -> Option<()> {
+        self.write(at, value);
+        Some(())
+    }
     fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 { 0 }
 }
 
@@ -122,17 +127,17 @@ fn run(recompile: bool) -> ([u32; 8], Vec<u8>, u64) {
     let mut compiler = recompile.then(|| Compiler::new(Layout {
         slots: 8,
         lines: 0,
+        shortest: 4,
+        exact: false,
         regions: vec![Region { mask: !0xfff, value: 0, size: 4096, holds_code: true }],
     })).flatten();
 
     let (mut pc, mut now) = (0, 0);
     while toy.word(pc) != 0 {
-        let ran = compiler.as_mut().and_then(|c| {
-            c.run(&mut toy, pc, now, now + 500, |toy, b| toy.record(b, pc))
-        });
-        if let Some(left) = ran {
+        if let Some(c) = &mut compiler {
+            let left = c.run(&mut toy, pc, now, now + 500, |toy, b| toy.record(b, pc));
             (pc, now) = (left.pc, left.now);
-            if !left.interpret { continue; }
+            if left.next == Next::Run { continue; }
         }
         if toy.word(pc) != 0 {
             pc = toy.interpret(pc);

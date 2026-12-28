@@ -2,8 +2,8 @@
 //! its own. Random programs run once as plain arithmetic and once generated.
 
 use crate::{
-    Access, Builder, Clock, CodeMap, Compiler, FloatMode, FloatOp, Int, Layout, Machine, Patience,
-    Region, Sym, Width,
+    Access, At, Builder, Clock, CodeMap, Compiler, FloatMode, FloatOp, Int, Layout, Machine, Next,
+    Patience, Region, Sym, Width,
 };
 use retroflux_cpu::Word;
 
@@ -13,10 +13,16 @@ const LINES: usize = 4;
 // Region 1 starts here, and nothing at all is at `DEVICE`.
 const SCRATCH: u32 = 0x1f80_0000;
 const DEVICE: u32 = 0x4000_0000;
+// The board refuses whatever is here.
+const FORBIDDEN: u32 = 0x5000_0000;
 // Repeats within the addresses of its region.
 const SCRATCH_SIZE: u32 = 64;
 // Marks a call that uses registers. Which ones follow in the low bytes.
 const USES: u32 = 1 << 16;
+
+fn is_forbidden(address: u32) -> bool {
+    address >> 28 == FORBIDDEN >> 28
+}
 
 struct Board {
     registers: Vec<u32>,
@@ -112,13 +118,14 @@ impl Machine for Board {
     fn code_map(&mut self) -> &mut CodeMap {
         &mut self.map
     }
-    fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> u32 {
+    fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> Option<u32> {
         assert_eq!(note, 0xa5);
-        self.read(clock.now(), address, width)
+        (!is_forbidden(address)).then(|| self.read(clock.now(), address, width))
     }
-    fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) {
+    fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()> {
         // Only stores that ignore the low bits get here with any.
-        self.write(clock.now(), address & !(width - 1), width, value);
+        let address = address & !(width - 1);
+        (!is_forbidden(address)).then(|| self.write(clock.now(), address, width, value))
     }
     fn call(&mut self, clock: &mut Clock<'_>, id: u32, arg: u32) -> u32 {
         self.answer(clock.now(), id, arg)
@@ -127,6 +134,8 @@ impl Machine for Board {
 
 fn layout() -> Layout {
     Layout {
+        shortest: 4,
+        exact: false,
         slots: SLOTS,
         lines: LINES,
         regions: vec![
@@ -224,7 +233,7 @@ trait Stage<I: Int> {
         &mut self,
         address: I,
         width: Width,
-        region: u8,
+        region: Option<u8>,
         at: u32,
         or: Again<I>,
     ) -> Option<I>;
@@ -233,7 +242,7 @@ trait Stage<I: Int> {
         address: I,
         value: I,
         width: Width,
-        region: u8,
+        region: Option<u8>,
         at: u32,
         or: Again<I>,
     ) -> Option<()>;
@@ -271,14 +280,16 @@ impl<'b> Recording<'b> {
         &self,
         address: Sym<'b>,
         width: Width,
-        region: u8,
+        region: Option<u8>,
         at: u32,
         (or, loads): (Again<Sym<'b>>, bool),
     ) -> Option<Access> {
         let known = address.known();
         let home = |n| (0..2).find(|&i| layout().regions[i as usize].contains(n));
         if known.is_some_and(|n| {
-            !or.rounds && n & (width.bytes() - 1) != 0 || or.rounds && loads && home(n).is_none()
+            let misaligned = n & (width.bytes() - 1) != 0;
+            let refused = !or.rounds && misaligned || or.rounds && loads && home(n).is_none();
+            region.is_some() && refused
         }) {
             self.0.interpret(or.target, at, Some(or.last));
             return None;
@@ -286,7 +297,7 @@ impl<'b> Recording<'b> {
         Some(Access {
             extra: Some([0; 2]),
             retry: Some(self.0.retry(or.rounds, or.target, at, Some(or.last))),
-            ..access(width, known.map_or(Some(region), home), at)
+            ..access(width, known.map_or(region, home), at)
         })
     }
 }
@@ -328,7 +339,7 @@ impl<'b> Stage<Sym<'b>> for Recording<'b> {
         &mut self,
         address: Sym<'b>,
         width: Width,
-        region: u8,
+        region: Option<u8>,
         at: u32,
         or: Again<Sym<'b>>,
     ) -> Option<Sym<'b>> {
@@ -340,7 +351,7 @@ impl<'b> Stage<Sym<'b>> for Recording<'b> {
         address: Sym<'b>,
         value: Sym<'b>,
         width: Width,
-        region: u8,
+        region: Option<u8>,
         at: u32,
         or: Again<Sym<'b>>,
     ) -> Option<()> {
@@ -429,33 +440,36 @@ impl Stage<u32> for Direct<'_> {
         &mut self,
         address: u32,
         width: Width,
-        _: u8,
+        region: Option<u8>,
         at: u32,
         or: Again<u32>,
     ) -> Option<u32> {
         let rounded = address & !(width.bytes() - 1);
-        let refused = if or.rounds {
+        let refused = if region.is_none() {
+            false
+        } else if or.rounds {
             self.board.at(rounded, width.bytes()).is_none()
         } else {
             rounded != address
         };
-        if refused {
+        if refused || is_forbidden(address) {
             self.repeat(at, or);
             return None;
         }
-        Some(self.load(rounded, width, false, None, at))
+        Some(self.load(address, width, false, None, at))
     }
     fn try_store(
         &mut self,
         address: u32,
         value: u32,
         width: Width,
-        _: u8,
+        region: Option<u8>,
         at: u32,
         or: Again<u32>,
     ) -> Option<()> {
         let rounded = address & !(width.bytes() - 1);
-        if !or.rounds && rounded != address {
+        let refused = region.is_some() && !or.rounds && rounded != address;
+        if refused || is_forbidden(address) {
             self.repeat(at, or);
             return None;
         }
@@ -597,7 +611,12 @@ fn program<I: Int>(r: &mut Random, stage: &mut impl Stage<I>, next: Option<u32>)
             continue;
         }
         // Leaving early would lead out of a circle.
-        if let (None, Some(region), 0, false) = (next, region, r.below(6), known) {
+        if next.is_none() && r.below(5) == 0 {
+            let address = match r.below(8) {
+                0 if known => I::constant(FORBIDDEN),
+                0 => offset.wrapping_add(I::constant(FORBIDDEN)),
+                _ => address,
+            };
             let or = Again {
                 rounds: r.below(2) == 0,
                 target: 0x2000 + at * 4,
@@ -692,7 +711,7 @@ fn an_access_can_try_the_other_region_first() {
             builder.set(3, loaded);
             builder.exit(Sym::Imm(0x300), 10, None);
         });
-        assert_eq!(left.unwrap().now, 10 - 3 + 5);
+        assert_eq!(left.now, 10 - 3 + 5);
         assert_eq!(board.registers[3], 0x1234_5678);
         let memory = [&board.ram[0x208..0x20c], &board.scratch[8..12]][moved];
         assert_eq!(memory, 0x1234_5678u32.to_le_bytes());
@@ -750,7 +769,6 @@ pub(crate) fn exercise(code: crate::memory::Code) {
             builder.exit_if(count.equals(Sym::Imm(100)), 0x300, 1, None);
             builder.exit(Sym::Imm(pc ^ 0x300), 1, None);
         });
-        let left = left.expect("there is code");
         (pc, now) = (left.pc, left.now);
     }
     assert_eq!((board.registers[1], now), (100, 100));
@@ -778,13 +796,11 @@ fn blocks_compute_what_the_operations_say() {
         compiler.clear(&mut actual.map);
         compiler.set_patience(after(patience));
         let mut listing = String::new();
-        let left = compiler
-            .run(&mut actual, 0x100, 0, 1, |_, builder| {
-                builder.source(SOURCE.start, SOURCE.end);
-                program(&mut r, &mut Recording(builder), None);
-                listing = format!("round {round}\n{builder:?}");
-            })
-            .unwrap();
+        let left = compiler.run(&mut actual, 0x100, 0, 1, |_, builder| {
+            builder.source(SOURCE.start, SOURCE.end);
+            program(&mut r, &mut Recording(builder), None);
+            listing = format!("round {round}\n{builder:?}");
+        });
         assert_eq!((left.pc, left.now), (pc, now), "{listing}");
         assert_eq!(actual.registers, expected.registers, "{listing}");
         assert_eq!(actual.seen, expected.seen, "{listing}");
@@ -796,6 +812,14 @@ fn blocks_compute_what_the_operations_say() {
 #[test]
 fn blocks_that_go_to_each_other_compute_the_same() {
     const BLOCKS: u64 = 3;
+    // Told apart by address, or only by context.
+    let start = |round: u64, n: u64| match round % 2 {
+        0 => At::from(0x100 + 4 * n as u32),
+        _ => At {
+            pc: 0x100,
+            context: n as u32 * 0x8000_0001,
+        },
+    };
     let Some(mut compiler) = compiler() else {
         return;
     };
@@ -805,8 +829,8 @@ fn blocks_that_go_to_each_other_compute_the_same() {
         let mut actual = Board::new(&mut Random(seed));
         // Each block has its own program, and leads to the next in a circle.
         let block = |n: u64| {
-            let next = 0x100 + 4 * ((n + 1) % BLOCKS) as u32;
-            (Random(seed ^ ((n + 1) << 40 | 1)), Some(next))
+            let next = (n + 1) % BLOCKS;
+            (Random(seed ^ ((n + 1) << 40 | 1)), start(round, next))
         };
         let mut end = 0;
         for n in 0..8 * BLOCKS {
@@ -816,25 +840,26 @@ fn blocks_that_go_to_each_other_compute_the_same() {
                 left: None,
             };
             let (mut r, next) = block(n % BLOCKS);
-            program(&mut r, &mut direct, next);
+            program(&mut r, &mut direct, Some(next.pc));
             end = direct.start + u64::from(direct.left.unwrap().1);
         }
 
         compiler.clear(&mut actual.map);
         // Some start in one way and go on in the other.
         compiler.set_patience(after(round as u32 % 5));
-        let (mut pc, mut now) = (0x100, 0);
+        let (mut at, mut now) = (start(round, 0), 0);
         while now < end {
-            let left = compiler.run(&mut actual, pc, now, end, |_, builder| {
-                let (mut r, next) = block(u64::from(pc - 0x100) / 4);
-                program(&mut r, &mut Recording(builder), next);
+            let left = compiler.run(&mut actual, at, now, end, |_, builder| {
+                let n = (0..BLOCKS).find(|&n| start(round, n) == at);
+                let (mut r, next) = block(n.expect("one of them"));
+                builder.set_context(next.context);
+                program(&mut r, &mut Recording(builder), Some(next.pc));
             });
             assert_usual_arithmetic();
-            let left = left.unwrap();
-            (pc, now) = (left.pc, left.now);
+            (at, now) = (left.at(), left.now);
         }
 
-        assert_eq!((pc, now), (0x100, end), "round {round}");
+        assert_eq!((at, now), (start(round, 0), end), "round {round}");
         assert_eq!(actual.registers, expected.registers, "round {round}");
         assert_eq!(actual.seen, expected.seen, "round {round}");
         assert!(actual.ram == expected.ram, "round {round}");
@@ -919,10 +944,14 @@ fn two_blocks(pc: u32, builder: &Builder, through_register: bool) {
 
 fn count(compiler: &mut Compiler, board: &mut Board, through_register: bool) {
     let (mut pc, mut now) = (0x100, 0);
-    while let Some(left) = compiler.run(board, pc, now, 1 << 20, |_, builder| {
-        two_blocks(pc, builder, through_register);
-    }) {
+    loop {
+        let left = compiler.run(board, pc, now, 1 << 20, |_, builder| {
+            two_blocks(pc, builder, through_register);
+        });
         (pc, now) = (left.pc, left.now);
+        if left.next == Next::Interpret {
+            break;
+        }
     }
     assert_eq!(pc, 0x300);
 }
@@ -989,10 +1018,10 @@ fn generated_code_notices_that_it_overwrites_generated_code() {
     write(&mut compiler, &mut board);
     compiler.run(&mut board, 0x200, 0, 1, block);
     // Beside the block, on the same page.
-    assert_eq!(write(&mut compiler, &mut board).unwrap().now, 1000);
+    assert_eq!(write(&mut compiler, &mut board).now, 1000);
     assert!(!board.map.is_stale());
     board.registers[1] = 0x200;
-    assert_eq!(write(&mut compiler, &mut board).unwrap().now, 1);
+    assert_eq!(write(&mut compiler, &mut board).now, 1);
     assert!(board.map.is_stale());
     compiler.run(&mut board, 0x200, 0, 1, block);
     assert_eq!(compiler.stats().discarded, 1);
@@ -1005,11 +1034,9 @@ fn a_block_ends_when_the_time_is_up() {
         return;
     };
     let mut board = Board::new(&mut Random(1));
-    let left = compiler
-        .run(&mut board, 0x100, 1000, 1500, |_, builder| {
-            builder.exit(Sym::Imm(0x100), 7, None);
-        })
-        .unwrap();
+    let left = compiler.run(&mut board, 0x100, 1000, 1500, |_, builder| {
+        builder.exit(Sym::Imm(0x100), 7, None);
+    });
     assert_eq!(left.pc, 0x100);
     assert!((1500..1507).contains(&left.now), "{}", left.now);
 }
@@ -1027,7 +1054,7 @@ fn a_computed_address_that_was_never_run_comes_back() {
         let left = compiler.run(&mut board, 0x100, 0, 1000, |_, builder| {
             builder.exit(builder.get(1), 1, None);
         });
-        assert_eq!(left.map(|left| (left.pc, left.now)), Some((target, 1)));
+        assert_eq!((left.pc, left.now), (target, 1));
     }
 }
 
@@ -1041,7 +1068,7 @@ fn a_long_block_takes_as_long_as_it_says() {
         let left = compiler.run(&mut board, pc, 0, 1, |_, builder| {
             builder.exit(Sym::Imm(0x200), cost, None);
         });
-        assert_eq!(left.unwrap().now, cost.into());
+        assert_eq!(left.now, cost.into());
     }
 }
 
@@ -1060,13 +1087,13 @@ fn a_block_beyond_what_branches_reach_runs_without_code() {
         }
         builder.exit(Sym::Imm(0x200), 1, None);
     });
-    assert_eq!(left.unwrap().pc, 0x200);
+    assert_eq!(left.pc, 0x200);
     assert_eq!(compiler.stats().blocks, 0);
     // The rest still works.
     let left = compiler.run(&mut board, 0x200, 0, 1, |_, builder| {
         builder.exit(Sym::Imm(0x300), 1, None);
     });
-    assert_eq!(left.unwrap().pc, 0x300);
+    assert_eq!(left.pc, 0x300);
 }
 
 #[test]
@@ -1080,7 +1107,7 @@ fn addresses_that_we_decline_do_not_pile_up() {
         let left = compiler.run(&mut board, 0x100, 0, 1, |_, builder| {
             builder.source(0x100, 0x104);
         });
-        assert_eq!(left, None);
+        assert_eq!((left.next, left.now), (Next::Interpret, 0));
         board.write(0, 0x100, 4, 0);
     }
     assert!(compiler.stats().emptied > before);
@@ -1181,11 +1208,12 @@ impl Machine for Changing {
     fn code_map(&mut self) -> &mut CodeMap {
         self.board.code_map()
     }
-    fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> u32 {
-        self.called()
+    fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> Option<u32> {
+        Some(self.called())
     }
-    fn store(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u32) {
+    fn store(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u32) -> Option<()> {
         self.called();
+        Some(())
     }
     fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
         self.called()
@@ -1206,24 +1234,22 @@ fn code_that_changes_during_any_call_does_not_run_again() {
         machine.board.registers[2] = 0;
         let (mut pc, mut now) = (0x100, 0);
         while now < 1000 {
-            let left = compiler
-                .run(&mut machine, pc, now, 1000, |machine, b| {
-                    b.source(pc, pc + 4);
-                    if pc == 0x200 {
-                        // The word in memory is what to add.
-                        let n = machine.board.read(0, pc, 4);
-                        b.set(2, b.get(2).wrapping_add(Sym::Imm(n)));
-                        return b.exit(Sym::Imm(0x100), 1, None);
-                    }
-                    let access = access(Width::Word, None, 0);
-                    match how {
-                        "load" => drop(b.load(Sym::Imm(DEVICE), false, access)),
-                        "store" => b.store(Sym::Imm(DEVICE), Sym::Imm(0), access),
-                        _ => drop(b.call(0, Sym::Imm(0), 0)),
-                    }
-                    b.exit(Sym::Imm(0x200), 1, None);
-                })
-                .unwrap();
+            let left = compiler.run(&mut machine, pc, now, 1000, |machine, b| {
+                b.source(pc, pc + 4);
+                if pc == 0x200 {
+                    // The word in memory is what to add.
+                    let n = machine.board.read(0, pc, 4);
+                    b.set(2, b.get(2).wrapping_add(Sym::Imm(n)));
+                    return b.exit(Sym::Imm(0x100), 1, None);
+                }
+                let access = access(Width::Word, None, 0);
+                match how {
+                    "load" => drop(b.load(Sym::Imm(DEVICE), false, access)),
+                    "store" => b.store(Sym::Imm(DEVICE), Sym::Imm(0), access),
+                    _ => drop(b.call(0, Sym::Imm(0), 0)),
+                }
+                b.exit(Sym::Imm(0x200), 1, None);
+            });
             (pc, now) = (left.pc, left.now);
         }
         // Ten turns of 500 came before the change.
@@ -1247,10 +1273,12 @@ impl Machine for Moving {
     fn code_map(&mut self) -> &mut CodeMap {
         self.board.code_map()
     }
-    fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> u32 {
-        0
+    fn load(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u8) -> Option<u32> {
+        Some(0)
     }
-    fn store(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u32) {}
+    fn store(&mut self, _: &mut Clock<'_>, _: u32, _: u32, _: u32) -> Option<()> {
+        Some(())
+    }
     fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
         let new = self.board.ram.clone();
         self.old.push(std::mem::replace(&mut self.board.ram, new));
@@ -1258,37 +1286,48 @@ impl Machine for Moving {
     }
 }
 
-// The panic ends the process, so this runs in one of its own.
-#[test]
-fn a_machine_cannot_replace_its_memory_during_a_call() {
-    const CHILD: &str = "RECOMPILER_TEST_REPLACES_MEMORY";
-    if std::env::var_os(CHILD).is_some() {
-        let mut machine = Moving {
-            board: Board::new(&mut Random(1)),
-            old: Vec::new(),
-        };
-        compiler().unwrap().run(&mut machine, 0x100, 0, 1, |_, b| {
-            b.call(0, Sym::Imm(0), 0);
-            b.store(Sym::Imm(16), Sym::Imm(1), access(Width::Word, Some(0), 0));
-            b.exit(Sym::Imm(0), 1, None);
-        });
-        return;
+/// What `act` says when it ends the process, as a panic within generated code
+/// does. Runs the test again in a process of its own for that.
+fn dies(test: &str, case: &str, act: impl FnOnce()) -> Option<String> {
+    const CHILD: &str = "RECOMPILER_TEST_CHILD";
+    match std::env::var(CHILD) {
+        Ok(this) if this == case => {
+            act();
+            std::process::exit(0);
+        }
+        Ok(_) => return None,
+        Err(_) => {}
     }
-    if compiler().is_none() {
-        return;
-    }
+    compiler()?;
     let child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "tests::a_machine_cannot_replace_its_memory_during_a_call",
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
+        .args(["--exact", &format!("tests::{test}"), "--nocapture"])
+        .env(CHILD, case)
         .output()
         .unwrap();
-    assert!(!child.status.success());
-    let said = String::from_utf8_lossy(&child.stderr);
-    assert!(said.contains("replaced its memory"), "{said}");
+    assert!(!child.status.success(), "{case} survived");
+    Some(String::from_utf8_lossy(&child.stderr).into_owned())
+}
+
+#[test]
+fn a_machine_cannot_replace_its_memory_during_a_call() {
+    let said = dies(
+        "a_machine_cannot_replace_its_memory_during_a_call",
+        "replace",
+        || {
+            let mut machine = Moving {
+                board: Board::new(&mut Random(1)),
+                old: Vec::new(),
+            };
+            compiler().unwrap().run(&mut machine, 0x100, 0, 1, |_, b| {
+                b.call(0, Sym::Imm(0), 0);
+                b.store(Sym::Imm(16), Sym::Imm(1), access(Width::Word, Some(0), 0));
+                b.exit(Sym::Imm(0), 1, None);
+            });
+        },
+    );
+    if let Some(said) = said {
+        assert!(said.contains("replaced its memory"), "{said}");
+    }
 }
 
 #[test]
@@ -1376,7 +1415,7 @@ fn time_given_back_does_not_enter_a_changed_block() {
             builder.exit(Sym::Imm(0x200), 1, None);
         });
         assert_eq!(board.registers[3], 0, "patience {patience}");
-        assert_eq!(left.unwrap().pc, 0x200);
+        assert_eq!(left.pc, 0x200);
     }
 }
 
@@ -1392,7 +1431,139 @@ fn leaving_for_the_interpreter_at_once_takes_no_time() {
             builder.interpret_if(builder.get(1).equals(builder.get(1)), 0x100, 0);
             builder.exit(Sym::Imm(0x300), 1, None);
         });
-        let left = left.unwrap();
-        assert_eq!((left.pc, left.now, left.interpret), (0x100, 50, true));
+        assert_eq!((left.pc, left.now, left.next), (0x100, 50, Next::Interpret));
+    }
+}
+
+#[test]
+fn a_block_belongs_to_the_context_it_was_recorded_in() {
+    let Some(mut compiler) = compiler() else {
+        return;
+    };
+    // Goes round between two contexts of one address, which add 1 and 100.
+    for through_register in [false, true] {
+        let mut board = Board::new(&mut Random(1));
+        (board.registers[1], board.registers[2]) = (0, 0x100);
+        compiler.clear(&mut board.map);
+        let before = compiler.stats();
+        let (mut at, mut now) = (At::from(0x100), 0);
+        while now < 1000 {
+            let left = compiler.run(&mut board, at, now, 1000, |_, builder| {
+                assert_eq!(builder.context(), at.context);
+                let other = at.context ^ 0xffff_0001;
+                let add = if at.context == 0 { 1 } else { 100 };
+                builder.source(0x100, 0x104);
+                builder.set(1, builder.get(1).wrapping_add(Sym::Imm(add)));
+                builder.set_context(other);
+                let target = if through_register {
+                    builder.get(2)
+                } else {
+                    Sym::Imm(0x100)
+                };
+                builder.exit(target, 1, None);
+            });
+            (at, now) = (left.at(), left.now);
+        }
+        assert_eq!((board.registers[1], at.context), (500 * 101, 0));
+        let stats = compiler.stats();
+        assert_eq!(stats.blocks - before.blocks, 2);
+        assert!(stats.runs - before.runs < 10, "they find each other");
+        // Both come from the same word.
+        board.write(0, 0x100, 4, 0);
+        compiler.run(&mut board, 0x200, 0, 1, |_, builder| {
+            builder.exit(Sym::Imm(0), 1, None);
+        });
+        assert_eq!(compiler.stats().discarded - stats.discarded, 2);
+    }
+}
+
+#[test]
+fn going_back_to_a_mark_restores_the_context() {
+    let builder = Builder::new(SLOTS);
+    builder.set_context(1);
+    let mark = builder.mark();
+    builder.set_context(2);
+    builder.rewind(mark);
+    assert_eq!(builder.context(), 1);
+}
+
+#[test]
+fn short_instructions_have_targets_of_their_own() {
+    let short = Layout {
+        shortest: 2,
+        ..layout()
+    };
+    let Some(mut compiler) = Compiler::new(short) else {
+        return;
+    };
+    compiler.set_patience(Patience::NONE);
+    let mut board = Board::new(&mut Random(1));
+    board.registers[1] = 0x100;
+    let (mut pc, mut now) = (0x100, 0);
+    while now < 1000 {
+        // Two addresses within a word, each of which computes the other.
+        let left = compiler.run(&mut board, pc, now, 1000, |_, builder| {
+            let other = builder.get(1) ^ Sym::Imm(2);
+            builder.set(1, other);
+            builder.exit(other, 1, None);
+        });
+        (pc, now) = (left.pc, left.now);
+    }
+    assert!(compiler.stats().runs < 10, "they stay in the table");
+}
+
+#[test]
+fn an_exact_block_never_ends_past_the_deadline() {
+    let exact = Layout {
+        exact: true,
+        ..layout()
+    };
+    for patience in [0, 1000] {
+        let Some(mut compiler) = Compiler::new(exact.clone()) else {
+            return;
+        };
+        compiler.set_patience(after(patience));
+        let mut board = Board::new(&mut Random(1));
+        board.registers[1] = SCRATCH;
+        for deadline in 0..100 {
+            // Takes 7 cycles, or as an access can be, 10.
+            let left = compiler.run(&mut board, 0x100, 0, deadline, |_, builder| {
+                let slow = Access {
+                    extra: Some([3, -2]),
+                    ..access(Width::Word, Some(0), 0)
+                };
+                builder.set(2, builder.load(builder.get(1), false, slow));
+                builder.exit(Sym::Imm(0x100), 7, None);
+            });
+            assert_eq!(left.pc, 0x100);
+            assert!(left.now <= deadline, "{left:?} {deadline}");
+            // It goes on for as long as there is room for the worst.
+            assert!(left.now + 10 > deadline, "{left:?} {deadline}");
+            let done = left.now == deadline && deadline > 0;
+            assert_eq!(left.next, if done { Next::Run } else { Next::Finish });
+        }
+    }
+}
+
+#[test]
+fn only_an_access_with_a_retry_can_be_refused() {
+    for (name, patience, store) in [("load", 0, false), ("store", 0, true), ("cold", 9, true)] {
+        let said = dies("only_an_access_with_a_retry_can_be_refused", name, || {
+            let mut board = Board::new(&mut Random(1));
+            let mut compiler = compiler().unwrap();
+            compiler.set_patience(after(patience));
+            compiler.run(&mut board, 0x100, 0, 1, |_, b| {
+                let plain = access(Width::Word, None, 0);
+                if store {
+                    b.store(Sym::Imm(FORBIDDEN), Sym::Imm(0), plain);
+                } else {
+                    b.set(1, b.load(Sym::Imm(FORBIDDEN), false, plain));
+                }
+                b.exit(Sym::Imm(0), 1, None);
+            });
+        });
+        if let Some(said) = said {
+            assert!(said.contains("without a retry"), "{name}: {said}");
+        }
     }
 }

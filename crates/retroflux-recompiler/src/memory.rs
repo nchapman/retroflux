@@ -2,10 +2,10 @@
 
 #![allow(unsafe_code, reason = "maps, fills and enters executable memory")]
 
-use crate::compiler::Runtime;
-use crate::emit::{self, Assembler, Buffers, Site, Ways};
+use crate::compiler::{Runtime, Way};
+use crate::emit::{self, Assembler, Buffers, Ways};
 use crate::host::{self, Asm};
-use crate::ir::Block;
+use crate::ir::{At, Block};
 use crate::miss::Misses;
 use crate::{FloatMode, Layout};
 use std::ptr::NonNull;
@@ -60,6 +60,7 @@ impl Code {
     /// Returns where the block starts.
     pub(crate) fn emit(
         &mut self,
+        at: At,
         block: &Block,
         layout: &Layout,
         first: u32,
@@ -68,9 +69,18 @@ impl Code {
         let mut buffers = std::mem::take(&mut self.buffers);
         let before = self.misses.before();
         let misses = &mut self.misses;
-        let done = emit::block(block, layout, first, entry, self.ways, misses, &mut buffers)
-            .ok_or(Refused::TooLarge)
-            .and_then(|()| self.append(&buffers.code).ok_or(Refused::Full));
+        let done = emit::block(
+            at,
+            block,
+            layout,
+            first,
+            entry,
+            self.ways,
+            misses,
+            &mut buffers,
+        )
+        .ok_or(Refused::TooLarge)
+        .and_then(|()| self.append(&buffers.code).ok_or(Refused::Full));
         if done.is_err() {
             self.misses.go_back(before);
         }
@@ -78,9 +88,8 @@ impl Code {
         done.map(|()| entry)
     }
 
-    /// The branches of the last block that can go straight to another, and its
-    /// guest address.
-    pub(crate) fn sites(&self) -> &[Site] {
+    /// The ways out of the last block.
+    pub(crate) fn sites(&self) -> &[Way] {
         &self.buffers.sites
     }
 

@@ -2,7 +2,7 @@
 
 mod encode;
 
-use crate::compiler::{Runtime, TARGETS, Target};
+use crate::compiler::{Runtime, TARGETS, Target, scatter};
 use crate::emit::{Assembler, Function, Label, Operand, R};
 use crate::ir::{Bin, Cond};
 use crate::{CodeMap, FloatMode, FloatOp, Region, Width};
@@ -465,14 +465,32 @@ impl Assembler for Asm {
         debug_assert!(done, "charges are small");
     }
 
-    fn jump_to_target(&mut self) -> Label {
+    fn expect_time(&mut self, cycles: u32) -> Label {
+        if !self.e.dp_imm(Dp::Cmp, T0_UNUSED, BUDGET, cycles) {
+            self.e.imm(FAR, cycles);
+            self.e.dp(Dp::Cmp, T0_UNUSED, BUDGET, FAR);
+        }
+        self.e.branch_if(Cc::Lt)
+    }
+
+    fn jump_to_target(&mut self, context: u32, shift: u32) -> Label {
         let e = &mut self.e;
-        e.field(T1, T0, 2, TARGETS.ilog2());
+        e.field(T1, T0, shift, TARGETS.ilog2());
+        if scatter(context) != 0 {
+            e.imm(FAR, scatter(context));
+            e.dp(Dp::Eor, T1, T1, FAR);
+        }
         e.ldr(T2, SP, TABLE);
         e.add_shifted(T2, T2, T1, size_of::<Target>().ilog2());
         e.ldr(T3, T2, offset_of!(Target, pc) as u32);
+        e.ldr(T1, T2, offset_of!(Target, context) as u32);
+        e.dp(Dp::Eor, T3, T3, T0);
+        if context != 0 {
+            e.imm(FAR, context);
+            e.dp(Dp::Eor, T1, T1, FAR);
+        }
         e.ldr(FAR, T2, offset_of!(Target, code) as u32);
-        e.dp(Dp::Cmp, T0_UNUSED, T3, T0);
+        e.dp(Dp::OrrFlags, T3, T3, T1);
         let missing = e.branch_if(Cc::Ne);
         e.bx(FAR);
         missing

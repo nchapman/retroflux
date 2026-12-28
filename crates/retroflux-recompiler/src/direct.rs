@@ -4,7 +4,8 @@
 //! them would be. This must do just what generated code does, to the cycle:
 //! then nobody can tell when a block changed from one to the other.
 
-use crate::compiler::{Clock, INTERPRET, Runtime};
+use crate::compiler::REFUSED;
+use crate::compiler::{Clock, Runtime};
 use crate::ir::{Arg, Block, Op, Retry};
 use crate::{Access, Layout, Machine};
 
@@ -126,7 +127,7 @@ impl<M: Machine> Direct<'_, M> {
         }
         self.charge(leave.cost as i32);
         self.runtime.pc = self.value(leave.target);
-        self.runtime.site = if leave.interpret { INTERPRET } else { 0 };
+        (self.runtime.context, self.runtime.next) = (leave.context, leave.next);
     }
 
     fn charge(&mut self, cycles: i32) {
@@ -200,9 +201,11 @@ impl<M: Machine> Direct<'_, M> {
         if self.is_refused(access, arg, address, true) {
             return None;
         }
-        Some(self.ask(access.clock, |machine, clock| {
+        let value = self.ask(access.clock, |machine, clock| {
             machine.load(clock, address, width, access.note)
-        }))
+        });
+        assert!(value.is_some() || access.retry.is_some(), "{REFUSED}");
+        value
     }
 
     fn store(&mut self, access: &Access, arg: Arg, value: u32) -> Done<()> {
@@ -223,12 +226,16 @@ impl<M: Machine> Direct<'_, M> {
         }
         let changed = self.ask(access.clock, |machine, clock| {
             let before = machine.code_map().hits();
-            machine.store(clock, address, width, value);
-            machine.code_map().changed(before)
+            let done = machine.store(clock, address, width, value);
+            done.map(|()| machine.code_map().changed(before))
         });
-        let repeats = access.retry.is_some() && self.is_expected(access, arg);
+        if access.retry.is_none() {
+            assert!(changed.is_some(), "{REFUSED}");
+            return Some(());
+        }
+        let changed = changed?;
         let within = |&(start, end): &(u32, u32)| (start + 1..=end).contains(&changed);
-        (!repeats || !self.block.sources.iter().any(within)).then_some(())
+        (!self.block.sources.iter().any(within)).then_some(())
     }
 }
 
