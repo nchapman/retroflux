@@ -580,6 +580,12 @@ impl Assembler for Asm {
         }
     }
 
+    // In instructions. Each access that goes without a check saves some.
+    fn stay_pays(loads: u32, stores: u32, code: bool) -> bool {
+        let (cost, store) = if code { (11, 7) } else { (4, 2) };
+        2 * loads + store * stores > cost
+    }
+
     fn strays(&mut self, base: R) -> Label {
         self.e.test_wide(r(base), r(base));
         self.e.branch(Cc::E)
