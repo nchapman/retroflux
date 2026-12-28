@@ -9,6 +9,7 @@ use crate::{
 use retroflux_cpu::Word;
 
 mod edges;
+mod near;
 
 const RAM: u32 = 1 << 16;
 const SLOTS: usize = 100;

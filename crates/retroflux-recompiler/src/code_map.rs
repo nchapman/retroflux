@@ -7,7 +7,8 @@ const PAGE: u32 = 8;
 /// Keep it beside the memory it describes and call [`CodeMap::wrote`] for
 /// every write, whoever makes it: the CPU, DMA or a debugger.
 pub struct CodeMap {
-    // Generated stores test one byte per 256 bytes of guest memory.
+    // Generated stores test one byte per 256 bytes of guest memory, or two
+    // neighbours at once. So there is one more, always zero.
     pages: Box<[u8]>,
     words: Box<[u64]>,
     hits: Vec<u32>,
@@ -19,7 +20,7 @@ impl CodeMap {
     pub fn new(size: usize) -> Self {
         assert!(size.is_multiple_of(1 << PAGE), "whole pages");
         Self {
-            pages: vec![0; size >> PAGE].into(),
+            pages: vec![0; (size >> PAGE) + 1].into(),
             words: vec![0; size.div_ceil(256)].into(),
             hits: Vec::new(),
         }
@@ -100,7 +101,7 @@ impl CodeMap {
     }
 
     pub(crate) fn size(&self) -> usize {
-        self.pages.len() << PAGE
+        (self.pages.len() - 1) << PAGE
     }
 }
 
