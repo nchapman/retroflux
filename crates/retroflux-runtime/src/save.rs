@@ -15,7 +15,7 @@ pub use battery::BatteryRam;
 /// and atomic replacement: locking the replaced file would lose the lock.
 pub struct SaveFile {
     path: PathBuf,
-    _lock: File,
+    _lock: storage::Lock,
     // The restore image may come from the previous generation while the
     // primary remains empty until the first successful publication.
     original: Option<Vec<u8>>,
