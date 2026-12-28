@@ -156,7 +156,9 @@ fn ambiguous_layout_names_are_rejected_on_case_sensitive_filesystems() {
     let args = command()
         .try_get_matches_from(["ui", path.to_str().unwrap()])
         .unwrap();
-    for name in ["ROMs", "BIOS", "Cores", "Theme", "Themes", "ES-DE", "Saves"] {
+    for name in [
+        "ROMs", "BIOS", "Cores", "Theme", "Themes", "ES-DE", "Saves", "States",
+    ] {
         fs::create_dir_all(path.join(name)).unwrap();
         let duplicate = path.join(name.to_ascii_lowercase());
         fs::create_dir(&duplicate).unwrap();

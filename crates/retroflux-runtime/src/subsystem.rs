@@ -1,10 +1,9 @@
 //! Path-independent identity for an ordered, possibly sparse content set.
 use std::io::{self, Read};
-use std::path::Path;
 
 use blake3::{Hash, Hasher};
 
-use crate::SaveFile;
+use crate::{SaveFile, SaveFolders, StateSlots};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubsystemIdentity(Hash);
@@ -44,10 +43,27 @@ impl SubsystemIdentity {
         key.finalize()
     }
 
+    /// Several files have no single name to share, so name states by content.
+    pub fn states(
+        self,
+        folders: &SaveFolders,
+        core: &str,
+        version: &str,
+    ) -> io::Result<StateSlots> {
+        let key = self.save_key(core).to_hex();
+        StateSlots::open(
+            folders.states.join(key.as_str()),
+            folders.private.join("states").join(key.as_str()),
+            core,
+            version,
+            self.into(),
+        )
+    }
+
     /// The same extension can occur on multiple components or regions.
     pub fn open_memory(
         self,
-        directory: &Path,
+        folders: &SaveFolders,
         core: &str,
         slot: usize,
         id: u32,
@@ -61,17 +77,18 @@ impl SubsystemIdentity {
             return Err(io::Error::other("invalid subsystem save extension"));
         }
         let key = self.save_key(core).to_hex();
-        let path = directory
-            .canonicalize()?
-            .join(format!("{key}-{slot}-{id}.{extension}"));
-        SaveFile::open_path(path, size)
+        let name = format!("{key}-{slot}-{id}.{extension}");
+        SaveFile::open(
+            folders.saves.join(&name),
+            &folders.private.join("saves").join(&name),
+            size,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::StateSlots;
 
     #[test]
     fn subsystem_identity_separates_order_gaps_boundaries_and_platforms() {
@@ -91,13 +108,12 @@ mod tests {
         }
         assert_ne!(original.save_key("a"), original.save_key("b"));
         let dir = tempfile::tempdir().unwrap();
-        let slots = StateSlots::for_subsystem(dir.path(), "a", "1", original).unwrap();
-        let ordinary =
-            StateSlots::new(dir.path(), "a", "1", Some(&original.content_id()[..])).unwrap();
-        assert_ne!(slots.path(0), ordinary.path(0));
+        let folders = SaveFolders::within(dir.path());
+        let states = |core| original.states(&folders, core, "1").unwrap().path(0);
+        assert_ne!(states("a"), states("b"));
         assert!(
             original
-                .open_memory(dir.path(), "a", 0, 0, "../sav", 1)
+                .open_memory(&folders, "a", 0, 0, "../sav", 1)
                 .is_err()
         );
     }

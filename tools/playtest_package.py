@@ -57,10 +57,11 @@ def unpack(archive, dest, *, checkout=False):
                 raise ValueError("links and special files are not release inputs")
             if checkout:
                 path = Path(item.name.lower())
-                if (set(path.parts) & {".cargo", ".gitmodules", ".retroflux", "firmware", "roms", "saves", "recordings"}
+                if (set(path.parts) & {".cargo", ".gitmodules", ".retroflux", "firmware", "roms", "saves", "states", "recordings"}
                         or path.name.startswith(".env") and path.name != ".env.example"
                         or path.name.endswith(".local.toml")
-                        or path.suffix in {".rfr", ".rfm", ".rft", ".sav", ".srm", ".state", ".gb", ".gbc", ".gba",
+                        or path.suffix.startswith(".state")
+                        or path.suffix in {".rfr", ".rfm", ".rft", ".sav", ".srm", ".rtc", ".prev", ".auto", ".gb", ".gbc", ".gba",
                                            ".nes", ".sfc", ".smc", ".chd", ".cue", ".iso", ".bin", ".rom",
                                            ".zip", ".7z", ".zst", ".pem", ".key"}):
                     raise ValueError("unexpected private or generated release input")

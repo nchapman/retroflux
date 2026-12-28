@@ -114,19 +114,21 @@ fn mute_without_an_output_leaves_the_preference_alone() {
 }
 
 #[test]
-fn desktop_reads_library_defaults_and_game_menu_from_the_save_root() {
+fn desktop_layers_menu_choices_over_defaults_saved_by_the_cli() {
     use retroflux_runtime::OptionFile;
     let root = tempfile::tempdir().unwrap();
     let library = root.path().join("core.so");
     let game = root.path().join("game.pulse");
     std::fs::write(&library, []).unwrap();
-    let saves = root.path().join("Saves");
-    std::fs::create_dir(&saves).unwrap();
-    let file = OptionFile::open(&saves, &library).unwrap();
+    let folders = retroflux_runtime::SaveFolders::within(root.path());
+    std::fs::create_dir(&folders.saves).unwrap();
+    std::fs::create_dir_all(folders.settings()).unwrap();
+    let file = OptionFile::open(&folders.saves, &library).unwrap();
+    let menu = OptionFile::open(&folders.settings(), &library).unwrap();
     let defaults: std::collections::BTreeMap<String, String> =
         [("stride".into(), "2".into())].into();
     let mut menu = crate::settings::MenuPreferences::open(
-        file.open_menu().unwrap(),
+        menu.open_menu().unwrap(),
         Some(&game),
         defaults.clone(),
     )
@@ -142,7 +144,7 @@ fn desktop_reads_library_defaults_and_game_menu_from_the_save_root() {
         &defaults,
     )
     .unwrap();
-    let settings = settings::Settings::open("Pulse", &game, &saves, Some(&library)).unwrap();
+    let settings = settings::Settings::open("Pulse", &game, &folders, Some(&library)).unwrap();
     assert_eq!(settings.core["stride"], "2");
     assert_eq!(settings.front.fast, 4);
     // Old menu files can contain the retired prototype alongside live settings.
@@ -154,7 +156,7 @@ fn desktop_reads_library_defaults_and_game_menu_from_the_save_root() {
             .any(|(key, _, _)| key == "scanlines")
     );
     let other = root.path().join("other.pulse");
-    let settings = settings::Settings::open("Pulse", &other, &saves, Some(&library)).unwrap();
+    let settings = settings::Settings::open("Pulse", &other, &folders, Some(&library)).unwrap();
     assert_eq!(settings.front.fast, 0);
 }
 

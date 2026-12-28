@@ -59,7 +59,7 @@ enum Page {
 pub(crate) enum Outcome {
     None,
     Request(Request),
-    Open(Opened),
+    Open(Box<Opened>),
     Close,
 }
 
@@ -265,7 +265,7 @@ impl Setup {
         match result {
             Ok(opened) => {
                 self.opened();
-                Outcome::Open(opened)
+                Outcome::Open(Box::new(opened))
             }
             Err(error) => {
                 eprintln!("Could not open the library: {error}");

@@ -11,7 +11,7 @@ use crate::storage;
 mod battery;
 pub use battery::BatteryRam;
 
-/// Exclusive access to one raw save. Hold the sibling lock across load, play
+/// Exclusive access to one raw save. Hold a separate lock across load, play
 /// and atomic replacement: locking the replaced file would lose the lock.
 pub struct SaveFile {
     path: PathBuf,
@@ -40,46 +40,18 @@ pub enum AutosaveError<E> {
 }
 
 impl SaveFile {
-    /// The directory must already exist. Identify the selected content by
-    /// bytes, not paths, so moves, renames and ZIP extraction preserve saves.
-    pub fn open(directory: &Path, core: &str, content: impl Read, size: usize) -> io::Result<Self> {
-        Self::open_region(directory, core, content, size, "srm")
-    }
-
-    /// Use the same identity as save RAM, but a separate file and lock.
-    pub fn open_rtc(
-        directory: &Path,
-        core: &str,
-        content: impl Read,
-        size: usize,
-    ) -> io::Result<Self> {
-        Self::open_region(directory, core, content, size, "rtc")
-    }
-
-    fn open_region(
-        directory: &Path,
-        core: &str,
-        content: impl Read,
-        size: usize,
-        extension: &str,
-    ) -> io::Result<Self> {
-        let mut key = blake3::Hasher::new();
-        key.update(&(core.len() as u64).to_le_bytes());
-        key.update(core.as_bytes());
-        key.update_reader(content)?;
-        let path = directory
-            .canonicalize()?
-            .join(format!("{}.{extension}", key.finalize().to_hex()));
-        Self::open_path(path, size)
-    }
-
-    pub(crate) fn open_path(path: PathBuf, size: usize) -> io::Result<Self> {
+    /// Name the lock separately so it can stay out of the player's folder.
+    /// Create folders now: a card removed during play must cause an error,
+    /// not a new library at its mount point.
+    pub(crate) fn open(path: PathBuf, record: &Path, size: usize) -> io::Result<Self> {
         if !(1..=16 * 1024 * 1024).contains(&size) {
             return Err(io::Error::other(
                 "expected 1 byte to 16 MiB of battery data",
             ));
         }
-        let lock = storage::lock(&path)?;
+        std::fs::create_dir_all(path.parent().expect("save path has a directory"))?;
+        std::fs::create_dir_all(record.parent().expect("record has a directory"))?;
+        let lock = storage::lock_with(record, &path)?;
         let mut original = read_existing(&path, size)?;
         let empty = original.as_deref() == Some(&[]);
         let previous = match read_previous(&path, size) {
@@ -292,10 +264,11 @@ fn previous_path(path: &Path) -> PathBuf {
     previous
 }
 
-// Bind the checkpoint to both content identity and region, not the directory.
+// Bind the checkpoint to its region, not its name: a player can rename a game
+// and its saves together. The primary never identified its own game either.
 fn checksum(path: &Path, image: &[u8]) -> blake3::Hash {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(path.file_name().unwrap().as_encoded_bytes());
+    hasher.update(path.extension().unwrap().as_encoded_bytes());
     hasher.update(image);
     hasher.finalize()
 }
@@ -325,10 +298,16 @@ fn read_existing(path: &Path, size: usize) -> io::Result<Option<Vec<u8>>> {
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
         other => other?,
     };
-    if !meta.is_file() || (meta.len() != 0 && meta.len() != size as u64) {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            format!("expected a regular {size}-byte save at {}", path.display()),
+    let invalid = |message| Err(io::Error::new(ErrorKind::InvalidData, message));
+    if !meta.is_file() {
+        return invalid(format!("{} is not a regular file", path.display()));
+    }
+    if meta.len() != 0 && meta.len() != size as u64 {
+        // Another emulator, or another program, can use a different format.
+        return invalid(format!(
+            "This emulator can't use the {}-byte save {}; it needs {size} bytes",
+            meta.len(),
+            path.display()
         ));
     }
     let mut file = File::open(path)?;

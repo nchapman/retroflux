@@ -2,6 +2,7 @@ use super::*;
 use crate::playback::worker::{Discard, LiveInput, Player};
 use retroflux_core::{Session, Step};
 use std::fs;
+use std::path::Path;
 
 struct Battery {
     ram: Result<u8, &'static str>,
@@ -72,10 +73,16 @@ fn poll_completion(
     }
 }
 
+fn files(root: &Path) -> GameFiles {
+    retroflux_runtime::SaveFolders::within(root)
+        .game(Some("gb"), Path::new("Game"), "core")
+        .unwrap()
+}
+
 fn with_battery(test: impl FnOnce(Saves, &mut Battery, &mut Host<'_>, &Path, &Path)) {
     let dir = tempfile::tempdir().unwrap();
-    let ram = SaveFile::open(dir.path(), "core", &b"rom"[..], 1).unwrap();
-    let rtc = SaveFile::open_rtc(dir.path(), "core", &b"rom"[..], 1).unwrap();
+    let files = files(dir.path());
+    let (ram, rtc) = (files.ram(1).unwrap(), files.rtc(1).unwrap());
     let paths = (ram.path().to_owned(), rtc.path().to_owned());
     let saves = Saves {
         battery: Some(BatteryFiles {
@@ -85,6 +92,7 @@ fn with_battery(test: impl FnOnce(Saves, &mut Battery, &mut Host<'_>, &Path, &Pa
         writer: None,
         warning: String::new(),
         next_checkpoint: None,
+        states: None,
         resume: None,
     };
     let mut core = Battery {
@@ -197,8 +205,8 @@ fn blocked_writer_never_stalls_steps_or_queues_another_image() {
         }
         assert_eq!(core.reads, [1, 1]);
         assert!(!ram.exists() && !rtc.exists());
-        assert!(SaveFile::open(ram.parent().unwrap(), "core", &b"rom"[..], 1).is_err());
-        assert!(SaveFile::open_rtc(rtc.parent().unwrap(), "core", &b"rom"[..], 1).is_err());
+        assert!(files(ram.ancestors().nth(3).unwrap()).ram(1).is_err());
+        assert!(files(rtc.ancestors().nth(3).unwrap()).rtc(1).is_err());
         release.send(()).unwrap();
         saves.checkpoint(core, host).unwrap();
         assert_eq!(core.reads, [2, 2]);
@@ -245,8 +253,8 @@ fn failed_spawn_keeps_locks_and_retries_without_synchronous_fallback() {
                 .unwrap()
         );
         assert!(std::mem::take(&mut saves.warning).contains("will retry"));
-        assert!(SaveFile::open(ram.parent().unwrap(), "core", &b"rom"[..], 1).is_err());
-        assert!(SaveFile::open_rtc(rtc.parent().unwrap(), "core", &b"rom"[..], 1).is_err());
+        assert!(files(ram.ancestors().nth(3).unwrap()).ram(1).is_err());
+        assert!(files(rtc.ancestors().nth(3).unwrap()).rtc(1).is_err());
         saves.after_step(|| due, core, host).unwrap();
         assert_eq!(core.reads, [0, 0]);
         assert!(!ram.exists() && !rtc.exists());

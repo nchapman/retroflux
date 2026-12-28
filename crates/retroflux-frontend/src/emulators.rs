@@ -11,6 +11,15 @@ mod installed;
 mod metadata;
 mod resolver;
 pub use installed::Mapping;
-#[cfg(feature = "playback")]
-pub(crate) use resolver::Storage;
 pub use resolver::{Candidate, InstalledCores, Resolver, SelectedCore};
+
+/// The ID in a core's file name, which names its folder of save states:
+/// `gambatte` for `gambatte_libretro.so`.
+pub fn core_id(library: &std::path::Path) -> String {
+    let stem = library.file_stem().unwrap_or_default().to_string_lossy();
+    match stem.strip_suffix("_libretro") {
+        // Android and Cargo also add the platform's library prefix.
+        Some(id) => id.strip_prefix("lib").unwrap_or(id).to_owned(),
+        None => stem.into_owned(),
+    }
+}

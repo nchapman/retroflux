@@ -109,7 +109,7 @@ fn cli() -> Command {
                         .value_name("PATH")
                         .value_parser(value_parser!(PathBuf))
                         .default_value(config::SAVE_DIR)
-                        .help("Directory for core saves"),
+                        .help("Directory for saves, states and core options"),
                 ),
         )
         .mut_subcommand("run", options::arguments)

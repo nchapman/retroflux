@@ -2,7 +2,7 @@ mod libretro;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub(super) mod native;
 mod saves;
-pub use saves::{restore_ram, save_directory};
+pub use saves::restore_ram;
 mod settings;
 mod transport;
 
@@ -142,6 +142,11 @@ impl Playback {
             || self.worker.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
+    /// Startup stopped because the game's saves belong to another one.
+    pub fn needs_consent(&self) -> bool {
+        self.controls.consent.load(Ordering::Acquire)
+    }
+
     /// Stop and wait for teardown. Poll `finished` first on the event thread.
     pub fn join(mut self) -> Result<(), String> {
         self.send(Command::Stop);
@@ -173,6 +178,7 @@ struct Controls {
     state: Mutex<Pending>,
     changed: Condvar,
     updated: AtomicBool,
+    consent: AtomicBool,
 }
 
 #[derive(Default)]

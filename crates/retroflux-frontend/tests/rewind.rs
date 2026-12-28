@@ -3,7 +3,7 @@
 
 use retroflux_core::{Host, Rtc, SaveRam, SaveState, Session, Step};
 use retroflux_libretro::{CoreError, Directories, LibretroCore, LibretroSession};
-use retroflux_runtime::SaveFile;
+use retroflux_runtime::SaveFolders;
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -143,8 +143,10 @@ fn bounded_history(session: &mut LibretroSession, host: &mut Host<'_>) {
 }
 
 fn check_battery(scenario: &str, session: &mut LibretroSession, host: &mut Host<'_>, dir: &Path) {
-    let mut ram = SaveFile::open(dir, "core", &b"rom"[..], 4).unwrap();
-    let mut rtc = SaveFile::open_rtc(dir, "core", &b"rom"[..], 2).unwrap();
+    let files = SaveFolders::within(dir)
+        .game(None, Path::new("game"), "core")
+        .unwrap();
+    let (mut ram, mut rtc) = (files.ram(4).unwrap(), files.rtc(2).unwrap());
     assert_eq!(session.step(host).unwrap(), Step::Continue);
     let older = session.capture_state(host).unwrap();
     assert_eq!(session.step(host).unwrap(), Step::Continue);

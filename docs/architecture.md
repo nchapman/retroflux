@@ -506,7 +506,7 @@ Moving the library starts a fresh profile. Updates use sibling locking,
 conflict detection and atomic replacement. Untouched defaults aren't pinned.
 
 [Game menu preferences](../crates/retroflux-frontend/src/settings/preferences.rs) use a separate
-sibling file per emulator. Game overrides are keyed by the absolute content
+file per emulator. In a library both live in `.retroflux/settings/`. Game overrides are keyed by the absolute content
 path, without another ROM read. One atomic save covers both scopes. Menu
 options on desktop layer over saved CLI defaults. Headless runs ignore
 the menu file. Managed installations retain per-core directories instead of
@@ -618,19 +618,29 @@ An entirely erased image replaces an existing save but doesn't create a new
 one. Neither exception applies to RTC or other cores.
 
 [Runtime storage](../crates/retroflux-runtime/src/save.rs) uses raw, exact-size
-`.srm` and `.rtc` files in the save directory. The filename is the lowercase BLAKE3 digest
-of the UTF-8 core name length (u64 little-endian), core name and selected
-content bytes, plus the region extension. This excludes core version, paths and any ZIP wrapper
-decoded by the frontend. Full-path games require a streaming read per identity at startup.
-For M3U launches the frontend scopes RAM, RTC and all state slots to a
-[playlist-specific subdirectory](library.md#recover-multi-disc-progress)
-of the save directory. The directory name hashes the canonical parent plus
-the supplied filename. The content-only filenames and state headers stay
-unchanged. Core-managed files, profiles and recordings are not redirected.
+`.srm` and `.rtc` files. [SaveFolders](../crates/retroflux-runtime/src/files.rs)
+is the one place that [names them](library.md#find-and-move-saves): by system
+and by the game's path within it. States add the emulator ID. Paths outside
+the system folder and names over 239 bytes, which leave no room for the
+suffixes, are rejected.
 
-The CLI prints each path. A sibling `.srm.lock` or `.rtc.lock` file stays on disk; the OS lock
-is held only during the run. Use a trusted local directory and don't move or
-edit saves or lock files during play.
+Names aren't unique, so `.retroflux/saves/<system>/<name>.game` records a
+BLAKE3 ID of the selected content bytes, or their absence. This excludes paths
+and any ZIP wrapper decoded by the frontend. A different game can't open
+existing files until the player agrees; the headless CLI refuses. Files without a
+record go to the first game that opens them. The new owner is recorded only
+after its battery files and resume state load. A lock covers the name from
+that check until the last save, so two sessions can't use one name at once.
+Full-path games require a streaming read for this ID at startup. Headless runs
+skip it without a battery region or state slot.
+
+RetroArch [`b4a1c92`](https://github.com/libretro/RetroArch/tree/b4a1c9234125fae38564970fd95ea5381c91c4cb)
+can sort both saves and states into folders by core name. Retroflux groups
+battery saves by system so that changing emulator doesn't hide progress.
+
+The CLI prints each path. Lock files stay under `.retroflux/`, mirroring the
+names of the files they protect; the OS lock is held only during the run. Use a
+trusted local directory and don't move or edit saves during play.
 
 Library play and headless execution restore before stepping, capture before
 unloading and commit final copies only after successful emulation and teardown.
@@ -641,7 +651,8 @@ For updates, sync a temporary file in the same directory, recheck the old bytes
 for external changes, then atomically replace the destination. The same lock
 and publication protocol protect one [previous generation](autosaves.md#recovery-at-launch)
 per region, synced before replacing a full image. Its trailer is the BLAKE3
-digest of the primary filename followed by the image bytes. Raw primaries
+digest of the region extension followed by the image bytes, so a save and its
+previous generation can be renamed together. Raw primaries
 remain unchanged in format: same-size corruption cannot be detected.
 
 [RetroArch 1.22.2 at 69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/save.c#L344-L390)
@@ -681,9 +692,8 @@ earlier explicit saves or checkpoints. Cores may embed
 battery data in their state. Loading an older slot can roll back the battery
 save; use `--no-save-ram` to keep the two timelines separate.
 
-[StateSlots](../crates/retroflux-runtime/src/state.rs) names slots by core name,
-content presence and selected bytes, including a distinct no-content identity.
-Each `.stateN` has a versioned header and a BLAKE3 checksum over the header
+[StateSlots](../crates/retroflux-runtime/src/state.rs) names slot 0 `.state`, slots
+1–9 `.state1` to `.state9` and the resume point `.state.auto`. Each file has a versioned header and a BLAKE3 checksum over the header
 fields and payload. Reject mismatched core name or version, content, OS,
 architecture, endianness or pointer width. Neither a checksum nor matching
 metadata guarantees safety or that different builds with the same version are
@@ -727,7 +737,7 @@ route a launch through CLI parsing.
 RetroArch [`69a4f0e`](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L1935-L1981)
 answers the libretro system and save directory queries separately and can
 fall back to the content directory for system files. Retroflux always provides
-`ROOT/BIOS` and `ROOT/Saves` respectively in the desktop launcher. It never
+`ROOT/BIOS` and `ROOT/Saves/<system>` respectively in the desktop launcher. It never
 uses the ROM directory as a firmware fallback.
 
 The [worker](../crates/retroflux-frontend/src/playback/worker.rs) starts

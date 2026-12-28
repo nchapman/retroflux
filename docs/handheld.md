@@ -205,7 +205,8 @@ It never adds Pulse.
 Paths relative to the card root are:
 
 - `ROMs/` — [system directories](library.md#library-layout), with favorites and play statistics in sibling `ES-DE/` data.
-- `Saves/Retroflux/` — battery saves, states and session settings.
+- `Saves/Retroflux/` — [battery saves](library.md#find-and-move-saves) in
+  `Saves/`, states in `States/` and session settings in `.retroflux/`.
 - `.userdata/tg5040/Retroflux/` (Brick) or `.userdata/anbernic/Retroflux/`
   (RG40XX V) — navigation history, UI size and theme settings.
 
@@ -275,7 +276,7 @@ on the Brick. Test first with disposable data.
 
 - Under the Retroflux saves directory (`$SAVES_PATH/Retroflux` on LessUI),
   system files use `Libretro/system` and core-managed saves use
-  `Libretro/save`. These are separate from LessUI's
+  `Saves/<system>`. These are separate from LessUI's
   emulator directories. The frontend also persists Save RAM and RTC when
   exposed by the core. Verify saves and state support with a test copy first.
 - On SDL2, hardware cores can request GLES or Vulkan, not desktop GL. The GLES

@@ -95,10 +95,11 @@ fn budget_saves_raw_bytes_and_another_process_restores_and_saves_on_shutdown() {
 }
 
 #[test]
-fn save_follows_selected_bytes_through_zip_and_full_path_extraction() {
+fn save_follows_the_name_through_zip_and_full_path_extraction() {
     let mut game = Game::new();
     let path = game.seed(HEADLESS);
-    game.content = "renamed.zip";
+    assert_eq!(path, game.saves.join("game.srm"));
+    game.content = "game.zip";
     let mut archive = ZipWriter::new(fs::File::create(game.dir.0.join(game.content)).unwrap());
     archive
         .start_file("nested/other.diag", SimpleFileOptions::default())
@@ -109,6 +110,25 @@ fn save_follows_selected_bytes_through_zip_and_full_path_extraction() {
     game.run("save-path", 1, HEADLESS, 0);
     assert_eq!(fs::read(&path).unwrap(), [4, 14, 24, 3]);
     assert_eq!(game.files(), [path]);
+}
+
+#[test]
+fn another_game_with_the_same_name_neither_reads_nor_replaces_a_save() {
+    let mut game = Game::new();
+    let path = game.seed(HEADLESS);
+    game.content = "game.rom";
+    fs::write(game.dir.0.join(game.content), b"other").unwrap();
+    let (events, error) = game.run_with_stderr("save-normal", 1, HEADLESS, 1);
+    assert!(!events.lines().any(|e| e == "run"), "{events}");
+    assert!(error.contains("belong to another game"), "{error}");
+    let states = &["--headless", "--no-save-ram", "--save-state", "0"];
+    game.run("save-normal", 1, states, 1);
+    game.run("save-normal", 1, OPT_OUT, 0);
+    assert_eq!(fs::read(&path).unwrap(), [2, 12, 22, 1]);
+    // Moving the save away frees the name.
+    fs::rename(&path, game.dir.0.join("backup.srm")).unwrap();
+    let events = game.run("save-normal", 1, HEADLESS, 0);
+    assert!(events.contains("initial=[0, 10, 20, 255]"), "{events}");
 }
 
 #[test]

@@ -59,9 +59,16 @@ impl Drop for ProcessLock {
 
 /// Lock a persistent sibling: replacing the destination must not drop the lock.
 pub(super) fn lock(path: &Path) -> io::Result<Lock> {
-    let mut sibling = path.to_owned();
-    sibling.add_extension("lock");
-    match sibling.symlink_metadata() {
+    lock_with(path, path)
+}
+
+/// Lock `record` with a `.lock` extension on behalf of `path`. This keeps lock
+/// files out of folders that players look through. The folder must exist: if
+/// storage was removed during play, saving must not recreate it elsewhere.
+pub(super) fn lock_with(record: &Path, path: &Path) -> io::Result<Lock> {
+    let mut file = record.to_owned();
+    file.add_extension("lock");
+    match file.symlink_metadata() {
         Ok(meta) if !meta.is_file() => {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
@@ -76,7 +83,7 @@ pub(super) fn lock(path: &Path) -> io::Result<Lock> {
         .truncate(false)
         .read(true)
         .write(true)
-        .open(&sibling)?;
+        .open(&file)?;
     let failed = |err: io::Error| {
         io::Error::new(err.kind(), format!("cannot lock {}: {err}", path.display()))
     };
@@ -88,7 +95,7 @@ pub(super) fn lock(path: &Path) -> io::Result<Lock> {
         Err(TryLockError::Error(err))
             if cfg!(target_os = "android") && err.kind() == ErrorKind::Unsupported =>
         {
-            Some(ProcessLock::new(&sibling).map_err(failed)?)
+            Some(ProcessLock::new(&file).map_err(failed)?)
         }
         Err(TryLockError::Error(err)) => return Err(failed(err)),
         Err(TryLockError::WouldBlock) => return Err(failed(ErrorKind::WouldBlock.into())),

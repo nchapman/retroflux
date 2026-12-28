@@ -2,6 +2,7 @@
 
 mod clock;
 mod drift;
+mod files;
 mod options;
 mod pacing;
 pub use options::OptionFile;
@@ -11,6 +12,7 @@ mod storage;
 mod subsystem;
 pub use clock::PlaybackClock;
 pub use drift::DriftControl;
+pub use files::{Claim, ContentId, GameFiles, SaveFolders};
 pub use pacing::{PlaybackEvent, PlaybackLoop, StopPlayback, command_loop, playback_loop};
 pub use save::{AutosaveError, BatteryRam, PendingSave, SaveFile};
 pub use state::StateSlots;

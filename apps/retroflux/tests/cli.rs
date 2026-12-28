@@ -69,6 +69,7 @@ fn ui_help_explains_the_library_root_and_playback_trust() {
         "ROMs/",
         "BIOS/",
         "Saves/",
+        "States/",
         "ES-DE/",
         "Theme/",
         "Trusts",
