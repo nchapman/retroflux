@@ -200,9 +200,10 @@ impl Assembler for Asm {
         e.bx(T1);
         let leave = self.here();
         let e = &mut self.e;
-        e.ldr(T2, SP, RUNTIME);
-        e.str(T0, T2, offset_of!(Runtime, pc) as u32);
-        e.str(T1, T2, offset_of!(Runtime, site) as u32);
+        e.ldr(T3, SP, RUNTIME);
+        e.str(T0, T3, offset_of!(Runtime, pc) as u32);
+        e.str(T1, T3, offset_of!(Runtime, site) as u32);
+        e.str(T2, T3, offset_of!(Runtime, context) as u32);
         let left = self.here();
         let e = &mut self.e;
         e.ldr(T2, SP, RUNTIME);

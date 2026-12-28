@@ -4,7 +4,7 @@
 //! on the stack if they run out. The rare way through an operation (a missed
 //! region, an exit) goes after the block, so that the usual way falls through.
 
-use crate::compiler::{Branch, LAST_CLOCK, Way, describe};
+use crate::compiler::{Branch, LAST_CLOCK, Out, Way, describe};
 use crate::direct::unwanted;
 use crate::host::Asm;
 use crate::ir::{Access, Arg, At, Bin, Block, Cond, Leave, Line, Next, Op, Retry};
@@ -1802,13 +1802,14 @@ impl Emit<'_> {
         self.leave(end.target, Way { branch, to, next });
     }
 
-    // Goes to the runtime with the guest address in `RESULT` and the number of
-    // the site in the first argument.
+    // Goes to the runtime with the guest address in `RESULT`, the number of the
+    // site in the first argument and the context in the second.
     fn leave(&mut self, target: Place, way: Way) {
+        let site = Out::new(self.first_site + self.b.sites.len() as u32, way.next);
         self.b.sites.push(way);
-        let site = self.first_site + self.b.sites.len() as u32;
         self.fetch(RESULT, target);
-        self.a.set(ARGS[0], site);
+        self.a.set(ARGS[0], site.0);
+        self.a.set(ARGS[1], way.to.context);
         self.a.jump(self.ways.leave);
     }
 }
