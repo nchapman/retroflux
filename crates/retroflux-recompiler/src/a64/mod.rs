@@ -5,7 +5,7 @@ mod encode;
 use crate::compiler::{COPIES, MOST_BURSTS, Runtime, TARGETS, Target, scatter};
 use crate::emit::{Assembler, Function, Label, NEAR, Operand, Origin, Place, R};
 use crate::ir::{Bin, Cond};
-use crate::{Burst, CodeMap, FloatMode, FloatOp, Region, Width};
+use crate::{Burst, CodeMap, FloatMode, FloatOp, Layout, Region, Width};
 use encode::{Cc, Encoder, FAR, Fp, S, SP, W, ZERO};
 use std::mem::{offset_of, size_of};
 
@@ -35,6 +35,8 @@ pub(crate) struct Asm {
     e: Encoder,
     // Where the block goes, in instructions.
     origin: Origin,
+    // Whether anything may use `FIRST_MASK`.
+    masks: bool,
 }
 
 fn w(r: R) -> W {
@@ -163,7 +165,16 @@ impl Assembler for Asm {
         Self {
             e: Encoder::new(buffer),
             origin: Origin::new(origin / 4),
+            masks: true,
         }
+    }
+
+    fn prepare(&mut self, layout: &Layout) {
+        // See `enter_region`.
+        self.masks = layout
+            .regions
+            .first()
+            .is_some_and(|region| region.value != 0);
     }
 
     fn here(&self) -> u32 {
@@ -644,7 +655,9 @@ impl Assembler for Asm {
         e.ldr_x(FAR, RUNTIME, Runtime::offset(function));
         e.blr(FAR);
         e.ldr(BUDGET, RUNTIME, budget);
-        e.ldr(FIRST_MASK, RUNTIME, offset_of!(Runtime, first_mask) as u32);
+        if self.masks {
+            e.ldr(FIRST_MASK, RUNTIME, offset_of!(Runtime, first_mask) as u32);
+        }
     }
 
     fn bind(&mut self, label: Label) {

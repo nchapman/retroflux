@@ -12,6 +12,9 @@ pub struct CodeMap {
     pages: Box<[u8]>,
     words: Box<[u64]>,
     hits: Vec<u32>,
+    // Every word written near compiled ones while it listens.
+    heard: Vec<u32>,
+    listens: bool,
 }
 
 impl CodeMap {
@@ -23,6 +26,8 @@ impl CodeMap {
             pages: vec![0; (size >> PAGE) + 1].into(),
             words: vec![0; size.div_ceil(256)].into(),
             hits: Vec::new(),
+            heard: Vec::new(),
+            listens: false,
         }
     }
 
@@ -36,6 +41,9 @@ impl CodeMap {
 
     #[cold]
     fn wrote_page(&mut self, offset: u32) {
+        if self.listens {
+            self.heard.push(offset & !3);
+        }
         let word = offset >> 2;
         let (words, bit) = (&mut self.words[(word >> 6) as usize], 1 << (word & 63));
         if *words & bit != 0 {
@@ -52,14 +60,18 @@ impl CodeMap {
         !self.hits.is_empty()
     }
 
-    /// How many compiled words were overwritten and not yet discarded.
-    pub(crate) fn hits(&self) -> usize {
-        self.hits.len()
+    /// Note every write near compiled words until [`Self::heard`]. Hits are not
+    /// enough to tell what a store overwrote: they leave out watched words, and
+    /// those that were overwritten before.
+    pub(crate) fn listen(&mut self) {
+        self.heard.clear();
+        self.listens = true;
     }
 
-    /// The words that were overwritten after there were `before`.
-    pub(crate) fn hits_since(&self, before: usize) -> &[u32] {
-        self.hits.get(before..).unwrap_or_default()
+    /// The words written since [`Self::listen`], and maybe others beside them.
+    pub(crate) fn heard(&mut self) -> &[u32] {
+        self.listens = false;
+        &self.heard
     }
 
     pub(crate) fn take_hits(&mut self) -> Vec<u32> {

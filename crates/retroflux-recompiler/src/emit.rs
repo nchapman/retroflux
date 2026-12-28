@@ -126,6 +126,8 @@ pub(crate) trait Assembler: Sized {
 
     /// Writes to `buffer`, which is empty, and gives it back in the end.
     fn new(origin: u32, buffer: Vec<u8>) -> Self;
+    /// Told before the code of a block, but not before that of [`ways`].
+    fn prepare(&mut self, _layout: &Layout) {}
     fn here(&self) -> u32;
     /// Place what follows there, further ahead. Only once.
     fn go_to(&mut self, place: u32);
@@ -606,8 +608,10 @@ pub(crate) fn block(
     if Asm::NEAR {
         find_groups(block, missed, layout, buffers);
     }
+    let mut a = Asm::new(origin, std::mem::take(&mut buffers.code));
+    a.prepare(layout);
     let mut e = Emit {
-        a: Asm::new(origin, std::mem::take(&mut buffers.code)),
+        a,
         block,
         missed,
         layout,

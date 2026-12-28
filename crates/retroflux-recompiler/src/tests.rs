@@ -1229,6 +1229,8 @@ enum Use {
     AddAfterWriting,
     /// The core only goes on if it knows what it is.
     Know,
+    /// The block takes longer if the core knows what it is.
+    Wait,
     /// It is code as well.
     Run,
 }
@@ -1253,7 +1255,9 @@ fn near_a_constant(compiler: &mut Compiler, board: &mut Board, uses: Use, time: 
         if uses == Use::Know && !matches!(value, Sym::Imm(_)) {
             return builder.interpret(0x100, 1, None);
         }
-        builder.exit(Sym::Imm(0x100), 1, None);
+        let known = matches!(value, Sym::Imm(_));
+        let cost = if uses == Use::Wait && known { 2 } else { 1 };
+        builder.exit(Sym::Imm(0x100), cost, None);
     })
 }
 
@@ -1282,7 +1286,13 @@ fn a_constant_that_keeps_changing_does_not_cost_a_block_each_time() {
 
 #[test]
 fn a_block_treats_its_constants_the_same_however_often_they_changed() {
-    for uses in [Use::Add, Use::AddAfterWriting, Use::Know, Use::Run] {
+    for uses in [
+        Use::Add,
+        Use::AddAfterWriting,
+        Use::Know,
+        Use::Wait,
+        Use::Run,
+    ] {
         for patience in [Patience::NONE, after(u32::MAX)] {
             let Some(mut old) = compiler() else {
                 return;
@@ -1311,6 +1321,109 @@ fn a_block_treats_its_constants_the_same_however_often_they_changed() {
             }
         }
     }
+}
+
+#[test]
+fn a_block_still_guards_its_constant_after_a_neighbor_went() {
+    for patience in [Patience::NONE, after(u32::MAX)] {
+        let Some(mut compiler) = compiler() else {
+            return;
+        };
+        compiler.set_patience(patience);
+        let mut board = Board::new(&mut Random(1));
+        let neighbor = |compiler: &mut Compiler, board: &mut Board| {
+            compiler.run(board, 0x400, 0, 1, |board, builder| {
+                builder.source(0x400, 0x404);
+                let value = board.ram[0x208..0x20c].try_into().unwrap();
+                let value = builder.constant(0x208, u32::from_le_bytes(value));
+                builder.set(3, value);
+                builder.exit(Sym::Imm(0x400), 1, None);
+            });
+        };
+        // Elsewhere, so that the block itself is not in the way.
+        board.registers[2] = 0x300;
+        for n in 0..40 {
+            board.write(0, 0x204, 4, n);
+            board.write(0, 0x208, 4, n);
+            near_a_constant(&mut compiler, &mut board, Use::AddAfterWriting, 1);
+            neighbor(&mut compiler, &mut board);
+        }
+        // Discards only the neighbor.
+        board.write(0, 0x400, 4, 0);
+        board.registers[2] = 0x204;
+        let left = near_a_constant(&mut compiler, &mut board, Use::AddAfterWriting, 1);
+        assert_eq!(left.next, Next::Interpret, "{patience:?}");
+    }
+}
+
+/// Writes to 0x204 when anything is stored to a device, as a transfer would.
+struct Transfers(Board);
+
+impl Machine for Transfers {
+    fn parts(&mut self) -> Parts<'_> {
+        self.0.parts()
+    }
+    fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> Option<u32> {
+        self.0.load(clock, address, width, note)
+    }
+    fn store(&mut self, _: &mut Clock<'_>, _: u32, _: u32, value: u32) -> Option<()> {
+        self.0.write(0, 0x204, 4, value);
+        Some(())
+    }
+    fn call(&mut self, _: &mut Clock<'_>, _: u32, value: u32) -> u32 {
+        self.0.write(0, 0x204, 4, value);
+        0
+    }
+}
+
+#[test]
+fn a_block_notices_a_transfer_over_its_constant_however_often_that_changed() {
+    // Something else in the block may have written there already.
+    for twice in [false, true] {
+        for patience in [Patience::NONE, after(u32::MAX)] {
+            let Some(mut compiler) = compiler() else {
+                return;
+            };
+            compiler.set_patience(patience);
+            let mut machine = Transfers(Board::new(&mut Random(1)));
+            for n in 0..40 {
+                machine.0.write(0, 0x204, 4, n);
+                machine.0.registers[1] = 0x6000_0000;
+                let left = compiler.run(&mut machine, 0x100, 0, 1, |machine, builder| {
+                    builder.source(0x100, 0x104);
+                    if twice {
+                        builder.call(0, Sym::Imm(1000), 0);
+                    }
+                    let device = Access {
+                        retry: Some(builder.retry(false, 0x100, 0, None)),
+                        ..access(Width::Word, Some(0), 0)
+                    };
+                    builder.store(builder.get(1), Sym::Imm(2000), device);
+                    let value = machine.0.ram[0x204..0x208].try_into().unwrap();
+                    let value = builder.constant(0x204, u32::from_le_bytes(value));
+                    builder.set(2, value);
+                    builder.exit(Sym::Imm(0x100), 1, None);
+                });
+                assert_eq!(left.next, Next::Interpret, "{twice} {patience:?} {n}");
+            }
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "bursts need code in the first region")]
+fn bursts_need_a_first_region_with_code() {
+    let mut layout = layout();
+    layout.regions[0].holds_code = false;
+    let _ = Compiler::new(layout);
+}
+
+#[test]
+#[should_panic(expected = "a mask with bits below the size")]
+fn a_region_repeats_within_its_addresses() {
+    let mut layout = layout();
+    layout.regions[0].mask |= layout.regions[0].size >> 1;
+    let _ = Compiler::new(layout);
 }
 
 #[test]
@@ -1991,8 +2104,10 @@ fn bursts_go_straight_to_the_first_region() {
 }
 
 /// Has no more of the second region than one burst.
+#[cfg(target_arch = "aarch64")]
 struct Small(Board);
 
+#[cfg(target_arch = "aarch64")]
 impl Machine for Small {
     fn parts(&mut self) -> Parts<'_> {
         let mut parts = self.0.parts();

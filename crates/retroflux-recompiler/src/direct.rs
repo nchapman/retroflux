@@ -254,16 +254,19 @@ impl<M: Machine> Direct<'_, M> {
         if access.retry.is_some() && offset.is_some_and(is_ours) {
             return None;
         }
-        let changed = self.ask(access.clock, |machine, clock| {
-            let before = machine.parts().code_map.hits();
-            let done = machine.store(clock, address, width, value);
-            let changed = machine.parts().code_map.hits_since(before);
-            done.map(|()| changed.iter().any(|&offset| is_ours(offset)))
-        });
         if access.retry.is_none() {
-            assert!(changed.is_some(), "{REFUSED}");
+            let done = self.ask(access.clock, |machine, clock| {
+                machine.store(clock, address, width, value)
+            });
+            assert!(done.is_some(), "{REFUSED}");
             return Some(());
         }
+        let changed = self.ask(access.clock, |machine, clock| {
+            machine.parts().code_map.listen();
+            let done = machine.store(clock, address, width, value);
+            let written = machine.parts().code_map.heard();
+            done.map(|()| written.iter().any(|&offset| is_ours(offset)))
+        });
         (!changed?).then_some(())
     }
 }
