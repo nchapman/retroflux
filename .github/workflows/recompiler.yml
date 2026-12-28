@@ -77,6 +77,8 @@ jobs:
       CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
       PACKAGES: ${{ matrix.packages }}
       TARGET: ${{ matrix.target }}
+      # Of everything in a push. New branches have none.
+      BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -87,9 +89,13 @@ jobs:
           sudo apt-get install --yes --no-install-recommends $PACKAGES
           rustup toolchain install 1.99.0 --profile minimal ${TARGET:+--target "$TARGET"}
       - shell: bash
-        run: >-
-          python3 -B -m tools.recompiler_gate --base HEAD^ ${TARGET:+--target "$TARGET"}
-          | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          base=HEAD^
+          if [[ $BEFORE =~ [1-9a-f] ]] && git fetch --depth 1 origin "$BEFORE"; then
+            base=$BEFORE
+          fi
+          python3 -B -m tools.recompiler_gate --base "$base" ${TARGET:+--target "$TARGET"} |
+            tee -a "$GITHUB_STEP_SUMMARY"
 
   other:
     name: Hosts without generated code
