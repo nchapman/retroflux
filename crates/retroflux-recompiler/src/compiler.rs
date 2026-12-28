@@ -424,7 +424,9 @@ impl Target {
     }
 }
 
-pub(crate) const TARGETS: usize = 16384;
+// Code this many instructions apart shares an entry, and only entries in use take
+// room in the caches.
+pub(crate) const TARGETS: usize = 65536;
 
 /// Said when a machine breaks the rule on [`Machine::load`].
 pub(crate) const REFUSED: &str = "a machine refused an access that was recorded without a retry";
