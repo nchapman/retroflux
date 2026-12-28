@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 pub use retroflux_frontend::environment::card::{Profile, Storage};
 use retroflux_frontend::playback::{Game, log_launch};
 use retroflux_frontend::{
-    Activity, AppResult, Application, Draw, Event, Launch, Presentation, WakeSources,
+    Activity, AppResult, Application, Draw, Event, Launch, Presentation, Request, WakeSources,
 };
 use retroflux_input::{Button, Pad};
 
@@ -135,7 +135,8 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
             if matches!(input, Event::Button(Button::A | Button::X, false)) && self.app.playable() {
                 log_launch("library confirm");
             }
-            if let Some(launch) = self.app.input(input) {
+            // The card fixes the library, so launching is the only request.
+            if let Some(Request::Launch(launch)) = self.app.input(input) {
                 log_launch("starting game");
                 self.app.start((self.start)(launch));
                 if let Some(game) = self.app.game() {

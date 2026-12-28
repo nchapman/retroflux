@@ -122,6 +122,16 @@ fn main() -> ExitCode {
     let mut cli = cli();
     let matches = cli.get_matches_mut();
     let Some((command, args)) = matches.subcommand() else {
+        #[cfg(target_os = "macos")]
+        if launcher::in_app_bundle() {
+            return match launcher::run_app() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         return match cli.print_help() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {

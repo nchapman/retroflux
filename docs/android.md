@@ -4,7 +4,8 @@ The ARM64 app runs software-rendered libretro cores packaged in the APK.
 The default build includes [Pulse](../cores/pulse/src/lib.rs), a diagnostic
 machine that needs no game or firmware. The app uses the same
 [Rust application and menus](architecture.md#graphical-application) as desktop.
-It needs no network access or shared storage permissions.
+It needs no network access. It asks for file access when you
+[choose a library folder](#choose-a-library-folder).
 
 ## Build and install
 
@@ -49,7 +50,7 @@ cores on **every** build. `mise run android:run` rebuilds with Pulse only;
 after a custom build, install as above and launch from the app drawer.
 
 Only cores in the frontend's bundled system/extension mapping can run. The
-browser can list a game even if the corresponding core wasn't packaged;
+library can list a game even if the corresponding core wasn't packaged;
 opening it reports the missing library. Copying a library into `ROMs/` won't
 install it. The app loads cores only alongside the installer-extracted host.
 Cores run native code with the app's privileges. Trust their dependencies
@@ -57,52 +58,57 @@ and verify they support repeated initialization on successive playback
 threads and coexistence with other loaded cores. Review each core's license,
 notices and corresponding source requirements before distributing an APK.
 
-## Upgrade from a loose-file library
+## Choose a library folder
 
-Back up your games and saves first. Update in place with the same signing
-key; **don't uninstall or clear app data**. [Include the separate cores](#package-additional-cores)
-your games need in the new APK. Loose games in the old `files/Library/` or
-under `files/ROMs/` aren't listed. Retroflux leaves them in place and shows
-a reminder for recognized files. Tap **Back** to continue.
+On first launch, choose the folder that holds your games or create
+`Retroflux` in internal storage. [Setup](library.md#choose-a-folder-in-the-app)
+is the same as on desktop. Two system screens appear on Android:
 
-Quit the app. Under `/sdcard/Android/data/org.retroflux.handheld/files/`,
-copy each game into its system folder: for example, `Library/Game.gb` goes
-to `ROMs/gb/Game.gb` and `Library/Pulse.pulse` to `ROMs/pulse/Pulse.pulse`.
-Keep both copies if a name is taken (the app seeds its own Pulse demo).
-Restart and verify the games. The [example below](#add-a-game) also works
-with original copies on your computer.
+- **File access.** Emulators open games and write saves with ordinary paths.
+  Android 11 and newer call this **All files access**; older versions show a
+  storage permission. If you turn it off later, the app asks again.
+- **The folder picker.** Choose a folder in internal storage or on an SD card.
+  Android 11 and newer don't allow the top of internal storage or `Download`
+  itself; choose or create a folder inside. Cloud folders have no path and
+  are refused.
+
+To choose another folder, press Start and open **General** → **Library Folder**.
+
+Earlier builds kept games in `Android/data/org.retroflux.handheld/files/`.
+Update in place with the same signing key; **don't uninstall or clear app
+data**. If that folder has games, setup offers to keep using it. When you
+choose a new folder, setup copies existing battery saves, states and system
+files into its `Saves/` and `BIOS/`, without replacing files already there.
+The originals stay where they were. Games aren't copied.
+Loose games in the old `files/Library/` or directly under `ROMs/` aren't listed;
+move each into its system folder, such as `ROMs/gb/`.
 
 ## Add a game
 
-Launch the app once to create its library. Quit any running game before
-restarting. With `adb` on your path, copy a cartridge you have permission to
-use, such as Tangram Games' [Tobu Tobu Girl](https://tangramgames.itch.io/tobutobugirl):
+Copy games into your folder with a file manager, over USB or with `adb`.
+For example, after choosing **Create Retroflux Folder**, add a cartridge you
+have permission to use, such as Tangram Games' [Tobu Tobu Girl](https://tangramgames.itch.io/tobutobugirl):
 
 ```sh
-base=/sdcard/Android/data/org.retroflux.handheld/files
-adb -d shell mkdir -p "$base/ROMs/gb"
-adb -d push "Tobu Tobu Girl.gb" "$base/ROMs/gb/"
-adb -d shell am start -S -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
-    -n org.retroflux.handheld/android.app.NativeActivity
+adb -d push "Tobu Tobu Girl.gb" /sdcard/Retroflux/ROMs/gb/
+adb -d shell am start -S -W -n org.retroflux.handheld/.MainActivity
 ```
 
-Use `ROMs/gbc/` for Game Boy Color. With the corresponding cores packaged,
-use `ROMs/gba/`, `ROMs/nes/` and `ROMs/snes/` (`.sfc` or `.smc`). The demo lives
-in `ROMs/pulse/`. Loose files directly under `ROMs/` are ignored.
-Put optional [ES-DE data](library.md#library-layout) in `files/ES-DE/` and
-trusted [themes](emulationstation-themes.md#using-a-theme) in `files/Theme/`
-(default) or `files/Themes/<name>/`, beside `files/ROMs/`.
-If the external directory is unavailable, the app opens its internal Pulse
-library instead. Restore external storage and restart to see your games.
+Quit any running game first: this restarts the app. Use `ROMs/gbc/` for Game
+Boy Color. With the corresponding cores packaged, use `ROMs/gba/`, `ROMs/nes/`
+and `ROMs/snes/` (`.sfc` or `.smc`). Put optional [ES-DE data](library.md#library-layout)
+in `ES-DE/` and trusted [themes](emulationstation-themes.md#using-a-theme) in
+`Theme/` or `Themes/<name>/`, beside `ROMs/`.
 
 Use `.gb` or `.gbc` files for Game Boy, optionally [compressed](architecture.md#content)
-as ZIP, 7z or `.gb.zst`. No Game Boy game is included. The app gives cores internal system and save directories. Where
+as ZIP, 7z or `.gb.zst`. No Game Boy game is included. Cores use the library's `BIOS/` and `Saves/`. Where
 supported, the frontend checkpoints battery RAM and RTC on pause and saves
 them at clean exit. The pause menu has ten manual state slots. **Play** can
 [resume the last clean exit](library.md#launch-games); **Start Fresh** skips
 the resume state but keeps battery saves.
-Uninstalling deletes the app's library, saves and settings; keep your
-originals elsewhere.
+Uninstalling deletes the app's settings, but not your library folder. Shared
+storage has no file locks, so don't let another app write the same saves
+while a game is running.
 
 ## Try it
 
@@ -127,7 +133,7 @@ With no game running, start the installed app by component to exercise a
 launch intent different from the one the home screen sends:
 
 ```sh
-adb -d shell am start -S -W -n org.retroflux.handheld/android.app.NativeActivity
+adb -d shell am start -S -W -n org.retroflux.handheld/.MainActivity
 ```
 
 Start Pulse, open its pause menu, press Home, then tap the Retroflux icon
@@ -136,7 +142,7 @@ not a second library. Check that only one Retroflux activity is in the stack:
 
 ```sh
 adb -d shell dumpsys activity activities | awk '
-    /Hist #[0-9]+:.*org\.retroflux\.handheld\/android\.app\.NativeActivity/ { count++; print }
+    /Hist +#[0-9]+:.*org\.retroflux\.handheld\/\.MainActivity/ { count++; print }
     END { exit count != 1 }'
 ```
 

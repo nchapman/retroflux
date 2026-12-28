@@ -14,7 +14,25 @@ executable, plus emulator choices from the library’s
 `retroflux.toml`. To disable playback and ignore both, use
 `mise run ui -- "$HOME/Retroflux" --browse-only`. Browsing alone does not
 write gamelists, but **favoriting or playing a game updates the shared
-library**. Without a root, the launcher runs its generated demo.
+library**. Without a root, the launcher runs its generated demo; on macOS it
+opens the folder you chose in the app.
+
+## Choose a folder in the app
+
+The [macOS app](macos.md) and [Android app](android.md) ask for a folder on
+first launch and remember it. You can choose:
+
+- **A library** that contains `ROMs/`. Retroflux uses it as is.
+- **A folder of games sorted by system**, such as `gb/` and `snes/`. The games
+  stay there. Saves and system files go in the `Retroflux` folder in your home
+  folder or internal storage.
+- **Another folder**, or the suggested `Retroflux` folder. Retroflux creates `ROMs/`
+  with a folder for each system its installed cores can play, plus `BIOS/` and `Saves/`.
+
+**The app loads only the cores installed with it.** Unlike `retroflux ui ROOT`,
+choosing a folder doesn't authorize its `Cores/` or `retroflux.toml`. To move
+later, open App Settings → **General** → **Library Folder**. This changes where
+Retroflux looks; it doesn't move your files.
 
 ## Library layout
 

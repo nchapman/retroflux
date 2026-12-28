@@ -2,8 +2,7 @@
 #[cfg(feature = "playback")]
 pub mod card;
 pub mod catalog;
-#[cfg(feature = "playback")]
-pub mod managed;
+pub(crate) mod location;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -105,7 +104,7 @@ impl Root {
         Ok(menu)
     }
 
-    fn theme_dirs(&self) -> AppResult<(PathBuf, PathBuf)> {
+    pub(crate) fn theme_dirs(&self) -> AppResult<(PathBuf, PathBuf)> {
         let default = self.child("Theme")?;
         let collection = self.child("Themes")?;
         directory_exists(&default)?;
@@ -118,9 +117,14 @@ impl Root {
         if !directory_exists(&root)? {
             return Err(format!("Missing ROMs directory: {}", root.display()).into());
         }
+        self.library_at(root)
+    }
+
+    /// Browse games kept in a folder that the player chose separately.
+    pub(crate) fn library_at(&self, games: PathBuf) -> AppResult<Library> {
         let data = self.directory("ES-DE")?;
         Ok(Library {
-            root,
+            root: games,
             options: retroflux_library::ListingOptions {
                 data_dir: Some(data),
             },

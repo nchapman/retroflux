@@ -45,10 +45,13 @@ the worker; a host may attach a surface but must not retry or rerank cores.
   installed emulator should play a library entry. An extension recognized by
   the library need not work with every emulator for that system.
 
-For example, when choosing a library, the frontend decides **when and why**
-to request a folder. Android may open a system document picker and retain a
-URI permission; macOS may show a native panel and manage access to its result.
-The host returns a selection, cancellation or error. The frontend decides
+For example, when choosing a library, the [frontend](../crates/retroflux-frontend/src/setup.rs)
+decides **when and why** to request a folder or file access. An installed app
+describes itself once with `Installation`: its data directory, trusted cores,
+suggested folder and current access. `Application::input` returns a `Request`
+when the frontend needs something from the system. Android opens its document
+picker or access settings; macOS shows a native panel. The host answers with an
+`Event`: a selection, cancellation or error. The frontend decides
 whether to open the selection, keep the current library or show an error.
 Neither the library nor the frontend needs Android or macOS picker APIs.
 
@@ -172,8 +175,8 @@ advance battery RAM just to animate the return.
   The frontend resolves [known IDs](../crates/retroflux-frontend/src/emulators/bundled.rs)
   without loading candidates. The separate CLI operations inspect a trusted
   core or run a bounded headless job. They never open another player.
-- **`retroflux-android`** hosts the [Android app](android.md). NativeActivity
-  owns the window and event loop. A worker drives a packaged libretro core,
+- **`retroflux-android`** hosts the [Android app](android.md). A NativeActivity subclass
+  owns the window and event loop and opens system screens. A worker drives a packaged libretro core,
   samples the latest pad state and wakes the activity on frame publication.
 - **`retroflux-handheld`** runs on [Linux handhelds](handheld.md), directly or
   as a LessUI Tool. The Brick and RG40XX V use SDL2 for the event loop,

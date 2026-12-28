@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use retroflux_core::Geometry;
 use retroflux_frontend::playback::Game;
-use retroflux_frontend::{AppResult, Application, Event, Launch, Presentation};
+use retroflux_frontend::{AppResult, Application, Event, Launch, Presentation, Request};
 use retroflux_input::Button;
 use retroflux_libretro::HardwareApi;
 use retroflux_ui::{Frame, Ui};
@@ -203,9 +203,10 @@ pub(super) fn fixture_launch(
             app.draw(surface, size, || {})?;
         }
         if app.playable() {
-            return app
-                .input(Event::Button(Button::A, false))
-                .ok_or_else(|| "Cannot open fixture".into());
+            return match app.input(Event::Button(Button::A, false)) {
+                Some(Request::Launch(launch)) => Ok(launch),
+                _ => Err("Cannot open fixture".into()),
+            };
         }
         wait();
     }

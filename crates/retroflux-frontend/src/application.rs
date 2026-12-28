@@ -5,9 +5,11 @@ pub use activity::{Activity, WakeSources};
 #[cfg(test)]
 mod tests;
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::Presentation;
+use crate::setup::{Installation, Outcome, Setup};
 use retroflux_input::{Button, Pad};
 use retroflux_ui::{Frame, Navigation, Press, Ui, Viewport};
 
@@ -31,13 +33,31 @@ pub struct Launch {
     pub platform: Platform,
 }
 
+/// Work that only the host can do. It reports the answer as an [`Event`].
+pub enum Request {
+    Launch(Launch),
+    /// Show the system's folder picker and answer with [`Event::Folder`].
+    ChooseFolder,
+    /// Ask for ordinary file access to shared storage, then report the current
+    /// state with [`Event::StorageAccess`].
+    StorageAccess,
+}
+
 pub enum Event {
     Button(Button, bool),
     First,
     Last,
     Zoom(i8),
     Back,
-    Pointer { down: bool, x: f32, y: f32 },
+    Pointer {
+        down: bool,
+        x: f32,
+        y: f32,
+    },
+    /// The picked folder, None if the player cancelled, or why it can't be used.
+    Folder(Result<Option<PathBuf>, String>),
+    /// Whether shared storage is usable now. Hosts can report this at any time.
+    StorageAccess(bool),
 }
 
 // A host can also start a backend directly, without a library launch.
@@ -52,6 +72,8 @@ enum LibrarySession {
 pub struct Application<B> {
     platform: Platform,
     menu: Menu,
+    /// Present when the player, not the host, chooses the library.
+    setup: Option<Setup>,
     ui: Ui,
     size: (u32, u32),
     frame: Option<Frame<Message>>,
@@ -69,6 +91,7 @@ impl<B: Backend> Application<B> {
         Self {
             platform,
             menu,
+            setup: None,
             ui: ui::new(),
             size: (0, 0),
             frame: None,
@@ -82,6 +105,32 @@ impl<B: Backend> Application<B> {
         }
     }
 
+    /// Start with the library that the player chose earlier, or ask for one.
+    pub fn installed(platform: Platform, installation: Installation) -> Self {
+        let (setup, opened) = Setup::new(installation);
+        let mut app = Self::new(platform, Menu::default());
+        app.setup = Some(setup);
+        if let Some(opened) = opened {
+            app.open_library(opened);
+        }
+        app
+    }
+
+    fn open_library(&mut self, opened: crate::environment::location::Opened) {
+        let setup = self.setup.as_ref().expect("a library was chosen in setup");
+        self.menu
+            .reopen(setup.label(), || opened.menu(setup.data()));
+    }
+
+    fn setup_visible(&self) -> bool {
+        self.setup.as_ref().is_some_and(Setup::visible)
+    }
+
+    /// Emulator policy for the open library. None if it can only be browsed.
+    pub fn resolver(&self) -> Option<&crate::emulators::Resolver> {
+        self.menu.resolver()
+    }
+
     pub fn game(&mut self) -> Option<&mut B> {
         self.game.as_mut()
     }
@@ -89,10 +138,16 @@ impl<B: Backend> Application<B> {
         self.game.is_some()
     }
     pub fn playable(&self) -> bool {
-        !self.playing() && self.menu.playable()
+        !self.playing() && !self.setup_visible() && self.menu.playable()
     }
     pub fn can_go_back(&self) -> bool {
-        self.playing() || self.menu.can_go_back()
+        if self.playing() {
+            return true;
+        }
+        match &self.setup {
+            Some(setup) if setup.visible() => setup.can_go_back(),
+            _ => self.menu.can_go_back(),
+        }
     }
 
     pub fn start(&mut self, result: Result<B, String>) {
@@ -155,6 +210,11 @@ impl<B: Backend> Application<B> {
 
     pub fn set_resolver(&mut self, resolver: crate::emulators::Resolver) {
         self.menu.set_resolver(resolver);
+    }
+
+    /// Report a nonfatal video setup error without implying a game failed.
+    pub fn shader_error(&mut self, message: String) {
+        self.menu.shader_error(message);
     }
 
     pub fn set_battery_reader(&mut self, read: fn() -> Option<crate::menu::Battery>) {
@@ -251,8 +311,17 @@ impl<B: Backend> Application<B> {
         if self.repaint || self.frame.is_none() {
             self.repaint = false;
             let zoom = f32::from(self.menu.layout_percent()) / 100.0;
-            self.frame = Viewport::new(self.size.0, self.size.1, 480.0, zoom)
-                .map(|viewport| self.menu.layout(&mut self.ui, viewport));
+            self.frame =
+                Viewport::new(self.size.0, self.size.1, 480.0, zoom).map(
+                    |viewport| match &mut self.setup {
+                        Some(setup) if setup.visible() => {
+                            let clock = chrono::Local::now().format("%H:%M").to_string();
+                            let header = ui::status(self.menu.power.battery, &clock);
+                            setup.layout(&mut self.ui, viewport, self.menu.accent(), header)
+                        }
+                        _ => self.menu.layout(&mut self.ui, viewport),
+                    },
+                );
         }
     }
 
@@ -364,15 +433,41 @@ impl<B: Backend> Application<B> {
         Some(Event::Button(button, repeat))
     }
 
-    fn navigate(&mut self, movement: Movement, repeat: bool) -> Option<Launch> {
+    fn navigate(&mut self, movement: Movement, repeat: bool) -> Option<Request> {
         self.layout();
-        if self.menu.navigate(movement, repeat) {
+        let moved = match &mut self.setup {
+            Some(setup) if setup.visible() => setup.navigate(movement, repeat),
+            _ => self.menu.navigate(movement, repeat),
+        };
+        if moved {
             self.invalidate();
         }
         None
     }
 
-    pub fn input(&mut self, event: Event) -> Option<Launch> {
+    /// Finish a setup step, whichever input or host answer caused it.
+    fn set_up(&mut self, step: impl FnOnce(&mut Setup) -> Outcome) -> Option<Request> {
+        let outcome = step(self.setup.as_mut()?);
+        self.invalidate();
+        match outcome {
+            Outcome::None | Outcome::Close => None,
+            Outcome::Request(request) => Some(request),
+            Outcome::Open(opened) => {
+                self.open_library(opened);
+                None
+            }
+        }
+    }
+
+    pub fn input(&mut self, event: Event) -> Option<Request> {
+        let event = match event {
+            Event::Folder(picked) => return self.set_up(|setup| setup.folder(picked)),
+            Event::StorageAccess(granted) => {
+                return self.set_up(|setup| setup.access(granted));
+            }
+            event => event,
+        };
+        let setup = self.setup_visible();
         if let Some(game) = self.game() {
             let screen = game.screen()?;
             match event {
@@ -410,13 +505,14 @@ impl<B: Backend> Application<B> {
                 // Separate drags from taps even within a tall row (RetroArch
                 // 69a4f0e menu_driver.c:6237-6312), using Pause's pixel threshold.
                 if dx.max(dy) >= 40. {
-                    if dy > dx && self.menu.swipe(start_y > y) {
+                    if !setup && dy > dx && self.menu.swipe(start_y > y) {
                         self.invalidate();
                     }
                     return None;
                 }
                 press.release(frame, x, y)?
             }
+            Event::Folder(_) | Event::StorageAccess(_) => return None,
             Event::Button(button, repeat) => match button {
                 Up => return self.navigate(Movement::List(Navigation::Up), repeat),
                 Down => return self.navigate(Movement::List(Navigation::Down), repeat),
@@ -429,6 +525,7 @@ impl<B: Backend> Application<B> {
                 _ if repeat => return None,
                 A => Message::Confirm,
                 B => Message::Back,
+                X | Y | Start if setup => return None,
                 X if self.menu.playable() => Message::Fresh,
                 X => Message::AppDefault,
                 Y => Message::Actions,
@@ -441,14 +538,27 @@ impl<B: Backend> Application<B> {
             self.layout();
             message = *self.frame.as_ref()?.confirm()?;
         }
+        if setup {
+            return match message {
+                Message::Setup(action) => self.set_up(|setup| setup.apply(action)),
+                Message::Back => self.set_up(Setup::back),
+                _ => None,
+            };
+        }
         self.invalidate();
-        let game = self.menu.apply(message)?;
+        let game = self.menu.apply(message);
+        if message == Message::LibraryFolder
+            && let Some(setup) = &mut self.setup
+        {
+            setup.show();
+        }
+        let game = game?;
         self.system = Some(game.system.name.clone());
         self.session = LibrarySession::AwaitingFrame;
-        Some(Launch {
+        Some(Request::Launch(Launch {
             game,
             fresh: fresh || message == Message::StartFresh,
             platform: self.platform,
-        })
+        }))
     }
 }

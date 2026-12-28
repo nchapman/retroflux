@@ -131,6 +131,22 @@ mod tests {
                 }
             }
         }
+        // Player-visible folders, but options that survive an app update.
+        let installed =
+            Resolver::installed(&crate::emulators::InstalledCores::Package(cores), &root).unwrap();
+        let system = System::new(roms.join("gb"), base.join("data"));
+        let game = retroflux_library::Game::new(system.root.join("Game.gb"), system.into());
+        let plan = installed
+            .plan(Launch {
+                game,
+                fresh: false,
+                platform: Platform::Android,
+            })
+            .unwrap();
+        assert!(plan.resources.library.is_none());
+        assert_eq!(plan.resources.system, base.join("BIOS"));
+        assert_eq!(plan.resources.core_save, saves);
+        assert_eq!(plan.resources.saves, saves);
         assert!(!saves.exists());
     }
 }

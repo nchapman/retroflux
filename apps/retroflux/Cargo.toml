@@ -18,6 +18,11 @@ retroflux-recording.workspace = true
 retroflux-video = { workspace = true, features = ["gpu", "slang"] }
 retroflux-window.workspace = true
 
+# The system folder panel. Other systems open a library named on the command line.
+[target.'cfg(target_os = "macos")'.dependencies]
+pollster = "0.4"
+rfd = { version = "0.18", default-features = false }
+
 # AppKit must create windows on the process main thread.
 [[test]]
 name = "hardware_macos"

@@ -12,6 +12,7 @@ case $(uname -s) in
     Darwin) host=darwin-x86_64 ;;
     *) echo 'Use Linux or macOS to build the Android app' >&2; exit 1 ;;
 esac
+platform=$sdk/platforms/${ANDROID_PLATFORM:-android-31}/android.jar
 bin=$ndk/toolchains/llvm/prebuilt/$host/bin
 export CC_aarch64_linux_android="$bin/$target"26-clang
 export AR_aarch64_linux_android="$bin/llvm-ar"
@@ -57,9 +58,13 @@ for lib in libretroflux_android.so libretroflux_pulse_libretro.so; do
     "$bin/llvm-strip" -o "$libs/$lib" "${CARGO_TARGET_DIR:-target}/$target/release/$lib"
 done
 aapt2 compile --dir "$app/res" -o "$out/resources.zip"
-aapt2 link --manifest "$app/AndroidManifest.xml" -I "$sdk/platforms/${ANDROID_PLATFORM:-android-31}/android.jar" \
+aapt2 link --manifest "$app/AndroidManifest.xml" -I "$platform" \
     -o "$out/base.apk" "$out/resources.zip"
-jar uf "$out/base.apk" -C "$stage" lib
+mkdir "$stage/classes"
+javac -Xlint:-options --release 8 -d "$stage/classes" -classpath "$platform" \
+    "$app"/java/org/retroflux/handheld/*.java
+d8 --release --min-api 26 --lib "$platform" --output "$stage" "$stage"/classes/org/retroflux/handheld/*.class
+jar uf "$out/base.apk" -C "$stage" lib -C "$stage" classes.dex
 zipalign -f 4 "$out/base.apk" "$out/aligned.apk"
 
 # Local development only. Keep a stable signing identity across cargo clean.
