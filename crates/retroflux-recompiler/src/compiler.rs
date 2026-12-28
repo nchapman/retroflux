@@ -18,7 +18,7 @@ use std::ffi::c_void;
 #[derive(Clone, Copy, Debug)]
 pub struct Region {
     /// Addresses belong to it if `address & mask == value`. No address can
-    /// belong to two regions.
+    /// belong to two regions. It has no bits below `size`.
     pub mask: u32,
     /// See `mask`, which has every bit that is set here.
     pub value: u32,
@@ -55,7 +55,7 @@ impl Region {
 
 /// Instructions that send 32 bytes from the second region to a device, as store
 /// queues do. Generated code can keep those bytes and go on, and hand over
-/// several at once with [`Machine::receive`].
+/// several at once with [`Machine::receive`]. The first region has to hold code.
 #[derive(Clone, Copy, Debug)]
 pub struct Burst {
     /// What [`crate::Builder::prefetch`] sends if `address & mask == value`.
@@ -206,7 +206,9 @@ pub trait Machine {
     }
     /// Take bursts, the oldest first. This comes before any other method, and
     /// before [`Compiler::run`] returns, so the machine sees everything in
-    /// order. It must neither overwrite code nor need the time.
+    /// order. It must neither overwrite code nor need the time, and it must not
+    /// touch the registers or regions in [`Self::parts`], which generated code may
+    /// have used since.
     fn receive(&mut self, _bursts: &[[u8; 32]]) {
         unreachable!("only after `Receives::Later`");
     }
@@ -265,8 +267,8 @@ impl<'a> Clock<'a> {
 // Windows has its own convention for x86-64. Use one for every system there.
 #[cfg(target_arch = "x86_64")]
 macro_rules! callable {
-    ($(fn $name:ident $(<$machine:ident>)? ($($arg:ident: $kind:ty),*) $(-> $result:ty)? $body:block)*) => {
-        $(extern "sysv64" fn $name$(<$machine: Machine>)?($($arg: $kind),*) $(-> $result)? $body)*
+    ($(fn $name:ident $(<$machine:ident, $bursts:ident>)? ($($arg:ident: $kind:ty),*) $(-> $result:ty)? $body:block)*) => {
+        $(extern "sysv64" fn $name$(<$machine: Machine, const $bursts: bool>)?($($arg: $kind),*) $(-> $result)? $body)*
     };
     (type $name:ident = fn($($kind:ty),*) $(-> $result:ty)?) => {
         type $name = extern "sysv64" fn($($kind),*) $(-> $result)?;
@@ -274,8 +276,8 @@ macro_rules! callable {
 }
 #[cfg(not(target_arch = "x86_64"))]
 macro_rules! callable {
-    ($(fn $name:ident $(<$machine:ident>)? ($($arg:ident: $kind:ty),*) $(-> $result:ty)? $body:block)*) => {
-        $(extern "C" fn $name$(<$machine: Machine>)?($($arg: $kind),*) $(-> $result)? $body)*
+    ($(fn $name:ident $(<$machine:ident, $bursts:ident>)? ($($arg:ident: $kind:ty),*) $(-> $result:ty)? $body:block)*) => {
+        $(extern "C" fn $name$(<$machine: Machine, const $bursts: bool>)?($($arg: $kind),*) $(-> $result)? $body)*
     };
     (type $name:ident = fn($($kind:ty),*) $(-> $result:ty)?) => {
         type $name = extern "C" fn($($kind),*) $(-> $result)?;
@@ -500,9 +502,11 @@ pub(crate) fn describe(access: &crate::Access) -> u32 {
 
 /// What has to hold before generated code goes on after a call.
 #[inline(always)]
-fn return_to_code<M: Machine>(machine: &mut M, mut clock: Clock<'_>) {
+fn return_to_code<M: Machine, const BURSTS: bool>(machine: &mut M, mut clock: Clock<'_>) {
     // First, because this may change the machine too.
-    clock.runtime.collect(machine);
+    if BURSTS {
+        clock.runtime.collect(machine);
+    }
     let runtime = &*clock.runtime;
     // Generated code has these addresses in registers, and checks no lengths.
     let parts = machine.parts();
@@ -537,49 +541,56 @@ fn return_to_code<M: Machine>(machine: &mut M, mut clock: Clock<'_>) {
 }
 
 callable! {
-fn load<M>(runtime: *mut Runtime, address: u32, about: u32) -> u32 {
+fn load<M, BURSTS>(runtime: *mut Runtime, address: u32, about: u32) -> u32 {
     // SAFETY: `run` made the runtime and its machine pointer from exclusive
     // borrows of these types, which last until generated code returns.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
     let [address] = runtime.compute_as_usual([address]);
-    runtime.deliver(machine);
+    if BURSTS {
+        runtime.deliver(machine);
+    }
     let mut clock = Clock {
         runtime,
         offset: about >> 16,
     };
     let value = machine.load(&mut clock, address, about & 0xff, (about >> 8) as u8);
-    return_to_code(machine, clock);
+    return_to_code::<M, BURSTS>(machine, clock);
     value.expect(REFUSED)
 }
 
-fn store<M>(runtime: *mut Runtime, address: u32, about: u32, value: u32) {
+fn store<M, BURSTS>(runtime: *mut Runtime, address: u32, about: u32, value: u32) {
     // SAFETY: as for `load`.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
     let [address, value] = runtime.compute_as_usual([address, value]);
-    runtime.deliver(machine);
+    if BURSTS {
+        runtime.deliver(machine);
+    }
     let mut clock = Clock {
         runtime,
         offset: about >> 16,
     };
     let done = machine.store(&mut clock, address, about & 0xff, value);
-    return_to_code(machine, clock);
+    return_to_code::<M, BURSTS>(machine, clock);
     done.expect(REFUSED);
 }
 
-fn call<M>(runtime: *mut Runtime, id: u32, offset: u32, arg: u32) -> u32 {
+fn call<M, BURSTS>(runtime: *mut Runtime, id: u32, offset: u32, arg: u32) -> u32 {
     // SAFETY: as for `load`.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
     let [arg] = runtime.compute_as_usual([arg]);
-    runtime.deliver(machine);
+    if BURSTS {
+        runtime.deliver(machine);
+    }
     let mut clock = Clock { runtime, offset };
     let value = machine.call(&mut clock, id, arg);
-    return_to_code(machine, clock);
+    return_to_code::<M, BURSTS>(machine, clock);
     value
 }
 
-// An access that generated code could not do, with every register on the stack.
+// An access that generated code could not do, with the registers that matter on
+// the stack.
 // Returns where to go on.
-fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
+fn miss<M, BURSTS>(runtime: *mut Runtime, number: u32) -> usize {
     // SAFETY: as for `load`.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
     // SAFETY: `run` made this from what the compiler keeps, which nothing
@@ -598,7 +609,9 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
         Kind::Store { value } => read(value),
     };
     let [address, value] = runtime.compute_as_usual([read(miss.address), value]);
-    runtime.deliver(machine);
+    if BURSTS {
+        runtime.deliver(machine);
+    }
     let again = miss.again.as_ref();
     let mut refused = again.is_some_and(|again| {
         let computed = matches!(miss.address, Kept::Word(_));
@@ -625,15 +638,19 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
                 }
             }
             Kind::Store { .. } => {
-                let before = machine.parts().code_map.hits();
-                let done = machine.store(&mut clock, address, width, value);
-                let changed = machine.parts().code_map.hits_since(before);
-                let ours = |again| changed.iter().any(|&at| misses.in_block(again, at));
-                refused = done.is_none() || again.is_some_and(ours);
+                // Only an access with a retry can do anything about it.
+                if again.is_some() {
+                    machine.parts().code_map.listen();
+                }
+                refused = machine.store(&mut clock, address, width, value).is_none();
+                if let Some(again) = again {
+                    let written = machine.parts().code_map.heard();
+                    refused |= written.iter().any(|&at| misses.in_block(again, at));
+                }
             }
         }
         assert!(!refused || again.is_some(), "{REFUSED}");
-        return_to_code(machine, clock);
+        return_to_code::<M, BURSTS>(machine, clock);
     }
     if let (true, Some(again)) = (refused, again) {
         let registers = machine.parts().registers;
@@ -648,6 +665,20 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
     runtime.base + miss.back as usize
 }
 
+}
+
+// Most machines have no bursts, and calls are frequent. So those that have none
+// do not look for any.
+fn functions<M: Machine, const BURSTS: bool>() -> (LoadFn, StoreFn, CallFn, MissFn) {
+    (
+        load::<M, BURSTS>,
+        store::<M, BURSTS>,
+        call::<M, BURSTS>,
+        miss::<M, BURSTS>,
+    )
+}
+
+callable! {
 // For hosts that round the product too.
 fn mul_add_flushed(runtime: *mut Runtime, a: u32, b: u32, c: u32) -> u32 {
     // SAFETY: `run` made the runtime.
@@ -832,6 +863,10 @@ impl Compiler {
             assert!(region.size.is_power_of_two() && region.size >= least);
             assert!(!region.holds_code || i == 0, "code outside region 0");
             assert!(
+                region.mask & (region.size - 1) == 0,
+                "a mask with bits below the size"
+            );
+            assert!(
                 region.value & !region.mask == 0,
                 "a region that no address belongs to"
             );
@@ -841,6 +876,8 @@ impl Compiler {
                 panic!("bursts come from a second region");
             };
             assert!(from.size >= 32, "no room for a burst");
+            // Then it has room as well, and copies can look at the code map.
+            assert!(first.holds_code, "bursts need code in the first region");
             assert!(burst.value & !burst.mask == 0, "a burst without an address");
             assert!(
                 (burst.value ^ first.value) & burst.mask & first.mask != 0,
@@ -933,6 +970,11 @@ impl Compiler {
             self.discard(machine.parts().code_map);
         }
         let budget = deadline.saturating_sub(now).min(MOST_TIME) as i32;
+        let (load, store, call, miss) = if self.layout.burst.is_some() {
+            functions::<M, true>()
+        } else {
+            functions::<M, false>()
+        };
         let mut runtime = Runtime {
             budget,
             pc: at.pc,
@@ -940,10 +982,10 @@ impl Compiler {
             context: at.context,
             next: Next::Run,
             deadline: now + u64::from(budget.unsigned_abs()),
-            load: load::<M>,
-            store: store::<M>,
-            call: call::<M>,
-            miss: miss::<M>,
+            load,
+            store,
+            call,
+            miss,
             divide: [divide_unsigned, divide_signed],
             mul_add: [mul_add, mul_add_flushed],
             first_mask: self.layout.regions.first().map_or(0, |r| r.mask | 3),
@@ -1081,7 +1123,9 @@ impl Compiler {
             runtime.controls = crate::memory::controls();
         }
         runtime.targets = self.targets.as_ptr();
-        runtime.collect(machine);
+        if self.layout.burst.is_some() {
+            runtime.collect(machine);
+        }
         // Generated code checks no bounds, so these checks are what makes it
         // stay inside.
         let Parts {
@@ -1106,7 +1150,9 @@ impl Compiler {
         runtime.machine = std::ptr::from_mut(machine).cast();
         self.code.run(runtime, code);
         runtime.compute_as_usual([]);
-        runtime.deliver(machine);
+        if self.layout.burst.is_some() {
+            runtime.deliver(machine);
+        }
         if let Some((site, next)) = runtime.site.get() {
             runtime.next = next;
             // Without any time left, that may be why it is here. Then there is

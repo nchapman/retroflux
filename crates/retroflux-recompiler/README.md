@@ -193,6 +193,10 @@ while now < event {
 | Events that must not be late | `Layout::exact`. Blocks that could pass the deadline do not start, and `Next::Finish` asks the core to interpret up to it |
 | Instructions of 16 bits | `Layout::shortest: 2` |
 | Single-precision floating point | `float` and `dot`. Every host gives the bits that `FloatMode` defines. x86-64 and ARM differ in one rare case, described there |
+| Vectors of four and matrices | `transform` |
+| Variables beside the code | `constant`, not `source` and the value. If one keeps changing, blocks read it instead of being discarded each time |
+| Prefetches, and queues that send 32 bytes at once | `prefetch`, with `Layout::burst` if generated code may keep the bytes for `Machine::receive`. Only ARM64 does; other hosts call the machine for each |
+| Devices that write much memory | `CodeMap::has_code`, to skip telling the map where there is no code |
 | A pipeline to look ahead in, such as load delays | The `Builder` itself, in place of `Guest` and `record` |
 
 ## What to watch for
@@ -203,6 +207,8 @@ while now < event {
   does not panics.
 - The memory that `Machine` returns stays the same during a run. Replacing it
   panics.
+- The bits of `Region::mask` are all above `size`, and `Layout::burst` needs a
+  first region that holds code. `Compiler::new` checks both.
 - Memory is little-endian. A direct access rounds a misaligned address down;
   `Machine::load` and `store` get it as it was.
 - Tell the `CodeMap` about every write to code, by devices too. After a reset

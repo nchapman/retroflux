@@ -287,11 +287,11 @@ impl Encoder {
         debug_assert!(offset.is_multiple_of(8) && offset < 4096 * 8);
         self.put(0xf940_0000 | (offset / 8) << 10 | base << 5 | t);
     }
-    /// Read one of 256-byte pages' flags.
     pub(super) fn str_x(&mut self, t: u32, base: u32, offset: u32) {
         debug_assert!(offset.is_multiple_of(8) && offset < 4096 * 8);
         self.put(0xf900_0000 | (offset / 8) << 10 | base << 5 | t);
     }
+    /// Read one of 256-byte pages' flags.
     pub(super) fn ldrb_at(&mut self, t: W, base: u32, index: W) {
         self.put(0x3860_6800 | index.0 << 16 | base << 5 | t.0);
     }

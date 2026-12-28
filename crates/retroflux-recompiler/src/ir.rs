@@ -974,7 +974,8 @@ impl Builder {
     /// A word beside the code that is not expected to change, by offset into
     /// the [`crate::CodeMap`], and what is there now. Use this rather than
     /// [`Self::source`] and the value itself: some programs keep variables
-    /// there, and then the block reads it whenever it starts.
+    /// there, and then the block reads it whenever it starts. So how long an
+    /// instruction takes must not depend on whether its operands are known.
     ///
     /// # Panics
     /// If the offset is not that of a word.

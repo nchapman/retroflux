@@ -647,7 +647,7 @@ fn a_region_is_told_from_everything_else() {
         mask: 0x5c00_0000,
         value: START,
         size: RAM,
-        holds_code: false,
+        holds_code: true,
     };
     let widths = [Width::Byte, Width::Half, Width::Word];
     let calls = [false, true];
