@@ -3029,6 +3029,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-recompiler"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "retroflux-cpu",
+]
+
+[[package]]
 name = "retroflux-recording"
 version = "0.2.0"
 dependencies = [
