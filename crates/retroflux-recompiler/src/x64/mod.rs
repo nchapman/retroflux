@@ -215,6 +215,7 @@ impl Assembler for Asm {
     ];
     // Not every processor can.
     const FUSES: bool = false;
+    const TRANSFORMS: bool = false;
     const STACK: u32 = FRAME / 4;
     const DIVIDES: bool = true;
     const SITE: u32 = 5;
@@ -439,7 +440,13 @@ impl Assembler for Asm {
         self.e.set_control(RUNTIME, control);
     }
 
-    fn enter_region(&mut self, region: &Region, address: R, width: Width, low: u32) -> Label {
+    fn enter_region(
+        &mut self,
+        (_, region): (usize, &Region),
+        address: R,
+        width: Width,
+        low: u32,
+    ) -> Label {
         let mask = (region.size - 1) & !(width.bytes() - 1);
         let bits = region.mask | low;
         if region.value == 0 {

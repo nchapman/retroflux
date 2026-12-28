@@ -215,10 +215,14 @@ pub(crate) enum Op {
     Float(FloatOp, FloatMode, [Arg; 3]),
     // Which of the lists of products to add.
     Dot(FloatMode, u32),
+    // Slots: four columns of a matrix, a vector, and where the result goes.
+    Transform(FloatMode, [u8; 3]),
     Load(Access, Arg, bool),
     // The machine may be called for either.
     Store(Access, Arg, Arg),
     Call { id: u32, arg: Arg, clock: u32 },
+    // A call unless the address is in the first region.
+    Prefetch { id: u32, arg: Arg, clock: u32 },
     Fetch(Line),
     ExitIf(Cond, Arg, Arg, u32),
     Exit(u32),
@@ -228,7 +232,9 @@ impl Op {
     // See `Block::dots` and `Block::leaves` for the others.
     pub(crate) fn args(&self) -> [Option<Arg>; 4] {
         match *self {
-            Self::Get(_) | Self::Exit(_) | Self::Dot(..) | Self::Fetch(_) => [None; 4],
+            Self::Get(_) | Self::Exit(_) | Self::Dot(..) | Self::Transform(..) | Self::Fetch(_) => {
+                [None; 4]
+            }
             Self::Bin(_, a, b) | Self::Test(_, a, b) | Self::Store(_, a, b) => {
                 [Some(a), Some(b), None, None]
             }
@@ -238,9 +244,10 @@ impl Op {
                 let used = |i: usize| (i < op.operands()).then(|| args[i]);
                 [used(0), used(1), used(2), None]
             }
-            Self::Load(_, a, _) | Self::Call { arg: a, .. } | Self::Put(_, a) => {
-                [Some(a), None, None, None]
-            }
+            Self::Load(_, a, _)
+            | Self::Call { arg: a, .. }
+            | Self::Prefetch { arg: a, .. }
+            | Self::Put(_, a) => [Some(a), None, None, None],
         }
     }
 
@@ -568,6 +575,29 @@ impl Builder {
         self.push(Op::Dot(mode, index))
     }
 
+    /// Multiply a matrix with a vector: set each of the four slots from `to` to
+    /// the [`Self::dot`] of the vector from slot `vector` and a row. The matrix
+    /// is in the 16 slots from `matrix`, the first column first.
+    pub fn transform(&self, mode: FloatMode, matrix: usize, vector: usize, to: usize) {
+        if !crate::TRANSFORMS {
+            let row = |i| [0, 1, 2, 3].map(|j| [vector + j, matrix + 4 * j + i]);
+            let result = [0, 1, 2, 3]
+                .map(|i| self.dot(mode, &row(i).map(|term| term.map(|slot| self.get(slot)))));
+            for (i, value) in result.into_iter().enumerate() {
+                self.set(to + i, value);
+            }
+            return;
+        }
+        for first in [matrix, matrix + 4, matrix + 8, matrix + 12, vector, to] {
+            self.settle(first..first + 4);
+        }
+        self.push(Op::Transform(
+            mode,
+            [matrix, vector, to].map(|slot| slot as u8),
+        ));
+        self.forget(to..to + 4);
+    }
+
     /// Where to go if the next access cannot be done right: the core has to
     /// interpret from `pc`, having spent `cost` cycles. Name the start of the
     /// instruction, before it changed anything. This happens
@@ -682,6 +712,23 @@ impl Builder {
         })
     }
 
+    /// The program will soon use what is at `address`. If that is in the first
+    /// region, have the host fetch it, which changes nothing. Otherwise do as
+    /// [`Self::call`] with the address, for the machine to do what the
+    /// instruction does elsewhere. It is also asked about addresses that are not
+    /// a multiple of 4. If [`crate::Layout::burst`] has the address, that can
+    /// wait, and [`crate::Machine::receive`] can do it instead.
+    ///
+    /// # Panics
+    /// When the block is compiled, if the layout has no region.
+    pub fn prefetch(&self, id: u32, address: Sym<'_>, clock: u32) {
+        self.push(Op::Prefetch {
+            id,
+            arg: address.arg(),
+            clock,
+        });
+    }
+
     /// As [`Self::call`], for one that reads and changes registers of the
     /// machine. Name every slot that it does either to, but only those: the
     /// others stay in host registers. It need not change all of `changes`.
@@ -693,7 +740,15 @@ impl Builder {
         reads: &[usize],
         changes: &[usize],
     ) -> Sym<'b> {
-        for &slot in reads.iter().chain(changes) {
+        self.settle(reads.iter().chain(changes).copied());
+        let result = self.call(id, arg, clock);
+        self.forget(changes.iter().copied());
+        result
+    }
+
+    // Bring slots up to date for something that uses them itself.
+    fn settle(&self, slots: impl IntoIterator<Item = usize>) {
+        for slot in slots {
             let current = self.0.borrow().slots[slot];
             if let (true, Some(value)) = (current.dirty, current.value) {
                 self.push(Op::Put(slot as u8, value));
@@ -706,8 +761,11 @@ impl Builder {
                 inner.given = inner.given.max(current.since);
             }
         }
-        let result = self.call(id, arg, clock);
-        for &slot in changes {
+    }
+
+    // Something else changed these.
+    fn forget(&self, slots: impl IntoIterator<Item = usize>) {
+        for slot in slots {
             let mut inner = self.0.borrow_mut();
             let unknown = Slot {
                 value: None,
@@ -719,7 +777,6 @@ impl Builder {
             inner.changes += 1;
             inner.given = inner.changes;
         }
-        result
     }
 
     fn leave(&self, target: Sym<'_>, cost: u32, last: Option<(usize, Sym<'_>)>) -> u32 {

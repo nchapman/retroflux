@@ -2,11 +2,11 @@
 
 mod encode;
 
-use crate::compiler::{Runtime, TARGETS, Target, scatter};
+use crate::compiler::{MOST_BURSTS, Runtime, TARGETS, Target, scatter};
 use crate::emit::{Assembler, Function, Label, Operand, Place, R};
 use crate::ir::{Bin, Cond};
-use crate::{CodeMap, FloatMode, FloatOp, Region, Width};
-use encode::{Cc, Encoder, Fp, S, SP, W, ZERO};
+use crate::{Burst, CodeMap, FloatMode, FloatOp, Region, Width};
+use encode::{Cc, Encoder, FAR, Fp, S, SP, W, ZERO};
 use std::mem::{offset_of, size_of};
 
 /// Takes a block's address too.
@@ -23,7 +23,8 @@ const T0: W = W(0);
 const T1: W = W(1);
 const T2: W = W(2);
 const T3: W = W(3);
-const FAR: u32 = 16;
+// `Runtime::first_mask`. Calls destroy it.
+const FIRST_MASK: W = W(17);
 const F0: S = S(0);
 const F1: S = S(1);
 const F2: S = S(2);
@@ -137,10 +138,11 @@ impl Assembler for Asm {
     const PRESERVED: &'static [R] = &[R(25), R(26), R(27), R(28)];
     #[rustfmt::skip]
     const FLOATS: &'static [R] = &[
-        R(35), R(36), R(37), R(38), R(39), R(48), R(49), R(50), R(51), R(52), R(53),
-        R(54), R(55), R(56), R(57), R(58), R(59), R(60), R(61), R(62), R(63),
+        R(48), R(49), R(50), R(51), R(52), R(53), R(54), R(55), R(56), R(57), R(58), R(59),
+        R(60), R(61), R(62), R(63),
     ];
     const FUSES: bool = true;
+    const TRANSFORMS: bool = true;
     const STACK: u32 = FRAME / 4;
     const DIVIDES: bool = true;
     const SITE: u32 = 4;
@@ -176,6 +178,7 @@ impl Assembler for Asm {
         e.ldr_x(REGIONS[1], 0, regions + 8);
         e.ldr_x(PAGES, 0, offset_of!(Runtime, pages) as u32);
         e.ldr(BUDGET, 0, budget);
+        e.ldr(FIRST_MASK, 0, offset_of!(Runtime, first_mask) as u32);
         e.add_x(2, SP, 0);
         e.str_x(2, 0, offset_of!(Runtime, stack) as u32);
         e.br(1);
@@ -356,18 +359,51 @@ impl Assembler for Asm {
     fn dot(&mut self, d: R, terms: &[[Operand; 2]]) {
         for (i, &[a, b]) in terms.iter().enumerate() {
             let first = if i == 0 { F0 } else { F1 };
-            let a = self.number(a, first);
-            self.e.fp(Fp::Widen, first, a);
-            let b = self.number(b, F2);
-            self.e.fp(Fp::Widen, F2, b);
+            self.widen(first, a);
+            let second = if a == b {
+                first
+            } else {
+                self.widen(F2, b);
+                F2
+            };
             // Products are exact, so this rounds nothing but the sum.
             if i == 0 {
-                self.e.fp2(Fp::MulWide, F0, F0, F2);
+                self.e.fp2(Fp::MulWide, F0, F0, second);
             } else {
-                self.e.mul_add_wide(F0, F1, F2, F0);
+                self.e.mul_add_wide(F0, F1, second, F0);
             }
         }
         self.e.fp(Fp::Narrow, s(d), F0);
+    }
+
+    // With one half of the result in each vector of two. The products are
+    // exact, so this rounds as `dot` does.
+    fn transform(&mut self, [matrix, vector, to]: [u8; 3]) {
+        let ([x, y], [low, high]) = ([S(0), S(1)], [S(2), S(3)]);
+        let offset = |slot: u8| u32::from(slot) * 4;
+        let e = &mut self.e;
+        e.ldr_vector(x, REGISTERS, offset(vector));
+        // Load each column while the one before is in use.
+        let columns = [[S(4), S(5)], [S(6), S(7)]];
+        e.ldr_vector(columns[0][0], REGISTERS, offset(matrix));
+        e.widen_high(y, x);
+        e.widen_low(x, x);
+        for column in 0..4 {
+            let [a, b] = columns[column as usize % 2];
+            e.widen_high(b, a);
+            e.widen_low(a, a);
+            if column < 3 {
+                let next = columns[(column as usize + 1) % 2][0];
+                e.ldr_vector(next, REGISTERS, offset(matrix + 4 * (column + 1)));
+            }
+            let by = if column < 2 { x } else { y };
+            for (sum, half) in [(low, a), (high, b)] {
+                e.mul_pair(sum, half, by, column % 2, column > 0);
+            }
+        }
+        e.narrow_low(low, low);
+        e.narrow_high(low, high);
+        e.str_vector(low, REGISTERS, offset(to));
     }
 
     fn expect_mode(&mut self, number: u32) -> Label {
@@ -384,7 +420,13 @@ impl Assembler for Asm {
         self.e.set_control(T0);
     }
 
-    fn enter_region(&mut self, region: &Region, address: R, width: Width, low: u32) -> Label {
+    fn enter_region(
+        &mut self,
+        (index, region): (usize, &Region),
+        address: R,
+        width: Width,
+        low: u32,
+    ) -> Label {
         let (address, e) = (w(address), &mut self.e);
         let mask = (region.size - 1) & !(width.bytes() - 1);
         let bits = region.mask | low;
@@ -400,6 +442,16 @@ impl Assembler for Asm {
                 e.imm(T1, bits);
                 e.tst(address, T1);
             }
+        } else if index == 0
+            && encode::bitmask(bits).is_none()
+            && e.eor_imm(T1, address, region.value)
+        {
+            // What differs has to be outside the mask, which needs no constant.
+            if low & 3 != 3 {
+                let done = e.and_imm(T1, T1, !3 | low);
+                debug_assert!(done, "a run of ones");
+            }
+            e.tst(T1, FIRST_MASK);
         } else {
             if !e.and_imm(T1, address, bits) {
                 e.imm(T1, bits);
@@ -422,6 +474,46 @@ impl Assembler for Asm {
         self.e.lsr_imm(T2, T1, CodeMap::PAGE_SHIFT);
         self.e.ldrb_at(T2, PAGES, T2);
         self.e.cbnz(T2)
+    }
+
+    fn prefetch(&mut self, region: usize) {
+        self.e.prefetch_at(REGIONS[region], T1);
+    }
+
+    fn keep(&mut self, burst: &Burst, address: R, size: u32) -> Option<[Label; 3]> {
+        let (address, e) = (w(address), &mut self.e);
+        let waiting = offset_of!(Runtime, waiting) as u32;
+        e.imm(T1, burst.mask);
+        e.and(T1, address, T1);
+        e.imm(T2, burst.value);
+        e.cmp(T1, T2);
+        let other = e.b_cond(Cc::Ne);
+        e.ldr(T0, RUNTIME, waiting);
+        let done = e.cmp_imm(T0, MOST_BURSTS);
+        debug_assert!(done, "a small number");
+        let full = e.b_cond(Cc::Hs);
+        match (size - 1) & !31 {
+            0 => e.imm(T1, 0),
+            offset => {
+                let done = e.and_imm(T1, address, offset);
+                debug_assert!(done, "a run of ones");
+            }
+        }
+        e.load_at(T2, REGIONS[1], T1, 4, false);
+        if !e.tst_imm(T2, burst.needs) {
+            e.imm(T3, burst.needs);
+            e.tst(T2, T3);
+        }
+        let urgent = e.b_cond(Cc::Eq);
+        e.add_x_shifted(T1.0, REGIONS[1], T1.0, 0);
+        e.ldr_x(T2.0, RUNTIME, offset_of!(Runtime, bursts) as u32);
+        e.add_x_shifted(T2.0, T2.0, T0.0, 5);
+        e.ldp_vector(F0, F1, T1.0);
+        e.stp_vector(F0, F1, T2.0);
+        let done = e.add_imm(T0, T0, 1);
+        debug_assert!(done, "a small number");
+        e.str(T0, RUNTIME, waiting);
+        Some([other, full, urgent])
     }
 
     fn load(&mut self, d: R, region: usize, width: Width, signed: bool) {
@@ -450,6 +542,7 @@ impl Assembler for Asm {
         e.ldr_x(FAR, RUNTIME, Runtime::offset(function));
         e.blr(FAR);
         e.ldr(BUDGET, RUNTIME, budget);
+        e.ldr(FIRST_MASK, RUNTIME, offset_of!(Runtime, first_mask) as u32);
     }
 
     fn bind(&mut self, label: Label) {
@@ -512,6 +605,14 @@ impl Assembler for Asm {
 }
 
 impl Asm {
+    fn widen(&mut self, d: S, from: Operand) {
+        if from == Operand::Imm(0) {
+            return self.e.zero_wide(d);
+        }
+        let from = self.number(from, d);
+        self.e.fp(Fp::Widen, d, from);
+    }
+
     fn read(&mut self, d: R, base: u32, offset: u32) {
         if d.is_float() {
             self.e.ldr_float(s(d), base, offset);
