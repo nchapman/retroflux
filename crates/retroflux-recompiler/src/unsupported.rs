@@ -39,7 +39,7 @@ impl Code {
     pub(crate) fn clear(&mut self) {
         match *self {}
     }
-    pub(crate) fn link(&mut self, _: u32, _: u32) {
+    pub(crate) fn link(&mut self, _: Branch, _: u32) {
         match *self {}
     }
     pub(crate) fn unlink(&mut self, _: Branch) {
