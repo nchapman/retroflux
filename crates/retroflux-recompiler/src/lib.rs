@@ -7,12 +7,14 @@
 //!
 //! This crate knows no guest. It supplies:
 //!
+//! - [`record`]: makes a block of a [`Guest`]'s instructions, with branch slots.
 //! - [`Builder`]: records a block, folds constants, forwards registers and
 //!   drops writes that nothing can see.
 //! - A code generator with register allocation for ARM64, x86-64 and 32-bit ARM.
 //! - [`Compiler`]: finds, links and runs blocks, and discards them when the
 //!   memory they came from changes.
 //! - [`CodeMap`]: tells a write to code from a write to data cheaply.
+//! - [`testing`]: compares generated code with the interpreter.
 //!
 //! All unsafe code lives here. A core implements [`Machine`] in safe Rust.
 //! On other hosts [`Compiler::new`] returns `None` and the core interprets.
@@ -27,6 +29,7 @@ mod code_map;
 mod compiler;
 mod direct;
 mod float;
+mod guest;
 mod int;
 mod ir;
 mod miss;
@@ -52,12 +55,14 @@ mod memory;
 #[cfg(not(generates))]
 #[path = "unsupported.rs"]
 mod memory;
+pub mod testing;
 #[cfg(test)]
 mod tests;
 
 pub use code_map::CodeMap;
 pub use compiler::{Clock, Compiler, Layout, Left, Machine, Patience, Region, Stats};
 pub use float::{FloatMode, FloatOp};
+pub use guest::{Flow, Guest, Here, Source, Step, record};
 pub use int::Int;
 pub use ir::{Access, At, Builder, Fetch, Flag, Mark, Next, Retry, Sym, Width};
 /// What [`Int`] builds on, so that a core needs no matching version of it.

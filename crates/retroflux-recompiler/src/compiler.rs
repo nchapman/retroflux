@@ -32,6 +32,19 @@ impl Region {
     pub(crate) fn contains(&self, address: u32) -> bool {
         address & self.mask == self.value
     }
+
+    /// The offset of what is at `address`, if code can be there.
+    pub(crate) fn code_at(&self, address: u32) -> Option<u32> {
+        (self.holds_code && self.contains(address)).then_some(address & (self.size - 1))
+    }
+
+    /// Contains nothing.
+    const NONE: Self = Self {
+        mask: 0,
+        value: 1,
+        size: 1,
+        holds_code: false,
+    };
 }
 
 /// How generated code left, or can leave.
@@ -190,6 +203,7 @@ pub(crate) struct Runtime {
     // Of generated code, while it runs.
     pub stack: *mut u32,
     // For misses.
+    code: Region,
     pub misses: *const Misses,
     pub base: usize,
     pub left: usize,
@@ -410,7 +424,11 @@ fn miss<M>(runtime: *mut Runtime, number: u32) -> usize {
     let mut refused = again.is_some_and(|again| {
         let computed = matches!(miss.address, Kept::Word(_));
         let load = matches!(miss.kind, Kind::Load { .. });
-        load && again.loads || computed && address & again.low != 0
+        let itself = || {
+            let offset = runtime.code.code_at(address);
+            offset.is_some_and(|offset| misses.in_block(again, offset + 1))
+        };
+        load && again.loads || computed && address & again.low != 0 || !load && itself()
     });
     if !refused {
         let (width, note) = (miss.about & 0xff, (miss.about >> 8) as u8);
@@ -596,7 +614,10 @@ impl std::hash::Hasher for Spreader {
         }
     }
     fn write_u32(&mut self, n: u32) {
-        self.0 = (self.0 ^ u64::from(n))
+        self.write_u64(n.into());
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0 ^ n)
             .wrapping_mul(0x9e37_79b9_7f4a_7c15)
             .rotate_left(20);
     }
@@ -647,6 +668,10 @@ impl Compiler {
     #[must_use]
     pub fn stats(&self) -> Stats {
         self.stats
+    }
+
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
     }
 
     /// Choose when to generate code. This never changes what the guest does or
@@ -719,6 +744,7 @@ impl Compiler {
             controls: [0; FloatMode::COUNT],
             targets: std::ptr::null(),
             stack: std::ptr::null_mut(),
+            code: self.layout.regions.first().copied().unwrap_or(Region::NONE),
             misses: std::ptr::null(),
             base: 0,
             left: 0,

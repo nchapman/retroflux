@@ -119,7 +119,7 @@ impl Width {
 }
 
 /// Where a block starts, and what else it depends on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct At {
     /// Guest address.
     pub pc: u32,
@@ -127,6 +127,12 @@ pub struct At {
     /// a mode that changes what instructions do. This crate only compares it.
     /// Each value has blocks of its own, so going back to one is cheap.
     pub context: u32,
+}
+
+impl std::hash::Hash for At {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(u64::from(self.context) << 32 | u64::from(self.pc));
+    }
 }
 
 /// Context 0, for a core without any.
@@ -287,6 +293,8 @@ struct Inner {
     slots: Vec<Slot>,
     // Lines of the instruction cache.
     lines: usize,
+    // How often a register changed.
+    changes: usize,
     // One bit for each slot that is dirty.
     dirty: u128,
     // What slots held before each change, to go back to a mark.
@@ -330,6 +338,7 @@ impl fmt::Debug for Builder {
 #[derive(Clone, Copy)]
 pub struct Mark {
     context: u32,
+    changes: usize,
     ops: usize,
     leaves: usize,
     writes: usize,
@@ -375,10 +384,17 @@ impl Builder {
         builder
     }
 
+    pub(crate) fn for_layout(layout: &crate::Layout, at: At) -> Self {
+        let mut builder = Self::default();
+        builder.reset(layout.slots, layout.lines, at.context);
+        builder
+    }
+
     /// Start another block, in the memory of the last one.
     pub(crate) fn reset(&mut self, slots: usize, lines: usize, context: u32) {
         let inner = self.0.get_mut();
         inner.context = context;
+        inner.changes = 0;
         inner.lines = lines;
         let block = &mut inner.block;
         block.ops.clear();
@@ -441,6 +457,7 @@ impl Builder {
                 changed: true,
             };
             inner.change(slot, new);
+            inner.changes += 1;
         }
     }
 
@@ -502,7 +519,9 @@ impl Builder {
     /// instruction, before it changed anything. This happens
     ///
     /// - if the [`crate::Machine`] refuses it;
-    /// - after a store to the source of this very block. It will be repeated;
+    /// - before a store to the source of this very block, or after it if the
+    ///   address is not in the region that holds code, but the machine finds
+    ///   that it leads there. That one is repeated;
     /// - if the address is not a multiple of the width, unless `rounds`;
     /// - if `rounds` and a load misses every region, because then it is part of
     ///   something that the machine cannot be asked for.
@@ -608,7 +627,9 @@ impl Builder {
                 dirty: false,
                 changed: true,
             };
-            self.0.borrow_mut().change(slot, unknown);
+            let mut inner = self.0.borrow_mut();
+            inner.change(slot, unknown);
+            inner.changes += 1;
         }
         result
     }
@@ -667,6 +688,19 @@ impl Builder {
         self.exit_if(flag, pc, cost, None);
         if !matches!(flag, Flag::Known(false)) {
             self.interpret_there(cost);
+        }
+    }
+
+    /// If `flag` is set, go where an access does that cannot be done.
+    pub(crate) fn retry_if(&self, flag: Flag<'_>, retry: Retry) {
+        match flag {
+            Flag::Known(false) => {}
+            Flag::Known(true) => {
+                self.push(Op::Exit(retry.leave));
+            }
+            Flag::Test(cond, a, b) => {
+                self.push(Op::ExitIf(cond, a.arg(), b.arg(), retry.leave));
+            }
         }
     }
 
@@ -730,6 +764,7 @@ impl Builder {
         let inner = self.0.borrow();
         Mark {
             context: inner.context,
+            changes: inner.changes,
             ops: inner.block.ops.len(),
             leaves: inner.block.leaves.len(),
             writes: inner.block.writes.len(),
@@ -737,11 +772,17 @@ impl Builder {
         }
     }
 
+    /// Whether every register holds what it did then.
+    pub(crate) fn is_unchanged_since(&self, mark: &Mark) -> bool {
+        self.0.borrow().changes == mark.changes
+    }
+
     /// Forget everything since `mark`, except for the memory it came from.
     /// Marks from after it are no longer any use.
     pub fn rewind(&self, mark: Mark) {
         let mut inner = self.0.borrow_mut();
         inner.context = mark.context;
+        inner.changes = mark.changes;
         inner.block.ops.truncate(mark.ops);
         inner.block.leaves.truncate(mark.leaves);
         inner.block.writes.truncate(mark.writes);

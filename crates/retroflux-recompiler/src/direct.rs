@@ -224,6 +224,16 @@ impl<M: Machine> Direct<'_, M> {
         if self.is_refused(access, arg, address, false) {
             return None;
         }
+        let sources = &self.block.sources;
+        let is_ours = |changed: u32| {
+            let within = |&(start, end): &(u32, u32)| (start + 1..=end).contains(&changed);
+            sources.iter().any(within)
+        };
+        let region = self.layout.regions.first();
+        let offset = region.and_then(|region| region.code_at(address));
+        if access.retry.is_some() && offset.is_some_and(|offset| is_ours(offset + 1)) {
+            return None;
+        }
         let changed = self.ask(access.clock, |machine, clock| {
             let before = machine.code_map().hits();
             let done = machine.store(clock, address, width, value);
@@ -233,9 +243,7 @@ impl<M: Machine> Direct<'_, M> {
             assert!(changed.is_some(), "{REFUSED}");
             return Some(());
         }
-        let changed = changed?;
-        let within = |&(start, end): &(u32, u32)| (start + 1..=end).contains(&changed);
-        (!self.block.sources.iter().any(within)).then_some(())
+        (!is_ours(changed?)).then_some(())
     }
 }
 

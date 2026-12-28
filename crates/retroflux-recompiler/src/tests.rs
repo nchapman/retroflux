@@ -1,6 +1,7 @@
 //! What every host has to get right, with a guest that has no instructions of
 //! its own. Random programs run once as plain arithmetic and once generated.
 
+use crate::testing::Random;
 use crate::{
     Access, At, Builder, Clock, CodeMap, Compiler, FloatMode, FloatOp, Int, Layout, Machine, Next,
     Patience, Region, Sym, Width,
@@ -155,39 +156,7 @@ fn layout() -> Layout {
     }
 }
 
-#[derive(Clone)]
-struct Random(u64);
-
 impl Random {
-    fn next(&mut self) -> u32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 16) as u32
-    }
-    fn below(&mut self, n: u32) -> u32 {
-        self.next() % n
-    }
-    // Often one that finds mistakes.
-    fn value(&mut self) -> u32 {
-        const ODD: [u32; 13] = [
-            0,
-            1,
-            2,
-            31,
-            32,
-            0xff,
-            0x7fff,
-            0x8000,
-            0xffff_8000,
-            0x7fff_ffff,
-            0x8000_0000,
-            0xffff_fffe,
-            u32::MAX,
-        ];
-        let any = self.next();
-        ODD.get(any as usize >> 8 & 31).copied().unwrap_or(any)
-    }
     // Mostly numbers close enough to each other to matter.
     fn float(&mut self) -> u32 {
         const ODD: [u32; 16] = [
@@ -473,12 +442,13 @@ impl Stage<u32> for Direct<'_> {
             self.repeat(at, or);
             return None;
         }
-        let before = self.board.map.hits();
-        self.store(rounded, value, width, None, at);
-        if self.board.map.changed(before) != 0 {
+        // It would overwrite the block that it is in.
+        let ram = &layout().regions[0];
+        if ram.contains(address) && SOURCE.contains(&(address & (RAM - 1))) {
             self.repeat(at, or);
             return None;
         }
+        self.store(rounded, value, width, None, at);
         Some(())
     }
     fn call(&mut self, id: u32, arg: u32, at: u32) -> u32 {
@@ -784,7 +754,6 @@ fn blocks_compute_what_the_operations_say() {
         let mut r = Random(round.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let mut expected = Board::new(&mut r.clone());
         let mut actual = Board::new(&mut r);
-        expected.map.mark(SOURCE.start, SOURCE.end);
         let mut direct = Direct {
             start: 0,
             board: &mut expected,

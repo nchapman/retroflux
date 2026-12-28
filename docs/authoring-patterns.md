@@ -25,6 +25,7 @@ cargo run --locked -qp retroflux-lab -- inspect-state lamp.json --component lamp
 | Need | Choose | Keep in the machine |
 |---|---|---|
 | CPU execution | [retroflux-cpu](#write-a-cpu) | fetch, state, access order, faults and retirement |
+| Generated code for a CPU that is too slow to interpret | [retroflux-recompiler](recompiler.md) | interpreter, decoding, cycle costs, faults, devices and event timing |
 | Stable binary snapshots | [retroflux-state](state-codecs.md) | version policy, valid combinations, commit after validation |
 | Banked addresses or persistent transfers | [SDK storage](storage.md) | selection, side effects, ownership boundaries |
 | Fractional clocks, epoch, entropy or sampled input | [retroflux-time](time.md) | deadlines, rate changes and external input policy |
