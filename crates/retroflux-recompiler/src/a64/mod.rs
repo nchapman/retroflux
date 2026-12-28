@@ -243,15 +243,24 @@ impl Assembler for Asm {
     fn write_slots(&mut self, writes: &[(u8, Place)]) {
         let mut rest = writes;
         while let [(slot, value), tail @ ..] = rest {
+            let offset = u32::from(*slot) * 4;
             if let Place::Held(r) = value
                 && r.is_float()
             {
-                self.write_slot((*slot).into(), Operand::Reg(*r));
-                rest = tail;
+                if let [(next, Place::Held(second)), after @ ..] = tail
+                    && *next == slot + 1
+                    && offset <= FURTHEST_PAIR
+                    && second.is_float()
+                {
+                    self.e.stp_s(s(*r), s(*second), REGISTERS, offset);
+                    rest = after;
+                } else {
+                    self.write_slot((*slot).into(), Operand::Reg(*r));
+                    rest = tail;
+                }
                 continue;
             }
             let first = self.settled(*value, T1);
-            let offset = u32::from(*slot) * 4;
             if let [(next, second), after @ ..] = tail
                 && *next == slot + 1
                 && offset <= FURTHEST_PAIR

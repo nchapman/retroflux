@@ -279,6 +279,10 @@ impl Encoder {
         debug_assert!(offset.is_multiple_of(4) && offset < 256);
         self.put(0x2900_0000 | (offset / 4) << 15 | u.0 << 10 | base << 5 | t.0);
     }
+    pub(super) fn stp_s(&mut self, t: S, u: S, base: u32, offset: u32) {
+        debug_assert!(offset.is_multiple_of(4) && offset < 256);
+        self.put(0x2d00_0000 | (offset / 4) << 15 | u.0 << 10 | base << 5 | t.0);
+    }
     pub(super) fn ldr_x(&mut self, t: u32, base: u32, offset: u32) {
         debug_assert!(offset.is_multiple_of(8) && offset < 4096 * 8);
         self.put(0xf940_0000 | (offset / 8) << 10 | base << 5 | t);
