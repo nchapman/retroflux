@@ -97,9 +97,9 @@ impl Misses {
     }
 
     /// Where a block starts to name its sources.
-    pub(crate) fn add_sources(&mut self, sources: &[(u32, u32)]) -> (u32, u32) {
+    pub(crate) fn add_sources(&mut self, sources: impl Iterator<Item = (u32, u32)>) -> (u32, u32) {
         let start = self.sources.len() as u32;
-        self.sources.extend_from_slice(sources);
+        self.sources.extend(sources);
         (start, self.sources.len() as u32)
     }
 

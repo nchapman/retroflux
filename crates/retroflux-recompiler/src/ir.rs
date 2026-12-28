@@ -3,6 +3,7 @@
 use crate::{FloatMode, FloatOp, Int};
 use retroflux_cpu::Word;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::{BitAnd, BitOr, BitXor, Not};
 
@@ -395,11 +396,46 @@ pub(crate) struct Block {
     writes: Vec<(u8, Arg)>,
     pub dots: Vec<Vec<[Arg; 2]>>,
     pub sources: Vec<(u32, u32)>,
+    /// Words beside the code that it uses, by offset.
+    pub constants: Vec<u32>,
+    /// Those of them that it reads whenever it starts, and so need not go for.
+    /// `sources` has the rest.
+    pub read: Vec<u32>,
     // When the last instruction starts. It may take no time.
     last_start: u32,
 }
 
 impl Block {
+    /// All memory that it may not write to and go on.
+    pub fn itself(&self) -> impl Iterator<Item = (u32, u32)> {
+        let read = self.read.iter().map(|&at| (at, at + 4));
+        self.sources.iter().copied().chain(read)
+    }
+
+    /// Whether the guest cannot tell this block, which reads constants, from
+    /// `other`, which holds them all. It can if one of them decides how the
+    /// block goes on.
+    pub fn stands_for(&self, other: &Self) -> bool {
+        let same = |a: Arg, b: Arg| match (a, b) {
+            (Arg::Imm(a), Arg::Imm(b)) => a == b,
+            (Arg::Val(_), Arg::Val(_)) => true,
+            _ => false,
+        };
+        let words = |block: &Self| -> BTreeSet<u32> {
+            let sources = block.itself();
+            sources
+                .flat_map(|(start, end)| (start..end).step_by(4))
+                .collect()
+        };
+        words(self) == words(other)
+            && self.longest() == other.longest()
+            && self.leaves.len() == other.leaves.len()
+            && self.leaves.iter().zip(&other.leaves).all(|(a, b)| {
+                let rest = |leave: &Leave| (leave.context, leave.cost, leave.next);
+                same(a.target, b.target) && rest(a) == rest(b)
+            })
+    }
+
     /// The registers to write back, and with what.
     pub fn writes(&self, leave: &Leave) -> &[(u8, Arg)] {
         let (start, end) = leave.writes;
@@ -451,6 +487,8 @@ impl Builder {
         block.writes.clear();
         block.dots.clear();
         block.sources.clear();
+        block.constants.clear();
+        block.read.clear();
         block.last_start = 0;
         inner.slots.clear();
         inner.slots.resize(slots, Slot::default());
@@ -458,6 +496,23 @@ impl Builder {
         inner.undo.clear();
         inner.slower.clear();
         inner.later.clear();
+    }
+
+    /// Read these constants as the block starts, instead of holding them. What
+    /// writes to them while it runs then makes no difference, as if it did.
+    pub(crate) fn read_first(&self, constants: &[u32], (region, base): (u8, u32)) {
+        for &at in constants {
+            let access = Access {
+                width: Width::Word,
+                region: Some(region),
+                extra: None,
+                clock: 0,
+                note: 0,
+                retry: None,
+            };
+            self.load(Sym::Imm(base | at), false, access);
+            self.0.borrow_mut().block.read.push(at);
+        }
     }
 
     pub(crate) fn block(&mut self) -> &Block {
@@ -914,6 +969,29 @@ impl Builder {
             Some(last) if last.1 == start => last.1 = end,
             _ => inner.block.sources.push((start, end)),
         }
+    }
+
+    /// A word beside the code that is not expected to change, by offset into
+    /// the [`crate::CodeMap`], and what is there now. Use this rather than
+    /// [`Self::source`] and the value itself: some programs keep variables
+    /// there, and then the block reads it whenever it starts.
+    ///
+    /// # Panics
+    /// If the offset is not that of a word.
+    pub fn constant(&self, at: u32, value: u32) -> Sym<'_> {
+        assert!(at.is_multiple_of(4), "constants are whole words");
+        let mut inner = self.0.borrow_mut();
+        let block = &mut inner.block;
+        if !block.constants.contains(&at) {
+            block.constants.push(at);
+        }
+        // They are the first operations, in the same order.
+        if let Some(i) = block.read.iter().position(|&read| read == at) {
+            return Sym::Val(self, i as u32);
+        }
+        drop(inner);
+        self.source(at, at + 4);
+        Sym::Imm(value)
     }
 
     /// Remember this point, in case what follows cannot be recorded. This is

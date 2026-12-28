@@ -79,6 +79,12 @@ impl CodeMap {
         }
     }
 
+    /// Have generated code ask before it writes anywhere near `offset`, though
+    /// nothing has to go if that changes.
+    pub(crate) fn watch(&mut self, offset: u32) {
+        self.pages[(offset >> PAGE) as usize] = 1;
+    }
+
     pub(crate) fn clear_page(&mut self, page: u32) {
         self.pages[page as usize] = 0;
         self.words[page as usize] = 0;
