@@ -17,6 +17,8 @@ const BLOCKS: u32 = 64;
 const PAD: u32 = 0x1f80_0000;
 const QUEUES: u32 = 0xe000_0000;
 const DEVICE: u32 = 0x8000_0000;
+/// The machine refuses these, so the block has to be interpreted.
+const REFUSED: u32 = 0x9000_0000;
 const HIGH: u32 = 0x0c00_0000;
 const SLOTS: usize = 64;
 const LINES: usize = 64;
@@ -46,6 +48,13 @@ const NEVER: Patience = Patience {
     least: u32::MAX,
     most: u32::MAX,
     cycles: 1,
+};
+
+/// As cores have it: a block first shows which of its accesses miss.
+const WARM: Patience = Patience {
+    least: 4,
+    most: 64,
+    cycles: 128,
 };
 
 /// Generates code at once, and goes round for long enough to forget that.
@@ -80,10 +89,25 @@ const CASES: &[Case] = &[
         block: vectors,
         ..USUAL
     },
+    Case {
+        name: "modes",
+        block: modes,
+        ..USUAL
+    },
+    Case {
+        name: "updates",
+        block: updates,
+        ..USUAL
+    },
     // Memory where it is expected.
     Case {
         name: "memory-near",
         block: memory_near,
+        ..USUAL
+    },
+    Case {
+        name: "memory-pairs",
+        block: memory_pairs,
         ..USUAL
     },
     Case {
@@ -97,7 +121,17 @@ const CASES: &[Case] = &[
         block: memory_high,
         ..USUAL
     },
-    // And where it is not.
+    Case {
+        name: "memory-known",
+        block: memory_known,
+        ..USUAL
+    },
+    Case {
+        name: "memory-narrow",
+        block: memory_narrow,
+        ..USUAL
+    },
+    // And where it is not, which these find out too late.
     Case {
         name: "memory-other",
         block: memory_other,
@@ -110,6 +144,25 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "misses-apart",
+        block: misses_apart,
+        ..USUAL
+    },
+    // The same, but known when generating code.
+    Case {
+        name: "foreseen-other",
+        patience: WARM,
+        block: memory_other,
+        ..USUAL
+    },
+    Case {
+        name: "foreseen-near",
+        patience: WARM,
+        block: misses_near,
+        ..USUAL
+    },
+    Case {
+        name: "foreseen-apart",
+        patience: WARM,
         block: misses_apart,
         ..USUAL
     },
@@ -142,6 +195,12 @@ const CASES: &[Case] = &[
         block: queue,
         ..USUAL
     },
+    Case {
+        name: "bursts-called",
+        layout: bursts,
+        block: queue,
+        ..USUAL
+    },
     // From block to block.
     Case {
         name: "branches",
@@ -151,6 +210,17 @@ const CASES: &[Case] = &[
     Case {
         name: "jumps",
         block: jumps,
+        ..USUAL
+    },
+    Case {
+        name: "contexts",
+        block: contexts,
+        ..USUAL
+    },
+    Case {
+        name: "refused",
+        runs: (1, 640),
+        block: refused,
         ..USUAL
     },
     Case {
@@ -178,6 +248,29 @@ const CASES: &[Case] = &[
         before: forget,
         block: chain,
         runs: (1, 640),
+        ..USUAL
+    },
+    Case {
+        name: "generate-long",
+        before: forget,
+        runs: (1, 10),
+        block: long,
+        ..USUAL
+    },
+    Case {
+        name: "generate-many",
+        before: forget,
+        runs: (1, MANY as u64),
+        block: many,
+        ..USUAL
+    },
+    // Runs each block often enough to generate it, but not at once.
+    Case {
+        name: "warm-up",
+        before: forget,
+        patience: WARM,
+        runs: (1, 44_800),
+        block: chain,
         ..USUAL
     },
     Case {
@@ -285,7 +378,7 @@ impl Machine for Board {
         }
     }
     fn load(&mut self, clock: &mut Clock<'_>, address: u32, _: u32, _: u8) -> Option<u32> {
-        Some(address ^ clock.now() as u32)
+        (address < REFUSED).then(|| address ^ clock.now() as u32)
     }
     fn store(&mut self, _: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()> {
         // What touches code comes here too.
@@ -507,6 +600,75 @@ fn vectors(_: &Board, b: &Builder, pc: u32) {
     again(b, pc);
 }
 
+/// Floats that come from memory, in modes that change on the way.
+fn modes(_: &Board, b: &Builder, pc: u32) {
+    let mode = |toward_zero| FloatMode {
+        toward_zero,
+        flush: true,
+    };
+    let half = Sym::Imm(0.5f32.to_bits());
+    let one = Sym::Imm(1f32.to_bits());
+    let base = b.get(POINTER);
+    for n in 0..4 {
+        let word = access(b, pc, Width::Word, 0);
+        let value = b.load(plus(base, 4 * n), false, word);
+        let value = b.float(FloatOp::MulAdd, mode(n % 2 == 1), [value, half, one]);
+        b.store(plus(base, 4 * n), value, word);
+        // Whatever the host is set to has to be right again after these.
+        if n == 1 {
+            b.set(COUNT, b.call(3, b.get(COUNT), 1));
+        } else if n == 2 {
+            let address = b.get(COUNT) & Sym::Imm(0xfffc) | Sym::Imm(DEVICE);
+            let value = b.load(address, false, word);
+            b.set(VALUES, b.get(VALUES) ^ value);
+        }
+    }
+    b.set(POINTER, plus(base, 16) & Sym::Imm(0xfffc) | Sym::Imm(DATA));
+    again(b, pc);
+}
+
+/// Several additions to each register, as a stack or an array gets.
+fn updates(_: &Board, b: &Builder, pc: u32) {
+    for n in 0..8 {
+        for k in 1..5 {
+            b.set(VALUES + n, plus(b.get(VALUES + n), 4 * k));
+        }
+    }
+    again(b, pc);
+}
+
+fn memory_known(_: &Board, b: &Builder, pc: u32) {
+    for n in 0..4 {
+        let slot = VALUES + n as usize;
+        let word = access(b, pc, Width::Word, 0);
+        // Too far from each other to be checked together.
+        let value = b.load(Sym::Imm(DATA + 0x400 * n), false, word);
+        let value = value.wrapping_add(b.get(slot));
+        b.store(Sym::Imm(DATA + 0x400 * n + 0x200), value, word);
+        b.set(slot, plus(value, 1));
+    }
+    again(b, pc);
+}
+
+fn memory_narrow(_: &Board, b: &Builder, pc: u32) {
+    for n in 0..4 {
+        let address = b.get(POINTERS + n as usize);
+        let (width, low) = if n % 2 == 0 {
+            (Width::Byte, 3)
+        } else {
+            (Width::Half, 2)
+        };
+        let part = access(b, pc, width, 0);
+        let value = b.load(address | Sym::Imm(low), n < 2, part);
+        let to = address ^ Sym::Imm(0x8000) | Sym::Imm(low);
+        b.store(to, value.wrapping_add(address), part);
+        let slot = VALUES + n as usize;
+        b.set(slot, b.get(slot) ^ value);
+        wander(b, address, n);
+    }
+    again(b, pc);
+}
+
 fn memory_near(_: &Board, b: &Builder, pc: u32) {
     let base = b.get(POINTER);
     let mut sum = b.get(VALUES);
@@ -520,6 +682,18 @@ fn memory_near(_: &Board, b: &Builder, pc: u32) {
     b.set(VALUES, sum);
     let next = plus(base, 64) & Sym::Imm(0xffc0);
     b.set(POINTER, next | Sym::Imm(DATA));
+    again(b, pc);
+}
+
+/// Changes words in place, so that few accesses share a check.
+fn memory_pairs(_: &Board, b: &Builder, pc: u32) {
+    for n in 0..4 {
+        let address = b.get(POINTERS + n as usize);
+        let word = access(b, pc, Width::Word, 0);
+        let value = b.load(address, false, word);
+        b.store(address, plus(value, n + 1), word);
+        wander(b, address, n);
+    }
     again(b, pc);
 }
 
@@ -672,19 +846,39 @@ fn branches(_: &Board, b: &Builder, pc: u32) {
 
 /// As returns and tables do.
 fn jumps(_: &Board, b: &Builder, pc: u32) {
+    jumps_to(b, pc, BLOCKS);
+}
+
+fn jumps_to(b: &Builder, pc: u32, blocks: u32) {
     let value = b.get(VALUES);
     let next = value.shl(Sym::Imm(2)).wrapping_add(value);
     let next = plus(next, 2 * number(pc) + 1);
     b.set(VALUES, next);
-    let offset = next.shr(Sym::Imm(8)) & Sym::Imm((BLOCKS - 1) * STRIDE);
+    let offset = next.shr(Sym::Imm(8)) & Sym::Imm((blocks - 1) * STRIDE);
     b.exit(plus(offset, CODE), 3, None);
 }
 
+/// As returns do between modes that change what the code means.
+fn contexts(_: &Board, b: &Builder, pc: u32) {
+    b.set_context(b.context() % 3 + 1);
+    jumps_to(b, pc, 16);
+}
+
+fn refused(_: &Board, b: &Builder, pc: u32) {
+    mix(b, 0, 4);
+    let word = access(b, pc, Width::Word, 0);
+    let address = b.get(COUNT) & Sym::Imm(0xfc) | Sym::Imm(REFUSED);
+    b.set(COUNT, b.load(address, false, word));
+    again(b, pc);
+}
+
 fn cache_lines(_: &Board, b: &Builder, pc: u32) {
-    // Half of the lines are shared by two blocks.
-    for n in 0..2 {
-        let line = (number(pc) + 24 * n) % LINES as u32;
-        b.fetch(line as usize, number(pc) << 4, 0, 4);
+    let n = number(pc);
+    // Every other block starts within a line that is there by then.
+    b.fetch(n as usize / 2, (n / 2 + 1) << 4, n as u8 % 2 * 2, 4);
+    if n.is_multiple_of(8) {
+        // Several use this one, so it never is.
+        b.fetch(LINES - 1, (n + 1) << 4, 0, 4);
     }
     b.set(VALUES, plus(b.get(VALUES), 1));
     b.exit(Sym::Imm(place(number(pc) + 1)), 2, None);
@@ -701,6 +895,28 @@ fn chain(_: &Board, b: &Builder, pc: u32) {
     let flag = value.less_unsigned(Sym::Imm(0x100));
     b.exit_if(flag, place(n + 1), 10, Some((VALUES, value)));
     b.exit(Sym::Imm(place(n + 1)), 10, None);
+}
+
+/// Work for whatever looks at all operations, or at all accesses, for each.
+fn long(_: &Board, b: &Builder, pc: u32) {
+    mix(b, 0, 200);
+    for n in 0..48 {
+        let slot = VALUES + n % 8;
+        let value = b.get(slot);
+        let address = value & Sym::Imm(0xfffc) | Sym::Imm(DATA);
+        let word = access(b, pc, Width::Word, 0);
+        b.set(slot, plus(value ^ b.load(address, false, word), 1));
+    }
+    again(b, pc);
+}
+
+const MANY: u32 = 1024;
+
+/// Work for whatever looks at all blocks for each.
+fn many(_: &Board, b: &Builder, pc: u32) {
+    b.set(VALUES, plus(b.get(VALUES), 1));
+    let next = (pc - CODE + 16) % (16 * MANY);
+    b.exit(Sym::Imm(CODE + next), 1, None);
 }
 
 fn constants(board: &Board, b: &Builder, pc: u32) {
@@ -734,7 +950,12 @@ fn run(case: &Case, rounds: u32, patience: Patience) -> Option<(u64, Stats)> {
                     Next::Run => {}
                     // There is no interpreter, so let the time pass.
                     Next::Finish => now = deadline,
-                    Next::Interpret => panic!("{}: refused at {pc:#x}", case.name),
+                    Next::Interpret => {
+                        assert_eq!(case.name, "refused");
+                        // Does as much as an interpreter has to here.
+                        at = At::from(place(number(at.pc) + 1));
+                        now += 1;
+                    }
                 }
             }
         }
@@ -773,7 +994,7 @@ mod tests {
             // Otherwise it measures something else.
             assert_eq!(
                 stats.blocks == 0,
-                case.name == "first-runs",
+                case.patience.least == u32::MAX,
                 "{}",
                 case.name
             );
@@ -794,6 +1015,16 @@ mod tests {
         assert_eq!(stats("rewrites").unwrap().discarded, 99);
         // Not each time that one changed.
         assert!((1..100).contains(&stats("constants").unwrap().discarded));
+        assert_eq!(
+            stats("generate-many").unwrap().blocks,
+            100 * u64::from(MANY)
+        );
+        assert_eq!(stats("warm-up").unwrap().blocks, 6400);
+        assert_eq!(stats("foreseen-near").unwrap().blocks, 1);
+        // The first one ran in another context as well.
+        assert_eq!(stats("contexts").unwrap().blocks, 3 * 16 + 1);
+        // Enters again each time.
+        assert!(stats("refused").unwrap().runs > 10_000);
         for name in ["integers", "memory-near", "beside-code", "calls"] {
             let stats = stats(name).unwrap();
             assert_eq!((stats.blocks, stats.discarded), (1, 0), "{name}");

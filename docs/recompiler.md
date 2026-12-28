@@ -92,22 +92,34 @@ Each needs a guest to test it, or a measurement that asks for it.
 `mise run recompiler:check` tests the crate on this host. The
 [workflow](../.github/workflows/recompiler.yml) repeats it on ARM64 and x86-64,
 and runs the 32-bit ARM code under emulation. Emulation shows that code is
-right, not that it is fast.
+right, not that it is fast. Do not test x86-64 that way: QEMU 10 decides before
+rounding whether to flush a result, and processors after it.
 
 Tests compare random operations and random programs with a plain
 interpreter. Before trusting a new test, plant a mistake and see that it fails.
 
 `mise run recompiler:bench -- --base <known-good>` shows what a change costs. It
 builds both versions with today's [cases](../crates/retroflux-recompiler/examples/recompiler_bench.rs),
-small guest programs that each stress one path: memory that hits or misses,
+small guest programs that each stress a few paths: memory that hits or misses,
 calls, bursts, jumps, generating code and so on. It fails if a guest ends in
-another state, or if a case takes 10% more host instructions (`--limit`).
+another state, if a case takes 10% more host instructions (`--limit`), or if all
+of them together take 2% more (`--mean-limit`). It names cases that got more
+than 2% slower, which a change should explain.
+
 Instructions repeat where times do not: two copies of one build differ by less
-than 1% on macOS, except in the smallest case (2%), and not at all on Linux,
-which needs Valgrind. The workflow compares each change with its first parent on
-Linux ARM64, Linux x86-64 and 32-bit ARM. Windows and macOS share those code
-generators, and are not counted there. If the old version cannot build today's
-cases, it runs its own, and those that changed since are left out by name.
+than 1% on a quiet Mac, except in the smallest cases (3%), and not at all on
+Linux, which needs Valgrind. The workflow compares each pull request with its
+target, and each push with what was there before, on Linux ARM64, Linux x86-64
+and 32-bit ARM. Windows and macOS share those code generators, and are not
+counted there. Many small steps can still add up, so compare with the last
+release before the next one.
+
+If the old version cannot build today's cases, it runs its own. Give a case
+another name when you change what it does, so that the two are not compared.
+
+No case covers a full code cache, accesses that take any address
+(`Builder::retry` with `rounds`), or x86-64 processors without fused
+multiply-add.
 
 That finds large regressions, not all of them. It does not see caches, branch
 prediction or how often a game takes each path. So changes to the generated code

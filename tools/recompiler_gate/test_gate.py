@@ -17,6 +17,7 @@ class Fake:
 
     enough = 1000
     trials = 3
+    share = 2
     first = 8
 
     def __init__(self, costs, states=None):
@@ -48,9 +49,9 @@ class GateTests(unittest.TestCase):
     def test_a_large_slowdown_or_another_state_is_a_problem(self):
         costs = {'old': {'a': 100, 'b': 100, 'c': 100}, 'new': {'a': 111, 'b': 109, 'c': 50}}
         rows, _ = compare(Fake(costs), 'old', 'new')
-        self.assertEqual(list(problems(rows, 10)), ['a: +11.0% instructions'])
+        self.assertEqual(list(problems(rows, 10, 100)), ['a: +11.0% instructions'])
         rows, _ = compare(Fake(costs, {'new': 'other'}), 'old', 'new', only=['c'])
-        self.assertEqual(list(problems(rows, 10)), ['c: the guest ends in another state'])
+        self.assertEqual(list(problems(rows, 10, 100)), ['c: the guest ends in another state'])
         self.assertIn('**another state**', markdown(rows))
 
     def test_noise_does_not_decide_how_long_to_run(self):
@@ -67,26 +68,46 @@ class GateTests(unittest.TestCase):
         self.assertEqual(compare(fake, 'old', 'new')[0][0]['change'], 0)
         self.assertLess(fake.most, 20_000)
 
-    def main(self, fake, own):
-        built = [('old', own), 'new']
+    def main(self, fake, changed=1):
+        """Exit code, and what it printed."""
+        done = mock.Mock(stdout='1234\n', returncode=changed)
         with mock.patch.object(gate, 'counter', return_value=fake), \
-                mock.patch.object(gate, 'build_base', return_value=built[0]), \
-                mock.patch.object(gate, 'build', return_value=built[1]), \
-                contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(gate, 'build_base', return_value='old'), \
+                mock.patch.object(gate, 'build', return_value='new'), \
+                mock.patch.object(gate.subprocess, 'run', return_value=done), \
+                contextlib.redirect_stdout(io.StringIO()) as output, \
                 contextlib.redirect_stderr(io.StringIO()) as errors:
-            return gate.main([]), errors.getvalue()
+            return gate.main([]), output.getvalue() + errors.getvalue()
 
-    def test_another_state_fails_unless_the_case_changed(self):
+    def test_another_state_fails(self):
         fake = Fake({'old': {'a': 1}, 'new': {'a': 1}}, {'new': 'other'})
-        self.assertEqual(self.main(fake, own=False)[0], 2)
-        # Then nothing is left, which must not look like success either.
-        self.assertEqual(self.main(fake, own=True)[0], 1)
+        code, printed = self.main(fake)
+        self.assertEqual(code, 2)
+        self.assertIn('**a: the guest ends in another state**', printed)
+
+    def test_a_little_everywhere_fails(self):
+        names = 'abcdefgh'
+        fake = Fake({'old': dict.fromkeys(names, 100), 'new': dict.fromkeys(names, 103)})
+        code, printed = self.main(fake)
+        self.assertEqual(code, 2)
+        self.assertIn('all cases: +3.0%', printed)
+
+    def test_a_little_in_one_case_is_only_named(self):
+        fake = Fake({'old': dict.fromkeys('abcd', 100),
+                     'new': dict.fromkeys('abc', 100) | {'d': 105}})
+        code, printed = self.main(fake)
+        self.assertEqual(code, 0)
+        self.assertIn('Explain what got slower: d +5.0%', printed)
 
     def test_cases_that_were_left_out_are_named(self):
         fake = Fake({'old': {'a': 1}, 'new': {'a': 1, 'extra': 1}})
-        code, errors = self.main(fake, own=False)
+        code, printed = self.main(fake)
         self.assertEqual(code, 0)
-        self.assertIn('extra', errors)
+        self.assertIn('extra', printed)
+
+    def test_nothing_to_compare_does_not_pass(self):
+        fake = Fake({'old': {'a': 1}, 'new': {'a': 1}})
+        self.assertEqual(self.main(fake, changed=0)[0], 1)
 
     def test_a_failed_build_of_the_same_benchmark_is_an_error(self):
         def extract(root, revision, tree):

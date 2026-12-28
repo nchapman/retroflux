@@ -33,6 +33,8 @@ class Darwin:
     trials = 3
     # Rounds to leave out of the difference, with starting up and generating code.
     first = 8
+    # Of the processors, one in so many. A busy machine disturbs the count.
+    share = 2
 
     def run(self, binary, args):
         return _run([binary, *args]).stdout
@@ -47,6 +49,7 @@ class Valgrind(Darwin):
 
     enough = 1_000_000
     trials = 1
+    share = 1
 
     def count(self, binary, args):
         # Generated code changes, and so has to be looked at again.
@@ -60,7 +63,8 @@ class Emulated:
 
     enough = 100_000
     trials = 1
-    first = 2
+    share = 1
+    first = 1
     command = ('qemu-arm', '-L', '/usr/arm-linux-gnueabihf')
 
     def run(self, binary, args):
