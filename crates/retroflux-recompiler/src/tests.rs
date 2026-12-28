@@ -60,7 +60,20 @@ fn clobber() {
     }
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code, reason = "nothing else can say what is in a register")]
+fn clobber() {
+    // SAFETY: it changes nothing but registers that it says it does.
+    unsafe {
+        std::arch::asm!(
+            "mov r8d, 1", "mov r9d, 1", "mov r10d, 1", "mov r11d, 1",
+            out("r8") _, out("r9") _, out("r10") _, out("r11") _,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 fn clobber() {}
 
 // Generated code can leave the host's own arithmetic in another state.
@@ -957,6 +970,14 @@ fn blocks_that_go_to_each_other_compute_the_same() {
         assert!(actual.ram == expected.ram, "round {round}");
         assert!(actual.scratch == expected.scratch, "round {round}");
     }
+}
+
+/// Older processors cannot, and none that runs these tests is as old.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn processors_that_cannot_fuse_agree_about_floating_point() {
+    crate::host::WITHOUT_FMA.set(true);
+    hosts_agree_about_floating_point();
 }
 
 #[test]
@@ -2041,7 +2062,7 @@ fn bursts_wait_until_the_machine_is_asked() {
         board.registers[2] = first;
         board.waited = 0;
         assert_eq!(send(&mut board, &mut compiler, blocks), blocks as usize);
-        if cfg!(target_arch = "aarch64") {
+        if !cfg!(target_arch = "arm") {
             // Each call makes room again.
             assert_eq!(board.waited, (blocks - blocks / 33) as usize);
         }
@@ -2088,7 +2109,7 @@ fn bursts_go_straight_to_the_first_region() {
 
     send(&mut board, 0x100);
     assert!(board.ram == expected);
-    let called = usize::from(!cfg!(target_arch = "aarch64"));
+    let called = usize::from(cfg!(target_arch = "arm"));
     assert_eq!(board.received, called);
 
     // It could overwrite code that is close by, so the machine is called.
@@ -2104,10 +2125,10 @@ fn bursts_go_straight_to_the_first_region() {
 }
 
 /// Has no more of the second region than one burst.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 struct Small(Board);
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 impl Machine for Small {
     fn parts(&mut self) -> Parts<'_> {
         let mut parts = self.0.parts();
@@ -2132,7 +2153,7 @@ impl Machine for Small {
 }
 
 #[test]
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn a_region_can_be_as_small_as_a_burst() {
     let mut small = layout();
     small.regions[1].size = 32;

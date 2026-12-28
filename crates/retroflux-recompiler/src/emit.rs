@@ -119,8 +119,9 @@ pub(crate) trait Assembler: Sized {
     const DIVIDES: bool;
     /// Whether conditional branches reach all of the code memory.
     const REACHES_ALL: bool = true;
-    /// Whether [`Self::float`] can round `a * b + c` to the nearest.
-    const FUSES: bool;
+    /// Whether [`Self::float`] can round `a * b + c` to the nearest. Always the
+    /// same answer.
+    fn fuses() -> bool;
     /// Whether there is [`Self::transform`].
     const TRANSFORMS: bool;
 
@@ -449,7 +450,12 @@ impl Set {
     }
 
     fn iter(self) -> impl Iterator<Item = usize> {
-        (0..64).filter(move |&n| self.contains(n))
+        let mut rest = self.0;
+        std::iter::from_fn(move || {
+            let n = rest.trailing_zeros();
+            rest &= rest.checked_sub(1)?;
+            Some(n as usize)
+        })
     }
 }
 
@@ -837,7 +843,7 @@ fn find_groups(block: &Block, missed: &[bool], layout: &Layout, buffers: &mut Bu
 }
 
 fn fuses_in_rust(op: FloatOp, mode: FloatMode) -> bool {
-    op == FloatOp::MulAdd && !mode.toward_zero && !Asm::FUSES
+    op == FloatOp::MulAdd && !mode.toward_zero && !Asm::fuses()
 }
 
 // Results that are numbers, and whole words on their way to become operands.
