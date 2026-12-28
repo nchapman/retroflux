@@ -519,6 +519,146 @@ fn a_misaligned_address_is_refused_whether_or_not_it_is_known() {
     }
 }
 
+/// Has memory that is no region and does nothing else.
+struct Simple {
+    board: Board,
+    memory: [u8; 16],
+    /// How often it was asked the long way.
+    asked: u32,
+    /// The time at each access.
+    times: Vec<u64>,
+}
+
+impl Simple {
+    fn place(address: u32, width: u32) -> Option<std::ops::Range<usize>> {
+        let at = address.wrapping_sub(DEVICE) as usize;
+        (at < 16).then_some(at..at + width as usize)
+    }
+}
+
+impl Machine for Simple {
+    const SIMPLE: bool = true;
+
+    fn parts(&mut self) -> Parts<'_> {
+        self.board.parts()
+    }
+    fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> Option<u32> {
+        self.asked += 1;
+        self.simple_load(clock.now(), address, width, note)
+    }
+    fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()> {
+        self.asked += 1;
+        self.simple_store(clock.now(), address, width, value)
+            .then_some(())
+    }
+    fn simple_load(&mut self, now: u64, address: u32, width: u32, _: u8) -> Option<u32> {
+        self.times.push(now);
+        // The bits above are not part of the value.
+        let mut bytes = [0xff; 4];
+        bytes[..width as usize].copy_from_slice(&self.memory[Self::place(address, width)?]);
+        Some(u32::from_le_bytes(bytes))
+    }
+    fn simple_store(&mut self, now: u64, address: u32, width: u32, value: u32) -> bool {
+        let Some(place) = Self::place(address, width) else {
+            return false;
+        };
+        self.times.push(now);
+        self.memory[place].copy_from_slice(&value.to_le_bytes()[..width as usize]);
+        true
+    }
+    fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
+        0
+    }
+}
+
+#[test]
+fn memory_that_does_nothing_else_is_not_asked_the_long_way() {
+    // At an offset, and what a signed and an unsigned load get from there.
+    let cases = [
+        (Width::Byte, 3, 0x8000_0085, [0xffff_ff85, 0x85]),
+        (Width::Half, 6, 0x1234_9abc, [0xffff_9abc, 0x9abc]),
+        (Width::Word, 8, 0x8765_4321, [0x8765_4321; 2]),
+    ];
+    for (width, at, value, loaded) in cases {
+        for retries in [false, true] {
+            for mut compiler in compilers(false) {
+                let mut machine = Simple {
+                    board: Board::new(Device::Nothing),
+                    memory: [0; 16],
+                    asked: 0,
+                    times: Vec::new(),
+                };
+                for _ in 0..2 {
+                    machine.memory = [0; 16];
+                    machine.board.regs = vec![0, DEVICE + at, value, 0, 0, 5, 6, 0];
+                    let left = compiler.run(&mut machine, START, 1000, 1001, |_, builder| {
+                        let mut guest = each(|builder: &Builder, here: &Here<'_>| {
+                            let access = Access {
+                                width,
+                                region: None,
+                                extra: None,
+                                clock: here.clock,
+                                note: 0,
+                                retry: retries.then(|| here.retry(false)),
+                            };
+                            match here.pc - START {
+                                0 => builder.store(builder.get(1), builder.get(2), access),
+                                4 => builder.set(3, builder.load(builder.get(1), true, access)),
+                                8 => builder.set(4, builder.load(builder.get(1), false, access)),
+                                _ => {
+                                    // Both sides of the calls.
+                                    let sum = builder.get(5).wrapping_add(builder.get(6));
+                                    builder.set(5, sum);
+                                    return Flow::End;
+                                }
+                            }
+                            Flow::Next
+                        });
+                        record(&mut guest, builder, START.into(), 8);
+                    });
+                    assert_eq!(left.pc, START + 16);
+                    assert_eq!(machine.board.regs[3..6], [loaded[0], loaded[1], 11]);
+                    assert_eq!(machine.asked, 0, "{width:?} {retries}");
+                    assert_eq!(std::mem::take(&mut machine.times), [1000, 1001, 1002]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn even_simple_memory_leaves_it_to_the_interpreter_where_that_is_asked_for() {
+    // At a misaligned address, or for a load that always has to be.
+    for (at, loads) in [(1, false), (0, true)] {
+        for mut compiler in compilers(false) {
+            let mut machine = Simple {
+                board: Board::new(Device::Nothing),
+                memory: [7; 16],
+                asked: 0,
+                times: Vec::new(),
+            };
+            machine.board.regs[1] = DEVICE + at;
+            let left = compiler.run(&mut machine, START, 0, 1, |_, builder| {
+                let mut guest = each(|builder: &Builder, here: &Here<'_>| {
+                    let access = Access {
+                        width: Width::Half,
+                        region: Some(0),
+                        extra: None,
+                        clock: 0,
+                        note: 0,
+                        retry: Some(here.retry(loads)),
+                    };
+                    builder.set(2, builder.load(builder.get(1), false, access));
+                    Flow::End
+                });
+                record(&mut guest, builder, START.into(), 8);
+            });
+            assert_eq!((left.pc, left.next), (START, Next::Interpret));
+            assert_eq!((machine.board.regs[2], machine.asked), (0, 0));
+        }
+    }
+}
+
 /// Steps between two instructions that set r1, and records them wrongly.
 struct Wrong {
     board: Board,
