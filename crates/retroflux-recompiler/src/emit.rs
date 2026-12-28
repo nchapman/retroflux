@@ -546,6 +546,8 @@ struct Emit<'a> {
     table: &'a mut Misses,
     // Those of the block in the table, once something needs them.
     sources: Option<(u32, u32)>,
+    // Slots that both ways out of the end were written before they part, by bit.
+    shared: u128,
 }
 
 /// `at` is where the guest has the block, and `origin` where to place it.
@@ -581,6 +583,7 @@ pub(crate) fn block(
         ways,
         table,
         sources: None,
+        shared: 0,
     };
     let late = layout.exact.then(|| e.a.expect_time(block.longest()));
     for i in 0..block.ops.len() as u32 {
@@ -1128,6 +1131,9 @@ impl Emit<'_> {
                 self.result(i, None)?;
             }
             Op::ExitIf(cond, a, b, leave) => {
+                if let Some(&Op::Exit(other)) = self.block.ops.get(i as usize + 1) {
+                    self.write_shared(leave, other)?;
+                }
                 let a = self.read(a, &mut pins)?;
                 let b = self.read(b, &mut pins)?;
                 let at = self.a.branch_if(cond, a, b);
@@ -1717,10 +1723,30 @@ impl Emit<'_> {
         let leave = &block.leaves[leave as usize];
         let start = self.b.writes.len();
         for &(slot, value) in block.writes(leave) {
-            let place = self.place(value)?;
-            self.b.writes.push((slot, place));
+            if self.shared >> slot & 1 == 0 {
+                let place = self.place(value)?;
+                self.b.writes.push((slot, place));
+            }
         }
         Some((self.place(leave.target)?, start..self.b.writes.len()))
+    }
+
+    // Write what a block leaves with either way once, instead of in both.
+    fn write_shared(&mut self, leave: u32, other: u32) -> Option<()> {
+        let block = self.block;
+        let [writes, others] =
+            [leave, other].map(|leave| block.writes(&block.leaves[leave as usize]));
+        let start = self.b.writes.len();
+        let mut shared = 0;
+        for write in writes.iter().filter(|write| others.contains(write)) {
+            let place = self.place(write.1)?;
+            self.b.writes.push((write.0, place));
+            shared |= 1 << write.0;
+        }
+        self.a.write_slots(&self.b.writes[start..]);
+        self.b.writes.truncate(start);
+        self.shared = shared;
+        Some(())
     }
 
     fn exit(&mut self, leave: u32, target: Place, writes: &[(u8, Place)]) {
