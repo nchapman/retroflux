@@ -628,46 +628,60 @@ fn call<M, BURSTS>(runtime: *mut Runtime, id: u32, offset: u32, arg: u32) -> u32
 // An access that generated code could not do, with the registers that matter on
 // the stack. Returns where to go on.
 fn miss<M, BURSTS>(runtime: *mut Runtime, number: u32) -> usize {
-    // SAFETY: as for `load`.
-    let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
-    // SAFETY: `run` made this from what the compiler keeps, which nothing
-    // changes before generated code returns.
-    let misses = unsafe { &*runtime.misses };
-    let miss = misses.get(number);
-    // SAFETY: that is where generated code left them, which waits for us.
-    let address = unsafe { read(miss.address, runtime.stack) };
-    let value = match miss.kind {
-        Kind::Load { .. } => 0,
-        // SAFETY: as above.
-        Kind::Store { value } => unsafe { read(value, runtime.stack) },
-    };
-    if !M::SIMPLE {
-        return miss_fully::<M, BURSTS>(machine, runtime, misses, miss, [address, value]);
+    if M::SIMPLE {
+        // SAFETY: as for `load`.
+        let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
+        // SAFETY: `run` made this from what the compiler keeps, which nothing
+        // changes before generated code returns.
+        let miss = unsafe { &*runtime.misses }.get(number);
+        if miss_simply(machine, runtime, miss) {
+            return runtime.base + miss.back as usize;
+        }
     }
+    miss_fully::<M, BURSTS>(runtime, number)
+}
+
+}
+
+/// Returns whether that did it.
+#[inline(always)]
+fn miss_simply<M: Machine>(machine: &mut M, runtime: &Runtime, miss: &Miss) -> bool {
+    // SAFETY: that is where generated code left it, which waits for us.
+    let address = unsafe { read(miss.address, runtime.stack) };
     let again = miss.again.as_ref();
     if again.is_some_and(|again| address & again.low != 0) {
-        return miss_apart::<M, BURSTS>(machine, runtime, misses, miss, [address, value]);
+        return false;
     }
     let now = runtime.now_at(miss.about >> 16);
     let (width, note) = (miss.about & 0xff, (miss.about >> 8) as u8);
-    let done = match miss.kind {
-        Kind::Store { .. } => machine.simple_store(now, address, width, value),
-        Kind::Load { .. } if again.is_some_and(|again| again.loads) => false,
-        Kind::Load { to, signed, width: size } => {
-            let value = machine.simple_load(now, address, width, note);
-            if let (Some(to), Some(value)) = (to, value) {
-                // SAFETY: the generator chose a word on its stack for this.
-                unsafe { runtime.stack.add(to as usize).write(size.extend(value, signed)) };
-            }
-            value.is_some()
-        }
-    };
-    if done {
-        return runtime.base + miss.back as usize;
+    if let Kind::Store { value } = miss.kind {
+        // SAFETY: as above.
+        let value = unsafe { read(value, runtime.stack) };
+        return machine.simple_store(now, address, width, value);
     }
-    miss_apart::<M, BURSTS>(machine, runtime, misses, miss, [address, value])
-}
-
+    if again.is_some_and(|again| again.loads) {
+        return false;
+    }
+    let Some(value) = machine.simple_load(now, address, width, note) else {
+        return false;
+    };
+    // Look again at what to do with it. To keep that meanwhile would mean to
+    // save more registers, which takes longer than a simple access.
+    if let Kind::Load {
+        to: Some(to),
+        signed,
+        width,
+    } = miss.kind
+    {
+        // SAFETY: the generator chose a word on its stack for this.
+        unsafe {
+            runtime
+                .stack
+                .add(to as usize)
+                .write(width.extend(value, signed))
+        };
+    }
+    true
 }
 
 // Most machines have no bursts, and calls are frequent. So those that have none
@@ -717,27 +731,22 @@ unsafe fn read(kept: Kept, stack: *const u32) -> u32 {
     }
 }
 
-// Even to save the registers that the rest needs takes longer than a simple
-// access.
+// Finds everything out once more, so that `miss` has nothing to keep for it.
 #[inline(never)]
-fn miss_apart<M: Machine, const BURSTS: bool>(
-    machine: &mut M,
-    runtime: &mut Runtime,
-    misses: &Misses,
-    miss: &Miss,
-    values: [u32; 2],
-) -> usize {
-    miss_fully::<M, BURSTS>(machine, runtime, misses, miss, values)
-}
-
-#[inline(always)]
-fn miss_fully<M: Machine, const BURSTS: bool>(
-    machine: &mut M,
-    runtime: &mut Runtime,
-    misses: &Misses,
-    miss: &Miss,
-    values: [u32; 2],
-) -> usize {
+fn miss_fully<M: Machine, const BURSTS: bool>(runtime: *mut Runtime, number: u32) -> usize {
+    // SAFETY: as in `miss`, which calls this last.
+    let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
+    // SAFETY: as in `miss`.
+    let misses = unsafe { &*runtime.misses };
+    let miss = misses.get(number);
+    // SAFETY: as in `miss_simply`.
+    let values = unsafe {
+        let value = match miss.kind {
+            Kind::Load { .. } => 0,
+            Kind::Store { value } => read(value, runtime.stack),
+        };
+        [read(miss.address, runtime.stack), value]
+    };
     let stack = runtime.stack;
     let again = miss.again.as_ref();
     let (width, note) = (miss.about & 0xff, (miss.about >> 8) as u8);
@@ -768,7 +777,7 @@ fn miss_fully<M: Machine, const BURSTS: bool>(
                 let value = machine.load(&mut clock, address, width, note);
                 refused = value.is_none();
                 if let (Some(to), Some(value)) = (to, value) {
-                    // SAFETY: as in `miss`.
+                    // SAFETY: as in `miss_simply`.
                     unsafe { stack.add(to as usize).write(size.extend(value, signed)) };
                 }
             }
@@ -790,7 +799,7 @@ fn miss_fully<M: Machine, const BURSTS: bool>(
     if let (true, Some(again)) = (refused, again) {
         let registers = machine.parts().registers;
         for &(slot, kept) in misses.writes(again) {
-            // SAFETY: as in `miss`.
+            // SAFETY: as in `miss_simply`.
             registers[usize::from(slot)] = unsafe { read(kept, stack) };
         }
         runtime.budget = runtime.budget.wrapping_sub(again.cost as i32);
