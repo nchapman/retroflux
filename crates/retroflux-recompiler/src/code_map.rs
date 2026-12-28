@@ -97,8 +97,9 @@ impl CodeMap {
         self.hits.clear();
     }
 
-    /// Whether there may be compiled words around `offset`.
-    pub(crate) fn has_code(&self, offset: u32) -> bool {
+    /// Whether there may be compiled words in the 256 bytes around `offset`. If
+    /// not, there is no need to tell of writes there.
+    pub fn has_code(&self, offset: u32) -> bool {
         self.pages[(offset >> PAGE) as usize] != 0
     }
 
