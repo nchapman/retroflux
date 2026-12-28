@@ -27,6 +27,7 @@ impl Code {
         &mut self,
         _: At,
         _: &Block,
+        _: &[bool],
         _: &crate::Layout,
         _: u32,
     ) -> Result<u32, Refused> {

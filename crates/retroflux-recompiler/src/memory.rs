@@ -57,11 +57,13 @@ impl Code {
         self.misses.clear();
     }
 
-    /// Returns where the block starts.
+    /// Returns where the block starts. `missed` says which of its operations
+    /// are likely to miss their region.
     pub(crate) fn emit(
         &mut self,
         at: At,
         block: &Block,
+        missed: &[bool],
         layout: &Layout,
         first: u32,
     ) -> Result<u32, Refused> {
@@ -72,6 +74,7 @@ impl Code {
         let done = emit::block(
             at,
             block,
+            missed,
             layout,
             first,
             entry,

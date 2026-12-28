@@ -16,6 +16,8 @@ struct Direct<'a, M> {
     block: &'a Block,
     // The result of each operation so far.
     values: &'a mut [u32],
+    // Whether each ever missed its region.
+    missed: &'a mut [bool],
 }
 
 /// `None` if the core has to repeat the instruction.
@@ -27,6 +29,7 @@ pub(crate) fn run<M: Machine>(
     machine: &mut M,
     runtime: &mut Runtime,
     values: &mut Vec<u32>,
+    missed: &mut [bool],
 ) {
     values.resize(block.ops.len().max(values.len()), 0);
     let mut direct = Direct {
@@ -35,9 +38,10 @@ pub(crate) fn run<M: Machine>(
         layout,
         block,
         values,
+        missed,
     };
     for (i, op) in block.ops.iter().enumerate() {
-        match direct.op(op) {
+        match direct.op(i, op) {
             Ok(value) => direct.values[i] = value,
             Err(leave) => return direct.leave(leave),
         }
@@ -55,7 +59,7 @@ impl<M: Machine> Direct<'_, M> {
 
     // The result, or 0 without one, or else where to leave the block.
     #[inline(always)]
-    fn op(&mut self, op: &Op) -> Result<u32, u32> {
+    fn op(&mut self, i: usize, op: &Op) -> Result<u32, u32> {
         Ok(match *op {
             Op::Get(slot) => self.machine.parts().registers[usize::from(slot)],
             Op::Put(slot, value) => {
@@ -88,12 +92,12 @@ impl<M: Machine> Direct<'_, M> {
                 mode.dot(&known[..terms.len()])
             }
             Op::Load(access, address, signed) => {
-                let value = self.load(&access, address);
+                let value = self.load(i, &access, address);
                 let value = value.ok_or_else(|| repeat(&access))?;
                 access.width.extend(value, signed)
             }
             Op::Store(access, address, value) => {
-                let done = self.store(&access, address, self.value(value));
+                let done = self.store(i, &access, address, self.value(value));
                 done.map(|()| 0).ok_or_else(|| repeat(&access))?
             }
             Op::Call { id, arg, clock } => {
@@ -188,7 +192,7 @@ impl<M: Machine> Direct<'_, M> {
         }
     }
 
-    fn load(&mut self, access: &Access, arg: Arg) -> Done<u32> {
+    fn load(&mut self, i: usize, access: &Access, arg: Arg) -> Done<u32> {
         let address = self.value(arg);
         let width = access.width.bytes();
         if let Some((region, at)) = self.find(access, arg, address) {
@@ -198,6 +202,7 @@ impl<M: Machine> Direct<'_, M> {
             self.charge_extra(access, region);
             return Some(u32::from_le_bytes(bytes));
         }
+        self.missed[i] = true;
         if self.is_refused(access, arg, address, true) {
             return None;
         }
@@ -208,7 +213,7 @@ impl<M: Machine> Direct<'_, M> {
         value
     }
 
-    fn store(&mut self, access: &Access, arg: Arg, value: u32) -> Done<()> {
+    fn store(&mut self, i: usize, access: &Access, arg: Arg, value: u32) -> Done<()> {
         let address = self.value(arg);
         let width = access.width.bytes();
         if let Some((region, at)) = self.find(access, arg, address) {
@@ -221,6 +226,7 @@ impl<M: Machine> Direct<'_, M> {
                 return Some(());
             }
         }
+        self.missed[i] = true;
         if self.is_refused(access, arg, address, false) {
             return None;
         }
