@@ -62,7 +62,7 @@ impl Bin {
 }
 
 impl Cond {
-    fn negate(self) -> Self {
+    pub(crate) fn negate(self) -> Self {
         match self {
             Self::Eq => Self::Ne,
             Self::Ne => Self::Eq,

@@ -494,8 +494,14 @@ impl Encoder {
         self.put(0xd65f_03c0);
     }
 
-    pub(super) fn branch(from: u32, to: u32) -> u32 {
-        0x1400_0000 | to.wrapping_sub(from) & 0x03ff_ffff
+    /// The same branch to another place.
+    pub(super) fn redirect(branch: u32, from: u32, to: u32) -> u32 {
+        let distance = to.wrapping_sub(from);
+        if branch >> 26 == 5 {
+            0x1400_0000 | distance & 0x03ff_ffff
+        } else {
+            branch & !(0x7_ffff << 5) | (distance & 0x7_ffff) << 5
+        }
     }
     /// Branch by a distance in instructions.
     pub(super) fn b_by(&mut self, distance: u32) {

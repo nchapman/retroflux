@@ -89,6 +89,9 @@ pub(crate) struct Branch {
     pub site: u32,
     /// Where it leads while there is no such block.
     pub home: u32,
+    /// For one that does not reach everything: where the branch at `home` goes
+    /// meanwhile. That one does.
+    pub over: Option<u32>,
 }
 
 /// By which site generated code left, and what comes next, in one number. The
@@ -1260,7 +1263,7 @@ impl Compiler {
         let block = &mut self.blocks[target as usize];
         if let Body::Generated(entry) = block.body {
             site.linked = true;
-            self.code.link(branch.site, entry);
+            self.code.link(branch, entry);
             block.incoming.push(id);
         }
     }

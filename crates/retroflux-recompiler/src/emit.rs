@@ -117,6 +117,8 @@ pub(crate) trait Assembler: Sized {
     const STACK: u32;
     /// Whether [`Self::bin`] can divide. Otherwise [`Function::Divide`] does.
     const DIVIDES: bool;
+    /// Whether conditional branches reach all of the code memory.
+    const REACHES_ALL: bool = true;
     /// Whether [`Self::float`] can round `a * b + c` to the nearest.
     const FUSES: bool;
     /// Whether there is [`Self::transform`].
@@ -133,7 +135,13 @@ pub(crate) trait Assembler: Sized {
     /// if the runtime knows already for what address and site.
     fn trampoline(&mut self) -> (u32, u32);
     /// What to write at which position to make a site jump to `to`.
-    fn link(site: u32, to: u32) -> (u32, [u8; 4]);
+    fn link(site: u32, to: u32, was: [u8; 4]) -> (u32, [u8; 4]);
+    /// Whether a conditional branch at `site` can do that.
+    fn reaches(_site: u32, _to: u32) -> bool {
+        true
+    }
+    /// Where the branch is that has just been written.
+    fn site(&self, label: Label) -> u32;
 
     fn set(&mut self, d: R, n: u32);
     fn copy(&mut self, d: R, from: R);
@@ -271,6 +279,27 @@ struct End {
     site: Option<u32>,
     target: Place,
     to: At,
+}
+
+/// The end of a block that goes one of two ways. They take the time of the
+/// longer one before they part, and the other gives some back.
+struct Fork {
+    // If there is not enough.
+    late: Label,
+    cond: Cond,
+    compare: [Operand; 2],
+    // Where the first way parts from the second, if it has anything to do.
+    parts: Option<Label>,
+    // The first is for when the condition holds.
+    sides: [Side; 2],
+}
+
+struct Side {
+    to: At,
+    writes: Range<usize>,
+    refund: u32,
+    // Where it branches to the next block.
+    site: u32,
 }
 
 struct Exit {
@@ -554,6 +583,7 @@ struct Emit<'a> {
     sources: Option<(u32, u32)>,
     // Slots that both ways out of the end were written before they part, by bit.
     shared: u128,
+    fork: Option<Fork>,
 }
 
 /// `at` is where the guest has the block, and `origin` where to place it.
@@ -590,6 +620,7 @@ pub(crate) fn block(
         table,
         sources: None,
         shared: 0,
+        fork: None,
     };
     let late = layout.exact.then(|| e.a.expect_time(block.longest()));
     for i in 0..block.ops.len() as u32 {
@@ -602,6 +633,13 @@ pub(crate) fn block(
     for exit in exits.iter().filter(runs) {
         e.a.bind(exit.at);
         e.exit(exit.leave, exit.target, &writes[exit.writes.clone()]);
+    }
+    let mut fork = e.fork.take();
+    if let Some(fork) = &mut fork
+        && let Some(parts) = fork.parts
+    {
+        e.a.bind(parts);
+        e.side(&mut fork.sides[0], &writes);
     }
     let usual = e.a.here() - origin;
     if usual > aside - origin {
@@ -617,6 +655,9 @@ pub(crate) fn block(
         e.end(end);
     }
     e.b.ends = ends;
+    if let Some(fork) = &fork {
+        e.out_of_time(fork, &writes);
+    }
     if let Some(late) = late {
         e.a.bind(late);
         let way = Way {
@@ -654,7 +695,9 @@ pub(crate) fn block(
     let mut code = e.a.finish();
     // Until they are linked, those lead to the runtime.
     for branch in e.b.sites.iter().filter_map(|way| way.branch) {
-        let (at, bytes) = Asm::link(branch.site, branch.home);
+        let at = (branch.site - origin) as usize;
+        let was = *code[at..].first_chunk().expect("a branch");
+        let (at, bytes) = Asm::link(branch.site, branch.home, was);
         code[(at - origin) as usize..][..bytes.len()].copy_from_slice(&bytes);
     }
     (e.b.code, e.b.usual) = (code, usual as usize);
@@ -1142,6 +1185,11 @@ impl Emit<'_> {
                 }
                 let a = self.read(a, &mut pins)?;
                 let b = self.read(b, &mut pins)?;
+                if let Some(&Op::Exit(other)) = self.block.ops.get(i as usize + 1)
+                    && self.fork(cond, [a, b], [leave, other])?
+                {
+                    return Some(());
+                }
                 let at = self.a.branch_if(cond, a, b);
                 let (target, writes) = self.places(leave)?;
                 self.b.exits.push(Exit {
@@ -1153,6 +1201,7 @@ impl Emit<'_> {
                 self.release(i);
                 self.release_leave(i, leave);
             }
+            Op::Exit(_) if self.fork.is_some() => {}
             Op::Exit(leave) => {
                 let (target, writes) = self.places(leave)?;
                 let all = std::mem::take(&mut self.b.writes);
@@ -1808,9 +1857,103 @@ impl Emit<'_> {
             self.a.bind(at);
         }
         let home = self.a.here();
-        let branch = end.site.map(|site| Branch { site, home });
+        let branch = end.site.map(|site| Branch {
+            site,
+            home,
+            over: None,
+        });
         let (to, next) = (end.to, Next::Run);
         self.leave(end.target, Way { branch, to, next });
+    }
+
+    // Leave in one of two ways, if both go to blocks that we can know.
+    fn fork(&mut self, cond: Cond, compare: [Operand; 2], leaves: [u32; 2]) -> Option<bool> {
+        let block = self.block;
+        let [first, second] = leaves.map(|leave| &block.leaves[leave as usize]);
+        if first.next != Next::Run || second.next != Next::Run {
+            return Some(false);
+        }
+        let cost = first.cost.max(second.cost);
+        let mut side = |i: usize, leave: &Leave| {
+            let (target, writes) = self.places(leaves[i])?;
+            let Place::Known(pc) = target else {
+                return Some(None);
+            };
+            let context = leave.context;
+            Some(Some(Side {
+                to: At { pc, context },
+                writes,
+                refund: cost - leave.cost,
+                site: 0,
+            }))
+        };
+        let (Some(first), Some(second)) = (side(0, first)?, side(1, second)?) else {
+            return Some(false);
+        };
+        let is_plain = |side: &Side| side.writes.is_empty() && side.refund == 0;
+        // Only a way with nothing to do can go there from the condition.
+        let (cond, mut sides) = if is_plain(&second) && !is_plain(&first) {
+            (cond.negate(), [second, first])
+        } else {
+            (cond, [first, second])
+        };
+        let late = self.a.spend(cost);
+        let branch = self.a.branch_if(cond, compare[0], compare[1]);
+        let direct = is_plain(&sides[0]);
+        if direct {
+            sides[0].site = self.a.site(branch);
+        }
+        let writes = std::mem::take(&mut self.b.writes);
+        self.side(&mut sides[1], &writes);
+        self.b.writes = writes;
+        self.fork = Some(Fork {
+            late,
+            cond,
+            compare,
+            parts: (!direct).then_some(branch),
+            sides,
+        });
+        Some(true)
+    }
+
+    fn side(&mut self, side: &mut Side, writes: &[(u8, Place)]) {
+        self.finish_side(side, writes);
+        side.site = self.a.here();
+        self.a.jump(side.site);
+    }
+
+    fn finish_side(&mut self, side: &Side, writes: &[(u8, Place)]) {
+        self.a.write_slots(&writes[side.writes.clone()]);
+        if side.refund != 0 {
+            self.a.charge(-(side.refund as i32));
+        }
+    }
+
+    // What to do at the end of a fork without time to go on, or a block that
+    // goes on from there.
+    fn out_of_time(&mut self, fork: &Fork, writes: &[(u8, Place)]) {
+        let ways = [0, 1].map(|i| {
+            let Side { to, site, .. } = fork.sides[i];
+            let home = self.a.here();
+            let is_short = i == 0 && fork.parts.is_none() && !Asm::REACHES_ALL;
+            if is_short {
+                self.a.jump(home + 4);
+            }
+            let over = is_short.then(|| self.a.here());
+            let branch = Some(Branch { site, home, over });
+            let next = Next::Run;
+            self.leave(Place::Known(to.pc), Way { branch, to, next });
+            over.unwrap_or(home)
+        });
+        self.a.bind(fork.late);
+        let first = self
+            .a
+            .branch_if(fork.cond, fork.compare[0], fork.compare[1]);
+        self.finish_side(&fork.sides[1], writes);
+        self.a.jump(ways[1]);
+        self.a.bind(first);
+        self.finish_side(&fork.sides[0], writes);
+        self.a.jump(ways[0]);
     }
 
     // Goes to the runtime with the guest address in `RESULT`, the number of the
