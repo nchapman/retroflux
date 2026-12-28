@@ -13,6 +13,10 @@
   Other such cores start without saves made under the archive's identity.
 - Load the first matching game, alphabetically, from an archive that contains
   several, as RetroArch does, instead of refusing the archive.
+- Load games and archives over 256 MiB, large 7z solid blocks, ZIP64 archives and
+  archives with up to 65,536 entries. Games are limited by available memory, or
+  by disk space if the core needs a file.
+- Skip unsafe paths and links in an archive instead of refusing its game.
 - Use separate libretro libraries for all emulator playback, including Pulse,
   on desktop, Android and Linux handhelds. Remove the `--native` mode and
   built-in emulator features. See [launching games](docs/library.md#launch-games).

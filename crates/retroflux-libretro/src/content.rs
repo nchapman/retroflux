@@ -1,6 +1,6 @@
 //! Trusted local files only. The frontend never extracts a directory tree.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
@@ -13,11 +13,10 @@ use zip::ZipArchive;
 
 use crate::{CoreError, SystemInfo};
 
-// Bound both the input archive and the one member we actually decode. Files
-// handed directly to a full-path core need not fit in frontend memory.
-const MAX_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_ENTRIES: usize = 4096;
-const MAX_DIRECTORY_BYTES: u32 = 8 * 1024 * 1024;
+// Bound the index of an archive, which is held in memory. Content itself is
+// limited by the memory or disk space it needs.
+const MAX_ENTRIES: u64 = 65_536;
+const MAX_DIRECTORY_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 struct Handling {
@@ -104,7 +103,10 @@ impl Content {
                 &path,
                 Pick::First,
                 |member| supports(info, extension(member)),
-                |_, _| Ok(()),
+                |name, size| match overrides.handling(Path::new(name), info) {
+                    handling if handling.need_fullpath => Ok(0),
+                    _ => Ok(size),
+                },
                 |name, size, file| {
                     let member = Path::new(name);
                     let handling = overrides.handling(member, info);
@@ -160,8 +162,7 @@ impl Content {
         size: u64,
         persistent_data: bool,
     ) -> io::Result<Self> {
-        let mut data = Vec::new();
-        copy_checked(reader, size, &mut data)?;
+        let data = memory::read(reader, size)?;
         let mut content = Self::new(path, member)?;
         content.data = Some(data);
         content.persistent_data = persistent_data;
@@ -252,68 +253,172 @@ fn supports(info: &SystemInfo, extension: &str) -> bool {
         .any(|ext| ext.eq_ignore_ascii_case(extension))
 }
 
-// zip 9.9 allocates metadata before returning ZipArchive and can retry earlier
-// end records. Require its last candidate to be a conventional single-disk
-// ZIP32 footer, with a real first header and a directory ending exactly there.
-// With these invariants zip won't search for another directory on parse errors.
-fn open_archive(file: File) -> io::Result<ZipArchive<BufReader<File>>> {
-    const FOOTER: usize = 22;
-    let invalid = || io::Error::other("invalid or unsupported ZIP directory");
-    let length = file.metadata()?.len();
-    check_size(length)?;
-    let mut reader = BufReader::new(file);
-    let mut tail = vec![0; (length as usize).min(FOOTER + u16::MAX as usize)];
-    let base = length - tail.len() as u64;
-    reader.seek(SeekFrom::Start(base))?;
-    reader.read_exact(&mut tail)?;
-    let index = tail
-        .windows(4)
-        .rposition(|w| w == b"PK\x05\x06")
-        .ok_or_else(invalid)?;
-    let end = &tail[index..];
-    if end.len() < FOOTER
-        || end.len() != FOOTER + usize::from(le16(end, 20))
-        || end[4..8] != [0; 4]
-        || le16(end, 8) != le16(end, 10)
-    {
-        return Err(invalid());
-    }
-    let count = usize::from(le16(end, 10));
-    if count > MAX_ENTRIES {
-        return Err(io::Error::other("too many ZIP entries"));
-    }
-    let size = le32(end, 12);
-    let start = le32(end, 16);
-    if size > MAX_DIRECTORY_BYTES {
-        return Err(io::Error::other("ZIP directory too large"));
-    }
-    if u64::from(start) + u64::from(size) != base + index as u64 {
-        return Err(invalid());
+/// Where a ZIP's directory is, from its footer.
+struct Directory {
+    start: u64,
+    size: u64,
+    entries: u64,
+}
+
+fn invalid_zip() -> io::Error {
+    io::Error::other("invalid or unsupported ZIP directory")
+}
+
+impl Directory {
+    // zip 9.9 allocates metadata before returning ZipArchive and can retry earlier
+    // end records. Require its last candidate to be a conventional single-disk
+    // footer, with a real first header and a directory ending exactly there.
+    // With these invariants zip won't search for another directory on parse errors.
+    fn find(reader: &mut (impl Read + Seek), length: u64) -> io::Result<Self> {
+        const FOOTER: usize = 22;
+        let mut tail = vec![0; length.min((FOOTER + u16::MAX as usize) as u64) as usize];
+        let base = length - tail.len() as u64;
+        reader.seek(SeekFrom::Start(base))?;
+        reader.read_exact(&mut tail)?;
+        let index = tail
+            .windows(4)
+            .rposition(|w| w == b"PK\x05\x06")
+            .ok_or_else(invalid_zip)?;
+        let end = &tail[index..];
+        if end.len() < FOOTER || end.len() != FOOTER + usize::from(le16(end, 20)) {
+            return Err(invalid_zip());
+        }
+        let footer = base + index as u64;
+        // The same conditions under which zip looks for ZIP64 records.
+        let extended =
+            le16(end, 10) == u16::MAX || le32(end, 12) == u32::MAX || le32(end, 16) == u32::MAX;
+        let (directory, directory_end) = match extended {
+            true => Self::find_zip64(reader, footer)?,
+            false => None,
+        }
+        .unwrap_or((
+            Self {
+                start: le32(end, 16).into(),
+                size: le32(end, 12).into(),
+                entries: le16(end, 10).into(),
+            },
+            footer,
+        ));
+        if directory_end == footer && (end[4..8] != [0; 4] || le16(end, 8) != le16(end, 10)) {
+            return Err(invalid_zip());
+        }
+        if directory.entries > MAX_ENTRIES {
+            return Err(io::Error::other("too many ZIP entries"));
+        }
+        if directory.size > MAX_DIRECTORY_BYTES {
+            return Err(io::Error::other("ZIP directory too large"));
+        }
+        if directory.start.checked_add(directory.size) != Some(directory_end) {
+            return Err(invalid_zip());
+        }
+        Ok(directory)
     }
 
-    // Count physical headers (including duplicates) without allocating names,
-    // extras or comments. Reject both undercounts and out-of-bounds fields.
-    reader.seek(SeekFrom::Start(u64::from(start)))?;
-    let mut remaining = size;
-    for _ in 0..count {
-        let mut header = [0; 46];
-        remaining = remaining
-            .checked_sub(header.len() as u32)
-            .ok_or_else(invalid)?;
-        reader.read_exact(&mut header)?;
-        if &header[..4] != b"PK\x01\x02" || le16(&header, 34) != 0 {
-            return Err(invalid());
+    /// The ZIP64 directory and the position of its record, if there is a locator.
+    fn find_zip64(reader: &mut (impl Read + Seek), footer: u64) -> io::Result<Option<(Self, u64)>> {
+        const LOCATOR: u64 = 20;
+        const RECORD: u64 = 56;
+        let Some(position) = footer.checked_sub(LOCATOR) else {
+            return Ok(None);
+        };
+        let mut locator = [0; LOCATOR as usize];
+        reader.seek(SeekFrom::Start(position))?;
+        reader.read_exact(&mut locator)?;
+        if &locator[..4] != b"PK\x06\x07" {
+            return Ok(None);
         }
-        let variable = u32::from(le16(&header, 28))
-            + u32::from(le16(&header, 30))
-            + u32::from(le16(&header, 32));
-        remaining = remaining.checked_sub(variable).ok_or_else(invalid)?;
-        reader.seek_relative(i64::from(variable))?;
+        let start = le64(&locator, 8);
+        // Require the plain record, right before its locator.
+        if le32(&locator, 4) != 0
+            || le32(&locator, 16) != 1
+            || start.checked_add(RECORD) != Some(position)
+        {
+            return Err(invalid_zip());
+        }
+        let mut record = [0; RECORD as usize];
+        reader.seek(SeekFrom::Start(start))?;
+        reader.read_exact(&mut record)?;
+        if &record[..4] != b"PK\x06\x06"
+            || le64(&record, 4) != RECORD - 12
+            || record[16..24] != [0; 8]
+            || le64(&record, 24) != le64(&record, 32)
+        {
+            return Err(invalid_zip());
+        }
+        let directory = Self {
+            start: le64(&record, 48),
+            size: le64(&record, 40),
+            entries: le64(&record, 32),
+        };
+        Ok(Some((directory, start)))
     }
-    if remaining != 0 {
-        return Err(invalid());
+
+    /// Count physical headers and return names used more than once, including
+    /// Info-ZIP Unicode names, which zip prefers if they are valid. Reject both undercounts and out-of-bounds fields.
+    fn check(&self, reader: &mut BufReader<File>) -> io::Result<HashSet<Vec<u8>>> {
+        reader.seek(SeekFrom::Start(self.start))?;
+        let mut names = HashSet::new();
+        let mut repeated = HashSet::new();
+        let mut remaining = self.size;
+        for _ in 0..self.entries {
+            let mut header = [0; 46];
+            remaining = remaining
+                .checked_sub(header.len() as u64)
+                .ok_or_else(invalid_zip)?;
+            reader.read_exact(&mut header)?;
+            if &header[..4] != b"PK\x01\x02" || le16(&header, 34) != 0 {
+                return Err(invalid_zip());
+            }
+            let mut name = vec![0; le16(&header, 28).into()];
+            let mut extra = vec![0; le16(&header, 30).into()];
+            let comment = le16(&header, 32);
+            remaining = remaining
+                .checked_sub((name.len() + extra.len() + usize::from(comment)) as u64)
+                .ok_or_else(invalid_zip)?;
+            reader.read_exact(&mut name)?;
+            reader.read_exact(&mut extra)?;
+            reader.seek_relative(comment.into())?;
+            let mut entry_names = HashSet::from([name]);
+            entry_names.extend(unicode_names(&extra).map(<[u8]>::to_vec));
+            for name in entry_names {
+                if let Some(name) = names.replace(name) {
+                    repeated.insert(name);
+                }
+            }
+        }
+        if remaining != 0 {
+            return Err(invalid_zip());
+        }
+        Ok(repeated)
     }
-    Ok(ZipArchive::new(reader)?)
+}
+
+/// Info-ZIP Unicode Path fields: a version byte and name CRC, then the name.
+fn unicode_names(mut extra: &[u8]) -> impl Iterator<Item = &[u8]> {
+    std::iter::from_fn(move || {
+        let (header, rest) = extra.split_at_checked(4)?;
+        let (field, rest) = rest.split_at_checked(le16(header, 2).into())?;
+        extra = rest;
+        Some((le16(header, 0), field))
+    })
+    .filter(|(id, _)| *id == 0x7075)
+    .filter_map(|(_, field)| field.get(5..))
+}
+
+type Zip = ZipArchive<BufReader<File>>;
+
+/// Open a ZIP, also returning the names that it uses more than once.
+fn open_archive(file: File) -> io::Result<(Zip, HashSet<Vec<u8>>)> {
+    let length = file.metadata()?.len();
+    let mut reader = BufReader::new(file);
+    let directory = Directory::find(&mut reader, length)?;
+    let mut repeated = directory.check(&mut reader)?;
+    let archive = ZipArchive::new(reader)?;
+    // zip keeps one entry for each name. If it kept them all, none really repeat.
+    if archive.len() as u64 == directory.entries {
+        repeated.clear();
+    }
+    Ok((archive, repeated))
 }
 
 fn le16(bytes: &[u8], offset: usize) -> u16 {
@@ -324,6 +429,11 @@ fn le32(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
 
+fn le64(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+}
+
+mod memory;
 mod seven_zip;
 mod zstandard;
 
@@ -376,10 +486,17 @@ fn with_member<T>(
     path: &Path,
     pick: Pick,
     matches: impl Fn(&Path) -> bool,
-    check: impl FnOnce(&str, u64) -> io::Result<()>,
+    // Returns how much of the member will be kept in memory.
+    check: impl FnOnce(&str, u64) -> io::Result<u64>,
     consume: impl FnMut(&str, u64, &mut dyn Read) -> io::Result<T>,
 ) -> io::Result<T> {
     let source = File::open(path)?;
+    let check = |name: &str, size| {
+        if size == 0 {
+            return Err(io::Error::other("the archived game is empty"));
+        }
+        check(name, size)
+    };
     if extension(path).eq_ignore_ascii_case("7z") {
         return seven_zip::decode(source, pick, matches, check, consume);
     }
@@ -393,12 +510,15 @@ fn with_zip_member<T>(
     source: File,
     pick: Pick,
     matches: impl Fn(&Path) -> bool,
-    check: impl FnOnce(&str, u64) -> io::Result<()>,
+    check: impl FnOnce(&str, u64) -> io::Result<u64>,
     consume: impl FnOnce(&str, u64, &mut dyn Read) -> io::Result<T>,
 ) -> io::Result<T> {
-    let mut archive = open_archive(source)?;
+    let (mut archive, repeated) = open_archive(source)?;
     let index = select_member(&archive, pick, matches)?;
     let mut file = archive.by_index(index)?;
+    if repeated.contains(file.name_raw()) {
+        return Err(io::Error::other("the game's name is repeated in the ZIP"));
+    }
     let name = file.name()?.into_owned();
     check(&name, file.size())?;
     consume(&name, file.size(), &mut file)
@@ -420,7 +540,7 @@ pub fn read_archive_member_checked(
         path,
         Pick::new(extensions),
         matching(extensions),
-        check,
+        |name, size| check(name, size).map(|()| size),
         read_member,
     )
 }
@@ -436,9 +556,7 @@ fn matching(extensions: &[String]) -> impl Fn(&Path) -> bool {
 }
 
 fn read_member(name: &str, size: u64, reader: &mut dyn Read) -> io::Result<(String, Vec<u8>)> {
-    let mut data = Vec::new();
-    copy_checked(reader, size, &mut data)?;
-    Ok((name.to_owned(), data))
+    Ok((name.to_owned(), memory::read(reader, size)?))
 }
 
 /// Read the content member that playback would choose, using the loader's ZIP limits and
@@ -459,7 +577,7 @@ pub fn read_zip_member_checked(
         File::open(path)?,
         Pick::new(extensions),
         matching(extensions),
-        check,
+        |name, size| check(name, size).map(|()| size),
         read_member,
     )
 }
@@ -469,47 +587,52 @@ fn select_member<R: Read + Seek>(
     pick: Pick,
     matches: impl Fn(&Path) -> bool,
 ) -> io::Result<usize> {
-    if archive.len() > MAX_ENTRIES || archive.has_duplicate_names() {
-        return Err(io::Error::other("too many or duplicate ZIP entries"));
-    }
     let mut selected = None;
+    let mut skipped = false;
     for index in 0..archive.len() {
         let entry = archive.by_index_data(index)?;
-        let name = entry.name()?;
-        if entry.is_symlink()
-            || name.starts_with('/')
-            || name.contains(['\\', ':'])
-            || name.split('/').any(|part| part == "..")
-        {
-            return Err(io::Error::other("unsafe ZIP entry"));
+        let Ok(name) = entry.name() else {
+            continue;
+        };
+        if !entry.is_file() && !entry.is_symlink() || !matches(Path::new(&*name)) {
+            continue;
         }
-        let path = entry
-            .enclosed_name()
-            .ok_or_else(|| io::Error::other("unsafe ZIP path"))?;
-        if !entry.is_file() || !matches(&path) {
+        if entry.is_symlink() || !is_safe(&name) || entry.enclosed_name().is_none() {
+            skipped = true;
             continue;
         }
         pick.consider(&mut selected, index, &name)?;
     }
     selected
         .map(|(index, _)| index)
-        .ok_or_else(|| io::Error::other("no matching ZIP member"))
+        .ok_or_else(|| no_member(skipped))
 }
 
-fn check_size(size: u64) -> io::Result<()> {
-    if !(1..=MAX_BYTES).contains(&size) {
-        return Err(io::Error::other(format!(
-            "expected 1..={MAX_BYTES} bytes, got {size}"
-        )));
-    }
-    Ok(())
+/// Whether a member has a plain relative path. Only its filename is ever used
+/// on disk, but the full path is given to cores.
+fn is_safe(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('/')
+        && !name.contains(['\\', ':', '\0'])
+        && !name.split('/').any(|part| part == "..")
+}
+
+fn no_member(skipped: bool) -> io::Error {
+    io::Error::other(if skipped {
+        "unsafe path or link for the only matching archive members"
+    } else {
+        "no matching archive member"
+    })
+}
+
+fn size_mismatch() -> io::Error {
+    io::Error::other("content size differs from declared size")
 }
 
 fn copy_checked(reader: impl Read, size: u64, mut output: impl Write) -> io::Result<()> {
-    check_size(size)?;
     // Read through EOF for CRC validation, but don't trust a declared length.
-    if io::copy(&mut reader.take(size + 1), &mut output)? != size {
-        return Err(io::Error::other("content size differs from declared size"));
+    if io::copy(&mut reader.take(size.saturating_add(1)), &mut output)? != size {
+        return Err(size_mismatch());
     }
     output.flush()
 }
@@ -638,8 +761,8 @@ mod tests {
     fn seven_zip_rejects_missing_unsafe_and_duplicate_members() {
         let dir = TempDir::new().unwrap();
         fails(&seven_zip(&dir, &["note.txt"]), "no matching");
-        fails(&seven_zip(&dir, &["../note.txt", "a.bin"]), "unsafe");
-        fails(&seven_zip(&dir, &["a.bin", "a.bin"]), "duplicate");
+        fails(&seven_zip(&dir, &["../a.bin"]), "unsafe");
+        fails(&seven_zip(&dir, &["a.bin", "a.bin"]), "repeated");
     }
 
     #[test]
@@ -667,7 +790,7 @@ mod tests {
             &path,
             Pick::First,
             |_| true,
-            |_, _| Ok(()),
+            |_, _| Ok(0),
             |_, _, _| Err::<(), _>(io::Error::from(io::ErrorKind::PermissionDenied)),
         )
         .unwrap_err();
@@ -746,9 +869,9 @@ mod tests {
 
         // Magic, single-segment descriptor with an 8-byte size, then the size.
         let mut oversized = vec![0x28, 0xb5, 0x2f, 0xfd, 0xe0];
-        oversized.extend((MAX_BYTES + 1).to_le_bytes());
+        oversized.extend(u64::MAX.wrapping_sub(2).to_le_bytes());
         fs::write(&path, oversized).unwrap();
-        fails(&path, "expected 1..=");
+        fails(&path, "not enough memory");
     }
 
     #[test]
@@ -782,6 +905,125 @@ mod tests {
                 let error = read_archive_member(&path, &[]).unwrap_err();
                 assert!(error.to_string().contains("multiple"), "{error}");
             }
+        }
+    }
+
+    // Larger than the 256 MiB that earlier versions allowed.
+    const LARGE: u64 = 257 * 1024 * 1024;
+
+    #[test]
+    fn extracts_large_members_to_disk() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.0.join("Disc.rom.zst");
+        let mut encoder = zstd::Encoder::new(File::create(&path).unwrap(), 1).unwrap();
+        encoder.set_pledged_src_size(Some(LARGE)).unwrap();
+        io::copy(&mut io::repeat(0).take(LARGE), &mut encoder).unwrap();
+        encoder.finish().unwrap();
+        let info = SystemInfo {
+            need_fullpath: true,
+            ..core()
+        };
+        let content = prepare(&path, &info).unwrap();
+        let output = Path::new(content.path.to_str().unwrap());
+        assert_eq!(output.metadata().unwrap().len(), LARGE);
+    }
+
+    #[test]
+    fn a_small_game_loads_from_a_large_solid_7z_block() {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod, SourceReader};
+        let dir = TempDir::new().unwrap();
+        let path = dir.0.join("fixture.7z");
+        let mut writer = ArchiveWriter::new(File::create(&path).unwrap()).unwrap();
+        writer.set_content_methods(vec![EncoderMethod::COPY.into()]);
+        let sources: [Box<dyn Read>; 2] = [
+            Box::new(io::repeat(0).take(LARGE)),
+            Box::new(b"game".as_slice()),
+        ];
+        writer
+            .push_archive_entries(
+                ["other.txt", "game.rom"].map(ArchiveEntry::new_file).into(),
+                sources.map(SourceReader::new).into(),
+            )
+            .unwrap();
+        writer.finish().unwrap();
+        let content = prepare(&path, &core()).unwrap();
+        assert_eq!(content.data.as_deref(), Some(b"game".as_slice()));
+    }
+
+    #[test]
+    fn bad_entries_beside_the_game_are_skipped() {
+        let dir = TempDir::new().unwrap();
+        for bad in ["../a.rom", "/a.rom", "C:a.rom", "a\\b.rom"] {
+            for path in [
+                archive(&dir, &[bad, "game.rom"]),
+                seven_zip(&dir, &[bad, "game.rom"]),
+            ] {
+                let content = prepare(&path, &core()).unwrap();
+                assert_eq!(content.data.as_deref(), Some(b"game.rom".as_slice()));
+            }
+        }
+        let path = seven_zip(&dir, &["a.txt", "a.txt", "game.rom"]);
+        assert!(prepare(&path, &core()).is_ok());
+
+        let path = dir.0.join("fixture.zip");
+        let options = SimpleFileOptions::default();
+        let mut writer = ZipWriter::new(File::create(&path).unwrap());
+        writer.add_symlink("a.rom", "game.rom", options).unwrap();
+        writer.start_file("game.rom", options).unwrap();
+        writer.write_all(b"game").unwrap();
+        writer.finish().unwrap();
+        let content = prepare(&path, &core()).unwrap();
+        assert_eq!(content.data.as_deref(), Some(b"game".as_slice()));
+    }
+
+    // Move the counts and offsets of a ZIP32 footer into ZIP64 records.
+    fn zip64(mut bytes: Vec<u8>) -> Vec<u8> {
+        let mut footer = bytes.split_off(bytes.len() - 22);
+        let end = bytes.len() as u64;
+        let entries = u64::from(le16(&footer, 8));
+        bytes.extend(b"PK\x06\x06");
+        bytes.extend(44u64.to_le_bytes());
+        bytes.extend([45, 0, 45, 0]);
+        bytes.extend([0; 8]);
+        for value in [
+            entries,
+            entries,
+            le32(&footer, 12).into(),
+            le32(&footer, 16).into(),
+        ] {
+            bytes.extend(u64::to_le_bytes(value));
+        }
+        bytes.extend(b"PK\x06\x07\0\0\0\0");
+        bytes.extend(end.to_le_bytes());
+        bytes.extend(1u32.to_le_bytes());
+        footer[8..20].fill(0xff);
+        bytes.extend(footer);
+        bytes
+    }
+
+    #[test]
+    fn zip64_directories_load_and_are_checked() {
+        let dir = TempDir::new().unwrap();
+        let path = archive(&dir, &["game.rom", "note.txt"]);
+        let bytes = zip64(fs::read(&path).unwrap());
+        fs::write(&path, &bytes).unwrap();
+        let content = prepare(&path, &core()).unwrap();
+        assert_eq!(content.data.as_deref(), Some(b"game.rom".as_slice()));
+
+        let record = bytes.len() - 22 - 20 - 56;
+        for offset in [
+            record + 4,       // record size
+            record + 16,      // disk
+            record + 24,      // entries on this disk
+            record + 40,      // directory size
+            record + 48,      // directory offset
+            record + 56 + 8,  // record offset
+            record + 56 + 16, // disks
+        ] {
+            let mut malformed = bytes.clone();
+            malformed[offset] += 1;
+            fs::write(&path, malformed).unwrap();
+            fails(&path, "ZIP directory");
         }
     }
 
@@ -942,14 +1184,70 @@ mod tests {
         let dir = TempDir::new().unwrap();
         fails(&archive(&dir, &["note.txt"]), "no matching");
         for bad in [
-            "../a.txt",
-            "a/../b.txt",
-            "/absolute.txt",
-            "..\\a.txt",
-            "C:/a.txt",
+            "../a.rom",
+            "a/../b.rom",
+            "/absolute.rom",
+            "..\\a.rom",
+            "C:/a.rom",
         ] {
-            fails(&archive(&dir, &["valid.rom", bad]), "unsafe ZIP");
+            fails(&archive(&dir, &["note.txt", bad]), "unsafe");
         }
+        // The writer refuses repeated names, so rename an entry afterwards.
+        let path = archive(&dir, &["a.rom", "b.rom", "c.rom"]);
+        let bytes = fs::read(&path).unwrap();
+        let rename = |from: &[u8], to: &[u8]| {
+            let mut bytes = bytes.clone();
+            let start = directory_start(&bytes);
+            let at = bytes[start..]
+                .windows(from.len())
+                .position(|name| name == from)
+                .unwrap();
+            bytes[start + at..][..to.len()].copy_from_slice(to);
+            fs::write(&path, bytes).unwrap();
+        };
+        rename(b"b.rom", b"a.rom");
+        fails(&path, "repeated");
+        rename(b"c.rom", b"b.rom");
+        assert!(prepare(&path, &core()).is_ok());
+    }
+
+    #[test]
+    fn repeated_zip_names_include_unicode_paths() {
+        let dir = TempDir::new().unwrap();
+        // The field is written as a placeholder ID, which the writer allows.
+        let load = |entries: [(&str, &str); 2]| {
+            let mut writer = ZipWriter::new(io::Cursor::new(Vec::new()));
+            for (index, (raw, unicode)) in entries.iter().enumerate() {
+                let mut options = zip::write::FullFileOptions::default();
+                let mut field = vec![1, 0, 0, 0, 0];
+                field.extend(unicode.as_bytes());
+                options.add_extra_field(0x7777, field, true).unwrap();
+                writer.start_file(format!("{index}.rom"), options).unwrap();
+                writer.write_all(raw.as_bytes()).unwrap();
+            }
+            let mut bytes = writer.finish().unwrap().into_inner();
+            let mut at = directory_start(&bytes);
+            for (raw, _) in entries {
+                bytes[at + 46..at + 51].copy_from_slice(raw.as_bytes());
+                let extra = usize::from(le16(&bytes, at + 30));
+                let field = at + 51;
+                assert_eq!(le16(&bytes, field), 0x7777);
+                bytes[field..field + 2].copy_from_slice(&0x7075u16.to_le_bytes());
+                // The field needs the CRC of the plain name, which is the content.
+                bytes.copy_within(at + 16..at + 20, field + 5);
+                at = field + extra;
+            }
+            let path = dir.0.join("unicode.zip");
+            fs::write(&path, bytes).unwrap();
+            prepare(&path, &core())
+        };
+        // Tools replace characters that the plain name can't hold.
+        assert!(load([("_.rom", "é.rom"), ("_.rom", "ü.rom")]).is_ok());
+        assert!(load([("a.rom", "a.rom"), ("b.rom", "b.rom")]).is_ok());
+        let error = load([("a.rom", "game.rom"), ("b.rom", "game.rom")])
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("repeated"), "{error}");
     }
 
     #[test]
@@ -962,7 +1260,7 @@ mod tests {
             .add_symlink("game.rom", "other.rom", options)
             .unwrap();
         writer.finish().unwrap();
-        fails(&path, "unsafe ZIP");
+        fails(&path, "unsafe");
 
         let mut writer = ZipWriter::new(io::Cursor::new(Vec::new()));
         for index in 0..=MAX_ENTRIES {
@@ -1055,18 +1353,18 @@ mod tests {
     }
 
     #[test]
-    fn rejects_oversized_directory_and_member_before_decoding() {
+    fn rejects_oversized_directory_and_empty_member_before_decoding() {
         let dir = TempDir::new().unwrap();
         let path = archive(&dir, &["game.rom"]);
         let mut bytes = fs::read(&path).unwrap();
         let start = directory_start(&bytes);
-        bytes[start + 24..start + 28].copy_from_slice(&((MAX_BYTES + 1) as u32).to_le_bytes());
+        bytes[start + 24..start + 28].copy_from_slice(&[0; 4]);
         fs::write(&path, &bytes).unwrap();
-        fails(&path, "bytes");
+        fails(&path, "empty");
 
         let mut footer = bytes.split_off(bytes.len() - 22);
         let size = MAX_DIRECTORY_BYTES + 1;
-        footer[12..16].copy_from_slice(&size.to_le_bytes());
+        footer[12..16].copy_from_slice(&(size as u32).to_le_bytes());
         bytes.resize(start + size as usize, 0);
         bytes.extend_from_slice(&footer);
         fs::write(&path, bytes).unwrap();
@@ -1118,31 +1416,17 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_non_file_empty_and_oversized_inputs() {
+    fn rejects_missing_non_file_and_empty_inputs() {
         let dir = TempDir::new().unwrap();
         let path = dir.0.join("sample.rom");
         assert!(prepare(&path, &core()).is_err());
         fails(&dir.0, "regular file");
-        let file = File::create(&path).unwrap();
+        File::create(&path).unwrap();
         fails(&path, "nonempty");
-        file.set_len(MAX_BYTES + 1).unwrap();
-        fails(&path, "bytes");
-        let info = SystemInfo {
-            need_fullpath: true,
-            ..core()
-        };
-        let mut overrides = ContentOverrides::default();
-        overrides.register("rom", false, true);
-        assert!(Content::prepare(&path, &info, &overrides).is_err());
-        let zip = dir.0.join("large.zip");
-        fs::rename(path, &zip).unwrap();
-        fails(&zip, "bytes");
     }
 
     #[test]
     fn bounds_actual_reads_even_when_declared_size_is_wrong() {
-        assert!(check_size(MAX_BYTES).is_ok());
-        assert!(copy_checked(io::empty(), MAX_BYTES + 1, io::sink()).is_err());
         assert!(copy_checked(io::empty(), 1, io::sink()).is_err());
         let mut bytes = Vec::new();
         assert!(copy_checked(io::repeat(42), 4, &mut bytes).is_err());

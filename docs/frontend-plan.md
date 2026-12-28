@@ -214,7 +214,7 @@ same decisions with equivalent facts from different host layouts.
 - [x] **P15 Library UX.** Explain missing cores/firmware before launch, show
   compatible choices and persist game/system preferences. Evaluate optional
   trusted `.info` metadata, explicit archive member selection and ZIP64 directory
-  support. Preserve single-member safety and 7z solid-block budgets.
+  support.
 - [x] **P16 Options and diagnostics.** Document malformed re-registration policy;
   test visibility refresh ordering. Evaluate localization, username and on-screen
   messages instead of hardcoded English/console-only reporting.
@@ -236,10 +236,8 @@ same decisions with equivalent facts from different host layouts.
   Extraction takes the first matching member. A member picker would need a stable
   member identity across browsing, saves, recordings and full-path loads, not a
   delimiter guessed from a real path. The [archive tests](../crates/retroflux-libretro/src/content.rs)
-  accept ZIP64 member fields within an ordinary directory. Don't add ZIP64
-  directories: the 4096-entry, 8 MiB directory and 256 MiB archive caps
-  already fit classic fields. Extra locator/end records would need separate
-  validation before allocation. Retain the independent 7z solid-block cap.
+  accept ZIP64 members and directories, whose extra records are validated before
+  the ZIP library allocates its index.
 - P16–17: [options, language and messages](frontend-options.md) and
   [close, idle, disc and identity probes](frontend-lifecycle.md).
 

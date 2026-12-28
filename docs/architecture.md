@@ -537,26 +537,30 @@ Path-only cores get a temporary file removed
 after teardown. It keeps the member's filename in a private directory of its own,
 so cores that identify games by filename see the original name.
 This is single-file loading: no companion files, disc sets or persistent files
-beside the extracted content. Unsafe paths, symlinks and duplicate names are
-rejected. Omitting content requires `SET_SUPPORT_NO_GAME`.
+beside the extracted content. Entries with unsafe paths and links are skipped.
+If the game's own name is repeated, the archive is rejected. Omitting content requires `SET_SUPPORT_NO_GAME`.
 
-Files read into memory, archives opened for extraction and decoded members
-are limited to 256 MiB each. Direct path-only files are not subject to the
-memory limit. Use trusted local files that remain unchanged during loading.
+Content has no fixed size limit. A game loaded into [memory](../crates/retroflux-libretro/src/content/memory.rs)
+must fit in what is available, along with its decoder's dictionary or window.
+Linux and Android check this first.
+Extraction to a file streams, stops at the size that the archive states and
+needs that much space in the system's temporary directory. On some handhelds
+that directory is itself in memory. Use trusted local files that remain
+unchanged during loading.
 The [7z reader](../crates/retroflux-libretro/src/content/seven_zip.rs) supports
 unencrypted archives including LZMA, LZMA2, Deflate and stored data. It limits
-metadata to 16 MiB, decoder dictionaries to 96 MiB each and the index to
-4,096 entries. The 256 MiB decoded limit applies to the entire selected solid
-block, including files discarded while checking the block checksum.
+metadata to 64 MiB, the index to 65,536 entries and each decoder dictionary to
+1 GiB or the memory left by the game. Loading a game decodes its entire solid block,
+to check the block checksum, so a small game in a large block can be slow.
 A `.zst` must be a single Zstandard frame that states its decoded size, with a
-window of at most 128 MiB. The `zstd` tool writes the size when compressing a
+window that fits in memory, up to 2 GiB (1 GiB on 32-bit systems). The `zstd` tool writes the size when compressing a
 file, but not from a pipe.
 
 Before the ZIP library builds its index, Retroflux checks the directory layout,
-counts physical entries (up to 4,096), and limits the encoded central directory
-to 8 MiB. These are input limits, not a process memory quota. Extraction requires
-a single-disk ZIP32 directory ending at its footer. Ordinary archive comments
-and ZIP64 member sizes within the limits work; ZIP64 directory footers, trailing
+counts physical entries (up to 65,536), and limits the encoded central directory
+to 16 MiB. These are input limits, not a process memory quota. Extraction requires
+a single-disk ZIP32 or ZIP64 directory ending at its footer. Ordinary archive comments
+and ZIP64 member sizes work; trailing
 garbage and ambiguous end signatures in comments are unsupported.
 
 ## One headless run

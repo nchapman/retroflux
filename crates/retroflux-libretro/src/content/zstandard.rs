@@ -8,7 +8,7 @@ use std::path::Path;
 
 use zstd::zstd_safe::get_frame_content_size;
 
-use super::check_size;
+use super::memory;
 
 // Magic, descriptor, window, dictionary ID and content size (RFC 8878, 3.1.1).
 const HEADER_BYTES: u64 = 18;
@@ -21,10 +21,9 @@ pub(super) fn decode<T>(
     mut source: File,
     path: &Path,
     matches: impl Fn(&Path) -> bool,
-    check: impl FnOnce(&str, u64) -> io::Result<()>,
+    check: impl FnOnce(&str, u64) -> io::Result<u64>,
     mut consume: impl FnMut(&str, u64, &mut dyn Read) -> io::Result<T>,
 ) -> io::Result<T> {
-    check_size(source.metadata()?.len())?;
     let name = path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -46,10 +45,33 @@ pub(super) fn decode<T>(
                 ".zst does not state its decoded size; compress from a file, not a pipe",
             )
         })?;
-    check_size(size)?;
-    check(name, size)?;
+    let kept = check(name, size)?;
     source.rewind()?;
-    // libzstd refuses windows over 128 MiB by default. A second frame would
-    // exceed the stated size, which the consumer checks.
-    consume(name, size, &mut zstd::Decoder::new(source)?)
+    // A second frame would exceed the stated size, which the consumer checks.
+    let mut decoder = zstd::Decoder::new(source)?;
+    decoder.window_log_max(window_log(memory::left(memory::available(), kept)?))?;
+    consume(name, size, &mut decoder)
+}
+
+/// The largest window that fits in memory. libzstd supports 1 KiB to 2 GiB, or
+/// 1 GiB on 32-bit systems.
+fn window_log(available: Option<u64>) -> u32 {
+    let max = if cfg!(target_pointer_width = "64") {
+        31
+    } else {
+        30
+    };
+    available.map_or(max, |bytes| bytes.max(1).ilog2().clamp(10, max))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_fits_available_memory() {
+        assert_eq!(window_log(Some(0)), 10);
+        assert_eq!(window_log(Some(600 << 20)), 29);
+        assert_eq!(window_log(Some(u64::MAX)), window_log(None));
+    }
 }
