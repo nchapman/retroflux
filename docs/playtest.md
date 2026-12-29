@@ -270,6 +270,26 @@ Small player views are padded to 512×512. The key stays in Python; Lab gets
 a temporary loopback URL. `usage.jsonl` per case contains reported move and
 planner costs, not a spending cap or a complete bill. Use a limited key.
 
+To try a second player, add **`--gemini-recovery`** to the command above in a
+fresh output directory. This authorizes paid `google/gemini-decision-2` moves
+with the same screenshots, options and advice as Jev. It requires `--openrouter`
+and `--planner-every`. Flash labels each review; it does not pick the model.
+
+- `stuck` (no useful progress) or `failed` (lost attempt) switches the next
+  moves to Gemini. `progressing` or `waiting` returns control to Jev. A rewind
+  takes priority over the label.
+- After 12 Gemini decisions in a row, Jev takes over even if still stuck.
+  Repeated distress reports or rewinds don't refill the budget. A `progressing`
+  or `waiting` review without a rewind arms the next recovery. This limits one
+  episode, not total spending.
+- `usage.jsonl` records `state` and `rewind` on planner replies and the actual
+  model on each move. These are assessments, not proof of gameplay. The
+  opening and final reviews are included, as are calls from failed retries.
+- Separately, `--planner-rewind` with `--planner-every` and `--mode auto` or
+  `replay` allows the planner to discard moves and try a different branch.
+  The review interval becomes a maximum. Discarded moves still cost money and
+  count against `--decisions`, so leave rewind off for fixed-length trials.
+
 Follow the [pilot review](#run-a-private-campaign) below before batching.
 The example uses previews and asks the planner every four turns to sustain
 play through 96 × 30 (2,880 frames), treating guide objectives as waypoints.

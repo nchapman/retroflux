@@ -61,6 +61,88 @@ class RouterTests(unittest.TestCase):
         fields = request['response_format']['json_schema']['schema']['properties']
         self.assertEqual(fields['achieved_frame']['enum'], [0])
 
+    def test_recovery_routes_only_the_affected_moves_and_preserves_lab_protocol(self):
+        with patch('playtest_openrouter.HTTPSConnection', autospec=True) as https:
+            upstream = https.return_value
+            response = upstream.getresponse.return_value
+            response.status = 200
+            with router.bridge('private-key', self.root, 4, gemini_recovery=True) as config:
+                url = urlsplit(config.read_text().strip().split('=', 1)[1])
+
+                def review(state, branch=None, verdict=0):
+                    field = 'evidence_frame' if branch else 'achieved_frame'
+                    result = {field: verdict, 'instructions': 'Keep going'}
+                    if branch:
+                        result['branch'] = branch
+                    summary = 'assessment' if branch else 'observation'
+                    result[summary] = 'At the pipe'
+                    schema = {'properties': {field: {'type': 'integer', 'enum': [0, 120]},
+                                             summary: {'type': 'string'}, 'instructions': {'type': 'string'}},
+                              'required': [field, summary, 'instructions']}
+                    chat = {'model': url.path.split('/')[2], 'temperature': .2, 'max_tokens': 384,
+                            'messages': [{'role': 'system', 'content': 'Coach.'}],
+                            'response_format': {'type': 'json_schema', 'json_schema': {'schema': schema}}}
+                    choice = {'finish_reason': 'stop', 'message': {'content': json.dumps(dict(result, state=state))}}
+                    response.read.return_value = json.dumps({'model': router.FLASH, 'choices': [choice],
+                                                             'usage': {'cost': 0.002}}).encode()
+                    status, data = self.post(url, '/v1/chat/completions', chat)
+                    if state == 'invalid' or verdict:
+                        self.assertEqual(status, 502)
+                        return
+                    self.assertEqual(status, 200)
+                    self.assertEqual(json.loads(json.loads(data)['choices'][0]['message']['content']), result)
+                    request = json.loads(upstream.request.call_args.args[2])
+                    schema = request['response_format']['json_schema']['schema']
+                    self.assertIn('state', schema['required'])
+                    self.assertEqual(set(schema['properties']['state']['enum']),
+                                     {'progressing', 'waiting', 'stuck', 'failed'})
+                    self.assertEqual(schema['properties'][field]['enum'], [0])
+                    for key in (summary, 'instructions'):
+                        self.assertEqual(schema['properties'][key]['minLength'], 1)
+
+                def move(expected, returned=None, status_code=200):
+                    response.read.return_value = json.dumps({
+                        'model': returned or expected, 'answers': {'move': {'type': 'choice', 'choice': 'B'}},
+                        'usage': {'cost': 0.001}}).encode()
+                    status, data = self.post(url, url.path, self.move)
+                    self.assertEqual(json.loads(upstream.request.call_args.args[2])['model'], expected)
+                    self.assertEqual(status, status_code)
+                    if status == 200:
+                        self.assertEqual(json.loads(data)['model'], returned or expected)
+
+                review('waiting')
+                move(router.PLAYER)
+                review('stuck')
+                move(router.RECOVERY, router.PLAYER, 502)  # Not a successful decision.
+                move(router.RECOVERY, 'google/gemini-decision-2-20261215')
+                for _ in range(3):
+                    move(router.RECOVERY)
+                for state in ('stuck', 'failed'):
+                    review(state)
+                    for _ in range(4):
+                        move('google/gemini-decision-2')
+                review('stuck')
+                move(router.PLAYER)
+                review('progressing')
+                move(router.PLAYER)
+                review('failed')
+                move('google/gemini-decision-2')
+                review('waiting')
+                move(router.PLAYER)
+                review('progressing', 'rewind 0.50s')
+                move('google/gemini-decision-2')
+                review('progressing', 'keep')
+                move(router.PLAYER)
+                review('invalid')
+                review('failed', verdict=120)
+                review('failed', 'rewind 0.50s', verdict=120)
+                move(router.PLAYER)
+            ledger = [json.loads(line) for line in (self.root / 'usage.jsonl').read_text().splitlines()]
+            states = [row['state'] for row in ledger if 'state' in row]
+            self.assertEqual(states, ['waiting', 'stuck', 'stuck', 'failed', 'stuck', 'progressing',
+                                      'failed', 'waiting', 'progressing', 'progressing'])
+            self.assertEqual(sum(row.get('rewind', False) for row in ledger), 1)
+
     def test_private_lane_routes_moves_and_chat_to_separate_fixed_models(self):
         with patch('playtest_openrouter.HTTPSConnection', autospec=True) as https:
             upstream = https.return_value

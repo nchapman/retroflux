@@ -109,7 +109,7 @@ class CampaignTests(unittest.TestCase):
                                     core=root / 'game.nes', lab=root / 'game.nes',
                                     core_sha256=campaign.checksum(root / 'game.nes'),
                                     system='nes', option=[], controller=[], hold=30, decisions=96,
-                                    openrouter=False, planner_every=None,
+                                    openrouter=False, planner_every=None, gemini_recovery=False, planner_rewind=False,
                                     env_file=root / '.env', mode='live', retry_failed=False,
                                     approve_pilot=None)
         self.args.env_file.write_text('DECISION_URL=http://first.invalid\n')
@@ -152,6 +152,22 @@ class CampaignTests(unittest.TestCase):
         self.assertIn('achieved_frame=0', goal)
         self.assertIn('Example', goal)
 
+    def test_recovery_requires_paid_coaching_and_rewind_requires_previews(self):
+        self.args.gemini_recovery = True
+        with self.assertRaisesRegex(ValueError, 'openrouter'):
+            campaign.run(self.args)
+        self.args.openrouter, self.args.env_file = True, None
+        with self.assertRaisesRegex(ValueError, 'planner-every'):
+            campaign.run(self.args)
+        self.args.planner_every, self.args.planner_rewind = 4, True
+        with self.assertRaisesRegex(ValueError, 'preview'):
+            campaign.run(self.args)
+        self.assertFalse((self.output / 'campaign.json').exists())
+        self.args.mode = 'auto'
+        cmd = campaign.play_command(self.args, self.rows[0], self.output, guide())
+        self.assertIn('--planner-rewind', cmd)
+        self.assertIn('evidence_frame=0', cmd[cmd.index('--goal') + 1])
+
     def test_openrouter_requires_key_before_any_research_or_play(self):
         self.args.openrouter, self.args.env_file = True, None
         os.environ.pop('OPENROUTER_API_KEY')
@@ -179,6 +195,11 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual(json.loads(data)['openrouter']['player'], campaign.router.PLAYER)
             self.assertEqual(json.loads(data)['openrouter']['flash'], campaign.router.FLASH)
             os.environ['OPENROUTER_API_KEY'] = 'secret-test-key'
+            self.args.gemini_recovery = True
+            with self.assertRaisesRegex(ValueError, 'configuration changed'):
+                campaign.run(self.args)
+            os.environ['OPENROUTER_API_KEY'] = 'secret-test-key'
+            self.args.gemini_recovery = False
             self.args.planner_every = 6
             with self.assertRaisesRegex(ValueError, 'configuration changed'):
                 campaign.run(self.args)

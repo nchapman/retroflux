@@ -54,8 +54,9 @@ def play_command(args, case, directory, guide, env_file=None):
     objective = goal(guide, args.system)
     if args.planner_every:
         # A nearby guide objective is a waypoint, not a reason to end a regression route.
+        field = 'evidence_frame' if args.planner_rewind else 'achieved_frame'
         objective = (f'Sustain active play through frame {args.decisions * args.hold}. '
-                     'Until then report achieved_frame=0, even after reaching gameplay or a waypoint. '
+                     f'Until then report {field}=0, even after reaching gameplay or a waypoint. '
                      'Keep progressing, change tactics when stuck, resume if paused and retry after loss. '
                      + objective)
     cmd = [args.lab, 'playtest', '--core', args.core, '--player', 'model',
@@ -64,6 +65,8 @@ def play_command(args, case, directory, guide, env_file=None):
            '--goal', objective]
     if args.planner_every:
         cmd.extend(['--planner-every', str(args.planner_every)])
+    if args.planner_rewind:
+        cmd.append('--planner-rewind')
     if args.mode == 'live':
         cmd.extend(['--live', '--divergent-input', directory / 'divergent.rfr'])
     else:
@@ -107,8 +110,8 @@ def capture(args, case, directory, entry, result):
         if args.env_file and checksum(args.env_file) != args.env_digest:
             args.stop.set()
             raise ValueError('decision configuration changed during campaign')
-        endpoint = (router.bridge(args.key, directory, args.planner_every) if args.openrouter
-                    else nullcontext(args.env_file))
+        endpoint = (router.bridge(args.key, directory, args.planner_every, gemini_recovery=args.gemini_recovery)
+                    if args.openrouter else nullcontext(args.env_file))
         with endpoint as env_file, (directory / 'play.log').open('ab') as log, subprocess.Popen(
                 play_command(args, case, directory, entry['guide'], env_file),
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True) as child:
@@ -208,6 +211,12 @@ def approve(args, pilot):
 
 
 def run(args):
+    if args.gemini_recovery and not args.openrouter:
+        raise ValueError('--gemini-recovery requires --openrouter')
+    if (args.gemini_recovery or args.planner_rewind) and not args.planner_every:
+        raise ValueError('recovery and rewind require --planner-every')
+    if args.planner_rewind and args.mode == 'live':
+        raise ValueError('--planner-rewind requires previews (--mode auto or replay)')
     rows = cases(args.manifest)
     if checksum(args.core) != args.core_sha256:
         raise ValueError('trusted core SHA-256 mismatch')
@@ -226,6 +235,10 @@ def run(args):
     if args.openrouter:
         config['openrouter'] = dict(player=router.PLAYER, flash=router.FLASH,
                                     adapter_sha256=checksum(Path(router.__file__)))
+    if args.planner_rewind:
+        config['planner_rewind'] = True
+    if args.gemini_recovery:
+        config['openrouter'].update(recovery=router.RECOVERY, recovery_limit=router.RECOVERY_LIMIT)
     pin = args.output / 'campaign.json'
     if pin.exists():
         if json.loads(pin.read_text()) != config:
@@ -263,6 +276,10 @@ def main():
                           help='authorize paid Jev moves and optional Flash coaching with screenshots')
     parser.add_argument('--planner-every', type=int, choices=range(1, 9),
                         help='coach sustained gameplay after this many turns')
+    parser.add_argument('--gemini-recovery', action='store_true',
+                        help='authorize paid Gemini Decision 2 moves with screenshots on stalls, losses or rewinds')
+    parser.add_argument('--planner-rewind', action='store_true',
+                        help='let the planner rewind in preview mode; discarded moves still count')
     parser.add_argument('--output', type=Path, required=True, help='private campaign directory')
     parser.add_argument('--cache', type=Path, default=Path('.retroflux/guides'))
     parser.add_argument('--mode', choices=['live', 'auto', 'replay'], default='live')

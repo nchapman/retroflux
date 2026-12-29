@@ -14,6 +14,16 @@ from threading import Thread
 # Pin the catalog snapshots, not the chat router or a moving alias on resume.
 PLAYER = 'typesafe/jev-1.16'
 FLASH = 'deepseek/deepseek-v4.1-flash-1214'
+RECOVERY = 'google/gemini-decision-2'
+RECOVERY_LIMIT = 12
+STATES = ['progressing', 'waiting', 'stuck', 'failed']
+STATE_PROMPT = """
+Classify the latest played stretch in state, before any rewind:
+progressing = meaningful progress toward a milestone (including menu navigation);
+waiting = opening view, loading, cutscene or forced transition;
+stuck = repeated actions, looping or no useful progress despite control;
+failed = death, restart or a lost attempt. A single missed move is not a stall.
+Use the visible outcome, not the intended action or the plan for the next move."""
 PNG = 'data:image/png;base64,'
 LIMIT = 32 * 1024 * 1024
 
@@ -44,7 +54,29 @@ def screen(url):
         return PNG + base64.b64encode(buf.getvalue()).decode('ascii')
 
 
-def decision(body):
+class Recovery:
+    """One case, one budget per uninterrupted recovery episode."""
+
+    def __init__(self):
+        self.remaining = None
+
+    def review(self, state, rewind):
+        if state not in STATES:
+            raise ValueError('invalid planner state')
+        if not rewind and state in ('progressing', 'waiting'):
+            self.remaining = None
+        elif self.remaining is None:
+            self.remaining = RECOVERY_LIMIT
+
+    def next_player(self):
+        return RECOVERY if self.remaining else PLAYER
+
+    def accepted_move(self):
+        if self.remaining:
+            self.remaining -= 1
+
+
+def decision(body, model=PLAYER):
     move, = body['decisions']
     criteria = {choice['key']: choice['description'] for choice in move['options']}
     if (move['type'] != 'choice' or move['id'] != 'move' or not 2 <= len(criteria) <= 8
@@ -54,21 +86,50 @@ def decision(body):
     for i, image in enumerate(body['images'], 1):
         state.extend([f'image {i}', {'type': 'image_url', 'image_url': {'url': screen(image)}}])
     # OpenRouter Decisions has no local order_passes parameter.
-    return {'model': PLAYER, 'state': state, 'questions': {'move': {
+    return {'model': model, 'state': state, 'questions': {'move': {
         'type': 'choice', 'instructions': move['instructions'], 'criteria': criteria}}}
 
 
-def planner(body):
+def planner(body, classify=False):
     # Campaigns request advice, not an early finish. Zero is Lab's no-claim
     # value. Constrain the request rather than rewriting the model's reply.
-    fields = body['response_format']['json_schema']['schema']['properties']
-    fields['achieved_frame']['enum'] = [0]
+    schema = body['response_format']['json_schema']['schema']
+    fields = schema['properties']
+    verdict = 'evidence_frame' if 'evidence_frame' in fields else 'achieved_frame'
+    fields[verdict]['enum'] = [0]
+    # Lab rejects empty advice and observations or more than 2048 UTF-8 bytes.
+    for name in ('observation', 'assessment', 'instructions', 'lookahead'):
+        if name in fields:
+            fields[name].update(minLength=1, maxLength=512)
+    if classify:
+        fields['state'] = {'type': 'string', 'enum': STATES}
+        schema['required'].append('state')
+        body['messages'][0]['content'] += STATE_PROMPT
     return {'model': FLASH, 'messages': body['messages'], 'temperature': body['temperature'],
             'response_format': body['response_format'], 'max_tokens': body['max_tokens'],
             'reasoning': {'effort': 'none'}, 'provider': {'require_parameters': True}}
 
 
-def complete(connection, route, request, key, ledger):
+def coaching_reply(reply, request, recovery, usage):
+    if reply['choices'][0]['finish_reason'] != 'stop':
+        raise ValueError('incomplete planner response')
+    content = reply['choices'][0]['message']['content']
+    review = json.loads(content)
+    fields = request['response_format']['json_schema']['schema']['properties']
+    verdict = 'evidence_frame' if 'evidence_frame' in fields else 'achieved_frame'
+    if review[verdict] != 0:
+        raise ValueError('unexpected early finish in coaching response')
+    if recovery is not None:
+        # State belongs to the bridge, not Lab's strict review protocol.
+        state = review.pop('state')
+        rewind = review.get('branch', '').startswith('rewind ')
+        recovery.review(state, rewind)
+        usage.update(state=state, rewind=rewind)
+        content = json.dumps(review, allow_nan=False)
+    return {'model': reply['model'], 'choices': [{'finish_reason': 'stop', 'message': {'content': content}}]}
+
+
+def complete(connection, route, request, key, ledger, recovery):
     payload = json.dumps(request, allow_nan=False).encode()
     if len(payload) > LIMIT:
         raise ValueError('oversized model request')
@@ -79,32 +140,33 @@ def complete(connection, route, request, key, ledger):
         raise ValueError(f'OpenRouter returned HTTP {response.status}')
     reply = json.loads(response.read(2_000_000))
     model = reply['model']
-    canonical = {PLAYER: 'typesafe/jev-1.16-20261216', FLASH: 'deepseek/deepseek-v4.1-flash-20261214'}
+    canonical = {PLAYER: 'typesafe/jev-1.16-20261216', FLASH: 'deepseek/deepseek-v4.1-flash-20261214',
+                 RECOVERY: 'google/gemini-decision-2-20261215'}
     if model not in (request['model'], canonical[request['model']]):
         raise ValueError('unexpected response model')
-    with ledger.open('a') as log:
-        print(json.dumps({'model': model, 'route': route, 'cost': reply['usage'].get('cost')},
-                         allow_nan=False), file=log)
-    if route == 'decisions':
+    usage = {'model': model, 'route': route, 'cost': reply['usage'].get('cost')}
+    try:
+        if route == 'chat/completions':
+            return coaching_reply(reply, request, recovery, usage)
         answer = reply['answers']['move']
         if (reply.get('truncated') or answer['type'] != 'choice'
                 or answer['choice'] not in request['questions']['move']['criteria']):
-            raise ValueError('invalid Jev choice')
+            raise ValueError('invalid decision choice')
+        if recovery is not None:
+            recovery.accepted_move()
         return {'model': model, 'decisions': [{'id': 'move', 'type': 'choice', 'choice': answer['choice']}]}
-    if reply['choices'][0]['finish_reason'] != 'stop':
-        raise ValueError('incomplete planner response')
-    content = reply['choices'][0]['message']['content']
-    if json.loads(content)['achieved_frame'] != 0:
-        raise ValueError('unexpected early finish in coaching response')
-    return {'model': model, 'choices': [{'finish_reason': 'stop', 'message': {'content': content}}]}
+    finally:
+        with ledger.open('a') as log:
+            print(json.dumps(usage, allow_nan=False), file=log)
 
 
 @contextmanager
-def bridge(key, directory, planning):
+def bridge(key, directory, planning, *, gemini_recovery=False):
     """Grant one Lab child a temporary lane, never the API credential."""
     lane = secrets.token_hex(24)
     path = f'/upstream/{lane}/v1/decisions'
     connection = HTTPSConnection('openrouter.ai', timeout=50)
+    recovery = Recovery() if gemini_recovery else None
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 10
@@ -119,13 +181,14 @@ def bridge(key, directory, planning):
                     raise ValueError('bad request size')
                 body = json.loads(self.rfile.read(length))
                 if self.path == path:
-                    route, request = 'decisions', decision(body)
+                    model = recovery.next_player() if recovery else PLAYER
+                    route, request = 'decisions', decision(body, model)
                 elif planning and self.path == '/v1/chat/completions' and body.get('model') == lane:
-                    route, request = 'chat/completions', planner(body)
+                    route, request = 'chat/completions', planner(body, classify=gemini_recovery)
                 else:
                     self.send_error(403)
                     return
-                result = complete(connection, route, request, key, directory / 'usage.jsonl')
+                result = complete(connection, route, request, key, directory / 'usage.jsonl', recovery)
                 data = json.dumps(result, allow_nan=False).encode()
             except (AttributeError, OSError, HTTPException, KeyError, IndexError, TypeError, ValueError):
                 connection.close()
