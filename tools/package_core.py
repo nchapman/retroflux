@@ -75,11 +75,17 @@ def metadata(path, core_id, version):
     return data
 
 
+class SmallAndroidPages(ValueError):
+    """Only local development APKs may still include a legacy core."""
+
+
 def load_alignments(data):
     """The alignment of each LOAD segment in a little-endian ELF64 library."""
     offset, = struct.unpack_from("<Q", data, 32)
     size, count = struct.unpack_from("<HH", data, 54)
-    headers = [struct.unpack_from("<II6Q", data, offset + size * i) for i in range(count)]
+    if offset < 64 or size != 56 or offset + size * count > len(data):
+        return []
+    headers = (struct.unpack_from("<II6Q", data, offset + size * i) for i in range(count))
     return [header[-1] for header in headers if header[0] == 1]  # PT_LOAD
 
 
@@ -109,9 +115,11 @@ def check_library(data, target):
             alignments = load_alignments(data)
         except struct.error:
             alignments = []
-        if not alignments or min(alignments) < ANDROID_PAGE:
-            raise ValueError("expected an Android library linked for 16 KB pages; "
-                             f"build with RUSTFLAGS={ANDROID_RUSTFLAGS}")
+        if not alignments or any(not a or a & (a - 1) for a in alignments):
+            raise ValueError("expected valid Android LOAD segments for 16 KB pages")
+        if min(alignments) < ANDROID_PAGE:
+            raise SmallAndroidPages("expected an Android library linked for 16 KB pages; "
+                                    f"build with RUSTFLAGS={ANDROID_RUSTFLAGS}")
 
 
 def collect(args):

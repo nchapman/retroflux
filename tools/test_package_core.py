@@ -142,6 +142,46 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         (self.root / name).write_bytes(elf(183, 0x10000))
         self.invoke(**options)
 
+    def test_apk_can_require_every_library_to_support_16_kb_pages(self):
+        checker = Path(__file__).with_name("check_android_libraries.py")
+        host = self.root / "libretroflux_android.so"
+        core = self.root / "libexample_libretro.so"
+        host.write_bytes(elf(183, 0x4000))
+
+        def check(*flags):
+            return subprocess.run([sys.executable, "-B", checker, *flags, host, core],
+                                  capture_output=True, text=True)
+
+        core.write_bytes(elf(183, 0x4000, 0x1000))
+        warning = check()
+        self.assertEqual(warning.returncode, 0, warning.stderr)
+        self.assertIn("warning: " + core.name, warning.stderr)
+        failure = check("--require-16k")
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn(core.name, failure.stderr)
+        self.assertIn("16 KB pages", failure.stderr)
+        for invalid in (elf(62, 0x4000), elf(183), elf(183, 0x4000)[:-1], elf(183, 0x5000)):
+            core.write_bytes(invalid)
+            self.assertNotEqual(check().returncode, 0)
+        core.write_bytes(elf(183, 0x10000, 0x4000))
+        self.assertEqual(check("--require-16k").returncode, 0)
+
+    @unittest.skipUnless(sys.platform in ("linux", "darwin"), "Android build hosts")
+    def test_android_build_rejects_legacy_override_before_downloading(self):
+        tools = Path(__file__).resolve().parent
+        (self.root / "tools").mkdir()
+        for tool in ("check_android_libraries.py", "package_core.py"):
+            (self.root / "tools" / tool).symlink_to(tools / tool)
+        core = self.root / "example_libretro_android.so"
+        core.write_bytes(elf(183, 0x1000))
+        build = tools.parent / "apps/retroflux-android/build.sh"
+        result = subprocess.run(["sh", build, "--require-16k", core], cwd=self.root,
+                                env=dict(os.environ, ANDROID_HOME=str(self.root)),
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("libexample_libretro.so: expected an Android library linked for 16 KB pages",
+                      result.stderr)
+
     def test_reject_mismatched_identifiers_and_wrong_architecture(self):
         self.invoke("--version", version="0.1.0/../2")
         self.invoke("invalid choice", target="other")

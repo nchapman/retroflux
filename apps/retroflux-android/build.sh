@@ -32,6 +32,10 @@ stage=$(mktemp -d "$out/apk.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 libs=$stage/lib/arm64-v8a
 mkdir -p "$libs"
+check_libraries() {
+    if "$strict"; then set -- --require-16k "$@"; fi
+    python3 -B tools/check_android_libraries.py "$@"
+}
 add_core() {
     core=$1
     name=${core##*/}
@@ -47,17 +51,14 @@ add_core() {
         [ "${2:-}" != bundled ] || return 0
         echo "Duplicate core: $name" >&2; exit 1
     fi
-    if ! "$bin/llvm-readelf" -h "$core" | awk '
-        /Type:.*DYN/ { shared = 1 }
-        /Machine:.*AArch64/ { arm64 = 1 }
-        END { exit !(shared && arm64) }'; then
-        echo "Expected an ARM64 library: $core" >&2; exit 1
-    fi
-    if "$bin/llvm-readelf" -lW "$core" | awk '$1 == "LOAD" && $NF == "0x1000" { small = 1 } END { exit !small }'; then
-        echo "warning: $name may not load on devices with 16 KB pages" >&2
-    fi
     cp "$core" "$libs/$name"
+    check_libraries "$libs/$name"
 }
+strict=false
+if [ "${1:-}" = --require-16k ]; then
+    strict=true
+    shift
+fi
 for core do add_core "$core"; done
 sh tools/fetch-bundled-cores.sh android-arm64 "$stage/bundled"
 for core in "$stage"/bundled/*; do add_core "$core" bundled; done
@@ -66,6 +67,7 @@ cargo build --locked --release --target "$target" -p retroflux-android -p retrof
 for lib in libretroflux_android.so libretroflux_pulse_libretro.so; do
     "$bin/llvm-strip" -o "$libs/$lib" "${CARGO_TARGET_DIR:-target}/$target/release/$lib"
 done
+check_libraries "$libs/libretroflux_android.so" "$libs/libretroflux_pulse_libretro.so"
 aapt2 compile --dir "$app/res" -o "$out/resources.zip"
 aapt2 link --manifest "$app/AndroidManifest.xml" -I "$platform" \
     -o "$out/base.apk" "$out/resources.zip"

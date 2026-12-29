@@ -56,6 +56,10 @@ The script also accepts names like `retroflux_gb_libretro_android.so`. Supply it
 
 The build warns about cores linked for 4 KB memory pages, which may not load on
 devices with 16 KB pages. Retroflux's own 0.2.1 releases are among them.
+To refuse those builds, use `mise run android:build -- --require-16k` followed
+by any replacement cores. This checks every staged ARM64 library, including
+the host and Pulse, before signing. It checks ELF alignment, not playback
+on a 16 KB device.
 
 Only emulators in the frontend's list can run. Copying a library into `ROMs/` won't
 install it. The app loads cores only alongside the installer-extracted host.
