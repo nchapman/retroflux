@@ -12,10 +12,13 @@ mise run macos:build
 open target/macos/Retroflux.app
 ```
 
-The [build script](../apps/retroflux/macos/build.sh) needs Apple silicon and a network
-connection. It also includes [Pulse](../cores/pulse/src/lib.rs), a diagnostic
-machine. To start it, copy any one-byte file to `ROMs/pulse/Demo.pulse` in your
-Retroflux folder. To try your own build of an emulator, pass it on **every** build:
+The [build script](../apps/retroflux/macos/build.sh) needs Apple silicon,
+Python 3.8+ and curl. Fetching [pinned emulators](releases.md#app-emulator-pins)
+needs a network connection unless the ZIPs are cached. The app also includes
+[Pulse](../cores/pulse/src/lib.rs), a diagnostic machine. To start it, copy any
+one-byte file to `ROMs/pulse/Demo.pulse` in your Retroflux folder.
+
+To try your own build of an emulator, pass it on **every** build:
 
 ```sh
 mise run macos:build -- /path/to/libretroflux_gb_libretro.dylib

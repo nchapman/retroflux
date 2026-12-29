@@ -36,12 +36,12 @@ Enable USB debugging and authorize this computer on **one** USB device.
 
 ## Bundled emulators
 
-Each build [fetches](../tools/fetch-bundled-cores.sh) Retroflux's own emulators from
-their latest GitHub releases and [the others](../crates/retroflux-frontend/src/emulators/third_party.txt)
-from [libretro's nightly builds](https://buildbot.libretro.com/nightly/), so it needs a
-network connection. The nightlies change daily and aren't pinned yet: the build prints
-the SHA-256 of each one, and two builds can differ. Ours come first, then
-[ES-DE's order](library.md) decides.
+Android and macOS [fetch](../tools/fetch-bundled-cores.sh) the same
+[pinned emulators](releases.md#app-emulator-pins) using Python 3.8+ and curl. You need a
+network connection unless all the ZIPs are cached. The build stops if any
+checksum differs. Retroflux's own emulators come first, then
+[ES-DE's order](library.md) decides among
+[the others](../crates/retroflux-frontend/src/emulators/third_party.txt).
 
 To try your own build of one, pass its **Android ARM64** shared object. It replaces
 the bundled one with the same name:

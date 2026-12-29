@@ -50,6 +50,40 @@ Retroflux commit; neither the libretro API version
 nor a machine's snapshot version follows the product version. Record all four
 identifiers in release notes. Don't bump snapshot formats for packaging changes.
 
+## App emulator pins
+
+The [Android](android.md#bundled-emulators) and [macOS](macos.md#build) builds
+use `tools/bundled-cores.lock`. Each ARM64 entry records a release tag or
+libretro build date and the SHA-256 of **both** the ZIP and the library before
+packaging. Pulse is built from this checkout. Explicit local overrides are not
+pinned.
+
+Keep a backup of `.retroflux/bundled-cores/` outside the checkout. The build
+rechecks each `<zip_sha256>.zip` there, including restored copies. On a cache
+miss it tries the tagged GitHub asset or the [libretro buildbot](https://buildbot.libretro.com/nightly/).
+The buildbot's [stable downloads](https://buildbot.libretro.com/stable/) list
+app installers, not these individual cores. Its `latest` ZIPs get replaced:
+**a fresh checkout may need the backup**. Restore the exact ZIPs or set
+`RETROFLUX_BUNDLED_MIRROR` to an HTTPS directory containing the same digest-named
+ZIPs to use instead of upstream. A mismatch stops the build; don't repin to
+repair a cache. Review licenses, notices and source obligations before sharing
+any archives.
+
+To deliberately refresh all pins from upstream, run from the repository root:
+
+```sh
+python3 -B tools/bundled_cores.py update
+git diff -- tools/bundled-cores.lock
+python3 -B tools/test_bundled_cores.py
+```
+
+The updater resolves each latest GitHub release once and verifies its tagged
+`SHA256SUMS`. For nightlies, it checks the library CRC against `.index-extended`
+to detect a build changing mid-update. That CRC isn't authentication: review
+the source and new hashes before trusting native code. Only a complete refresh
+replaces the lock. Retain the matching cache alongside the reviewed pins;
+the updater doesn't publish anything.
+
 ## Build scope
 
 | Target | Retroflux frontend and Lab | Independent core exports |
