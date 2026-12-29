@@ -308,7 +308,6 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
         if product == FRONTEND or targets[host] != "linux-x86_64":
             raise ValueError("--android-ndk requires a Linux core build")
         tools = ndk.resolve() / "toolchains/llvm/prebuilt/linux-x86_64/bin"
-        cc = str(tools / "aarch64-linux-android24-clang")
         targets[desktop.ANDROID] = "android-arm64"
 
     common = notices(src, product)
@@ -338,8 +337,7 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
         if triple == ARMV7:
             build_env = armv7_env(env, miyoo_sdk)
         elif triple == desktop.ANDROID:
-            build_env = dict(env, CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc,
-                             CC_aarch64_linux_android=cc, AR_aarch64_linux_android=str(tools / "llvm-ar"))
+            build_env = desktop.android_env(env, tools)
         if use_pgo and pgo.profile_path(src, triple).is_file():
             build_env = pgo.profile_env(build_env)
             profile = pgo.rustflags(src, triple, build_env, work)

@@ -144,7 +144,7 @@ mise run build:candidates -- --android-ndk "$ANDROID_NDK_HOME" --output target/w
 ```
 
 This also produces `android-arm64/` with API 24 cores, no frontend. Checks
-cover ELF headers and required exported functions. The `.info` files come
+cover ELF headers, 16 KB page support and required exported functions. The `.info` files come
 from the paired desktop libraries, not Android execution. Test on a real
 ARM64 device before distribution.
 

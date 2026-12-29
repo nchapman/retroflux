@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import re
 import stat
+import struct
 import zipfile
 from contextlib import ExitStack
 from pathlib import Path
@@ -16,6 +17,10 @@ TARGETS = {
     "macos-arm64": ".dylib",
     "android-arm64": "_android.so",
 }
+# Android devices may use 16 KB memory pages, where a library linked for 4 KB may
+# not load. NDKs before r28 link for 4 KB unless told otherwise.
+ANDROID_PAGE = 16384
+ANDROID_RUSTFLAGS = f"-Clink-arg=-Wl,-z,max-page-size={ANDROID_PAGE}"
 NUMBER = r"(?:0|[1-9][0-9]*)"
 NOTICE = re.compile(
     r"(?:[A-Za-z0-9][A-Za-z0-9._+-]*[-_])?(?:LICENSE|NOTICE|COPYING|COPYRIGHT)S?"
@@ -70,6 +75,14 @@ def metadata(path, core_id, version):
     return data
 
 
+def load_alignments(data):
+    """The alignment of each LOAD segment in a little-endian ELF64 library."""
+    offset, = struct.unpack_from("<Q", data, 32)
+    size, count = struct.unpack_from("<HH", data, 54)
+    headers = [struct.unpack_from("<II6Q", data, offset + size * i) for i in range(count)]
+    return [header[-1] for header in headers if header[0] == 1]  # PT_LOAD
+
+
 def check_library(data, target):
     # Header sanity checks only; preflight and conformance remain separate gates.
     if target == "macos-arm64":
@@ -91,6 +104,14 @@ def check_library(data, target):
                  and data[16:20] == bytes((3, 0, machine, 0)))  # ELF64 ET_DYN
     if not valid:
         raise ValueError(f"expected a shared library header for {target}")
+    if target == "android-arm64":
+        try:
+            alignments = load_alignments(data)
+        except struct.error:
+            alignments = []
+        if not alignments or min(alignments) < ANDROID_PAGE:
+            raise ValueError("expected an Android library linked for 16 KB pages; "
+                             f"build with RUSTFLAGS={ANDROID_RUSTFLAGS}")
 
 
 def collect(args):

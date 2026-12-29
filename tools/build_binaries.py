@@ -10,7 +10,7 @@ import sys
 import tarfile
 import tempfile
 
-from package_core import TARGETS, check_library, digest, metadata, sums
+from package_core import ANDROID_RUSTFLAGS, TARGETS, check_library, digest, metadata, sums
 
 
 VERSION = "0.1.0"
@@ -129,12 +129,18 @@ def cartridge(src, port, work, env):
     return rom
 
 
+def android_env(env, tools):
+    cc = str(tools / "aarch64-linux-android24-clang")
+    # Cargo ignores the target's own RUSTFLAGS variable when this one is set.
+    flags = "\x1f".join([env["CARGO_ENCODED_RUSTFLAGS"], ANDROID_RUSTFLAGS])
+    return dict(env, CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc, CARGO_ENCODED_RUSTFLAGS=flags,
+                CC_aarch64_linux_android=cc, AR_aarch64_linux_android=str(tools / "llvm-ar"))
+
+
 def android_core(src, name, stem, out, env, ndk):
     prebuilt = "darwin-x86_64" if sys.platform == "darwin" else "linux-x86_64"
     tools = ndk / "toolchains/llvm/prebuilt" / prebuilt / "bin"
-    cc = str(tools / "aarch64-linux-android24-clang")
-    cross = dict(env, CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc,
-                 CC_aarch64_linux_android=cc, AR_aarch64_linux_android=str(tools / "llvm-ar"))
+    cross = android_env(env, tools)
     run("cargo", "build", "--locked", "--release", "--target", ANDROID,
         "--lib", "-p", name + "-libretro", cwd=src, env=cross)
     core = library(src / "target" / ANDROID / "release", stem, out, "android-arm64")

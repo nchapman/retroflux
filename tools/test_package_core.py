@@ -1,5 +1,6 @@
 import hashlib
 import os
+import struct
 import subprocess
 import sys
 import unittest
@@ -24,8 +25,15 @@ firmware_count = 0
 MACH = bytes.fromhex("cffaedfe 0c000001 00000000 06000000") + bytes(16)
 
 
-def elf(machine):
-    return b"\x7fELF\x02\x01\x01" + bytes(9) + bytes([3, 0, machine]) + bytes(45)
+def elf(machine, *alignments):
+    """A shared library header, with one LOAD segment for each alignment."""
+    header = bytearray(64)
+    header[:7] = b"\x7fELF\x02\x01\x01"
+    header[16:20] = bytes([3, 0, machine, 0])
+    struct.pack_into("<Q", header, 32, 64)  # e_phoff
+    struct.pack_into("<HH", header, 54, 56, len(alignments))  # e_phentsize, e_phnum
+    return bytes(header) + b"".join(
+        struct.pack("<II6Q", 1, 5, 0, 0, 0, 0, 0, alignment) for alignment in alignments)
 
 
 def checksums(files):
@@ -109,7 +117,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                + b"\x20\x0b\x02")
         for target, prefix, extension, suffix, data in [
             ("linux-x86_64", "lib", ".so", ".so", elf(62)),
-            ("android-arm64", "lib", ".so", "_android.so", elf(183)),
+            ("android-arm64", "lib", ".so", "_android.so", elf(183, 0x4000, 0x4000)),
             ("windows-x86_64", "", ".dll", ".dll", dll),
             ("macos-arm64", "lib", ".dylib", ".dylib", MACH),
         ]:
@@ -122,6 +130,17 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                     self.assertEqual(package.read(STEM + ".info"), INFO)
                 self.assertEqual((archive.parent / "SHA256SUMS").read_bytes(),
                                  checksums({archive.name: archive.read_bytes()}))
+
+    def test_android_core_must_load_with_16_kb_pages(self):
+        name = "lib" + STEM + ".so"
+        options = dict(core=name, target="android-arm64")
+        cut = elf(183, 0x4000, 0x4000)[:-1]
+        for data in (elf(183, 0x1000), elf(183, 0x4000, 0x1000), elf(183), cut):
+            with self.subTest(size=len(data)):
+                (self.root / name).write_bytes(data)
+                self.invoke("16 KB pages", **options)
+        (self.root / name).write_bytes(elf(183, 0x10000))
+        self.invoke(**options)
 
     def test_reject_mismatched_identifiers_and_wrong_architecture(self):
         self.invoke("--version", version="0.1.0/../2")
