@@ -473,13 +473,14 @@ sound are summarized: phase, fine detail and quiet voices can escape detection.
   transient caches. Supply a compatible portable state, host-owned persistence
   and readable software pixels. No new SDK or frontend runtime hooks are
   required. The Lab runner uses Unix libretro workers, not a direct native host.
-- PSX (`retroflux_psx_cpu`, source at `0b4f5dd`) and Dreamcast
-  (`retroflux_dc_cpu`, `38ff2e7`) already select `interpreter` or `recompiler`
-  at startup. Their native window probes also keep cards outside machine state.
-  Add the test controls in the port, e.g. CPU and draw accounting for PSX,
-  SH-4 and relevant device clocks for Dreamcast. These are **integration
-  instructions**, not a claim that those exports already offer the options.
-  Verify exact against itself and each control as candidate before testing fast.
+- Build the normal and `timing-controls` exports from the same revision.
+  See the [PSX build and controls](https://github.com/nchapman/retroflux-psx/blob/f462bf5f9a6df4cfd8c247a7cdf291edce0fde26/docs/quality.md#checking-fast-mode-against-the-interpreter)
+  and [Dreamcast build and controls](https://github.com/nchapman/retroflux-dc/blob/664e681efe19de7c12a6b08b2f0b98d8b4c4f6b6/docs/recompiler.md#lab-fast-mode-replay).
+  For a calibration window, keep the full control list. First use the normal
+  interpreter as candidate, then the test interpreter with one nudge at a
+  time as candidate. Each should reproduce a member of the exact set with
+  zero picture and sound error. This checks repeatability, not whether the
+  controls cover every legitimate timing difference.
 - For native tests use `retroflux-test-host` as a dev-dependency. For each
   operation call `retroflux_test_host::cost::check(trials, max_tick_error,
   operand_from_random_u64, exact_cost, fast_cost).unwrap()` with the real
@@ -488,9 +489,43 @@ sound are summarized: phase, fine detail and quiet voices can escape detection.
   operands directly. A wrong charge can be masked by another during gameplay.
 
 Lab tests use two public fixtures, Pulse and the diagnostic core, plus planted
-signal and cost faults. No gameplay result is implied. For state transfer see
+signal and cost faults. For state transfer see
 [RetroArch 1.22.2's exact-sized state payload](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_save.c#L424-L434);
 Lab passes the loader's bytes unchanged, not a frontend save-file container.
+
+### Reading results from recorded gameplay
+
+On Apple Silicon with Lab `1f07827` and the two port revisions above, both
+experiments used 600-frame windows, a four-frame slip and the ports' documented
+controls. Neither used title-specific settings or new inputs.
+
+**PlayStation (frozen).** The interpreter matched pinned Beetle PSX on the
+`ntsc` and `ntsc-wipeout` locks: 20 cases, 114,720 frames, video, audio, AV
+metadata, system RAM and save RAM. The normal interpreter and all four nudges
+reproduced zero-error matches on `crash-bandicoot` from 3,601, `rtype` from
+5,401 and `wipeout` from 5,401.
+
+The recompiler fell outside controls in 24 of 200 windows across 13 cases.
+All 24 reproduced individually. Eight exceeded the picture limit, 13 the
+sound limit and six the update range; some exceeded more than one. Examples
+show why the highest score need not be the most useful lead. Append these
+selectors to the command in the PSX port's guide, using the `ntsc-wipeout`
+lock for `wipeout`:
+
+| Replay selector | What to inspect |
+| --- | --- |
+| `--case rtype --from-frame 601` | At 916 the candidate showed a 640×478 picture just before switching to 256×240. None of the exact runs showed that intermediate size at this transition. The candidate had 84 updates against 83. |
+| `--case wipeout --from-frame 4801` | Both channel scores were inside, but the candidate had 327 updates against 329 in every exact run. The sustained gap began at 4,832. |
+| `--case thps --from-frame 4801` | In the warehouse window the picture error was zero and all runs had 150 updates. Sound peaked at 4,927 (0.01296 against 0.01025). That warrants listening, not a diagnosis of a missing voice. |
+
+**Dreamcast (diagnostic only).** A separate local probe used the same scorer
+and state transfer on existing Crazy Taxi 2 inputs, not a frozen lock. From
+4,321 through 4,920 the interpreter and eight nudges reproduced zero-error
+matches. The recompiler had 600 updates, zero picture error and sound error
+0.00033 against 0.11201. This says nothing about Flycast parity: a separate
+power-on comparison first differed on video at 432, despite matching audio
+and AV metadata for all 4,920 frames. The [unstable reference replay](https://github.com/nchapman/retroflux-dc/blob/664e681efe19de7c12a6b08b2f0b98d8b4c4f6b6/suites/gameplay/README.md#macos-handoff)
+blocks frozen-suite verification. Do not use a trial plan as a lock.
 
 ## Benchmark a frozen route
 
