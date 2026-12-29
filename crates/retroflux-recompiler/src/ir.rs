@@ -406,9 +406,16 @@ pub(crate) struct Block {
 }
 
 impl Block {
-    /// The most operations or writes that it has memory for.
+    /// Largest retained buffer in entries. Each dot has at most four terms.
     pub fn room(&self) -> usize {
-        self.ops.capacity().max(self.writes.capacity())
+        self.ops
+            .capacity()
+            .max(self.writes.capacity())
+            .max(self.leaves.capacity())
+            .max(self.dots.capacity())
+            .max(self.sources.capacity())
+            .max(self.constants.capacity())
+            .max(self.read.capacity())
     }
 
     /// Become the same as `other`, in the memory that this has.
