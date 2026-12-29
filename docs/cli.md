@@ -10,14 +10,16 @@ Run `mise run ui -- "$HOME/Retroflux"` or `retroflux ui ROOT`. Pass the
 [parent of ROMs](library.md#library-layout). All games, including Pulse, use
 libretro libraries from `ROOT/Cores/` or the trusted `Cores/` beside the
 executable, in that order. The launcher finds firmware in
-`BIOS/`, saves in `Saves/` and library metadata and media in `ES-DE/`.
+`BIOS/`, [saves](library.md#find-and-move-saves) in `Saves/` and `States/`, and
+library metadata and media in `ES-DE/`.
 **Use a trusted root:** `Cores/` can contain executable libraries and
 `retroflux.toml` can [override emulator choices](library.md#launch-games).
 Use `--browse-only` to ignore both and disable playback. Games run in the
 same process and window. **Esc** ends the game and returns to the library.
 The launcher also [resumes games](library.md#launch-games) automatically.
 Use **X** instead of Play to start from power-on with battery saves.
-Without a root, `retroflux ui` opens the [generated demo](ui.md).
+Without a root, `retroflux ui` opens the [generated demo](ui.md), or on macOS
+the [folder you chose in the app](library.md#set-up-your-retroflux-folder).
 
 ### Game shaders
 
@@ -151,15 +153,18 @@ core and loads them before the first step. It saves on clean exit only if at
 least one step ran. [Recording sessions](recordings.md), `--frames 0` and
 `--no-save-ram` skip both loading and saving battery data.
 
-Save files normally follow the core name and game bytes, even if you rename
-the game. [M3U playlists](library.md#recover-multi-disc-progress) also use
-a per-path directory so identical lists of relative names don't share saves.
+Battery files use the game's name and go directly in `--save-dir`: `Game.gb`
+uses `Game.srm`. Its clock is `States/<core>/Game.rtc`, because every emulator has
+its own clock format. There is no system folder, because a headless run has no
+library. Without content, state files use the core's name. If the name
+already belongs to a different game, the run stops without changing its files.
+Move them away or choose another `--save-dir`.
 [Save RAM](architecture.md#save-ram) is not a save state;
 force-quitting loses unsaved changes. See [battery save recovery](autosaves.md).
 
 Use `--save-state 0` to capture a session on clean exit, then `--load-state 0`
-to resume it on the next launch. Slots 0–9 live under `--save-dir`. Both flags
-work together. Only load trusted [state files](architecture.md#save-states).
+to resume it on the next launch. Slots 0–9 are in `States/<core>/` under
+`--save-dir`. Both flags work together. Only load trusted [state files](architecture.md#save-states).
 A state can include older battery data. Use `--no-save-ram` when exploring an
 old state without updating the game's battery save.
 

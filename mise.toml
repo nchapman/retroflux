@@ -271,7 +271,7 @@ description = "Stage a local LessUI Tools pak for the Miyoo Mini"
 run = "sh tools/miyoo-build.sh package"
 
 [tasks."android:build"]
-description = "Build a locally signed ARM64 Android APK"
+description = "Build a locally signed ARM64 Android APK with the bundled emulators"
 tools = { android-sdk = "9.0", java = "temurin-11" }
 run = "sh apps/retroflux-android/build.sh"
 
@@ -286,8 +286,12 @@ tools = { android-sdk = "9.0" }
 depends = ["android:build"]
 run = [
     "adb -d install -r target/android/retroflux.apk",
-    "adb -d shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n org.retroflux.handheld/android.app.NativeActivity",
+    "adb -d shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n org.retroflux.handheld/.MainActivity",
 ]
+
+[tasks."macos:build"]
+description = "Build an ad hoc signed Retroflux.app with the bundled emulators"
+run = "sh apps/retroflux/macos/build.sh"
 
 [tasks."build:candidates"]
 description = "Build private v0.1.0 binaries from pinned source archives and run desktop probes"

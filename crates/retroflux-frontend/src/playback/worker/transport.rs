@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::preview::{Preview, SLOT_COUNT, Slot, capture};
@@ -8,39 +7,49 @@ use retroflux_core::SaveState;
 use retroflux_input::LiveInput;
 use retroflux_libretro::{CoreError, FastForwardOverride, LibretroSession, Pacing};
 use retroflux_player::{Player, State};
-use retroflux_runtime::StateSlots;
+use retroflux_runtime::{Overwritten, StateSlots};
 
 use super::Discard;
 use super::saves::Saves;
 use super::settings::Settings;
+use super::states::{self, DiscMemory, Load};
+
+/// What the last state command replaced. Undoing swaps the two, so undoing
+/// again brings the newer one back.
+enum Undo {
+    Save(Overwritten),
+    Load(Vec<u8>),
+}
 
 pub(super) struct Actions {
     settings: Settings,
     snapshot: Arc<Snapshot>,
-    directory: PathBuf,
     slots: Option<StateSlots>,
     request: Option<FastForwardOverride>,
     slot: Slot,
     keys: SpeedKeys,
+    undo: Option<Undo>,
+    pub discs: DiscMemory,
     pub saves: Saves,
 }
 
 impl Actions {
     pub fn new(
         settings: Settings,
-        directory: PathBuf,
         saves: Saves,
+        discs: DiscMemory,
         session: &mut LibretroSession,
         player: &Player,
     ) -> Result<Self, CoreError> {
         Ok(Self {
             snapshot: settings.snapshot(session, player)?,
             settings,
-            directory,
-            slots: saves.resume.clone(),
+            slots: saves.states().cloned(),
             request: None,
             slot: Slot::default(),
             keys: SpeedKeys::default(),
+            undo: None,
+            discs,
             saves,
         })
     }
@@ -76,6 +85,10 @@ impl Actions {
         Status {
             settings: Some(self.snapshot.clone()),
             slot: self.slot.clone(),
+            undo: self.undo.as_ref().map(|undo| match undo {
+                Undo::Save(_) => crate::Undo::Save,
+                Undo::Load(_) => crate::Undo::Load,
+            }),
             indicator: if paused {
                 Some("Paused")
             } else if self.show_fast_forward() {
@@ -134,7 +147,8 @@ impl Actions {
             return Ok(());
         }
         self.saves
-            .checkpoint(session, &mut player.host(&mut Discard, input))
+            .checkpoint(session, &mut player.host(&mut Discard, input))?;
+        self.discs.save(session).map_err(|e| e.to_string())
     }
 
     pub fn execute(
@@ -173,7 +187,10 @@ impl Actions {
                 // Even a refused selection can have opened the tray.
                 player.video_sink_mut().invalidate();
                 let message = match session.change_disc(index) {
-                    Ok(()) => format!("Disc {} inserted", index + 1),
+                    Ok(()) => {
+                        self.discs.save(session)?;
+                        format!("Disc {} inserted", index + 1)
+                    }
                     Err(CoreError::Disc(reason)) => format!("Disc change failed: {reason}"),
                     Err(error) => return Err(error),
                 };
@@ -205,7 +222,7 @@ impl Actions {
                     format!("State slot {}", self.slot.number)
                 }
             }
-            Command::Preview | Command::Save | Command::Load => {
+            Command::Preview | Command::Save | Command::Load | Command::Undo => {
                 self.state(action, session, player, input, &mut loaded)?
             }
         };
@@ -213,7 +230,10 @@ impl Actions {
             // The live backdrop belongs to the old timeline. Only the slot
             // card can show a saved image without running the core again.
             player.video_sink_mut().invalidate();
-            if paused && let Some(slots) = &self.slots {
+            if paused
+                && !matches!(self.slot.preview, Preview::Unavailable)
+                && let Some(slots) = &self.slots
+            {
                 self.slot.preview = Preview::read(slots, number);
             }
         }
@@ -233,64 +253,141 @@ impl Actions {
         loaded: &mut bool,
     ) -> Result<String, CoreError> {
         let number = self.slot.number;
-        if !session.supports_states(&mut player.host(&mut Discard, input))? {
+        let supported = session.supports_states(&mut player.host(&mut Discard, input))?;
+        let Some(slots) = self.slots.clone().filter(|_| supported) else {
             self.slot.preview = Preview::Unavailable;
             return Ok("States unavailable".into());
-        }
-        // Reuse the resume identity. Only hash here if auto-resume was unavailable.
-        let slots = match &self.slots {
-            Some(slots) => slots,
-            None => match session.content_reader().and_then(|reader| {
-                StateSlots::new(
-                    &self.directory,
-                    session.core_name(),
-                    session.core_version(),
-                    reader,
-                )
-            }) {
-                Ok(slots) => self.slots.insert(slots),
-                Err(error) => {
-                    eprintln!("Opening slots: {error}");
-                    self.slot.preview = Preview::Unavailable;
-                    return Ok("States unavailable".into());
-                }
-            },
         };
         Ok(match action {
             Command::Preview => {
-                self.slot.preview = Preview::read(slots, number);
+                self.slot.preview = Preview::read(&slots, number);
                 String::new()
             }
-            Command::Save => {
-                let bytes = session.capture_state(&mut player.host(&mut Discard, input))?;
-                let image = thumbnail(session, player);
-                let result = match image {
-                    Some(image) => slots.save_with_preview(number, &bytes, &image),
-                    None => slots.save(number, &bytes),
-                };
-                if let Err(error) = result {
-                    eprintln!("Saving state {number}: {error}");
-                    format!("Save failed slot {number}")
-                } else {
-                    self.slot.preview = Preview::read(slots, number);
+            Command::Save => match self.save(&slots, session, player, input)? {
+                Ok(()) => {
+                    self.slot.preview = Preview::read(&slots, number);
                     format!("Saved state {number}")
                 }
-            }
-            Command::Load => match slots.load(number) {
-                Ok(bytes) => {
-                    // A failed core restore may leave memory partially mutated.
-                    session.restore_state(&mut player.host(&mut Discard, input), &bytes)?;
-                    self.snapshot = self.settings.snapshot(session, player)?;
-                    *loaded = true;
-                    format!("Loaded state {number}")
-                }
                 Err(error) => {
-                    eprintln!("Loading state {number}: {error}");
-                    format!("Load failed slot {number}")
+                    retroflux_core::log!("Saving state {number}: {error}");
+                    format!("Save failed slot {number}")
                 }
             },
+            Command::Load => {
+                let result = match slots.load(number) {
+                    Ok(bytes) => self.load(&bytes, session, player, input)?,
+                    Err(error) => Err(error.to_string()),
+                };
+                match result {
+                    Ok(()) => {
+                        *loaded = true;
+                        format!("Loaded state {number}")
+                    }
+                    Err(error) => {
+                        retroflux_core::log!("Loading state {number}: {error}");
+                        format!("Load failed slot {number}")
+                    }
+                }
+            }
+            Command::Undo => {
+                let result = match self.undo.take() {
+                    None => return Ok("Nothing to undo".into()),
+                    Some(Undo::Load(bytes)) => {
+                        let result = self.load(&bytes, session, player, input)?;
+                        *loaded = result.is_ok();
+                        if result.is_err() {
+                            self.undo = Some(Undo::Load(bytes));
+                        }
+                        result.map(|()| "Undid load".into())
+                    }
+                    Some(Undo::Save(old)) => {
+                        let slot = old.slot();
+                        let result = slots.before_save(slot).and_then(|newer| {
+                            slots.undo_save(&old)?;
+                            Ok(newer)
+                        });
+                        if slot == number {
+                            self.slot.preview = Preview::read(&slots, number);
+                        }
+                        match result {
+                            Ok(newer) => {
+                                self.undo = newer.map(Undo::Save);
+                                Ok(format!("Restored slot {slot}"))
+                            }
+                            Err(error) => {
+                                // The old state now exists only here.
+                                self.undo = Some(Undo::Save(old));
+                                Err(error.to_string())
+                            }
+                        }
+                    }
+                };
+                result.unwrap_or_else(|error: String| {
+                    retroflux_core::log!("Undoing: {error}");
+                    "Undo failed".into()
+                })
+            }
             _ => unreachable!("only slot commands"),
         })
+    }
+
+    /// The outer error ends the game. The inner one leaves it running.
+    fn save(
+        &mut self,
+        slots: &StateSlots,
+        session: &mut LibretroSession,
+        player: &mut Player,
+        input: &mut LiveInput<()>,
+    ) -> Result<Result<(), String>, CoreError> {
+        let number = self.slot.number;
+        let bytes = match session.capture_state(&mut player.host(&mut Discard, input)) {
+            Ok(bytes) => bytes,
+            // Some games can't be saved at every moment. Try again later.
+            Err(CoreError::SaveState(reason)) => return Ok(Err(reason.to_string())),
+            Err(error) => return Err(error),
+        };
+        let image = thumbnail(session, player);
+        // An unreadable file can't be undone, but shouldn't block the slot.
+        let old = slots.before_save(number).unwrap_or_default();
+        let result = match image {
+            Some(image) => slots.save_with_preview(number, &bytes, &image),
+            None => slots.save(number, &bytes),
+        };
+        if result.is_ok() {
+            self.undo = old.map(Undo::Save);
+        }
+        Ok(result.map_err(|e| e.to_string()))
+    }
+
+    fn load(
+        &mut self,
+        bytes: &[u8],
+        session: &mut LibretroSession,
+        player: &mut Player,
+        input: &mut LiveInput<()>,
+    ) -> Result<Result<(), String>, CoreError> {
+        // Most states also replace battery RAM. Save what's there first, so it
+        // remains as the previous checkpoint.
+        if player.state() != State::Paused
+            && player.stats().steps > 0
+            && let Err(error) = self
+                .saves
+                .checkpoint(session, &mut player.host(&mut Discard, input))
+        {
+            return Ok(Err(error));
+        }
+        match states::load(session, player, input, bytes)? {
+            Load::Done(before) => {
+                self.undo = before.map(Undo::Load);
+                self.snapshot = self.settings.snapshot(session, player)?;
+                Ok(Ok(()))
+            }
+            Load::Refused(reason) => Ok(Err(reason)),
+            // The game's memory can't be trusted, so don't save from it.
+            Load::Broken(_) => Err(CoreError::SaveState(
+                "the core rejected the state and couldn't continue",
+            )),
+        }
     }
 }
 
@@ -299,7 +396,7 @@ fn thumbnail(_session: &mut LibretroSession, player: &Player) -> Option<Vec<u8>>
     if _session.presents_natively() {
         let (width, height, rgba) = _session
             .capture_native()
-            .inspect_err(|e| eprintln!("Capturing native save preview: {e}"))
+            .inspect_err(|e| retroflux_core::log!("Capturing native save preview: {e}"))
             .ok()??;
         return crate::preview::capture_rotated(
             width,
@@ -313,7 +410,7 @@ fn thumbnail(_session: &mut LibretroSession, player: &Player) -> Option<Vec<u8>>
     if let Some((frame, geometry)) = player.video().snapshot_gles() {
         let rgba = _session
             .capture_gles(&frame)
-            .inspect_err(|e| eprintln!("Capturing GLES save preview: {e}"))
+            .inspect_err(|e| retroflux_core::log!("Capturing GLES save preview: {e}"))
             .ok()?;
         return crate::preview::capture_rotated(
             frame.size.0,

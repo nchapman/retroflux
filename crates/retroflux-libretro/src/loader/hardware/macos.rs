@@ -47,7 +47,7 @@ impl Drop for Current {
         unsafe {
             let status = CGLSetCurrentContext(self.0);
             if status != 0 {
-                eprintln!("Could not restore previous CGL context ({status})");
+                retroflux_core::log!("Could not restore previous CGL context ({status})");
             }
             if !self.0.is_null() {
                 CGLReleaseContext(self.0);

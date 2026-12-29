@@ -149,14 +149,8 @@ impl Probe {
             let expected = (f64::from(frames * self.rate) / 60.099).round() as u32;
             assert!(samples.abs_diff(expected) <= self.rate / 60, "{out}");
 
-            let battery = retroflux_runtime::SaveFile::open(
-                &dir.0.join("saves"),
-                self.name,
-                image.as_slice(),
-                8192,
-            )
-            .unwrap();
-            let ram = fs::read(battery.path()).unwrap();
+            let save = std::path::Path::new(self.file).with_extension("srm");
+            let ram = fs::read(dir.0.join("saves").join(save)).unwrap();
             assert_eq!(&ram[..2], &counters);
             println!(
                 "{}: {frames} steps, 256x{height}, {samples} stereo frames, RAM {counters:?}",
@@ -359,15 +353,9 @@ fn gambatte() {
         let expected = (f64::from(frames * 32768) / 59.7275).round() as u32;
         assert!(samples.abs_diff(expected) <= 549, "{out}"); // one step of batching
 
-        let battery = retroflux_runtime::SaveFile::open(
-            &dir.0.join("saves"),
-            "Gambatte",
-            image.as_slice(),
-            8192,
-        )
-        .unwrap();
-        let ram = fs::read(battery.path()).unwrap();
-        let rtc = fs::read(battery.path().with_extension("rtc")).unwrap();
+        let battery = dir.0.join("saves/counter.srm");
+        let ram = fs::read(&battery).unwrap();
+        let rtc = fs::read(battery.with_extension("rtc")).unwrap();
         assert_eq!(ram.len(), 8192);
         assert_eq!(rtc.len(), 8);
         assert_eq!(ram[3], 0x0f, "expected neutral joypad");

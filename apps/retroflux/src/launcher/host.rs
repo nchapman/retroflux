@@ -1,24 +1,24 @@
 use std::error::Error;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "linux")]
 use std::time::Duration;
 use std::time::Instant;
 
 use retroflux_frontend::WgpuDisplay;
 use retroflux_frontend::keyboard::{Code, Response};
-use retroflux_frontend::{Activity, Application, Event, Platform, WakeSources, menu::Menu};
+use retroflux_frontend::{Activity, Application, Event, Launch, Request, WakeSources};
 use retroflux_input::Gamepads;
 use retroflux_video::{Presenter, Scale};
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{Fullscreen, Window, WindowId};
 
-use super::Resolver;
 use crate::config::{adapter_policy, configure_graphics};
 use retroflux_frontend::playback::Game;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -32,36 +32,59 @@ use std::sync::mpsc;
 
 const TITLE: &str = "Retroflux · Library";
 
+/// Requests from outside the window to exit.
+pub struct Quit {
+    requested: Arc<AtomicBool>,
+    #[cfg(unix)]
+    signals: super::signals::Signals,
+}
+
+impl Quit {
+    /// Call this before any other thread starts.
+    pub fn new() -> std::io::Result<Self> {
+        Ok(Self {
+            requested: Arc::default(),
+            #[cfg(unix)]
+            signals: super::signals::Signals::hold()?,
+        })
+    }
+
+    fn connect(self, proxy: EventLoopProxy<()>) -> std::io::Result<Arc<AtomicBool>> {
+        #[cfg(unix)]
+        let requested = self.requested.clone();
+        #[cfg(unix)]
+        self.signals.on_quit(move || {
+            requested.store(true, Ordering::Release);
+            let _ = proxy.send_event(());
+        })?;
+        #[cfg(not(unix))]
+        drop(proxy);
+        Ok(self.requested)
+    }
+}
+
 pub fn run(
-    menu: Menu,
-    resolver: Option<Resolver>,
+    quit: Quit,
+    frontend: Application<Game>,
     fullscreen: bool,
     shader: Option<PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
     let events = EventLoop::<()>::with_user_event().build()?;
     let mut app = App {
-        menu: Some(menu),
-        resolver,
+        frontend: Some(frontend),
         fullscreen,
         shader,
         proxy: events.create_proxy(),
+        quit: quit.connect(events.create_proxy())?,
         launcher: None,
         error: None,
     };
     let result = loop_result(
         events.run_app(&mut app).map_err(Box::<dyn Error>::from),
-        app.error,
+        app.error.take(),
     );
-    if let Some(host) = &mut app.launcher {
-        // A queued surface request can no longer be serviced. Disconnect the
-        // reply before joining a worker that may still be inside core startup.
-        #[cfg(target_os = "linux")]
-        {
-            host.native = None;
-        }
-        return host.frontend.shutdown(result);
-    }
-    result
+    // Already done, unless the event loop itself failed.
+    app.close(result)
 }
 
 fn loop_result(
@@ -81,33 +104,51 @@ fn input_active(focused: bool, occluded: bool) -> bool {
 
 struct App {
     proxy: EventLoopProxy<()>,
-    menu: Option<Menu>,
-    resolver: Option<Resolver>,
+    quit: Arc<AtomicBool>,
+    frontend: Option<Application<Game>>,
     fullscreen: bool,
     shader: Option<PathBuf>,
     launcher: Option<Launcher>,
     error: Option<Box<dyn Error>>,
 }
 
+impl App {
+    /// Finish the game and publish its saves.
+    fn close(&mut self, result: Result<(), Box<dyn Error>>) -> Result<(), Box<dyn Error>> {
+        let Some(mut host) = self.launcher.take() else {
+            return result;
+        };
+        // A queued surface request can no longer be serviced. Disconnect the
+        // reply before joining a worker that may still be inside core startup.
+        #[cfg(target_os = "linux")]
+        {
+            host.native = None;
+        }
+        host.frontend.shutdown(result)
+    }
+}
+
 #[cfg(target_os = "linux")]
-enum Request {
+enum NativeRequest {
     Window(mpsc::Sender<Arc<Window>>),
     Gpu(mpsc::Sender<Result<GpuContext, String>>),
 }
 
 #[cfg(target_os = "linux")]
 struct NativeLaunch {
-    request: mpsc::Receiver<Request>,
+    request: mpsc::Receiver<NativeRequest>,
     display: NativeDisplay,
 }
 
 struct Launcher {
-    resolver: Option<Resolver>,
     proxy: EventLoopProxy<()>,
     // Drop pending window requests before the worker, including on unwind.
     #[cfg(target_os = "linux")]
     native: Option<NativeLaunch>,
     frontend: Application<Game>,
+    /// The open folder panel's answer. A new request replaces an older one.
+    #[cfg(target_os = "macos")]
+    folder: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     pending: Arc<PendingFrame>,
     presenter: Option<WgpuDisplay>,
     #[cfg(target_os = "linux")]
@@ -178,29 +219,45 @@ fn code(key: KeyCode) -> Option<Code> {
     )
 }
 
+/// A comfortable window in points, so high-density screens don't shrink it.
+/// Smaller screens keep room for title bars and docks. The floor fills 640×480
+/// handheld screens.
+fn opening_size(screen: Option<LogicalSize<f64>>) -> LogicalSize<f64> {
+    let (width, height) = (1280.0, 720.0);
+    let fit = screen.map_or(1.0, |screen| {
+        (screen.width * 0.9 / width)
+            .min(screen.height * 0.85 / height)
+            .min(1.0)
+    });
+    LogicalSize::new((width * fit).max(640.0), (height * fit).max(480.0))
+}
+
 impl Launcher {
     fn new(
         events: &ActiveEventLoop,
         proxy: EventLoopProxy<()>,
-        mut menu: Menu,
-        resolver: Option<Resolver>,
+        mut frontend: Application<Game>,
         fullscreen: bool,
         shader: Option<PathBuf>,
     ) -> Result<Self, Box<dyn Error>> {
+        let screen = events
+            .primary_monitor()
+            .or_else(|| events.available_monitors().next())
+            .map(|screen| screen.size().to_logical(screen.scale_factor()));
         let window = Arc::new(
             events.create_window(
                 Window::default_attributes()
                     .with_title(TITLE)
                     .with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)))
-                    .with_inner_size(PhysicalSize::new(640, 480)),
+                    .with_inner_size(opening_size(screen)),
             )?,
         );
         let mut video =
             Presenter::with_adapter_policy(window.clone(), Scale::Fit, adapter_policy())?;
         let shader_loaded = shader.is_some_and(|path| {
             if let Err(error) = video.set_shader_preset(&path) {
-                eprintln!("--shader: {error}");
-                menu.shader_error(format!(
+                retroflux_core::log!("--shader: {error}");
+                frontend.shader_error(format!(
                     "Cannot load shader {}. Continuing without a shader.",
                     path.display()
                 ));
@@ -216,7 +273,6 @@ impl Launcher {
             Ok(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_))
         );
         let refresh_millihertz = refresh_millihertz(&window, x11);
-        let mut frontend = Application::new(Platform::Desktop, menu);
         frontend.set_display_refresh_millihertz(refresh_millihertz);
         let mut launcher = Self {
             window,
@@ -226,7 +282,8 @@ impl Launcher {
             #[cfg(target_os = "linux")]
             native: None,
             frontend,
-            resolver,
+            #[cfg(target_os = "macos")]
+            folder: None,
             pending: Arc::default(),
             proxy,
             cursor: None,
@@ -235,7 +292,7 @@ impl Launcher {
             check_display: false,
             refresh_millihertz,
             pads: Gamepads::new()
-                .map_err(|e| eprintln!("Gamepad input unavailable: {e}"))
+                .map_err(|e| retroflux_core::log!("Gamepad input unavailable: {e}"))
                 .ok(),
         };
         launcher.refresh();
@@ -258,9 +315,55 @@ impl Launcher {
     }
 
     fn input(&mut self, event: Event) {
-        if let Some(launch) = self.frontend.input(event)
-            && let Some(resolver) = &self.resolver
-        {
+        match self.frontend.input(event) {
+            Some(Request::Launch(launch)) => self.launch(launch),
+            Some(Request::ChooseFolder) => self.choose_folder(),
+            // Only a macOS installation offers this.
+            Some(Request::ShowFolder(folder)) => {
+                match std::process::Command::new("/usr/bin/open")
+                    .arg(folder)
+                    .spawn()
+                {
+                    // Reap it without holding up the window.
+                    Ok(mut open) => drop(std::thread::spawn(move || open.wait())),
+                    Err(error) => retroflux_core::log!("Could not show the folder: {error}"),
+                }
+            }
+            // Desktop systems ask for access when a folder is opened.
+            Some(Request::StorageAccess) => self.input(Event::StorageAccess(true)),
+            None => (),
+        }
+        self.refresh();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn choose_folder(&mut self) {
+        let (send, receive) = std::sync::mpsc::channel();
+        self.folder = Some(receive);
+        // AppKit needs the main thread to open the panel, not to wait for it.
+        let panel = rfd::AsyncFileDialog::new()
+            .set_title("Choose Retroflux Folder")
+            .set_can_create_directories(true)
+            .set_parent(&self.window)
+            .pick_folder();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let folder = pollster::block_on(panel).map(|folder| folder.path().to_owned());
+            if send.send(folder).is_ok() {
+                let _ = proxy.send_event(());
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn choose_folder(&mut self) {
+        self.input(Event::Folder(Err(
+            "Start Retroflux with the path to your Retroflux folder on this system.".into(),
+        )));
+    }
+
+    fn launch(&mut self, launch: Launch) {
+        if let Some(resolver) = self.frontend.resolver() {
             let result = resolver.plan(launch).and_then(|plan| {
                 // A direct Wayland surface would bypass the window's shader chain.
                 #[cfg(target_os = "linux")]
@@ -278,7 +381,7 @@ impl Launcher {
                     let plan = plan.with_native(&display).with_gpu_fallback(move || {
                         let (reply, gpu) = mpsc::channel();
                         fallback
-                            .send(Request::Gpu(reply))
+                            .send(NativeRequest::Gpu(reply))
                             .map_err(|e| e.to_string())?;
                         proxy.send_event(()).map_err(|e| e.to_string())?;
                         // A dedicated wake (not a coalesced frame notice) serves
@@ -312,7 +415,7 @@ impl Launcher {
                             unsafe {
                                 core.request_native_window(move || {
                                     let (reply, window) = mpsc::channel();
-                                    request.send(Request::Window(reply)).ok()?;
+                                    request.send(NativeRequest::Window(reply)).ok()?;
                                     proxy.send_event(()).ok()?;
                                     super::wayland::native_window(window.recv().ok()?).ok()
                                 });
@@ -338,17 +441,21 @@ impl Launcher {
                 self.cursor = None;
             }
         }
-        self.refresh();
     }
 
     fn notice(&mut self) {
         self.pending.notice_received();
+        #[cfg(target_os = "macos")]
+        if let Some(Ok(folder)) = self.folder.as_ref().map(|answer| answer.try_recv()) {
+            self.folder = None;
+            self.input(Event::Folder(Ok(folder)));
+        }
         #[cfg(target_os = "linux")]
         if let Some(launch) = &mut self.native
             && let Ok(request) = launch.request.try_recv()
         {
             match request {
-                Request::Window(reply) => {
+                NativeRequest::Window(reply) => {
                     self.frontend.prepare_native_launch(
                         &mut launch.display,
                         self.window.inner_size().into(),
@@ -356,7 +463,7 @@ impl Launcher {
                     self.presenter = None;
                     let _ = reply.send(self.window.clone());
                 }
-                Request::Gpu(reply) => {
+                NativeRequest::Gpu(reply) => {
                     let _ = reply.send(
                         Self::presenter(&mut self.presenter, &self.window)
                             .map(|p| p.video().gpu_context())
@@ -442,7 +549,24 @@ impl Launcher {
 }
 
 impl ApplicationHandler<()> for App {
-    fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
+    /// The last chance to save on macOS: Command-Q, the Dock and logging out
+    /// end the process without returning from the event loop.
+    fn exiting(&mut self, events: &ActiveEventLoop) {
+        let result = self.error.take().map_or(Ok(()), Err);
+        if let Err(error) = self.close(result) {
+            if !events.exiting() {
+                // Nobody is left to report it.
+                retroflux_core::log!("error: {error}");
+            }
+            self.error = Some(error);
+        }
+    }
+
+    fn user_event(&mut self, events: &ActiveEventLoop, (): ()) {
+        if self.quit.load(Ordering::Acquire) {
+            events.exit();
+            return;
+        }
         if let Some(app) = &mut self.launcher {
             app.notice();
         }
@@ -455,8 +579,7 @@ impl ApplicationHandler<()> for App {
             match Launcher::new(
                 events,
                 self.proxy.clone(),
-                self.menu.take().expect("first resume"),
-                self.resolver.take(),
+                self.frontend.take().expect("first resume"),
                 self.fullscreen,
                 self.shader.take(),
             ) {
@@ -601,6 +724,19 @@ impl ApplicationHandler<()> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_opens_at_a_comfortable_size_on_any_screen() {
+        let size = |w, h| opening_size(Some(LogicalSize::new(w, h)));
+        assert_eq!(size(3840.0, 1620.0), LogicalSize::new(1280.0, 720.0));
+        assert_eq!(opening_size(None), LogicalSize::new(1280.0, 720.0));
+        // A small laptop keeps the window on screen.
+        let laptop = size(1280.0, 800.0);
+        assert!(laptop.width < 1280.0 && laptop.height < 720.0);
+        assert!(laptop.width > 1000.0);
+        // A handheld screen is filled.
+        assert_eq!(size(640.0, 480.0), LogicalSize::new(640.0, 480.0));
+    }
 
     #[test]
     fn event_loop_failure_preserves_the_handler_diagnostic() {

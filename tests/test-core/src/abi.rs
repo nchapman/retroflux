@@ -18,6 +18,7 @@ pub const GET_SYSTEM_DIRECTORY: u32 = 9;
 pub const SET_PIXEL_FORMAT: u32 = 10;
 pub const SET_INPUT_DESCRIPTORS: u32 = 11;
 pub const SET_DISK_CONTROL_INTERFACE: u32 = 13;
+pub const SET_DISK_CONTROL_EXT_INTERFACE: u32 = 58;
 pub const GET_VARIABLE: u32 = 15;
 pub const SET_VARIABLES: u32 = 16;
 pub const GET_VARIABLE_UPDATE: u32 = 17;

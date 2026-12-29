@@ -81,6 +81,14 @@ impl Game {
         assert_eq!(fs::read(&path).unwrap(), [2, 12, 22, 1]);
         path
     }
+
+    /// Each emulator has its own clock format, so its own file.
+    fn rtc(&self) -> PathBuf {
+        let emulator = retroflux_frontend::emulators::core_id(&CORE);
+        let folder = self.saves.join("States").join(emulator);
+        fs::create_dir_all(&folder).unwrap();
+        folder.join("game.rtc")
+    }
 }
 
 #[test]
@@ -95,10 +103,11 @@ fn budget_saves_raw_bytes_and_another_process_restores_and_saves_on_shutdown() {
 }
 
 #[test]
-fn save_follows_selected_bytes_through_zip_and_full_path_extraction() {
+fn save_follows_the_name_through_zip_and_full_path_extraction() {
     let mut game = Game::new();
     let path = game.seed(HEADLESS);
-    game.content = "renamed.zip";
+    assert_eq!(path, game.saves.join("game.srm"));
+    game.content = "game.zip";
     let mut archive = ZipWriter::new(fs::File::create(game.dir.0.join(game.content)).unwrap());
     archive
         .start_file("nested/other.diag", SimpleFileOptions::default())
@@ -112,19 +121,38 @@ fn save_follows_selected_bytes_through_zip_and_full_path_extraction() {
 }
 
 #[test]
+fn another_game_with_the_same_name_neither_reads_nor_replaces_a_save() {
+    let mut game = Game::new();
+    let path = game.seed(HEADLESS);
+    game.content = "game.rom";
+    fs::write(game.dir.0.join(game.content), b"other").unwrap();
+    let (events, error) = game.run_with_stderr("save-normal", 1, HEADLESS, 1);
+    assert!(!events.lines().any(|e| e == "run"), "{events}");
+    assert!(error.contains("belong to another game"), "{error}");
+    let states = &["--headless", "--no-save-ram", "--save-state", "0"];
+    game.run("save-normal", 1, states, 1);
+    game.run("save-normal", 1, OPT_OUT, 0);
+    assert_eq!(fs::read(&path).unwrap(), [2, 12, 22, 1]);
+    // Moving the save away frees the name.
+    fs::rename(&path, game.dir.0.join("backup.srm")).unwrap();
+    let events = game.run("save-normal", 1, HEADLESS, 0);
+    assert!(events.contains("initial=[0, 10, 20, 255]"), "{events}");
+}
+
+#[test]
 fn unsupported_state_capture_does_not_lose_completed_battery_save() {
     let game = Game::new();
     let path = game.seed(HEADLESS);
     game.run("save-rtc", 1, &["--headless", "--save-state", "0"], 1);
-    assert_eq!(fs::read(path.with_extension("rtc")).unwrap(), [43, 255]);
+    assert_eq!(fs::read(game.rtc()).unwrap(), [43, 255]);
     assert_eq!(fs::read(path).unwrap(), [3, 13, 23, 2]);
 }
 
 #[test]
-fn failed_ram_capture_keeps_the_old_battery_but_publishes_valid_preferences() {
+fn a_resized_battery_region_keeps_the_old_save_and_still_saves_everything_else() {
     let game = Game::new();
     let path = game.seed(HEADLESS);
-    let rtc = path.with_extension("rtc");
+    let rtc = game.rtc();
     fs::write(&rtc, [11, 22]).unwrap();
     let events = game.run(
         "save-resize",
@@ -133,7 +161,7 @@ fn failed_ram_capture_keeps_the_old_battery_but_publishes_valid_preferences() {
         1,
     );
     assert!(events.contains("rtc=[11, 22]"), "{events}");
-    assert_eq!(fs::read(rtc).unwrap(), [11, 22]);
+    assert_eq!(fs::read(rtc).unwrap(), [12, 23]);
     assert_eq!(fs::read(path).unwrap(), [2, 12, 22, 1]);
     let events = game.run("save-resize", 1, OPT_OUT, 0);
     assert!(events.contains("step mode=second"), "{events}");
@@ -215,7 +243,33 @@ fn cartridges_detected_without_battery_ram_skip_only_the_battery_write() {
             assert!(fs::read(path).unwrap() == previous);
         }
     }
-    Game::new().run("save-disappears", 1, HEADLESS, 1);
+    // Any core can withdraw its region while there's nothing to save.
+    let game = Game::new();
+    game.run("save-disappears", 1, HEADLESS, 0);
+    assert!(game.files().is_empty());
+}
+
+#[test]
+fn shorter_saves_from_other_frontends_continue_and_grow_to_the_whole_region() {
+    for (scenario, size, whole) in [
+        ("save-detect-sram", 32 * 1024, 128 * 1024),
+        ("save-genesis-present", 285, 64 * 1024),
+    ] {
+        let game = Game::new();
+        let path = game.saves.join("game.srm");
+        let mut image = vec![0x42; size];
+        image[..4].copy_from_slice(&[2, 12, 22, 1]);
+        fs::write(&path, &image).unwrap();
+        let events = game.run(scenario, 1, HEADLESS, 0);
+        assert!(events.contains("initial=[2, 12, 22, 1]"), "{events}");
+        image[..4].copy_from_slice(&[3, 13, 23, 2]);
+        image.resize(whole, 0xff);
+        assert!(fs::read(&path).unwrap() == image, "{scenario}");
+    }
+    // Sizes that mGBA never saves are damage.
+    let game = Game::new();
+    fs::write(game.saves.join("game.srm"), [0x42; 1000]).unwrap();
+    game.run("save-detect-sram", 1, HEADLESS, 1);
 }
 
 #[test]
@@ -234,14 +288,16 @@ fn genesis_reconstructs_trimmed_and_fully_erased_saves_for_the_next_boot() {
 }
 
 #[test]
-fn null_or_oversized_regions_fail_before_stepping() {
+fn oversized_regions_fail_before_stepping_but_a_missing_one_is_only_skipped() {
     let game = Game::new();
-    for scenario in ["save-null", "save-oversized"] {
-        let events = game.run(scenario, 1, HEADLESS, 1);
-        assert!(events.lines().any(|e| e == "load"), "{events}");
-        assert!(!events.lines().any(|e| e == "run"), "{events}");
-        assert!(game.files().is_empty());
+    let events = game.run("save-oversized", 1, HEADLESS, 1);
+    assert!(events.lines().any(|e| e == "load"), "{events}");
+    assert!(!events.lines().any(|e| e == "run"), "{events}");
+    // A size without memory behind it.
+    for scenario in ["save-null", "save-rtc-null"] {
+        game.run(scenario, 1, HEADLESS, 0);
     }
+    assert!(!game.rtc().exists());
 }
 
 #[test]
@@ -259,7 +315,7 @@ fn opt_out_neither_creates_nor_restores_a_save() {
 fn empty_images_warn_and_recover_each_region_independently() {
     let game = Game::new();
     let ram = game.seed(HEADLESS);
-    let rtc = ram.with_extension("rtc");
+    let rtc = game.rtc();
     fs::write(&ram, []).unwrap();
     fs::write(&rtc, [7, 8]).unwrap();
     let (events, warnings) = game.run_with_stderr("save-rtc", 1, HEADLESS, 0);
@@ -310,7 +366,7 @@ fn rtc_round_trips_independently_with_or_without_ram() {
     assert!(events.contains("rtc=[45, 1]"), "{events}");
     assert!(events.contains("initial=[0, 10, 20, 255]"), "{events}");
     let [ram]: [_; 1] = game.files().try_into().unwrap();
-    let rtc = ram.with_extension("rtc");
+    let rtc = game.rtc();
     assert_eq!(fs::read(&ram).unwrap(), [1, 11, 21, 0]);
     assert_eq!(fs::read(&rtc).unwrap(), [46, 2]);
     let events = game.run("save-rtc", 1, HEADLESS, 0);
@@ -322,10 +378,9 @@ fn rtc_round_trips_independently_with_or_without_ram() {
 #[test]
 fn invalid_rtc_blocks_play_but_opt_out_and_zero_steps_skip_the_region() {
     let game = Game::new();
-    let rtc = game.seed(HEADLESS).with_extension("rtc");
+    game.seed(HEADLESS);
+    let rtc = game.rtc();
     assert!(!rtc.exists());
-    let events = game.run("save-rtc-null", 1, HEADLESS, 1);
-    assert!(!events.lines().any(|e| e == "run"), "{events}");
     fs::write(&rtc, [9]).unwrap();
     let events = game.run("save-rtc", 1, HEADLESS, 1);
     assert!(!events.lines().any(|e| e == "run"), "{events}");
@@ -337,10 +392,21 @@ fn invalid_rtc_blocks_play_but_opt_out_and_zero_steps_skip_the_region() {
 }
 
 #[test]
+fn a_clock_from_another_emulator_neither_blocks_play_nor_changes() {
+    let game = Game::new();
+    let other = game.seed(HEADLESS).with_extension("rtc");
+    fs::write(&other, [9; 48]).unwrap();
+    let events = game.run("save-rtc", 1, HEADLESS, 0);
+    assert!(events.contains("rtc=[42, 254]"), "{events}");
+    assert_eq!(fs::read(game.rtc()).unwrap(), [43, 255]);
+    assert_eq!(fs::read(other).unwrap(), [9; 48]);
+}
+
+#[test]
 fn failed_rtc_capture_preserves_old_clock_and_publishes_completed_ram() {
     let game = Game::new();
     let ram = game.seed(HEADLESS);
-    let rtc = ram.with_extension("rtc");
+    let rtc = game.rtc();
     fs::write(&rtc, [7, 8]).unwrap();
     let events = game.run("save-rtc-resize", 1, HEADLESS, 1);
     assert!(events.contains("rtc=[7, 8]"), "{events}");

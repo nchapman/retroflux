@@ -69,7 +69,7 @@ pub(in crate::loader) fn optional_coverage<T>(
     match result {
         Ok(pipeline) => Ok(Some(pipeline)),
         Err(Error::Rejected(error)) => {
-            eprintln!("Hardware video: {error}; using nearest scaling");
+            retroflux_core::log!("Hardware video: {error}; using nearest scaling");
             Ok(None)
         }
         Err(error) => Err(error),
@@ -98,7 +98,7 @@ pub(in crate::loader) fn install<T>(
     match build(effects) {
         Ok(value) => Ok((value, false)),
         Err(Error::Rejected(error)) if !effects.is_empty() => {
-            eprintln!("Hardware video: {error}; disabling screen effects");
+            retroflux_core::log!("Hardware video: {error}; disabling screen effects");
             build(&Arc::default())
                 .map(|value| (value, true))
                 .map_err(|e| e.to_string())

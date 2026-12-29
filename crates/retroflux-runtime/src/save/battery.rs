@@ -1,4 +1,4 @@
-use super::{AutosaveError, Host, PendingSave, SaveFile, SaveRam};
+use super::{AutosaveError, Host, Image, PendingSave, SaveFile, SaveRam};
 
 /// A fixed-size battery image backed by a potentially variable RAM region.
 /// Restore the file before selecting a layout. Use `From<SaveFile>` for fixed RAM.
@@ -54,6 +54,20 @@ impl BatteryRam {
         &self.file
     }
 
+    /// Put the image from launch back after a failed restore left the core's
+    /// memory unknown. The region can have shrunk since then.
+    pub fn rewrite<S: SaveRam>(
+        &self,
+        session: &mut S,
+        host: &mut Host<'_>,
+    ) -> Result<(), S::Error> {
+        let visible = session.save_ram_size(host)?;
+        match self.file.original.as_ref().and_then(|b| b.get(..visible)) {
+            Some(bytes) if visible > 0 => session.restore_save_ram(host, bytes),
+            _ => Ok(()),
+        }
+    }
+
     /// Copy the visible RAM on the core thread, preserving any hidden suffix.
     pub fn stage<S: SaveRam>(
         &mut self,
@@ -86,9 +100,9 @@ impl BatteryRam {
         session: &mut S,
         host: &mut Host<'_>,
     ) -> Result<Option<PendingSave>, S::Error> {
-        Ok(self.snapshot(session, host)?.map(|bytes| PendingSave {
+        Ok(self.snapshot(session, host)?.map(|image| PendingSave {
             file: self.file,
-            bytes,
+            image,
         }))
     }
 
@@ -96,34 +110,27 @@ impl BatteryRam {
         &mut self,
         session: &mut S,
         host: &mut Host<'_>,
-    ) -> Result<Option<Vec<u8>>, S::Error> {
+    ) -> Result<Option<Image>, S::Error> {
+        let size = session.save_ram_size(host)?;
         match &mut self.layout {
-            Layout::Fixed => {}
-            Layout::Trimmed(erased) => {
-                let size = session.save_ram_size(host)?;
-                if size == 0 && !self.file.has_snapshot() {
-                    return Ok(None);
-                }
-                if size <= self.file.size {
-                    let mut bytes = vec![*erased; self.file.size];
+            Layout::Trimmed(erased)
+                if size < self.file.size && (size > 0 || self.file.has_snapshot()) =>
+            {
+                let mut bytes = vec![*erased; self.file.size];
+                if size > 0 {
                     session.read_save_ram(host, &mut bytes[..size])?;
-                    return Ok(Some(bytes));
                 }
+                Ok(Some(Image::Whole(bytes)))
             }
-            Layout::Prefix { image, sizes } => {
-                let size = session.save_ram_size(host)?;
-                if size == 0 {
-                    return Ok(None);
-                }
-                if size == image.len() || (size < image.len() && sizes.contains(&size)) {
-                    session.read_save_ram(host, &mut image[..size])?;
-                    return Ok(Some(image.clone()));
-                }
+            Layout::Prefix { image, sizes }
+                if size == image.len() || (size < image.len() && sizes.contains(&size)) =>
+            {
+                session.read_save_ram(host, &mut image[..size])?;
+                Ok(Some(Image::Whole(image.clone())))
             }
+            _ => self
+                .file
+                .image(size, |bytes| session.read_save_ram(host, bytes)),
         }
-        // Require an exact full-image transfer for fixed or unexpected sizes.
-        self.file
-            .snapshot(|bytes| session.read_save_ram(host, bytes))
-            .map(Some)
     }
 }

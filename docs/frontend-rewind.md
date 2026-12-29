@@ -37,7 +37,7 @@ serializer or a seek index.
   replay. The eight retained bytes plus the capture vector's capacity peaked
   at **12 payload bytes**. The variable-size fixture grew from four to eight:
   the same slots plus that capture would need 16, already over budget before
-  the caller could reject it. The loader checks a 64 MiB per-state ceiling,
+  the caller could reject it. The loader checks a 256 MiB per-state ceiling,
   not a caller's remaining allowance. This measures payload capacity, not RSS,
   allocator overhead, metadata, pictures or core scratch. Even without those
   costs, a hypothetical 32 MiB budget with 1 MiB full states and one capture
@@ -46,13 +46,14 @@ serializer or a seek index.
   same four-byte boundary took 8.28 ms total in one local release run. No
   stepping, display, device or file I/O was timed. This measures a tiny
   diagnostic fixture, not a gameplay frame budget or handheld performance.
-- **Availability.** Zero bytes, 64 MiB + 1 and the single-session quirk all
+- **Availability.** Zero bytes, 256 MiB + 1 and the single-session quirk all
   returned false from `supports_states`; the next step continued. The last
   case reflects the current *persistent* API, not a libretro prohibition on
   in-session rewind. Conversely, three positive probes led to rejected
   capture, rejected restore, or rejection of the older four-byte state after
-  growth. Each returned `SaveState` and then `Ended` on the next step. A
-  failed restore can already have mutated memory; don't continue or save it.
+  growth. Each returned `SaveState` and left the session usable. A failed
+  restore can already have mutated memory: restore a good state or reset
+  before continuing or saving.
 
 ### A matching state is not a matching save
 

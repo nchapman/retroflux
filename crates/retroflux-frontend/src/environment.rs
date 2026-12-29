@@ -2,9 +2,9 @@
 #[cfg(feature = "playback")]
 pub mod card;
 pub mod catalog;
-#[cfg(feature = "playback")]
-pub mod managed;
+pub(crate) mod location;
 
+use retroflux_runtime::SaveFolders;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -32,12 +32,14 @@ impl Root {
             let Some(text) = name.to_str() else { continue };
             if let Some(key) = [
                 "ROMs",
+                "Retroflux",
                 "ES-DE",
                 "Theme",
                 "Themes",
                 "Cores",
                 "BIOS",
                 "Saves",
+                "States",
                 "retroflux.toml",
             ]
             .into_iter()
@@ -54,6 +56,14 @@ impl Root {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn save_folders(&self) -> AppResult<SaveFolders> {
+        Ok(SaveFolders {
+            saves: self.child("Saves")?,
+            states: self.child("States")?,
+            ..SaveFolders::within(self.path())
+        })
     }
 
     pub(crate) fn child(&self, name: &str) -> AppResult<PathBuf> {
@@ -98,14 +108,14 @@ impl Root {
             Err(error) => {
                 // An explicit override doesn't require a usable automatic layout.
                 let Some(path) = theme else { return Err(error) };
-                eprintln!("Skipping theme discovery: {error}");
+                retroflux_core::log!("Skipping theme discovery: {error}");
                 menu.set_theme(path, settings.unwrap_or_default())?;
             }
         }
         Ok(menu)
     }
 
-    fn theme_dirs(&self) -> AppResult<(PathBuf, PathBuf)> {
+    pub(crate) fn theme_dirs(&self) -> AppResult<(PathBuf, PathBuf)> {
         let default = self.child("Theme")?;
         let collection = self.child("Themes")?;
         directory_exists(&default)?;

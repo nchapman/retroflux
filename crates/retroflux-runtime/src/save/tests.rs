@@ -2,31 +2,62 @@ use std::fs;
 
 use super::*;
 
+fn open_ram(directory: &Path, size: usize) -> io::Result<SaveFile> {
+    open_file(directory, "srm", size)
+}
+
+fn open_rtc(directory: &Path, size: usize) -> io::Result<SaveFile> {
+    open_file(directory, "rtc", size)
+}
+
+fn open_file(directory: &Path, extension: &str, size: usize) -> io::Result<SaveFile> {
+    let name = format!("Game.{extension}");
+    SaveFile::open(
+        directory.join("saves").join(&name),
+        &directory.join("records").join(name),
+        size,
+        None,
+    )
+}
+
 #[test]
-fn identities_are_unambiguous_and_locks_survive_replacement() {
+fn locks_survive_replacement_and_stay_out_of_the_save_folder() {
     let dir = tempfile::tempdir().unwrap();
-    let open = |name: &str, content: &[u8]| SaveFile::open(dir.path(), name, content, 4);
-    let mut file = open("ab", b"c").unwrap();
-    let path = file.path().to_owned();
-    assert_ne!(path, open("a", b"bc").unwrap().path());
-    assert_ne!(path, open("ab", b"d").unwrap().path());
-    assert_ne!(path, open("a", b"c").unwrap().path());
-    assert_eq!(
-        open("../core", b"c").unwrap().path().parent(),
-        Some(dir.path().canonicalize().unwrap().as_path())
-    );
-    assert!(open("ab", b"c").is_err());
+    let mut file = open_ram(dir.path(), 4).unwrap();
+    assert!(open_ram(dir.path(), 4).is_err());
     file.autosave(copy(b"data")).unwrap();
-    assert!(open("ab", b"c").is_err());
+    assert!(open_ram(dir.path(), 4).is_err());
     drop(file);
-    assert_eq!(open("ab", b"c").unwrap().original.unwrap(), b"data");
+    let file = open_ram(dir.path(), 4).unwrap();
+    assert_eq!(file.original.as_deref(), Some(b"data".as_slice()));
+    let names: Vec<_> = fs::read_dir(dir.path().join("saves"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["Game.srm"]);
+}
+
+#[test]
+fn a_save_and_its_previous_checkpoint_can_be_renamed_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = open_ram(dir.path(), 4).unwrap();
+    let old = file.path().to_owned();
+    file.autosave(copy(b"safe")).unwrap();
+    file.autosave(copy(b"last")).unwrap();
+    drop(file);
+    let new = old.with_file_name("Renamed.srm");
+    fs::rename(previous_path(&old), previous_path(&new)).unwrap();
+    fs::write(&new, []).unwrap();
+    let file = SaveFile::open(new, &dir.path().join("records/Renamed.srm"), 4, None).unwrap();
+    assert_eq!(file.original.as_deref(), Some(b"safe".as_slice()));
 }
 
 #[test]
 fn competing_changes_are_preserved_and_temporary_files_cleaned_up() {
     let dir = tempfile::tempdir().unwrap();
-    let open = || SaveFile::open(dir.path(), "test", &b"game"[..], 4).unwrap();
+    let open = || open_ram(dir.path(), 4).unwrap();
     let path = open().path().to_owned();
+    let mut kept = 0;
     for competing in [Some(b"kept"), Some(b"edit"), None] {
         let file = open();
         if let Some(bytes) = competing {
@@ -36,22 +67,102 @@ fn competing_changes_are_preserved_and_temporary_files_cleaned_up() {
         }
         let pending = PendingSave {
             file,
-            bytes: b"play".to_vec(),
+            image: Image::Whole(b"play".to_vec()),
         };
-        assert!(pending.commit().is_err());
+        let error = pending.commit().unwrap_err().to_string();
         assert_eq!(fs::read(&path).ok(), competing.map(|bytes| bytes.to_vec()));
+        // Nothing can retry the last save, so the player keeps both versions.
+        let copy = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| error.ends_with(path.to_str().unwrap()))
+            .expect("the message names the copy");
+        assert_eq!(fs::read(&copy).unwrap(), b"play");
+        kept += 1;
         assert_eq!(
-            fs::read_dir(dir.path()).unwrap().count(),
-            1 + usize::from(competing.is_some())
+            fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            kept + usize::from(competing.is_some())
         );
     }
 }
 
 #[cfg(unix)]
 #[test]
+fn saves_have_ordinary_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = open_ram(dir.path(), 4).unwrap();
+    file.autosave(copy(b"data")).unwrap();
+    let ordinary = dir.path().join("ordinary");
+    fs::write(&ordinary, []).unwrap();
+    let mode = |path: &Path| path.metadata().unwrap().permissions().mode();
+    assert_eq!(mode(file.path()), mode(&ordinary));
+}
+
+#[test]
+fn a_shorter_save_is_continued_only_by_a_core_that_accepts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Game.srm");
+    let open = |shorter| SaveFile::open(path.clone(), &dir.path().join("record"), 8, shorter);
+    let shorter = ShorterSaves {
+        accepts: |size| size == 2,
+        fill: 0xff,
+    };
+    fs::write(&path, b"ab").unwrap();
+    assert!(open(None).is_err());
+    let mut file = open(Some(shorter)).unwrap();
+    let full = b"ab\xff\xff\xff\xff\xff\xff";
+    assert_eq!(file.original.as_deref(), Some(full.as_slice()));
+    file.autosave(copy(full)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"ab", "unchanged");
+    file.autosave(copy(b"progress")).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"progress");
+    drop(file);
+    for other in [&b"abc"[..], b"longer than 8"] {
+        fs::write(&path, other).unwrap();
+        assert!(open(Some(shorter)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), other);
+    }
+}
+
+#[test]
+fn a_compressed_save_explains_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Game.srm");
+    fs::write(&path, b"#RZIPv\x01#data").unwrap();
+    let any = ShorterSaves {
+        accepts: |_| true,
+        fill: 0,
+    };
+    let record = dir.path().join("record");
+    let error = SaveFile::open(path, &record, 64, Some(any)).err().unwrap();
+    assert!(error.to_string().contains("compressed"), "{error}");
+}
+
+#[test]
+fn a_hidden_or_resized_region_keeps_the_last_save() {
+    with_ram(|file, host| {
+        let path = file.path().to_owned();
+        let mut ram = BatteryRam::from(file);
+        ram.autosave(&mut Ram(b"safe"), host).unwrap();
+        // PicoDrive hides its save RAM while it's blank.
+        ram.autosave(&mut Ram(b""), host).unwrap();
+        let error = ram.autosave(&mut Ram(b"longer"), host).unwrap_err();
+        assert!(matches!(error, AutosaveError::Publish(_)));
+        assert_eq!(fs::read(&path).unwrap(), b"safe");
+        ram.autosave(&mut Ram(b"next"), host).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"next");
+        assert!(ram.capture(&mut Ram(b""), host).unwrap().is_none());
+        assert_eq!(fs::read(&path).unwrap(), b"next");
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn rejects_symlink_even_when_target_length_matches() {
     let dir = tempfile::tempdir().unwrap();
-    let open = || SaveFile::open(dir.path(), "core", &b"rom"[..], 4);
+    let open = || open_ram(dir.path(), 4);
     let path = open().unwrap().path().to_owned();
     let target = dir.path().join("elsewhere");
     fs::write(&target, b"data").unwrap();
@@ -63,8 +174,8 @@ fn rejects_symlink_even_when_target_length_matches() {
 #[test]
 fn rtc_shares_ram_identity_but_not_its_lock_or_payload() {
     let dir = tempfile::tempdir().unwrap();
-    let ram = SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
-    let open = |size| SaveFile::open_rtc(dir.path(), "core", &b"rom"[..], size);
+    let ram = open_ram(dir.path(), 4).unwrap();
+    let open = |size| open_rtc(dir.path(), size);
     assert!(open(0).is_err());
     assert!(open(16 * 1024 * 1024 + 1).is_err());
     let rtc = open(2).unwrap();
@@ -72,7 +183,7 @@ fn rtc_shares_ram_identity_but_not_its_lock_or_payload() {
     assert!(open(2).is_err());
     PendingSave {
         file: rtc,
-        bytes: vec![12, 34],
+        image: Image::Whole(vec![12, 34]),
     }
     .commit()
     .unwrap();
@@ -91,7 +202,7 @@ fn copy(data: &[u8]) -> impl FnOnce(&mut [u8]) -> io::Result<()> {
 #[test]
 fn checkpoints_advance_the_baseline_for_each_other_and_final_commit() {
     let dir = tempfile::tempdir().unwrap();
-    let mut file = SaveFile::open_rtc(dir.path(), "core", &b"rom"[..], 2).unwrap();
+    let mut file = open_rtc(dir.path(), 2).unwrap();
     let path = file.path().to_owned();
     for data in [b"01", b"02", b"01"] {
         file.autosave(copy(data)).unwrap();
@@ -106,7 +217,7 @@ fn checkpoints_advance_the_baseline_for_each_other_and_final_commit() {
 #[test]
 fn a_partial_read_cannot_replace_the_last_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
-    let mut file = SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
+    let mut file = open_ram(dir.path(), 4).unwrap();
     file.autosave(copy(b"safe")).unwrap();
     let err = file
         .autosave(|bytes| {
@@ -123,7 +234,7 @@ fn a_partial_read_cannot_replace_the_last_checkpoint() {
 fn edits_after_a_checkpoint_survive_unchanged_saves_and_conflicting_writes() {
     for final_save in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let mut file = SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
+        let mut file = open_ram(dir.path(), 4).unwrap();
         let path = file.path().to_owned();
         file.autosave(copy(b"safe")).unwrap();
         fs::write(&path, b"edit").unwrap();
@@ -195,7 +306,7 @@ impl SaveRam for Ram {
 
 fn with_ram(test: impl FnOnce(SaveFile, &mut Host<'_>)) {
     let dir = tempfile::tempdir().unwrap();
-    let file = SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
+    let file = open_ram(dir.path(), 4).unwrap();
     test(
         file,
         &mut Host {
@@ -241,13 +352,13 @@ fn trimmed_ram_only_publishes_empty_images_over_existing_saves() {
 }
 
 #[test]
-fn unexpected_prefix_lengths_require_exact_full_image_transfers() {
+fn unexpected_prefix_lengths_are_not_saved() {
     for bytes in [b"abc".as_slice(), b"abcde"] {
         with_ram(|file, host| {
             let mut ram = BatteryRam::prefix(file, &[2, 4, 5], &mut Ram(b"abcd"), host).unwrap();
             assert!(matches!(
                 ram.autosave(&mut Ram(bytes), host),
-                Err(AutosaveError::Capture("size changed"))
+                Err(AutosaveError::Publish(_))
             ));
             assert!(!ram.file().path().exists());
         });
@@ -257,7 +368,7 @@ fn unexpected_prefix_lengths_require_exact_full_image_transfers() {
 #[test]
 fn empty_ram_keeps_core_initialization_until_checkpoint_and_reopen() {
     let dir = tempfile::tempdir().unwrap();
-    let open = || SaveFile::open(dir.path(), "core", &b"rom"[..], 8192);
+    let open = || open_ram(dir.path(), 8192);
     let path = open().unwrap().path().to_owned();
     fs::write(&path, []).unwrap();
     let mut file = open().unwrap();
@@ -275,7 +386,7 @@ fn empty_ram_keeps_core_initialization_until_checkpoint_and_reopen() {
 #[test]
 fn empty_rtc_recovers_previous_checkpoint_even_when_unchanged() {
     let dir = tempfile::tempdir().unwrap();
-    let open = || SaveFile::open_rtc(dir.path(), "core", &b"rom"[..], 4).unwrap();
+    let open = || open_rtc(dir.path(), 4).unwrap();
     let mut file = open();
     let path = file.path().to_owned();
     for image in [b"old1", b"old2", b"last"] {
@@ -300,7 +411,7 @@ fn empty_missing_and_populated_are_distinct_conflict_baselines() {
         (Some(b"safe".as_slice()), Some(b"".as_slice())),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let open = || SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
+        let open = || open_ram(dir.path(), 4).unwrap();
         let path = open().path().to_owned();
         if let Some(initial) = before {
             fs::write(&path, initial).unwrap();
@@ -323,7 +434,7 @@ fn empty_missing_and_populated_are_distinct_conflict_baselines() {
 #[test]
 fn recovery_rejects_wrong_region_corruption_and_competing_edits() {
     let dir = tempfile::tempdir().unwrap();
-    let open = || SaveFile::open(dir.path(), "core", &b"rom"[..], 4);
+    let open = || open_ram(dir.path(), 4);
     let mut file = open().unwrap();
     let path = file.path().to_owned();
     let backup = previous_path(&path);
@@ -334,7 +445,7 @@ fn recovery_rejects_wrong_region_corruption_and_competing_edits() {
     let rtc = path.with_extension("rtc");
     fs::write(&rtc, []).unwrap();
     fs::write(previous_path(&rtc), &image).unwrap();
-    assert!(SaveFile::open_rtc(dir.path(), "core", &b"rom"[..], 4).is_err());
+    assert!(open_rtc(dir.path(), 4).is_err());
 
     for malformed in [b"abc".as_slice(), b"abcde"] {
         fs::write(&path, malformed).unwrap();
@@ -359,7 +470,7 @@ fn recovery_rejects_wrong_region_corruption_and_competing_edits() {
 #[test]
 fn directories_are_not_empty_images_or_missing_checkpoints() {
     let dir = tempfile::tempdir().unwrap();
-    let open = || SaveFile::open(dir.path(), "core", &b"rom"[..], 4);
+    let open = || open_ram(dir.path(), 4);
     let path = open().unwrap().path().to_owned();
     fs::create_dir(&path).unwrap();
     assert!(open().is_err());
@@ -375,7 +486,7 @@ fn interrupted_rotation_and_repair_preserve_the_recovery_source() {
     use crate::{PUBLISH_PROBE, PublishStage};
     for stage in [PublishStage::Staged, PublishStage::Replaced] {
         let dir = tempfile::tempdir().unwrap();
-        let open = || SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
+        let open = || open_ram(dir.path(), 4).unwrap();
         let mut file = open();
         let path = file.path().to_owned();
         let backup = previous_path(&path);
@@ -397,18 +508,24 @@ fn interrupted_rotation_and_repair_preserve_the_recovery_source() {
         let reset = PUBLISH_PROBE.replace(fail);
         let result = file.autosave(copy(b"next"));
         PUBLISH_PROBE.set(reset);
-        assert!(matches!(result, Err(AutosaveError::Publish(_))));
-        assert_eq!(fs::read(&path).unwrap(), b"safe");
-        assert_eq!(backup.exists(), stage == PublishStage::Replaced);
+        // Once renamed, the save is in place whether or not the folder syncs.
+        let replaced = stage == PublishStage::Replaced;
+        assert_eq!(result.is_ok(), replaced);
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            if replaced { b"next" } else { b"safe" }
+        );
+        assert_eq!(backup.exists(), replaced);
+        // Either way this session can keep saving.
+        file.autosave(copy(b"next")).unwrap();
         drop(file);
-        open().autosave(copy(b"next")).unwrap();
         let source = fs::read(&backup).unwrap();
         fs::write(&path, []).unwrap();
         let mut recovered = open();
         PUBLISH_PROBE.set(fail);
         let result = recovered.autosave(copy(b"play"));
         PUBLISH_PROBE.set(reset);
-        assert!(matches!(result, Err(AutosaveError::Publish(_))));
+        assert_eq!(result.is_ok(), replaced);
         drop(recovered);
         assert_eq!(fs::read(backup).unwrap(), source);
         let expected = if stage == PublishStage::Staged {
@@ -425,7 +542,7 @@ fn interrupted_rotation_and_repair_preserve_the_recovery_source() {
 fn truncation_after_staging_does_not_replace_the_external_edit() {
     use crate::{PUBLISH_PROBE, PublishStage};
     let dir = tempfile::tempdir().unwrap();
-    let mut file = SaveFile::open(dir.path(), "core", &b"rom"[..], 4).unwrap();
+    let mut file = open_ram(dir.path(), 4).unwrap();
     file.autosave(copy(b"safe")).unwrap();
     let reset = PUBLISH_PROBE.replace(|path, stage| {
         if stage == PublishStage::Staged && path.extension().unwrap() == "srm" {

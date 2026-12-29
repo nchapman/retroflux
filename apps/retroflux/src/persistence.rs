@@ -1,12 +1,20 @@
 //! Headless battery saves and explicit state slots.
 
+use std::path::Path;
+
 use clap::{Arg, Command, value_parser};
 use retroflux_core::{Host, Rtc, SaveRam, SaveState};
-use retroflux_frontend::playback::{restore_ram, save_directory};
+use retroflux_frontend::emulators::core_id;
+use retroflux_frontend::playback::{content_id, restore_ram};
+use retroflux_library::content_stem;
 use retroflux_libretro::LibretroSession;
-use retroflux_runtime::{BatteryRam, PendingSave, SaveFile, StateSlots, SubsystemIdentity};
+use retroflux_runtime::{
+    BatteryRam, Claim, ContentId, GameFiles, PendingSave, SaveFile, SaveFolders, StateSlots,
+    SubsystemIdentity,
+};
 
 use super::AppResult;
+use super::config::LaunchConfig;
 
 pub(super) fn arguments(run: Command) -> Command {
     let slot = |name, help| {
@@ -26,7 +34,39 @@ pub(super) fn arguments(run: Command) -> Command {
     ))
 }
 
+/// A headless run has no library, so its saves aren't grouped by system.
+fn folders(args: &LaunchConfig) -> SaveFolders {
+    let base = &args.directories.save;
+    SaveFolders {
+        saves: base.clone(),
+        ..SaveFolders::within(base)
+    }
+}
+
+fn claim(
+    folders: &SaveFolders,
+    args: &LaunchConfig,
+    content: ContentId,
+) -> AppResult<(GameFiles, Claim)> {
+    let core = core_id(&args.core);
+    let name = match &args.content {
+        Some(path) => content_stem(path).unwrap_or_default(),
+        None => core.as_ref(),
+    };
+    let files = folders.game(None, Path::new(name), &core)?;
+    let Some(claim) = files.claim(content, false)? else {
+        return Err(format!(
+            "saves named {} in {} belong to another game; move them or use another --save-dir",
+            name.display(),
+            folders.saves.display()
+        )
+        .into());
+    };
+    Ok((files, claim))
+}
+
 pub(super) struct Persistence {
+    claim: Option<Claim>,
     ram: Option<BatteryRam>,
     rtc: Option<SaveFile>,
     components: Vec<(u32, SaveFile)>,
@@ -37,35 +77,39 @@ impl Persistence {
     pub(super) fn restore(
         session: &mut LibretroSession,
         host: &mut Host<'_>,
-        args: &crate::config::LaunchConfig,
+        args: &LaunchConfig,
     ) -> AppResult<Self> {
-        let base = &args.directories.save;
+        let folders = folders(args);
         let persist = args.save_ram && args.frames != Some(0);
         let battery = persist && args.content.is_some();
-        let scoped;
-        let directory = if let Some(path) = &args.content
-            && (battery || args.load_state.is_some() || args.save_state.is_some())
-        {
-            scoped = save_directory(base.clone(), path)
-                .map_err(|e| format!("opening save directory: {e}"))?;
-            if scoped != *base {
-                println!("Playlist saves: {}", scoped.display());
-            }
-            &scoped
+        let states = args.load_state.is_some() || args.save_state.is_some();
+        let ram_size = if battery {
+            session.save_ram_size(host)?
         } else {
-            base
+            0
         };
-        let ram = if battery && let size @ 1.. = session.save_ram_size(host)? {
-            let file = SaveFile::open(
-                directory,
-                session.core_name(),
-                session.content_reader()?.ok_or("missing loaded content")?,
-                size,
-            )
-            .map_err(|e| format!("loading save RAM: {e}"))?;
-            let ram = restore_ram(file, size, session, host)?;
+        let rtc_size = if battery {
+            session
+                .rtc_size(host)
+                .map_err(|e| format!("checking RTC: {e}"))?
+        } else {
+            0
+        };
+        let mut owner = None;
+        let game = if session.subsystem().is_none() && (ram_size > 0 || rtc_size > 0 || states) {
+            let content = content_id(session, args.content.as_deref())?;
+            let (files, claim) = claim(&folders, args, content)?;
+            owner = Some(claim);
+            Some((files, content))
+        } else {
+            None
+        };
+        let files = game.as_ref().map(|(files, _)| files);
+        let ram = if let Some(files) = files.filter(|_| ram_size > 0) {
+            let ram = restore_ram(files, ram_size, session, host)
+                .map_err(|e| format!("loading save RAM: {e}"))?;
             let file = ram.file();
-            println!("Save RAM: {size} bytes at {}", file.path().display());
+            println!("Save RAM: {ram_size} bytes at {}", file.path().display());
             if let Some(warning) = file.warning() {
                 eprintln!("warning: Save RAM: {warning}");
             }
@@ -73,21 +117,13 @@ impl Persistence {
         } else {
             None
         };
-        let rtc = if battery
-            && let size @ 1.. = session
-                .rtc_size(host)
-                .map_err(|e| format!("checking RTC: {e}"))?
-        {
-            let file = SaveFile::open_rtc(
-                directory,
-                session.core_name(),
-                session.content_reader()?.ok_or("missing loaded content")?,
-                size,
-            )
-            .map_err(|e| format!("loading RTC: {e}"))?;
+        let rtc = if let Some(files) = files.filter(|_| rtc_size > 0) {
+            let file = files
+                .rtc(rtc_size)
+                .map_err(|e| format!("loading RTC: {e}"))?;
             file.restore_rtc(session, host)
                 .map_err(|e| format!("restoring RTC: {e}"))?;
-            println!("RTC: {size} bytes at {}", file.path().display());
+            println!("RTC: {rtc_size} bytes at {}", file.path().display());
             if let Some(warning) = file.warning() {
                 eprintln!("warning: RTC: {warning}");
             }
@@ -97,7 +133,6 @@ impl Persistence {
         };
         let load = args.load_state;
         let save = args.save_state;
-        let states = load.is_some() || save.is_some();
         let identity = session
             .subsystem()
             .filter(|_| states || (persist && session.subsystem_memory().next().is_some()))
@@ -117,7 +152,7 @@ impl Persistence {
                 }
                 let file = key
                     .open_memory(
-                        directory,
+                        &folders,
                         session.core_name(),
                         index,
                         id,
@@ -138,20 +173,11 @@ impl Persistence {
             }
         }
         let target = if states {
-            let slots = if let Some(key) = identity {
-                StateSlots::for_subsystem(
-                    directory,
-                    session.core_name(),
-                    session.core_version(),
-                    key,
-                )?
-            } else {
-                StateSlots::new(
-                    directory,
-                    session.core_name(),
-                    session.core_version(),
-                    session.content_reader()?,
-                )?
+            let core = session.core_name();
+            let slots = match (identity, &game) {
+                (Some(key), _) => key.states(&folders, core)?,
+                (None, Some((files, content))) => files.states(core, *content)?,
+                (None, None) => unreachable!("states identify their game"),
             };
             if let Some(slot) = load {
                 let bytes = slots
@@ -164,7 +190,11 @@ impl Persistence {
         } else {
             None
         };
+        if let Some(claim) = &mut owner {
+            claim.commit()?;
+        }
         Ok(Self {
+            claim: owner,
             ram,
             rtc,
             components,
@@ -178,7 +208,10 @@ impl Persistence {
         host: &mut Host<'_>,
         steps: usize,
     ) -> Pending {
-        let mut pending = Pending::default();
+        let mut pending = Pending {
+            _claim: self.claim,
+            ..Pending::default()
+        };
         if steps != 0 {
             // A failed core read is terminal. Keep earlier captures and frontend
             // preferences eligible for commit, but skip all further reads.
@@ -191,7 +224,7 @@ impl Persistence {
                 if let Some(file) = self.rtc {
                     pending
                         .battery
-                        .push(file.capture_rtc(session, host).map_err(|e| ("RTC", e))?);
+                        .extend(file.capture_rtc(session, host).map_err(|e| ("RTC", e))?);
                 }
                 for (id, file) in self.components {
                     let save = file
@@ -229,6 +262,8 @@ pub(super) struct Pending {
     battery: Vec<PendingSave>,
     state: Option<Snapshot>,
     capture_error: Option<String>,
+    /// Released only after every save is published.
+    _claim: Option<Claim>,
 }
 
 struct Snapshot {

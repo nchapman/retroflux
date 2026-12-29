@@ -11,7 +11,7 @@ use retroflux_core::Host;
 use retroflux_input::PLAYERS;
 use retroflux_libretro::{CoreError, LibretroSession};
 use retroflux_player::Player;
-use retroflux_runtime::OptionFile;
+use retroflux_runtime::{OptionFile, SaveFolders};
 
 type Choices = BTreeMap<String, String>;
 
@@ -34,26 +34,29 @@ impl Settings {
     pub fn open(
         name: &str,
         path: &Path,
-        saves: &Path,
+        folders: &SaveFolders,
         library: Option<&Path>,
     ) -> std::io::Result<Self> {
-        // Desktop keys both CLI defaults and menu overrides by resolved
-        // library path in Saves. Managed installs use the saves root as the
-        // identity and a separate directory for each core name.
-        let directory = if library.is_some() {
-            saves.to_owned()
-        } else if Path::new(name).file_name() == Some(name.as_ref()) {
-            saves.join(name)
-        } else {
-            saves.join(blake3::hash(name.as_bytes()).to_hex().as_str())
+        // A trusted library identifies a core by its path and layers menu choices
+        // over those saved by `run --save-dir Saves`. Apps identify their
+        // cores by name and the library by its saves.
+        let settings = folders.settings();
+        let (directory, identity, base) = match library {
+            Some(library) => {
+                let defaults = OptionFile::open(&folders.saves, library)?;
+                (settings, library, defaults.values().clone())
+            }
+            None => {
+                let directory = if Path::new(name).file_name() == Some(name.as_ref()) {
+                    settings.join(name)
+                } else {
+                    settings.join(blake3::hash(name.as_bytes()).to_hex().as_str())
+                };
+                (directory, folders.saves.as_path(), Choices::new())
+            }
         };
-        let file = OptionFile::open(&directory, library.unwrap_or(saves))?;
-        let base = if library.is_some() {
-            file.values().clone()
-        } else {
-            Choices::new()
-        };
-        let mut files = MenuPreferences::open(file.open_menu()?, Some(path), base)?;
+        let file = OptionFile::open(&directory, identity)?.open_menu()?;
+        let mut files = MenuPreferences::open(file, Some(path), base)?;
         let mut front = Frontend::default();
         files.frontend_defaults = fields(&front);
         front.load(&files.frontend);
@@ -170,7 +173,7 @@ impl Settings {
             }
             Edit::Save { game } => {
                 if let Err(error) = self.save(game) {
-                    eprintln!("Saving preferences: {error}");
+                    retroflux_core::log!("Saving preferences: {error}");
                     return Ok("Could not apply changes".into());
                 }
                 return Ok(if game {
@@ -193,8 +196,10 @@ mod tests {
     #[test]
     fn legacy_system_and_new_game_scaling_round_trip_independently() {
         let dir = tempfile::tempdir().unwrap();
-        let saves = dir.path();
-        let open = |game: &str| Settings::open("Core", &saves.join(game), saves, None).unwrap();
+        let root = dir.path();
+        let folders = SaveFolders::within(root);
+        std::fs::create_dir(&folders.saves).unwrap();
+        let open = |game: &str| Settings::open("Core", &root.join(game), &folders, None).unwrap();
         let mut system = open("a");
         let legacy = Choices::from([("scale".into(), "Integer".into())]);
         std::fs::create_dir_all(&system.directory).unwrap();

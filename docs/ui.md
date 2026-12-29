@@ -3,8 +3,10 @@
 The desktop, [Android](android.md) and [Linux handheld](handheld.md) launchers run the same
 [Rust frontend](../crates/retroflux-frontend/src/application.rs).
 Run `mise run ui` to try it on desktop.
-Without arguments it generates 10,000 entries per system, keeps favorites in
-memory and never opens a ROM or loads a core. Pass the parent of `ROMs/`, e.g.
+Without arguments, Linux and Windows show a demo with 10,000 generated entries
+per system. It keeps favorites in memory and never opens a ROM or loads a core.
+macOS opens [the folder you chose in the app](library.md#set-up-your-retroflux-folder)
+or asks for one. Pass the parent of `ROMs/`, e.g.
 `mise run ui -- "$HOME/Retroflux"`, to [launch games](library.md#launch-games).
 Use a trusted root: it can contain executable cores. Add `--browse-only`
 to disable playback.
@@ -61,7 +63,8 @@ enabled or change settings. Each hint is a separate tap target. Start and X also
 
 Click or tap a row or footer hint to activate it. Use `-`, `+` or `0` to
 change or reset zoom. With a library, the launcher remembers this setting
-locally in `.retroflux/zoom-*.txt` per library. F1–F8 request physical window sizes from 320×240 to
+locally in `.retroflux/zoom-*.txt` per library. The window opens at
+1280×720 points, or smaller to fit the screen. F1–F8 request physical window sizes from 320×240 to
 3840×2160, including square and widescreen layouts. The window manager may
 constrain the size. During playback the same window shows the game.
 **F1** on desktop, **Back** on Android, **Menu** on Linux handhelds, **L3 + R3**, or a tap on the
@@ -82,7 +85,7 @@ to choose a slot. The preview shows the selected number.
 An empty slot and a save without a preview have different labels.
 With a pointer, tap a state row to select it, then use the arrows or tap a
 dot on the preview card to change slots. Tap the selected row or **Select**
-to save or load. Swipe
+to save or load. The [undo row](library.md#launch-games) appears after either one. Swipe
 vertically on a long settings list to page through it.
 
 ## In-game options

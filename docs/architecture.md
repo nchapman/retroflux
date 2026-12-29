@@ -45,10 +45,13 @@ the worker; a host may attach a surface but must not retry or rerank cores.
   installed emulator should play a library entry. An extension recognized by
   the library need not work with every emulator for that system.
 
-For example, when choosing a library, the frontend decides **when and why**
-to request a folder. Android may open a system document picker and retain a
-URI permission; macOS may show a native panel and manage access to its result.
-The host returns a selection, cancellation or error. The frontend decides
+For example, when choosing a library, the [frontend](../crates/retroflux-frontend/src/setup.rs)
+decides **when and why** to request a folder or file access. An installed app
+describes itself once with `Installation`: its data directory, trusted cores,
+usual folder and current access. `Application::input` returns a `Request`
+when the frontend needs something from the system. Android opens its document
+picker or access settings; macOS shows a native panel. The host answers with an
+`Event`: a selection, cancellation or error. The frontend decides
 whether to open the selection, keep the current library or show an error.
 Neither the library nor the frontend needs Android or macOS picker APIs.
 
@@ -172,8 +175,8 @@ advance battery RAM just to animate the return.
   The frontend resolves [known IDs](../crates/retroflux-frontend/src/emulators/bundled.rs)
   without loading candidates. The separate CLI operations inspect a trusted
   core or run a bounded headless job. They never open another player.
-- **`retroflux-android`** hosts the [Android app](android.md). NativeActivity
-  owns the window and event loop. A worker drives a packaged libretro core,
+- **`retroflux-android`** hosts the [Android app](android.md). A NativeActivity subclass
+  owns the window and event loop and opens system screens. A worker drives a packaged libretro core,
   samples the latest pad state and wakes the activity on frame publication.
 - **`retroflux-handheld`** runs on [Linux handhelds](handheld.md), directly or
   as a LessUI Tool. The Brick and RG40XX V use SDL2 for the event loop,
@@ -503,7 +506,7 @@ Moving the library starts a fresh profile. Updates use sibling locking,
 conflict detection and atomic replacement. Untouched defaults aren't pinned.
 
 [Game menu preferences](../crates/retroflux-frontend/src/settings/preferences.rs) use a separate
-sibling file per emulator. Game overrides are keyed by the absolute content
+file per emulator. In a library both live in `.retroflux/settings/`. Game overrides are keyed by the absolute content
 path, without another ROM read. One atomic save covers both scopes. Menu
 options on desktop layer over saved CLI defaults. Headless runs ignore
 the menu file. Managed installations retain per-core directories instead of
@@ -596,8 +599,9 @@ The optional [`SaveRam`](../crates/retroflux-core/src/lib.rs) contract copies
 bytes synchronously. The [libretro adapter](../crates/retroflux-libretro/src/loader/session.rs)
 queries `RETRO_MEMORY_SAVE_RAM` and the independent `RETRO_MEMORY_RTC`
 (via `Rtc`) after loading and reacquires the region for
-each copy. Zero size means unsupported. Reject null nonempty regions, sizes
-above 16 MiB and mismatched transfer lengths. A clean shutdown step still permits a final
+each copy. Zero size means unsupported, and so does a nonzero size with a null
+pointer when queried. Reject null pointers in transfers, sizes above 16 MiB and
+mismatched lengths. A clean shutdown step still permits a final
 read before unload; an operation failure does not. The core must provide
 initialized, exclusively accessible bytes until the next call.
 
@@ -607,27 +611,45 @@ that core starts with 128 KiB of RAM, the frontend keeps a copy after restoring
 the battery file. At each checkpoint and exit it updates only the currently
 exposed prefix (512 bytes or 8, 32, 64 or 128 KiB), preserving the rest of
 the image for the next startup. Each core transfer still matches the live
-region exactly. If detection finds no RAM, skip that battery write.
+region exactly.
 
 Genesis Plus GX reports 64 KiB at startup but can omit trailing erased
 bytes after boot. Restore the omitted suffix as `0xff` for the next startup.
 An entirely erased image replaces an existing save but doesn't create a new
-one. Neither exception applies to RTC or other cores.
+one. Both cores also accept [shorter files](autosaves.md#recovery-at-launch) from
+RetroArch, padded with `0xff`. These exceptions don't apply to RTC or other cores.
+
+Any core can report no RAM later, as PicoDrive does until a game uses it. Skip
+that write and keep the file. Another size change is an error, but it doesn't end
+the game or prevent the clock and state from being saved.
 
 [Runtime storage](../crates/retroflux-runtime/src/save.rs) uses raw, exact-size
-`.srm` and `.rtc` files in the save directory. The filename is the lowercase BLAKE3 digest
-of the UTF-8 core name length (u64 little-endian), core name and selected
-content bytes, plus the region extension. This excludes core version, paths and any ZIP wrapper
-decoded by the frontend. Full-path games require a streaming read per identity at startup.
-For M3U launches the frontend scopes RAM, RTC and all state slots to a
-[playlist-specific subdirectory](library.md#recover-multi-disc-progress)
-of the save directory. The directory name hashes the canonical parent plus
-the supplied filename. The content-only filenames and state headers stay
-unchanged. Core-managed files, profiles and recordings are not redirected.
+`.srm` and `.rtc` files. [SaveFolders](../crates/retroflux-runtime/src/files.rs)
+is the one place that [names them](library.md#find-and-move-saves): by system
+and by the game's path within it. States add the emulator ID. Paths outside
+the system folder and names over 239 bytes, which leave no room for the
+suffixes, are rejected.
 
-The CLI prints each path. A sibling `.srm.lock` or `.rtc.lock` file stays on disk; the OS lock
-is held only during the run. Use a trusted local directory and don't move or
-edit saves or lock files during play.
+Names aren't unique, so `.retroflux/saves/<system>/<name>.game` records a
+BLAKE3 ID of the selected content bytes, or their absence. Over 32 MiB, the ID
+covers the size and 64 evenly spaced samples of 64 KiB, so a disc doesn't have to
+be read in full before it starts. This excludes paths
+and any ZIP wrapper decoded by the frontend. Playlists and disc sheets all share
+one ID, because players edit them without changing the game. A different game can't open
+existing files until the player agrees; the headless CLI refuses. Files without a
+record go to the first game that opens them. The new owner is recorded only
+after its battery files load. A lock covers the name from
+that check until the last save, so two sessions can't use one name at once.
+Recordings still identify all of the content. Headless runs
+skip the ID without a battery region or state slot.
+
+RetroArch [`b4a1c92`](https://github.com/libretro/RetroArch/tree/b4a1c9234125fae38564970fd95ea5381c91c4cb)
+can sort both saves and states into folders by core name. Retroflux groups
+battery saves by system so that changing emulator doesn't hide progress.
+
+The CLI prints each path. Lock files stay under `.retroflux/`, mirroring the
+names of the files they protect; the OS lock is held only during the run. Use a
+trusted local directory and don't move or edit saves during play.
 
 Library play and headless execution restore before stepping, capture before
 unloading and commit final copies only after successful emulation and teardown.
@@ -638,7 +660,8 @@ For updates, sync a temporary file in the same directory, recheck the old bytes
 for external changes, then atomically replace the destination. The same lock
 and publication protocol protect one [previous generation](autosaves.md#recovery-at-launch)
 per region, synced before replacing a full image. Its trailer is the BLAKE3
-digest of the primary filename followed by the image bytes. Raw primaries
+digest of the region extension followed by the image bytes, so a save and its
+previous generation can be renamed together. Raw primaries
 remain unchanged in format: same-size corruption cannot be detected.
 
 [RetroArch 1.22.2 at 69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/save.c#L344-L390)
@@ -647,7 +670,7 @@ Its [RAM and RTC paths](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aa
 are separate. These are source observations, not libretro requirements.
 [Retroflux](../crates/retroflux-runtime/src/save/tests.rs) leaves missing
 regions to the core and recovers only confirmed zero-byte regular files.
-A nonempty mismatch stops startup. During publication, empty, missing and
+Except for the shorter files above, a nonempty mismatch stops startup. During publication, empty, missing and
 full images remain distinct conflict baselines, including during recovery.
 Each file is atomic, not the pair. Cores own RTC format
 and clock behavior. [Checkpoints](autosaves.md) update the conflict baseline
@@ -661,8 +684,12 @@ The [CLI](../apps/retroflux/src/persistence.rs) restores a trusted slot **after*
 save RAM and RTC and **before** the first step, playback deadline or audio
 submission. This starts a fresh timeline: no previous upload, samples or drift
 correction survive. The adapter refreshes AV configuration after a successful
-restore. A failed restore ends the run without stepping or saving. Windowed [slot commands](cli.md#windowed-shortcuts) use the same files.
-The owner thread handles them between steps, even during pause. A successful
+restore. A failed restore ends a headless run without stepping or saving. Windowed [slot commands](cli.md#windowed-shortcuts) use the same files.
+The owner thread handles them between steps, even during pause. It captures the
+running game before a load. If the core refuses the new state, it restores that
+capture and play continues. The same capture, or the slot's previous contents,
+serves one level of undo. A failed capture leaves the slot and the game alone.
+A successful
 load flushes audio and resets pacing. Reset and successful load invalidate
 the retained game image for both redraw and save previews. Until the next
 fresh picture, the display can still draw controls and notifications over
@@ -678,33 +705,32 @@ earlier explicit saves or checkpoints. Cores may embed
 battery data in their state. Loading an older slot can roll back the battery
 save; use `--no-save-ram` to keep the two timelines separate.
 
-[StateSlots](../crates/retroflux-runtime/src/state.rs) names slots by core name,
-content presence and selected bytes, including a distinct no-content identity.
-Each `.stateN` has a versioned header and a BLAKE3 checksum over the header
-fields and payload. Reject mismatched core name or version, content, OS,
-architecture, endianness or pointer width. Neither a checksum nor matching
-metadata guarantees safety or that different builds with the same version are
-compatible. Only use trusted cores and files.
+[StateSlots](../crates/retroflux-runtime/src/state.rs) names slot 0 `.state`, slots
+1–9 `.state1` to `.state9` and the resume point `.state.auto`. Each file has a versioned header and a BLAKE3 checksum over the header
+fields and payload. Reject mismatched core name, content, OS,
+architecture, endianness or pointer width. Like RetroArch, leave other versions
+of the core for the core to accept or refuse. Neither a checksum nor matching
+metadata guarantees safety or that different builds are compatible. Only use trusted cores and files.
 
 Interactive saves can include a thumbnail of the last unfiltered game
-frame, without effects or menu overlays. These use v2: after the magic, compatibility digest
-and state checksum come a little-endian u32 preview length, BLAKE3 preview
-checksum, up to 256 KiB of preview bytes, then the state payload. The preview
-checksum binds both digests and lengths to the image so browsing doesn't
-read the state payload. The frontend stores little-endian u32 width and
-height followed by RGBA8 pixels, at most 256×224. Saves without a preview
-still use v1. [Automatic resume](library.md#launch-games) is a launcher policy,
+frame, without effects or menu overlays. After the magic come the compatibility
+digest, a battery digest (zero except for the resume state), a little-endian u32
+preview length (zero for none), the BLAKE3 preview and state checksums, up to
+256 KiB of preview bytes, then the state payload. Each checksum covers the fields
+before it, so browsing doesn't read the state payload. The frontend stores little-endian u32 width and
+height followed by RGBA8 pixels, at most 256×224. [Automatic resume](library.md#launch-games) is a launcher policy,
 not part of the container or the core API.
 
 The [adapter](../crates/retroflux-libretro/src/loader/session.rs) queries size
-for each operation and accepts 1 byte through 64 MiB. It supports ordinary
+for each operation and accepts 1 byte through 256 MiB. It supports ordinary
 incomplete states and negotiated variable lengths, but rejects single-session
 or unknown restrictions for disk persistence. A fresh core's capture size is
 not an exact restore length. The [public header](../crates/retroflux-libretro-sys/libretro.h#L10017)
 permits the size to decrease after load. Pass the bounded state at its actual
 length without padding or truncation, even if a new session reports a smaller
 capture size. The core must honor the length and validate the format. Cores needing initialization
-can decline an early restore; the host doesn't run hidden warm-up steps.
+can decline an early restore. Automatic resume runs one hidden step first, as
+[RetroArch does](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L4364) by queuing its load; the headless CLI doesn't.
 States are not a promise of deterministic replay.
 
 ## Windowed playback
@@ -724,7 +750,7 @@ route a launch through CLI parsing.
 RetroArch [`69a4f0e`](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L1935-L1981)
 answers the libretro system and save directory queries separately and can
 fall back to the content directory for system files. Retroflux always provides
-`ROOT/BIOS` and `ROOT/Saves` respectively in the desktop launcher. It never
+`ROOT/BIOS` and `ROOT/Saves/<system>` respectively in the desktop launcher. It never
 uses the ROM directory as a firmware fallback.
 
 The [worker](../crates/retroflux-frontend/src/playback/worker.rs) starts

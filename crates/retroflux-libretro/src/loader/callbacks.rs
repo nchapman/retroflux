@@ -242,7 +242,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             if let Some(window) = &r.env.native {
                 window.sync_layout(r.env.rotation);
                 hw.present_native(width, height).map_err(|error| {
-                    eprintln!("Hardware video: {error}");
+                    retroflux_core::log!("Hardware video: {error}");
                     "native presentation failed"
                 })?;
                 window.submitted();
@@ -256,7 +256,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             }
             #[cfg(feature = "gpu")]
             let external = hw.render(width, height).unwrap_or_else(|error| {
-                eprintln!("Hardware video: {error}");
+                retroflux_core::log!("Hardware video: {error}");
                 None
             });
             #[cfg(feature = "gpu")]

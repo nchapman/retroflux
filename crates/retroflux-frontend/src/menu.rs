@@ -94,6 +94,7 @@ pub enum Message {
     PlayDetails,
     Demo(usize),
     StartFresh,
+    UseSaves,
     Settings,
     AppTab(usize),
     AppDefault,
@@ -105,6 +106,9 @@ pub enum Message {
     ThemeOption(usize),
     ThemeValue(usize),
     Sizes,
+    /// Open the library folder screen, or act on it.
+    LibraryFolder,
+    Setup(crate::setup::Action),
     Zoom(u16),
     Back,
     Confirm,
@@ -170,6 +174,9 @@ pub struct Menu {
     preferences: appearance::Preferences,
     play: bool,
     error: Option<(&'static str, String)>,
+    /// A game that could use another's saves, and the answer in focus. The
+    /// question is shown like an error, so `error` is also set.
+    consent: Option<(retroflux_library::Game, ListState)>,
     demo_details: Option<retroflux_library::Game>,
     systems: ListState,
     games: [ListState; SYSTEMS.len()],
@@ -181,6 +188,8 @@ pub struct Menu {
     organizer: Option<organize::Organizer>,
     sizes: Option<(ListState, u16)>,
     zoom: Option<u16>,
+    /// Name of a library that the player can change in the app.
+    pub(crate) folder: Option<String>,
     pub(crate) power: super::power::Monitor,
 }
 
@@ -243,10 +252,30 @@ impl Menu {
         }
     }
 
+    pub fn resolver(&self) -> Option<&crate::emulators::Resolver> {
+        self.resolver.as_ref()
+    }
+
     /// Offer emulator preferences only for a launch-enabled catalog.
     pub fn set_resolver(&mut self, resolver: crate::emulators::Resolver) {
         self.emulator = None;
         self.resolver = self.play.then_some(resolver);
+    }
+
+    /// Replace this menu's library, keeping what doesn't belong to a library.
+    /// Stop its workers before building the next one: both may write the same
+    /// history when a folder is chosen again.
+    pub(crate) fn reopen(&mut self, folder: String, open: impl FnOnce() -> Self) {
+        let old = std::mem::take(self);
+        let (cadence, preferences, power) = (old.cadence, old.preferences, old.power);
+        drop(old.browser);
+        *self = Self {
+            cadence,
+            preferences,
+            power,
+            folder: Some(folder),
+            ..open()
+        };
     }
 
     /// Read the host battery off the UI thread for library and pause headers.
@@ -290,7 +319,7 @@ impl Menu {
         if let Some(path) = path
             && let Err(error) = self.set_theme(&path, ThemeSettings::default())
         {
-            eprintln!("Could not load theme: {error}");
+            retroflux_core::log!("Could not load theme: {error}");
         }
         Ok(())
     }
@@ -298,7 +327,7 @@ impl Menu {
     /// Optional installations must not prevent the app from opening.
     pub fn load_optional_theme(&mut self, path: &Path) {
         if let Err(error) = self.load_themes(path, &path.with_file_name("Themes"), None, None) {
-            eprintln!("Could not load themes: {error}");
+            retroflux_core::log!("Could not load themes: {error}");
         }
     }
 
@@ -487,6 +516,9 @@ impl Menu {
     }
 
     fn move_cursor(&mut self, movement: Movement, repeat: bool) -> bool {
+        if let Some((_, cursor)) = &mut self.consent {
+            return movement.apply(cursor, repeat);
+        }
         if self.error.is_some() || self.showing_details() {
             return false;
         }
@@ -536,19 +568,24 @@ impl Menu {
         movement.apply(state, repeat)
     }
 
-    #[cfg(feature = "playback")]
     pub(crate) fn library_notice(&mut self, message: String) {
         self.error = Some(("Library layout changed", message));
     }
 
-    /// Report a nonfatal video setup error without implying a game failed.
-    pub fn shader_error(&mut self, message: String) {
+    pub(crate) fn shader_error(&mut self, message: String) {
         self.error = Some(("Could not load shader", message));
     }
 
     pub fn failed(&mut self, message: String) {
-        eprintln!("Launch failed: {message}");
+        retroflux_core::log!("Launch failed: {message}");
         self.error = Some(("Could not play game", message));
+    }
+
+    /// Two games share a name, and so their saves. Ask before mixing them.
+    pub(crate) fn offer_saves(&mut self, game: retroflux_library::Game) {
+        let message = format!("Another game's saves are also named after {}", game.name);
+        self.error = Some(("Use these saves?", message));
+        self.consent = Some((game, ListState::default()));
     }
 
     /// Resolve `Confirm` and `Fresh` to the focused row action in the host before calling this.
@@ -573,10 +610,12 @@ impl Menu {
 
     fn dispatch(&mut self, message: Message) -> Option<retroflux_library::Game> {
         if self.error.is_some() {
-            if message == Message::Back {
-                self.error = None;
+            if !matches!(message, Message::Back | Message::UseSaves) {
+                return None;
             }
-            return None;
+            self.error = None;
+            let (game, _) = self.consent.take()?;
+            return (message == Message::UseSaves).then_some(game);
         }
         if self.sizes.is_some() && !matches!(message, Message::Back | Message::Zoom(_)) {
             return None;
@@ -726,14 +765,16 @@ impl Menu {
                     picker.open_themes(&self.themes, self.theme.as_ref().map(|t| &t.options));
                     return None;
                 }
-                Message::Sizes if picker.at_root() => picker.focus(message)?,
+                Message::Sizes | Message::LibraryFolder if picker.at_root() => {
+                    picker.focus(message)?;
+                }
                 Message::ThemeOption(index) if picker.at_root() => {
                     picker.focus(message)?;
                     let theme = self.theme.as_mut()?;
                     if let Some(value) = picker.open(index, &theme.options)
                         && let Err(error) = theme.choose(index, value)
                     {
-                        eprintln!("Could not apply theme setting: {error}");
+                        retroflux_core::log!("Could not apply theme setting: {error}");
                     }
                     return None;
                 }
@@ -742,7 +783,9 @@ impl Menu {
                         Ok(()) => {
                             picker.back();
                         }
-                        Err(error) => eprintln!("Could not apply theme setting: {error}"),
+                        Err(error) => {
+                            retroflux_core::log!("Could not apply theme setting: {error}")
+                        }
                     }
                     return None;
                 }
@@ -764,6 +807,8 @@ impl Menu {
             | Message::EmulatorStatus
             | Message::EmulatorScope(_)
             | Message::EmulatorChoice(_)
+            | Message::LibraryFolder
+            | Message::Setup(_)
             | Message::Organize
             | Message::Arrange(_) => (),
             Message::Actions => {
@@ -831,6 +876,8 @@ impl Menu {
                     self.system = None;
                 }
             }
+            // Only an answer to a question about saves, which is already closed.
+            Message::UseSaves => (),
             Message::Confirm | Message::Fresh => {
                 unreachable!("the host resolves confirm to a row action")
             }
@@ -902,8 +949,14 @@ impl Menu {
                 ..header
             });
             screen.footer(message, [Hint::new("B", "Back", Message::Back)]);
-            screen.list(&mut ListState::default(), 1, |_| {
-                CleanRow::new("Back", Message::Back).icon(Icon::Back)
+            let mut single = ListState::default();
+            let (cursor, count) = match &mut self.consent {
+                Some((_, cursor)) => (cursor, 2),
+                None => (&mut single, 1),
+            };
+            screen.list(cursor, count, |row| match row {
+                0 => CleanRow::new("Back", Message::Back).icon(Icon::Back),
+                _ => CleanRow::new("Use These Saves", Message::UseSaves).icon(Icon::Play),
             });
         } else if let Some(picker) = &mut self.picker {
             picker.draw(

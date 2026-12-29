@@ -6,6 +6,8 @@ use retroflux_frontend::playback::Game;
 use retroflux_frontend::{Backend, Control, Launch, Status};
 use retroflux_input::Pad;
 use retroflux_libretro::LibretroCore;
+use retroflux_runtime::{ContentId, GameFiles, SaveFolders, StateSlots};
+use std::io::BufRead as _;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
@@ -45,7 +47,25 @@ fn launch(path: &Path) -> Launch {
         ),
         platform: Platform::TrimuiBrick,
         fresh: false,
+        adopt: false,
     }
+}
+
+/// Where a game opened by [`launch`] keeps its files.
+fn files(root: &Path, rom: &Path) -> GameFiles {
+    core_files(root, rom, "Pulse")
+}
+
+fn core_files(root: &Path, rom: &Path, core: &str) -> GameFiles {
+    let system = rom.parent().unwrap().file_name().unwrap().to_str().unwrap();
+    SaveFolders::within(root)
+        .game(Some(system), Path::new(rom.file_stem().unwrap()), core)
+        .unwrap()
+}
+
+fn slots(root: &Path, rom: &Path) -> StateSlots {
+    let content = ContentId::new(Some(std::io::Cursor::new(&[3][..]))).unwrap();
+    files(root, rom).states("Pulse", content).unwrap()
 }
 
 fn buttons(held: &[Button]) -> Pad {
@@ -251,28 +271,21 @@ fn options_and_slots_survive_relaunch_and_battery_is_checkpointed_on_pause() {
     assert_eq!(next(&mut game, &wakes).indicator, Some("Fast forward"));
     game.set_active(false);
     assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
-    assert!(dir.0.read_dir().unwrap().any(|entry| {
-        let path = entry.unwrap().path();
-        path.extension().is_some_and(|s| s == "srm") && std::fs::read(path).unwrap().len() == 1
-    }));
+    let rom = dir.0.join("first.pulse");
+    let battery = files(&dir.0, &rom).ram_path();
+    assert_eq!(std::fs::read(battery).unwrap().len(), 1);
     game.finish().unwrap();
 
-    assert!(dir.0.read_dir().unwrap().any(|entry| {
-        entry
-            .unwrap()
-            .path()
-            .extension()
-            .is_some_and(|ext| ext == "state255")
-    }));
-    for (name, expected) in [("first.pulse", "2"), ("other.pulse", "1")] {
+    assert!(slots(&dir.0, &rom).path(StateSlots::RESUME).is_file());
+    for (name, expected, saved) in [("first.pulse", "2", true), ("other.pulse", "1", false)] {
         let (mut game, wakes) = start(name);
         game.screen().unwrap().control.command(Command::Slot(false));
         let settings = next(&mut game, &wakes).settings.unwrap();
         assert_eq!(settings.front.fast, 4);
         assert_eq!(settings.options[0].value, expected);
-        // Settings follow the path, while state slots follow the content.
+        // Games with identical content still keep separate slots.
         game.screen().unwrap().control.command(Command::Load);
-        assert!(next(&mut game, &wakes).loaded);
+        assert_eq!(next(&mut game, &wakes).loaded, saved);
         game.finish().unwrap();
     }
 }
@@ -408,15 +421,7 @@ fn paused_reset_and_restore_retire_displayed_frames() {
             Preview::Image(..)
         ));
         // A replaced slot's old thumbnail must not survive a discontinuity.
-        retroflux_runtime::StateSlots::new(
-            &dir.0,
-            "Pulse",
-            env!("CARGO_PKG_VERSION"),
-            Some(&[3][..]),
-        )
-        .unwrap()
-        .save(0, &[7])
-        .unwrap();
+        slots(&dir.0, &rom).save(0, &[7]).unwrap();
         game.screen().unwrap().control.command(action.clone());
         let status = next(&mut game, &wakes);
         assert!(status.loaded || status.message == "Reset");
@@ -593,19 +598,14 @@ fn losing_focus_releases_momentary_fast_forward_even_without_a_key_up() {
 }
 
 #[test]
-fn checkpoint_conflict_is_visible_and_a_rejected_load_never_publishes_battery() {
-    use retroflux_runtime::{SaveFile, StateSlots};
+fn checkpoint_conflict_is_visible_and_a_rejected_load_keeps_the_game_running() {
     use std::fs;
 
     let (_guard, dir) = fixture();
     let rom = dir.0.join("conflict.pulse");
     fs::write(&rom, [3]).unwrap();
-    let ram = SaveFile::open(&dir.0, "Pulse", &[3][..], 1)
-        .unwrap()
-        .path()
-        .to_owned();
-    let slots =
-        StateSlots::new(&dir.0, "Pulse", env!("CARGO_PKG_VERSION"), Some(&[3][..])).unwrap();
+    let ram = files(&dir.0, &rom).ram(1).unwrap().path().to_owned();
+    let slots = slots(&dir.0, &rom);
     slots.save(0, &[255]).unwrap();
     let (wake, wakes) = mpsc::channel();
     let mut game = Game::start_libretro_with_audio(
@@ -624,12 +624,60 @@ fn checkpoint_conflict_is_visible_and_a_rejected_load_never_publishes_battery() 
     assert_eq!(pause.indicator, Some("Paused"));
     assert!(pause.message.contains("RAM save failed"));
     assert_eq!(fs::read(&ram).unwrap(), [99]);
-    // Remove the conflict. A normal exit would now publish the core's RAM.
     fs::remove_file(&ram).unwrap();
     game.screen().unwrap().control.command(Command::Load);
-    game.finish().unwrap_err();
-    assert!(!ram.exists());
-    assert!(!slots.path(255).exists());
+    let status = next(&mut game, &wakes);
+    assert_eq!(status.message, "Load failed slot 0");
+    assert!(!status.loaded && status.undo.is_none());
+    game.set_active(true);
+    next(&mut game, &wakes);
+    game.finish().unwrap();
+    assert_eq!(fs::read(&ram).unwrap().len(), 1);
+    assert!(slots.path(StateSlots::RESUME).exists());
+}
+
+#[test]
+fn undo_swaps_the_last_saved_or_loaded_state() {
+    use retroflux_frontend::Undo;
+
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("undo.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let slots = slots(&dir.0, &rom);
+    slots.save(0, &[9]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    )
+    .unwrap();
+    let mut send = |command| {
+        game.screen().unwrap().control.command(command);
+        next(&mut game, &wakes)
+    };
+    let status = send(Command::Undo);
+    assert_eq!(status.message, "Nothing to undo");
+    assert_eq!(send(Command::Save).undo, Some(Undo::Save));
+    assert_eq!(slots.load(0).unwrap(), [3]);
+    for expected in [9, 3, 9] {
+        let status = send(Command::Undo);
+        assert_eq!(status.message, "Restored slot 0");
+        assert_eq!(status.undo, Some(Undo::Save));
+        assert_eq!(slots.load(0).unwrap(), [expected]);
+    }
+    // Loading replaces the running game's state, not the slot.
+    let status = send(Command::Load);
+    assert!(status.loaded);
+    assert_eq!(status.undo, Some(Undo::Load));
+    assert!(send(Command::Undo).loaded);
+    // An empty slot has nothing to bring back.
+    send(Command::Slot(true));
+    assert_eq!(send(Command::Save).undo, None);
+    assert_eq!(slots.load(1).unwrap(), [3]);
+    game.finish().unwrap();
 }
 
 #[test]
@@ -685,6 +733,217 @@ fn paused_load_and_reset_report_the_restored_disc_immediately() {
 }
 
 #[test]
+fn the_inserted_disc_is_remembered_for_the_next_launch() {
+    const CHILD: &str = "RETROFLUX_PLAYLIST_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "the_inserted_disc_is_remembered_for_the_next_launch",
+            ])
+            .env(CHILD, "1")
+            .env("RETROFLUX_SCENARIO", "state-playlist")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = support::TestDir::new("playlist");
+    let core = support::build_cdylib_profile("retroflux-test-core", None, true);
+    let rom = dir.0.join("game.diag");
+    std::fs::write(&rom, b"test").unwrap();
+    // Report the disc at launch, then optionally change it. Without a step
+    // there's no resume state, which would also bring back the disc.
+    let play = |fresh, change: Option<u32>| {
+        let mut request = launch(&rom);
+        request.fresh = fresh;
+        let (wake, wakes) = mpsc::channel();
+        let core = core.clone();
+        let mut game = Game::start_libretro_with_audio(
+            request,
+            &dir.0,
+            move || {
+                #[allow(unsafe_code)]
+                // SAFETY: One synchronous workspace diagnostic core in an isolated process.
+                unsafe { LibretroCore::open_reusable(core) }.map_err(|e| e.to_string())
+            },
+            move || wake.send(()).unwrap(),
+            |_, _| None,
+        )
+        .unwrap();
+        let mut send = |command| {
+            game.screen().unwrap().control.command(command);
+            let status = next(&mut game, &wakes);
+            status.settings.unwrap().disc.unwrap().current
+        };
+        let first = send(Command::Save);
+        if let Some(disc) = change {
+            assert_eq!(send(Command::ChangeDisc(disc)), Some(disc));
+        }
+        game.finish().unwrap();
+        first
+    };
+    assert_eq!(play(false, Some(1)), Some(0));
+    assert_eq!(play(false, None), Some(1));
+    // Leaving again without playing or changing it keeps the record.
+    assert_eq!(play(true, None), Some(0));
+    assert_eq!(play(false, None), Some(1));
+    assert_eq!(play(true, Some(1)), Some(0));
+    assert_eq!(play(false, Some(0)), Some(1));
+    assert_eq!(play(false, None), Some(0));
+}
+
+#[test]
+fn a_game_that_exits_by_itself_can_still_be_resumed() {
+    const CHILD: &str = "RETROFLUX_EXIT_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_game_that_exits_by_itself_can_still_be_resumed",
+            ])
+            .env(CHILD, "1")
+            .env("RETROFLUX_SCENARIO", "observe-memory")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = support::TestDir::new("exit");
+    let core = support::build_cdylib_profile("retroflux-test-core", None, true);
+    let rom = dir.0.join("game.diag");
+    std::fs::write(&rom, b"test").unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        move || {
+            #[allow(unsafe_code)]
+            // SAFETY: One synchronous workspace diagnostic core in an isolated process.
+            unsafe { LibretroCore::open(core) }.map_err(|e| e.to_string())
+        },
+        move || {
+            let _ = wake.send(());
+        },
+        |_, _| None,
+    )
+    .unwrap();
+    game.set_active(true);
+    while !game.finished() {
+        wakes.recv_timeout(TIMEOUT).unwrap();
+    }
+    game.finish().unwrap();
+    let content = ContentId::new(Some(std::io::Cursor::new(&b"test"[..]))).unwrap();
+    let states = core_files(&dir.0, &rom, "Diagnostic").states("Diagnostic", content);
+    assert!(states.unwrap().path(StateSlots::RESUME).exists());
+}
+
+/// Run one test again in its own process, optionally as a diagnostic scenario.
+fn rerun(name: &str, scenario: Option<&str>) -> std::process::Command {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", name, "--nocapture"])
+        .env("RETROFLUX_CHILD", "1");
+    if let Some(scenario) = scenario {
+        command.env("RETROFLUX_SCENARIO", scenario);
+    }
+    command
+}
+
+fn rerunning() -> bool {
+    std::env::var_os("RETROFLUX_CHILD").is_some()
+}
+
+#[test]
+fn a_resized_battery_region_is_recovered_and_the_game_still_resumes() {
+    if !rerunning() {
+        let name = "a_resized_battery_region_is_recovered_and_the_game_still_resumes";
+        assert!(rerun(name, Some("save-resize")).status().unwrap().success());
+        return;
+    }
+    let dir = support::TestDir::new("resize");
+    let core = support::build_core("retroflux-test-core");
+    let rom = dir.0.join("game.diag");
+    std::fs::write(&rom, b"test").unwrap();
+    let files = core_files(&dir.0, &rom, "Diagnostic");
+    let ram = files.ram_path();
+    std::fs::create_dir_all(ram.parent().unwrap()).unwrap();
+    std::fs::write(&ram, [1, 11, 21, 0]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        move || {
+            #[allow(unsafe_code)]
+            // SAFETY: One synchronous workspace diagnostic core in an isolated process.
+            unsafe { LibretroCore::open(core) }.map_err(|e| e.to_string())
+        },
+        move || {
+            let _ = wake.send(());
+        },
+        |_, _| None,
+    )
+    .unwrap();
+    game.set_active(true);
+    next(&mut game, &wakes);
+    let error = game.finish().unwrap_err();
+    assert!(error.contains("game.srm.recovered"), "{error}");
+    assert_eq!(std::fs::read(&ram).unwrap(), [1, 11, 21, 0]);
+    let recovered = std::fs::read(ram.with_extension("srm.recovered")).unwrap();
+    assert_eq!(recovered.len(), 3);
+    let content = ContentId::new(Some(std::io::Cursor::new(&b"test"[..]))).unwrap();
+    let states = files.states("Diagnostic", content).unwrap();
+    assert!(
+        states
+            .resume(files.battery_id().unwrap())
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn a_closed_terminal_does_not_prevent_the_final_save() {
+    if !rerunning() {
+        let name = "a_closed_terminal_does_not_prevent_the_final_save";
+        let mut child = rerun(name, None)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Building the core still needs the terminal, so close it after that.
+        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.any(|line| line.unwrap().ends_with("core built")));
+        drop(child.stderr.take());
+        drop(child.stdin.take());
+        lines.for_each(drop);
+        assert!(child.wait().unwrap().success());
+        return;
+    }
+    let (_guard, dir) = fixture();
+    println!("core built");
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+    let rom = dir.0.join("hangup.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || {
+            let _ = wake.send(());
+        },
+        |_, _| None,
+    )
+    .unwrap();
+    game.set_active(true);
+    next(&mut game, &wakes);
+    game.finish().unwrap();
+    assert!(files(&dir.0, &rom).ram_path().exists());
+    assert!(slots(&dir.0, &rom).path(StateSlots::RESUME).exists());
+}
+
+#[test]
 fn failed_teardown_preserves_the_last_pause_checkpoint() {
     const CHILD: &str = "RETROFLUX_TEARDOWN_FIXTURE";
     if std::env::var_os(CHILD).is_none() {
@@ -721,13 +980,7 @@ fn failed_teardown_preserves_the_last_pause_checkpoint() {
     next(&mut game, &wakes);
     game.set_active(false);
     assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
-    let ram = dir
-        .0
-        .read_dir()
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.extension().is_some_and(|ext| ext == "srm"))
-        .unwrap();
+    let ram = files(&dir.0, &rom).ram_path();
     let checkpoint = std::fs::read(&ram).unwrap();
     game.set_active(true);
     next(&mut game, &wakes);
@@ -739,21 +992,25 @@ fn failed_teardown_preserves_the_last_pause_checkpoint() {
 
 #[test]
 fn resume_respects_fresh_stale_and_damaged_states() {
-    use retroflux_runtime::StateSlots;
     use std::fs;
 
     let (_guard, dir) = fixture();
     let rom = dir.0.join("resume.pulse");
     fs::write(&rom, [3]).unwrap();
-    let slots =
-        StateSlots::new(&dir.0, "Pulse", env!("CARGO_PKG_VERSION"), Some(&[3][..])).unwrap();
+    let slots = slots(&dir.0, &rom);
+    let files = files(&dir.0, &rom);
+    let resume_with = |state: &[u8]| {
+        slots
+            .save_resume(state, files.battery_id().unwrap())
+            .unwrap();
+    };
     let start = |fresh| {
         let mut request = launch(&rom);
         request.fresh = fresh;
         let (wake, wakes) = mpsc::channel();
         let game = Game::start_libretro_with_audio(
             request,
-            retroflux_frontend::playback::Resources::library(&PULSE, &dir.0.join("BIOS"), &dir.0),
+            &dir.0,
             open,
             move || wake.send(()).unwrap(),
             |_, _| None,
@@ -774,31 +1031,107 @@ fn resume_respects_fresh_stale_and_damaged_states() {
         slots.load(0).unwrap()
     };
     assert_eq!(run(false, true), [3]);
-    assert_eq!(run(false, false), slots.load(255).unwrap());
-    slots.save(255, &[9]).unwrap();
+    assert_eq!(run(false, false), slots.load(StateSlots::RESUME).unwrap());
+    resume_with(&[9]);
     assert_eq!(run(true, false), [3]);
     assert_eq!(run(false, false), [9]);
+    // A save copied from elsewhere usually keeps its old modification time.
+    let ram = files.ram_path();
+    let battery = fs::read(&ram).unwrap();
+    fs::write(&ram, [battery[0].wrapping_add(1)]).unwrap();
     fs::File::options()
         .write(true)
-        .open(slots.path(255))
+        .open(&ram)
         .unwrap()
         .set_modified(std::time::SystemTime::UNIX_EPOCH)
         .unwrap();
     assert_eq!(run(false, false), [3]);
+    fs::write(&ram, battery).unwrap();
+    assert_eq!(run(false, false), [9]);
 
-    slots.save(255, &[1; 64]).unwrap();
-    let (game, _wakes) = start(false);
-    assert!(
-        game.finish()
-            .unwrap_err()
-            .contains("automatic resume failed")
-    );
-    assert_eq!(slots.load(255).unwrap(), [1; 64]);
-    fs::write(slots.path(255), b"damaged").unwrap();
-    assert_eq!(run(false, true), [3]);
-    assert_eq!(fs::read(slots.path(255)).unwrap(), b"damaged");
-    assert_eq!(run(true, true), [3]);
-    assert_eq!(run(false, false), slots.load(255).unwrap());
+    // Neither a rejected nor a damaged state blocks the game. The next exit
+    // replaces it and keeps the old file.
+    let state = slots.path(StateSlots::RESUME);
+    let aside = state.with_extension("auto.prev");
+    resume_with(&[1; 64]);
+    let rejected = fs::read(&state).unwrap();
+    for old in [rejected, b"damaged".to_vec()] {
+        fs::write(&state, &old).unwrap();
+        let (mut game, wakes) = start(false);
+        game.set_active(true);
+        assert!(next(&mut game, &wakes).message.contains("Couldn't resume"));
+        game.finish().unwrap();
+        assert_eq!(fs::read(&aside).unwrap(), old);
+        assert_eq!(run(false, false), slots.load(StateSlots::RESUME).unwrap());
+    }
+}
+
+#[test]
+fn another_games_saves_are_used_only_with_consent() {
+    use std::fs;
+
+    let (_guard, dir) = fixture();
+    let start = |request| {
+        let (wake, wakes) = mpsc::channel();
+        let game = Game::start_libretro_with_audio(
+            request,
+            &dir.0,
+            open,
+            move || wake.send(()).unwrap(),
+            |_, _| None,
+        )
+        .unwrap();
+        (game, wakes)
+    };
+    let play = |request| {
+        let (mut game, wakes) = start(request);
+        game.set_active(true);
+        next(&mut game, &wakes);
+        assert!(!game.needs_consent());
+        game.finish().unwrap();
+    };
+    let first = dir.0.join("Game.pulse");
+    let second = dir.0.join("Game.pulse2");
+    fs::write(&first, [3]).unwrap();
+    play(launch(&first));
+    let saved = files(&dir.0, &first).ram_path();
+    let progress = fs::read(&saved).unwrap();
+    let resume = fs::read(slots(&dir.0, &first).path(StateSlots::RESUME)).unwrap();
+
+    // The same name with another extension, as when a folder has both formats.
+    fs::write(&second, [4]).unwrap();
+    for fresh in [false, true] {
+        let mut request = launch(&second);
+        request.fresh = fresh;
+        let (game, wakes) = start(request);
+        wakes.recv_timeout(TIMEOUT).unwrap();
+        assert!(game.needs_consent());
+        assert!(game.finish().unwrap_err().contains("another game"));
+        assert_eq!(fs::read(&saved).unwrap(), progress);
+        let state = slots(&dir.0, &first).path(StateSlots::RESUME);
+        assert_eq!(fs::read(state).unwrap(), resume);
+    }
+    play(launch(&first));
+    let adopt = || {
+        let mut request = launch(&second);
+        (request.fresh, request.adopt) = (true, true);
+        request
+    };
+    // Accepting saves that turn out not to work leaves the owner unchanged.
+    let progress = fs::read(&saved).unwrap();
+    fs::write(&saved, [1, 2]).unwrap();
+    let (game, wakes) = start(adopt());
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    assert!(game.finish().unwrap_err().contains("can't use"));
+    fs::write(&saved, progress).unwrap();
+    play(launch(&first));
+    play(adopt());
+    // Now they belong to the second game, and the first has to ask.
+    play(launch(&second));
+    let (game, wakes) = start(launch(&first));
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    assert!(game.needs_consent());
+    game.finish().unwrap_err();
 }
 
 #[test]
@@ -827,21 +1160,14 @@ fn panic_publishes_completion_before_the_final_wake() {
 
 #[test]
 fn interrupted_fresh_launch_before_first_step_preserves_resume() {
-    use retroflux_runtime::StateSlots;
     use std::fs;
 
     let (_guard, dir) = fixture();
     let rom = dir.0.join("resume.pulse");
     fs::write(&rom, [3]).unwrap();
-    let slots =
-        StateSlots::new(&dir.0, "Pulse", env!("CARGO_PKG_VERSION"), Some(&[3][..])).unwrap();
-    slots.save(255, &[9]).unwrap();
-    fs::File::options()
-        .write(true)
-        .open(slots.path(255))
-        .unwrap()
-        .set_modified(std::time::SystemTime::UNIX_EPOCH)
-        .unwrap();
+    let slots = slots(&dir.0, &rom);
+    let battery = files(&dir.0, &rom).battery_id().unwrap();
+    slots.save_resume(&[9], battery).unwrap();
     for suspend in [true, false] {
         let mut request = launch(&rom);
         request.fresh = true;
@@ -938,13 +1264,7 @@ fn rapid_advances_use_the_stepping_clock_and_stop_on_failure() {
     }
     if failing {
         assert!(game.finish().is_err());
-        assert!(
-            !dir.0.read_dir().unwrap().any(|e| e
-                .unwrap()
-                .path()
-                .extension()
-                .is_some_and(|s| s == "srm"))
-        );
+        assert!(!files(&dir.0, &rom).ram_path().exists());
     } else {
         // The second run repeats the image; it still gets its own acknowledgement.
         for _ in 0..2 {

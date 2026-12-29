@@ -33,7 +33,7 @@ fn menu_selections_are_scoped_persistent_and_cannot_authorize_new_libraries() {
     let r = resolver(&root).unwrap();
     assert_eq!(r.choices(&a).unwrap(), ["gambatte", "sameboy"]);
     assert!(r.choose(&a, false, Some("unknown")).is_err());
-    assert!(!root.join("Saves").exists());
+    assert!(!root.join(".retroflux").exists());
     r.choose(&a, true, Some("sameboy")).unwrap();
     r.choose(&a, false, Some("gambatte")).unwrap();
     let r = resolver(&root).unwrap();
@@ -42,7 +42,7 @@ fn menu_selections_are_scoped_persistent_and_cannot_authorize_new_libraries() {
     r.choose(&a, false, None).unwrap();
     assert_eq!(r.resolve(&a).unwrap().path(), other);
     fs::write(
-        root.join("Saves/emulators.toml"),
+        root.join(".retroflux/settings/emulators.toml"),
         r#""system:gb" = "../unknown""#,
     )
     .unwrap();
@@ -92,7 +92,6 @@ fn a_desktop_choice_cannot_authorize_an_unbundled_core_on_managed_hosts() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let roms = root.join("ROMs");
-    let saves = root.join("Saves");
     let package = root.join("apk");
     let card = root.join("card");
     for folder in [&roms, &package, &card.join("Cores")] {
@@ -102,9 +101,9 @@ fn a_desktop_choice_cannot_authorize_an_unbundled_core_on_managed_hosts() {
     install(&root, "sameboy");
     let desktop = resolver(&root).unwrap();
     for (host, directory, prefix) in [
-        (Resolver::package(&package, &saves), package, "lib"),
+        (Resolver::package(&package, &root), package, "lib"),
         (
-            Resolver::beside_executable(&card.join("host"), &roms, &saves, None),
+            Resolver::beside_executable(&card.join("host"), &roms, &root, None),
             card.join("Cores"),
             "",
         ),
@@ -134,8 +133,8 @@ fn malformed_menu_preferences_neither_fall_back_nor_get_overwritten() {
     let root = dir.path();
     let target = game("gb", "a.gb");
     install(root, "gambatte");
-    fs::create_dir(root.join("Saves")).unwrap();
-    let path = root.join("Saves/emulators.toml");
+    fs::create_dir_all(root.join(".retroflux/settings")).unwrap();
+    let path = root.join(".retroflux/settings/emulators.toml");
     let damaged = "unclosed = [";
     fs::write(&path, damaged).unwrap();
 
@@ -250,8 +249,8 @@ fn equivalent_installations_choose_the_same_core_and_restrict_native_roots() {
         fs::create_dir_all(folder).unwrap();
     }
     let library = resolver(&root).unwrap();
-    let managed = Resolver::package(&package, &saves);
-    let beside = Resolver::beside_executable(&card.join("host"), &roms, &saves, None);
+    let managed = Resolver::package(&package, &root);
+    let beside = Resolver::beside_executable(&card.join("host"), &roms, &root, None);
     let library_file = install(&root, "retroflux_gb");
     let packaged = package.join("libretroflux_gb_libretro.so");
     let installed = card.join("Cores/retroflux_gb_libretro.so");
@@ -275,14 +274,14 @@ fn equivalent_installations_choose_the_same_core_and_restrict_native_roots() {
     fs::remove_file(&packaged).unwrap();
     fs::write(package.join("libgambatte_libretro.so"), []).unwrap();
     assert!(managed.resolve(&game("gb", "game.gb")).is_err());
-    let unsafe_root = Resolver::beside_executable(&card.join("host"), &card, &saves, None);
+    let unsafe_root = Resolver::beside_executable(&card.join("host"), &card, &root, None);
     assert!(unsafe_root.resolve(&game("gb", "game.gb")).is_err());
     #[cfg(unix)]
     {
         // A redirected ancestor must fail even when its leaf is a regular file.
         let alias = root.join("alias");
         std::os::unix::fs::symlink(&card, &alias).unwrap();
-        let redirected = Resolver::beside_executable(&alias.join("host"), &roms, &saves, None);
+        let redirected = Resolver::beside_executable(&alias.join("host"), &roms, &root, None);
         assert!(redirected.resolve(&game("gb", "game.gb")).is_err());
         std::os::unix::fs::symlink(&library_file, &packaged).unwrap();
         assert!(managed.resolve(&game("gb", "game.gb")).is_err());
@@ -429,6 +428,47 @@ fn bundled_cores_match_raw_content_only_for_supported_systems_and_formats() {
 }
 
 #[test]
+fn apps_play_other_systems_with_the_emulators_they_ship() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let package = root.join("package");
+    fs::create_dir(&package).unwrap();
+    let install = |id: &str| {
+        let path = package.join(format!("lib{id}_libretro.so"));
+        fs::write(&path, []).unwrap();
+        path
+    };
+    let app = Resolver::package(&package, &root);
+    for (system, name, id) in [
+        ("arcade", "game.zip", "mame2003_plus"),
+        ("neogeo", "game.zip", "fbneo"),
+        ("neogeocd", "Disc.chd", "neocd"),
+        ("segacd", "Disc.chd", "genesis_plus_gx"),
+        ("sega32x", "Game.32x", "picodrive"),
+        ("pcengine", "Game.pce", "mednafen_pce"),
+        ("supergrafx", "Game.sgx", "mednafen_pce"),
+        ("ngpc", "Game.ngc", "mednafen_ngp"),
+        ("wonderswan", "Game.ws", "mednafen_wswan"),
+        ("virtualboy", "Game.vb", "mednafen_vb"),
+        ("atarilynx", "Game.lnx", "handy"),
+        ("pokemini", "Game.min", "pokemini"),
+        ("atari2600", "Game.a26", "stella"),
+        ("atari5200", "Game.a52", "a5200"),
+        ("atari7800", "Game.a78", "prosystem"),
+    ] {
+        let path = install(id);
+        assert_eq!(app.resolve(&game(system, name)).unwrap().path, path);
+    }
+    // Shipping it for Sega CD doesn't replace ours.
+    let genesis = install("retroflux_genesis");
+    let path = |name| app.resolve(&game("megadrive", name)).unwrap().path;
+    assert_eq!(path("Game.md"), genesis);
+    // A file that isn't in the list never runs, even from the package.
+    install("snes9x");
+    assert!(app.resolve(&game("snes", "Game.sfc")).is_err());
+}
+
+#[test]
 fn root_defaults_precede_bundle_but_explicit_id_wins_across_directories() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -555,7 +595,7 @@ fn recheck_storage_before_a_launch() {
     let dir = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
     let running = resolver(dir.path()).unwrap();
-    for name in ["Saves", "BIOS"] {
+    for name in ["Saves", "States", ".retroflux", "BIOS"] {
         let path = dir.path().join(name);
         std::os::unix::fs::symlink(other.path(), &path).unwrap();
         let err = running.resolve(&game("gb", "Game.gb")).unwrap_err();
@@ -630,4 +670,15 @@ fn saved_selection_only_probes_the_requested_core() {
     )
     .unwrap();
     assert!(r.resolve(&target).unwrap_err().contains("unavailable"));
+}
+
+#[test]
+fn core_ids_ignore_platform_file_names() {
+    for (file, id) in [
+        ("retroflux_gb_libretro.dylib", "retroflux_gb"),
+        ("libretroflux_gb_libretro.so", "retroflux_gb"),
+        ("custom.so", "custom"),
+    ] {
+        assert_eq!(super::super::core_id(Path::new(file)), id);
+    }
 }

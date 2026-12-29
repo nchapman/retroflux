@@ -175,14 +175,15 @@ in an emulator.
   Use `frame.save_ram()[index].get()` and `.set(byte)`
   during a frame. This storage survives reset and is independent of machine
   snapshots. `frame.rtc()` works the same way. Native hosts can pair `SaveRam`
-  and `Rtc` with `SaveFile::open` and `SaveFile::open_rtc`. The exporter exposes
+  and `Rtc` with `GameFiles::ram` and `GameFiles::rtc`, after `SaveFolders::game`
+  names the files and `GameFiles::claim` confirms which game owns them. The exporter exposes
   stable pointers for each nonempty region until unload.
 - **Memory observation.** Override `system_ram()` and `video_ram()` to expose
   [comparison channels](docs/diff.md). Keep each region's length and byte order
   fixed for the load. Native sessions borrow the bytes; the exporter copies
   them on each data query. These views are not persistent storage.
 - **Machine snapshots.** Set `STATE_BYTES` or override `state_bytes()` (maximum
-  64 MiB) and implement
+  256 MiB) and implement
   `serialize` and `unserialize` over exact-size byte slices. Use an explicit
   portable format, validate before mutation and never serialize pointers or
   Rust layout. Keep AV settings fixed. The SDK exposes `SaveState` to hosts;

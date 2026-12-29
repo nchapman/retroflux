@@ -132,7 +132,7 @@ mod tests {
         assert!(
             publisher
                 .publish(Geometry {
-                    aspect_ratio: Some(3.),
+                    aspect_ratio: Some(1. / 3.),
                     ..geometry
                 })
                 .unwrap()

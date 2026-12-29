@@ -67,7 +67,8 @@ requires trusted cores to provide exclusively writable storage for every
 declared save region during restore. Neither a numeric ID nor a non-null
 pointer proves writability. Don't load cores that violate this contract.
 Files use
-`<key>-<zero-based-slot>-<memory-id>.<extension>` under `--save-dir`, with the
+`<key>-<zero-based-slot>-<memory-id>.<extension>` under `--save-dir`, and
+states go in `States/<key>/`. They have the
 same locks, size checks, recovery and atomic replacement as ordinary battery
 files. A failed restore prevents play. A failed capture stops further core
 reads; earlier captures can still publish after successful teardown. Headless

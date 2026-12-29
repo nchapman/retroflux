@@ -3,6 +3,7 @@
 //! startup rather than materializing an entire tree of FileData objects.
 
 use super::*;
+use std::io::Write as _;
 use systems::Definition;
 
 pub(super) struct Filter<'a> {
@@ -82,7 +83,18 @@ impl Catalog {
             }
             let system = Arc::new(System::new(path.clone(), self.data.clone()));
             let filter = Filter::new(&system, extensions);
-            let mut candidates = fs::read_dir(&path)?;
+            let mut candidates = match fs::read_dir(&path) {
+                Ok(candidates) => candidates,
+                // One private or damaged folder must not hide the others.
+                Err(error) => {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "warning: skipping {}: {error}",
+                        path.display()
+                    );
+                    continue;
+                }
+            };
             if candidates.any(|entry| {
                 entry.is_ok_and(|file| {
                     visible(Path::new(&file.file_name()))

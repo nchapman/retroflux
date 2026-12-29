@@ -3,7 +3,7 @@
 
 use retroflux_core::{Host, Rtc, SaveRam, SaveState, Session, Step};
 use retroflux_libretro::{CoreError, Directories, LibretroCore, LibretroSession};
-use retroflux_runtime::SaveFile;
+use retroflux_runtime::SaveFolders;
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -104,7 +104,8 @@ fn live_state_boundaries() {
                 session.restore_state(&mut host, &old).unwrap_err()
             };
             assert!(matches!(failure, CoreError::SaveState(_)));
-            assert!(matches!(session.step(&mut host), Err(CoreError::Ended)));
+            // A refusal leaves the session running.
+            assert_eq!(session.step(&mut host).unwrap(), Step::Continue);
         }
         "state-skip-video" => bounded_history(&mut session, &mut host),
         _ => check_battery(&scenario, &mut session, &mut host, dir.path()),
@@ -143,8 +144,10 @@ fn bounded_history(session: &mut LibretroSession, host: &mut Host<'_>) {
 }
 
 fn check_battery(scenario: &str, session: &mut LibretroSession, host: &mut Host<'_>, dir: &Path) {
-    let mut ram = SaveFile::open(dir, "core", &b"rom"[..], 4).unwrap();
-    let mut rtc = SaveFile::open_rtc(dir, "core", &b"rom"[..], 2).unwrap();
+    let files = SaveFolders::within(dir)
+        .game(None, Path::new("game"), "core")
+        .unwrap();
+    let (mut ram, mut rtc) = (files.ram(4).unwrap(), files.rtc(2).unwrap());
     assert_eq!(session.step(host).unwrap(), Step::Continue);
     let older = session.capture_state(host).unwrap();
     assert_eq!(session.step(host).unwrap(), Step::Continue);

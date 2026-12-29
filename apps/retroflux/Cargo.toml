@@ -13,10 +13,19 @@ clap.workspace = true
 retroflux-core.workspace = true
 retroflux-input = { workspace = true, features = ["gamepads"] }
 retroflux-libretro = { workspace = true, features = ["gpu", "gles"] }
+retroflux-library.workspace = true
 retroflux-runtime.workspace = true
 retroflux-recording.workspace = true
 retroflux-video = { workspace = true, features = ["gpu", "slang"] }
 retroflux-window.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["signal"] }
+
+# The system folder panel. Other systems open a library named on the command line.
+[target.'cfg(target_os = "macos")'.dependencies]
+pollster = "0.4"
+rfd = { version = "0.18", default-features = false }
 
 # AppKit must create windows on the process main thread.
 [[test]]
@@ -25,7 +34,6 @@ harness = false
 
 [dev-dependencies]
 retroflux-libretro = { workspace = true, features = ["test-composition"] }
-retroflux-library.workspace = true
 blake3.workspace = true
 retroflux-audio.workspace = true
 # Compare the Pulse export against the SDK without linking either into the app.

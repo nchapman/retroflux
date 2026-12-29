@@ -2,8 +2,9 @@ mod libretro;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub(super) mod native;
 mod saves;
-pub use saves::{restore_ram, save_directory};
+pub use saves::{content_id, restore_ram};
 mod settings;
+mod states;
 mod transport;
 
 use super::log_launch;
@@ -142,6 +143,11 @@ impl Playback {
             || self.worker.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
+    /// Startup stopped because the game's saves belong to another one.
+    pub fn needs_consent(&self) -> bool {
+        self.controls.consent.load(Ordering::Acquire)
+    }
+
     /// Stop and wait for teardown. Poll `finished` first on the event thread.
     pub fn join(mut self) -> Result<(), String> {
         self.send(Command::Stop);
@@ -173,6 +179,7 @@ struct Controls {
     state: Mutex<Pending>,
     changed: Condvar,
     updated: AtomicBool,
+    consent: AtomicBool,
 }
 
 #[derive(Default)]
@@ -238,7 +245,7 @@ pub(super) fn open_sound(mode: AvInfo, volume: u8) -> Option<Sound> {
     match Output::open(None, initial_audio_rate(mode), 32, volume) {
         Ok(output) => Some(Sound::new(output, mode)),
         Err(error) => {
-            eprintln!("Retroflux: audio unavailable, continuing muted: {error}");
+            retroflux_core::log!("Retroflux: audio unavailable, continuing muted: {error}");
             None
         }
     }
@@ -255,9 +262,12 @@ impl AudioSink for Discard {
 }
 
 fn log_mode(name: &str, version: &str, mode: AvInfo) {
-    eprintln!(
+    retroflux_core::log!(
         "{name} {version}: {}x{} at {:.3} Hz, {} Hz audio",
-        mode.geometry.width, mode.geometry.height, mode.frames_per_second, mode.sample_rate_hz
+        mode.geometry.width,
+        mode.geometry.height,
+        mode.frames_per_second,
+        mode.sample_rate_hz
     );
 }
 
@@ -465,7 +475,9 @@ fn run(
                         };
                         let (result, failure) = active.step(session, host, mode, stalled);
                         if let Some(error) = failure {
-                            eprintln!("Retroflux: audio failed, continuing muted: {error:?}");
+                            retroflux_core::log!(
+                                "Retroflux: audio failed, continuing muted: {error:?}"
+                            );
                             sound = None;
                         }
                         result
@@ -528,14 +540,14 @@ fn report(name: &str, before: Interval, after: Stats, sound: Option<&Sound>) {
     let seconds = before.start.elapsed().as_secs_f64();
     let frames = after.steps - before.player.steps;
     let fps = frames as f64 / seconds.max(f64::EPSILON);
-    eprintln!(
+    retroflux_core::log!(
         "{name}: {frames} frames in {seconds:.2}s, {fps:.1} fps, {} stalls",
         after.stalls - before.player.stalls
     );
     if let (Some(sound), Some(start)) = (sound, before.sound) {
         let stats = sound.stats();
         let output = stats.output;
-        eprintln!(
+        retroflux_core::log!(
             "{name} audio: {} Hz, {} played, {} underruns, {} dropped, {} xruns, {} waits, {} timeouts",
             output.rate,
             output.played - start.output.played,

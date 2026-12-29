@@ -23,11 +23,19 @@
 - `retroflux-recompiler`: generate cheaper code for ARM64 and x86-64. Cores must set
   the new `Layout::burst`, to `None` if they have no bursts. `Compiler::new` now
   refuses a `Region::mask` with bits below `size`.
-- Start disc games without reading the whole image first. Cores that use
+- Include 14 more emulators in the Android and macOS apps, for arcade, Neo Geo,
+  Sega CD, 32X, PC Engine, Atari and several handhelds, along with all of
+  Retroflux's own.
+- Start disc games without reading the whole image first, which helps most on SD
+  cards. Naming their saves reads only samples of the image. Cores that use
   `PathContent::content_id` call it as a method, which reads the image then.
 - Use separate libretro libraries for all emulator playback, including Pulse,
   on desktop, Android and Linux handhelds. Remove the `--native` mode and
   built-in emulator features. See [launching games](docs/library.md#launch-games).
+- After Retroflux's own emulators, try others in ES-DE's order. Arcade and CPS now
+  prefer MAME to FBNeo, PC Engine prefers Beetle PCE to PCE Fast, and NES and
+  PlayStation fallbacks change too. States belong to one emulator, so choose the
+  old one in **Game Actions → Emulator** to keep using them.
 
 ## 0.2.0 — 2026-12-21
 

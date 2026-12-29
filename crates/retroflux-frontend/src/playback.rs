@@ -5,7 +5,7 @@ pub use plan::LaunchPlan;
 mod worker;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use worker::native::NativeDisplay;
-pub use worker::{restore_ram, save_directory};
+pub use worker::{content_id, restore_ram};
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -15,6 +15,7 @@ use crate::pad::{self, Input, MenuPad};
 use crate::{Backend, Control, GameScreen, Launch, Status};
 use retroflux_input::{PLAYERS, Pad};
 use retroflux_libretro::LibretroCore;
+use retroflux_runtime::{GameFiles, SaveFolders};
 use retroflux_video::FrameReceiver;
 use worker::{Command, Playback};
 
@@ -59,13 +60,15 @@ pub fn log_launch(stage: &'static str) {
 #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
 pub type GpuContext = (wgpu::Device, wgpu::Queue, wgpu::TextureFormat);
 
-/// Host resources for one library launch. Managed installs keep core-owned files
-/// separate; desktop libraries retain their existing BIOS and Saves layout.
+/// Host resources for one library launch. Managed installs keep core-owned
+/// firmware beside their saves; libraries have a BIOS folder for it.
 pub struct Resources {
-    saves: PathBuf,
+    folders: SaveFolders,
     system: PathBuf,
-    core_save: PathBuf,
+    /// The core that identifies saved options, unless the app installed it.
     library: Option<PathBuf>,
+    /// Names the emulator's states. Defaults to the core's own name.
+    emulator: Option<String>,
     prefer_rgb565: bool,
     #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
     gpu: Option<Box<dyn FnOnce() -> Result<GpuContext, String> + Send>>,
@@ -76,36 +79,24 @@ pub struct Resources {
 }
 
 impl From<&Path> for Resources {
-    fn from(saves: &Path) -> Self {
-        let root = saves.join("Libretro");
-        Self {
-            saves: saves.to_owned(),
-            system: root.join("system"),
-            core_save: root.join("save"),
-            library: None,
-            prefer_rgb565: false,
-            #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
-            gpu: None,
-            #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
-            require_gpu: false,
-            #[cfg(all(target_os = "linux", feature = "gpu"))]
-            native: None,
-        }
+    fn from(root: &Path) -> Self {
+        Self::new(SaveFolders::within(root), root.join("Libretro/system"))
     }
 }
 
 impl From<&PathBuf> for Resources {
-    fn from(saves: &PathBuf) -> Self {
-        saves.as_path().into()
+    fn from(root: &PathBuf) -> Self {
+        root.as_path().into()
     }
 }
 
 impl From<&crate::emulators::SelectedCore> for Resources {
     fn from(core: &crate::emulators::SelectedCore) -> Self {
-        use crate::emulators::Storage;
-        match &core.storage {
-            Storage::Managed(saves) => Self::from(saves),
-            Storage::Library { system, save } => Self::library(core.path(), system, save),
+        let storage = &core.storage;
+        Self {
+            library: storage.by_path.then(|| core.path().to_owned()),
+            emulator: Some(core.name.clone()),
+            ..Self::new(storage.folders.clone(), storage.system.clone())
         }
     }
 }
@@ -118,13 +109,12 @@ impl Resources {
         self
     }
 
-    /// A library layout with separate firmware and shared core/host saves.
-    pub fn library(core: &Path, system: &Path, save: &Path) -> Self {
+    fn new(folders: SaveFolders, system: PathBuf) -> Self {
         Self {
-            saves: save.to_owned(),
-            system: system.to_owned(),
-            core_save: save.to_owned(),
-            library: Some(core.to_owned()),
+            folders,
+            system,
+            library: None,
+            emulator: None,
             prefer_rgb565: false,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             gpu: None,
@@ -133,6 +123,27 @@ impl Resources {
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             native: None,
         }
+    }
+
+    /// Saves are named after the game's place in the library, like its media.
+    fn files(&self, game: &retroflux_library::Game, core: &str) -> std::io::Result<GameFiles> {
+        let relative = game
+            .path
+            .strip_prefix(&game.system.root)
+            .ok()
+            .or(game.path.file_name().map(Path::new))
+            .unwrap_or(&game.path);
+        let stem = retroflux_library::content_stem(&game.path).unwrap_or_default();
+        let fallback;
+        let emulator = match &self.emulator {
+            Some(id) => id,
+            None => {
+                fallback = core.replace(['/', '\\', ':'], "_");
+                &fallback
+            }
+        };
+        let name = relative.with_file_name(stem);
+        self.folders.game(Some(&game.system.id), &name, emulator)
     }
 }
 
@@ -188,16 +199,11 @@ impl Game {
         wake: impl Fn() + Send + 'static,
         audio: impl Fn(retroflux_core::AvInfo, u8) -> Option<retroflux_audio::Sound> + Send + 'static,
     ) -> Result<Self, String> {
-        let (player, frames) = Playback::start_libretro(
-            launch.game.path,
-            resources.into(),
-            launch.fresh,
-            open,
-            wake,
-            audio,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(Self::new(launch.platform, launch.game.name, player, frames))
+        let (platform, title) = (launch.platform, launch.game.name.clone());
+        let (player, frames) =
+            Playback::start_libretro(launch, resources.into(), open, wake, audio)
+                .map_err(|e| e.to_string())?;
+        Ok(Self::new(platform, title, player, frames))
     }
 
     fn new(
@@ -320,6 +326,9 @@ impl Backend for Game {
     type Control = PlaybackControl;
     fn screen(&mut self) -> Option<&mut GameScreen<PlaybackControl>> {
         Some(&mut self.screen)
+    }
+    fn needs_consent(&self) -> bool {
+        self.screen.control.player.needs_consent()
     }
     fn finish(self) -> Result<(), String> {
         self.screen.control.player.join()

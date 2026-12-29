@@ -15,12 +15,13 @@ pub(super) struct DiscControl {
     count: unsafe extern "C" fn() -> u32,
     label: retro_get_image_label_t,
     path: retro_get_image_path_t,
+    initial: retro_set_initial_image_t,
 }
 
 impl DiscControl {
     pub(super) unsafe fn read(cmd: u32, data: *mut c_void) -> Option<Rc<Self>> {
         macro_rules! copy_hooks {
-            ($table:ident, $label:expr, $path:expr) => {{
+            ($table:ident, $label:expr, $path:expr, $initial:expr) => {{
                 Some(Rc::new(Self {
                     set_ejected: $table.set_eject_state?,
                     ejected: $table.get_eject_state?,
@@ -29,6 +30,7 @@ impl DiscControl {
                     count: $table.get_num_images?,
                     label: $label,
                     path: $path,
+                    initial: $initial,
                 }))
             }};
         }
@@ -38,11 +40,16 @@ impl DiscControl {
             match cmd {
                 RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE => {
                     let table = data.cast::<retro_disk_control_callback>().as_ref()?;
-                    copy_hooks!(table, None, None)
+                    copy_hooks!(table, None, None, None)
                 }
                 RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE => {
                     let table = data.cast::<retro_disk_control_ext_callback>().as_ref()?;
-                    copy_hooks!(table, table.get_image_label, table.get_image_path)
+                    copy_hooks!(
+                        table,
+                        table.get_image_label,
+                        table.get_image_path,
+                        table.set_initial_image
+                    )
                 }
                 _ => None,
             }
@@ -114,6 +121,22 @@ fn read_status(env: &mut Environment) -> Result<DiscStatus, CoreError> {
         };
         Ok(DiscStatus { current, count })
     }
+}
+
+/// Start with the disc that was in the drive last time. Call this between
+/// `retro_init` and loading. The core compares the path with its playlist, and
+/// starts normally if they differ, so a refusal needs no handling.
+/// RetroArch 69a4f0e, disk_control_interface.c:680-745, does the same.
+pub(super) fn set_initial(env: &mut Environment, index: u32, path: &CStr) -> Result<(), CoreError> {
+    let Some(disc) = env.discs.clone() else {
+        return Ok(());
+    };
+    let Some(set) = disc.initial else {
+        return Ok(());
+    };
+    // SAFETY: The core is initialized, and the path outlives this call.
+    let result = disc.call(env, || unsafe { set(index, path.as_ptr()) });
+    optional(result).map(|_| ())
 }
 
 pub(super) enum ImageText {

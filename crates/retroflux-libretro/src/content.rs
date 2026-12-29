@@ -13,6 +13,10 @@ use zip::{CompressionMethod, ZipArchive};
 
 use crate::{CoreError, SystemInfo};
 
+/// Content bytes, from memory or a file.
+pub trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek> ReadSeek for T {}
+
 // Bound the index of an archive, which is held in memory. Content itself is
 // limited by the memory or disk space it needs.
 const MAX_ENTRIES: u64 = 65_536;
@@ -221,9 +225,9 @@ impl Content {
     }
 
     /// Read the actual selected bytes, not archive metadata or an extraction path.
-    pub(super) fn reader(&self) -> io::Result<Box<dyn Read + '_>> {
+    pub(super) fn reader(&self) -> io::Result<Box<dyn ReadSeek + '_>> {
         match &self.data {
-            Some(bytes) => Ok(Box::new(bytes.as_slice())),
+            Some(bytes) => Ok(Box::new(io::Cursor::new(bytes.as_slice()))),
             None => Ok(Box::new(File::open(
                 self.path.to_str().expect("UTF-8 content path"),
             )?)),

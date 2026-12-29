@@ -1,21 +1,21 @@
 use std::fs;
+use std::io::Cursor;
 
 use super::*;
 
 fn slots(directory: &Path) -> StateSlots {
-    StateSlots::new(directory, "core", "1", None::<&[u8]>).unwrap()
+    named(directory, "core", None)
 }
 
-#[test]
-fn requires_existing_directory_and_readable_content() {
-    let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("missing");
-    assert!(StateSlots::new(&missing, "core", "1", None::<&[u8]>).is_err());
-    let file = dir.path().join("file");
-    fs::write(&file, b"data").unwrap();
-    assert!(StateSlots::new(&file, "core", "1", None::<&[u8]>).is_err());
-    let unreadable = File::create(file).unwrap();
-    assert!(StateSlots::new(dir.path(), "core", "1", Some(unreadable)).is_err());
+fn named(directory: &Path, core: &str, content: Option<&[u8]>) -> StateSlots {
+    let content = ContentId::new(content.map(Cursor::new)).unwrap();
+    let (stem, record) = (directory.join("game"), directory.join("records/game"));
+    StateSlots::open(stem, record, core, content).unwrap()
+}
+
+/// A lock's path for one slot, which never sits beside the state.
+fn lock_file(directory: &Path, slot: u8) -> PathBuf {
+    directory.join(format!("records/game.{}.lock", StateSlots::extension(slot)))
 }
 
 #[test]
@@ -32,40 +32,23 @@ fn independent_slots_survive_reopen_and_replacement() {
 }
 
 #[test]
-fn discovery_uses_name_and_content_but_loading_also_checks_version() {
+fn loading_checks_the_core_and_content_behind_a_shared_name() {
     let dir = tempfile::tempdir().unwrap();
-    let new = |name, version, content: Option<&[u8]>| {
-        StateSlots::new(dir.path(), name, version, content).unwrap()
-    };
-    let state = new("../core", "1", Some(b"game"));
-    let path = state.path(1);
-    assert_eq!(path.parent().unwrap(), dir.path().canonicalize().unwrap());
+    let new = |core, content| named(dir.path(), core, content);
+    let state = new("core", Some(b"game"));
     state.save(1, b"data").unwrap();
-    assert_eq!(new("../core", "1", Some(b"game")).load(1).unwrap(), b"data");
-    let updated = new("../core", "2", Some(b"game"));
-    assert_eq!(path, updated.path(1));
-    assert!(
-        updated
-            .load(1)
-            .unwrap_err()
-            .to_string()
-            .contains("incompatible")
-    );
+    assert_eq!(new("core", Some(b"game")).load(1).unwrap(), b"data");
     for other in [
-        new("core", "1", Some(b"game")),
-        new("../core", "1", Some(b"other")),
-        new("../coreg", "1", Some(b"ame")),
+        new("cor", Some(b"game")),
+        new("other", Some(b"game")),
+        new("core", Some(b"other")),
+        new("core", Some(b"")),
+        new("core", None),
     ] {
-        assert_ne!(path, other.path(1));
-        fs::copy(&path, other.path(1)).unwrap();
-        assert_eq!(other.load(1).unwrap_err().kind(), ErrorKind::InvalidData);
+        assert_eq!(state.path(1), other.path(1));
+        let error = other.load(1).unwrap_err();
+        assert!(error.to_string().contains("incompatible"), "{error}");
     }
-    let empty = new("core", "1", Some(b""));
-    let absent = new("core", "1", None);
-    assert_ne!(empty.path(1), absent.path(1));
-    absent.save(1, b"state").unwrap();
-    fs::copy(absent.path(1), empty.path(1)).unwrap();
-    assert!(empty.load(1).is_err());
 }
 
 #[test]
@@ -79,7 +62,7 @@ fn rejects_corruption_in_every_field_truncation_and_trailing_data() {
         fs::write(&path, bytes).unwrap();
         assert_eq!(state.load(0).unwrap_err().kind(), ErrorKind::InvalidData);
     };
-    for index in [0, MAGIC.len() - 1, MAGIC.len(), HEADER - 1, HEADER] {
+    for index in 0..=HEADER {
         let mut bad = good.clone();
         bad[index] ^= 1;
         reject(&bad);
@@ -106,8 +89,10 @@ fn enforces_payload_bounds_before_reading_or_replacing() {
     }
     assert_eq!(state.load(0).unwrap().len(), MAX_STATE_BYTES);
     let file = File::options().write(true).open(state.path(0)).unwrap();
-    file.set_len(MAX_FILE + 1).unwrap();
-    assert_eq!(state.load(0).unwrap_err().kind(), ErrorKind::InvalidData);
+    for len in [(HEADER + MAX_STATE_BYTES) as u64 + 1, MAX_FILE + 1] {
+        file.set_len(len).unwrap();
+        assert_eq!(state.load(0).unwrap_err().kind(), ErrorKind::InvalidData);
+    }
     assert!(state.save(0, b"new").is_err());
     assert_eq!(file.metadata().unwrap().len(), MAX_FILE + 1);
 }
@@ -117,7 +102,7 @@ fn competing_writer_blocks_only_its_slot_and_preserves_previous_save() {
     let dir = tempfile::tempdir().unwrap();
     let state = slots(dir.path());
     state.save(0, b"kept").unwrap();
-    let lock = storage::lock(&state.path(0)).unwrap();
+    let lock = storage::lock(&dir.path().join("records/game.state")).unwrap();
     assert!(slots(dir.path()).save(0, b"bad").is_err());
     state.save(1, b"other").unwrap();
     assert_eq!(state.load(0).unwrap(), b"kept");
@@ -133,8 +118,8 @@ fn refuses_directories_as_state_or_lock_files() {
     assert!(state.load(0).is_err());
     assert!(state.save(0, b"new").is_err());
     assert!(state.path(0).is_dir());
-    let mut lock = state.path(1);
-    lock.add_extension("lock");
+    let lock = lock_file(dir.path(), 1);
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
     fs::create_dir(&lock).unwrap();
     assert!(state.save(1, b"new").is_err());
     assert!(lock.is_dir());
@@ -153,15 +138,15 @@ fn refuses_symlinks_to_valid_state_and_lock_files() {
     assert!(state.load(1).is_err());
     assert!(state.save(1, b"new").is_err());
     assert!(state.path(1).is_symlink());
-    let mut lock = state.path(2);
-    lock.add_extension("lock");
+    let lock = lock_file(dir.path(), 2);
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
     symlink(state.path(0), lock).unwrap();
     assert!(state.save(2, b"new").is_err());
     assert_eq!(state.load(0).unwrap(), b"kept");
 }
 
 #[test]
-fn preview_follows_the_published_state_and_plain_save_restores_v1() {
+fn preview_follows_the_published_state_until_a_plain_save() {
     let dir = tempfile::tempdir().unwrap();
     let state = slots(dir.path());
     assert_eq!(state.preview(0).unwrap_err().kind(), ErrorKind::NotFound);
@@ -169,10 +154,10 @@ fn preview_follows_the_published_state_and_plain_save_restores_v1() {
     let reopened = slots(dir.path());
     assert_eq!(reopened.load(0).unwrap(), b"first");
     assert_eq!(reopened.preview(0).unwrap().unwrap(), [0, 255]);
-    let other = StateSlots::new(dir.path(), "core", "2", None::<&[u8]>).unwrap();
+    let other = named(dir.path(), "other", None);
     assert_eq!(other.preview(0).unwrap_err().kind(), ErrorKind::InvalidData);
 
-    let lock = storage::lock(&state.path(0)).unwrap();
+    let lock = storage::lock(&dir.path().join("records/game.state")).unwrap();
     assert!(state.save_with_preview(0, b"bad", b"bad").is_err());
     assert_eq!(state.preview(0).unwrap().unwrap(), [0, 255]);
     drop(lock);
@@ -182,9 +167,6 @@ fn preview_follows_the_published_state_and_plain_save_restores_v1() {
     state.save(0, b"plain").unwrap();
     assert_eq!(state.preview(0).unwrap(), None);
     assert_eq!(state.load(0).unwrap(), b"plain");
-    let file = fs::read(state.path(0)).unwrap();
-    assert_eq!(&file[..8], b"RFXSTAT\x01");
-    assert_eq!(file.len(), HEADER + 5);
 }
 
 #[test]
@@ -202,17 +184,6 @@ fn preview_and_payload_have_independent_bounds() {
     assert!(state.save_with_preview(0, &[], b"x").is_err());
     assert_eq!(state.preview(0).unwrap().unwrap(), preview);
     assert_eq!(state.load(0).unwrap(), b"a");
-    let bytes = vec![0; MAX_STATE_BYTES];
-    state.save_with_preview(0, &bytes, &preview).unwrap();
-    assert_eq!(state.load(0).unwrap().len(), MAX_STATE_BYTES);
-    state.save_with_preview(0, b"a", b"x").unwrap();
-    let file = File::options().write(true).open(state.path(0)).unwrap();
-    let header_and_preview = file.metadata().unwrap().len() - 1;
-    file.set_len(header_and_preview + MAX_STATE_BYTES as u64 + 1)
-        .unwrap();
-    assert!(state.load(0).is_err());
-    assert!(state.preview(0).is_err());
-    assert!(state.save(0, b"new").is_err());
 }
 
 #[test]
@@ -227,23 +198,15 @@ fn preview_verifies_the_header_and_preview_but_not_the_payload() {
         assert_eq!(state.preview(0).unwrap_err().kind(), ErrorKind::InvalidData);
         assert_eq!(state.load(0).unwrap_err().kind(), ErrorKind::InvalidData);
     };
-    for index in [0, MAGIC.len(), HEADER - 1, HEADER, HEADER_V2 - 1, HEADER_V2] {
+    // The last header field covers only the state itself.
+    for index in (0..HEADER - blake3::OUT_LEN).chain([HEADER]) {
         let mut bad = good.clone();
         bad[index] ^= 1;
         reject(&bad);
     }
-    for length in [0, u32::MAX] {
-        let mut bad = good.clone();
-        bad[HEADER..HEADER + 4].copy_from_slice(&length.to_le_bytes());
-        reject(&bad);
-    }
-    for len in [HEADER, HEADER_V2, HEADER_V2 + 5, good.len() - 1] {
+    for len in [HEADER - 1, HEADER, HEADER + 5] {
         reject(&good[..len]);
     }
-    let mut extended = good.clone();
-    extended.push(0);
-    reject(&extended);
-
     let mut damaged = good;
     *damaged.last_mut().unwrap() ^= 1;
     fs::write(&path, damaged).unwrap();
@@ -252,38 +215,56 @@ fn preview_verifies_the_header_and_preview_but_not_the_payload() {
 }
 
 #[test]
-fn current_state_ignores_missing_battery_files_but_not_newer_ones_or_damage() {
-    use std::time::{Duration, SystemTime};
+fn resume_requires_the_battery_files_it_was_saved_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = crate::SaveFolders::within(dir.path())
+        .game(None, Path::new("game"), "core")
+        .unwrap();
+    let state = files
+        .states("core", ContentId::new(None::<File>).unwrap())
+        .unwrap();
+    let resume = || state.resume(files.battery_id().unwrap());
+    assert_eq!(resume().unwrap(), None);
+    fs::create_dir_all(files.ram_path().parent().unwrap()).unwrap();
+    fs::write(files.ram_path(), [1]).unwrap();
+    state
+        .save_resume(b"payload", files.battery_id().unwrap())
+        .unwrap();
+    assert_eq!(resume().unwrap().unwrap(), b"payload");
 
+    // A save copied from another device can be older than the resume state.
+    fs::write(files.ram_path(), [2]).unwrap();
+    File::options()
+        .write(true)
+        .open(files.ram_path())
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    assert_eq!(resume().unwrap(), None);
+    fs::remove_file(files.ram_path()).unwrap();
+    assert_eq!(resume().unwrap(), None);
+
+    // Damage is an error even when the state is outdated, and can be kept.
+    let path = state.path(StateSlots::RESUME);
+    let mut damaged = fs::read(&path).unwrap();
+    damaged[HEADER] ^= 1;
+    fs::write(&path, &damaged).unwrap();
+    assert_eq!(resume().unwrap_err().kind(), ErrorKind::InvalidData);
+    state.set_aside_resume().unwrap();
+    assert_eq!(resume().unwrap(), None);
+    assert_eq!(fs::read(with_suffix(&path, "prev")).unwrap(), damaged);
+}
+
+#[test]
+fn undoing_a_save_restores_the_state_and_preview_it_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let state = slots(dir.path());
-    let ram = SaveFile::open(dir.path(), "core", &b"game"[..], 1).unwrap();
-    let rtc = SaveFile::open_rtc(dir.path(), "core", &b"game"[..], 1).unwrap();
-    let load = || state.load_if_current(7, [&ram, &rtc]);
-    assert_eq!(load().unwrap(), None);
-    state.save(7, b"payload").unwrap();
-    assert_eq!(load().unwrap().unwrap(), b"payload");
-    let timestamp = |path: &Path, seconds| {
-        File::options()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
-            .unwrap();
-    };
-    timestamp(&state.path(7), 200);
-    for file in [&ram, &rtc] {
-        fs::write(file.path(), [1]).unwrap();
-        timestamp(file.path(), 200);
-        assert_eq!(load().unwrap().unwrap(), b"payload");
-        timestamp(file.path(), 300);
-        assert_eq!(load().unwrap(), None);
-        timestamp(file.path(), 100);
-    }
-    timestamp(rtc.path(), 300);
-    let mut damaged = fs::read(state.path(7)).unwrap();
-    damaged[HEADER] ^= 1;
-    fs::write(state.path(7), damaged).unwrap();
-    timestamp(&state.path(7), 200);
-    assert_eq!(load().unwrap_err().kind(), ErrorKind::InvalidData);
+    assert!(state.before_save(3).unwrap().is_none());
+    state.save_with_preview(3, b"old", b"image").unwrap();
+    let old = state.before_save(3).unwrap().unwrap();
+    state.save(3, b"new").unwrap();
+    state.undo_save(&old).unwrap();
+    assert_eq!(old.slot(), 3);
+    assert_eq!(state.load(3).unwrap(), b"old");
+    assert_eq!(state.preview(3).unwrap().unwrap(), b"image");
 }

@@ -136,7 +136,7 @@ impl Catalog {
             }
             temp.persist(path)?;
         } else {
-            temp.persist_noclobber(path)?;
+            persist_new(temp, &path)?;
         }
         #[cfg(test)]
         (self.on_save)(SavePoint::Replaced);
@@ -339,4 +339,18 @@ impl Change {
         }
         Ok(edits)
     }
+}
+/// Create a list without replacing one that appeared meanwhile.
+fn persist_new(temp: NamedTempFile, path: &Path) -> io::Result<()> {
+    let Err(failed) = temp.persist_noclobber(path) else {
+        return Ok(());
+    };
+    // Shared storage on some Android versions has neither an exclusive rename
+    // nor hard links: AOSP android14-release, MediaProvider FuseDaemon.cpp.
+    // Checking first leaves the same small race as updating an existing list.
+    if cfg!(target_os = "android") && matches!(path.try_exists(), Ok(false)) {
+        failed.file.persist(path)?;
+        return Ok(());
+    }
+    Err(failed.error)
 }

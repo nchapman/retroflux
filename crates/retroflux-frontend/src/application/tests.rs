@@ -1,3 +1,4 @@
+mod setup;
 use super::*;
 use crate::{Command, Library, Status, pad};
 use retroflux_video::{FramePublisher, Scale, frame_channel};
@@ -63,6 +64,7 @@ struct Recorder {
     inputs: std::collections::VecDeque<pad::Input>,
     status: Option<Status>,
     finish_error: Option<String>,
+    needs_consent: bool,
 }
 
 impl Control for Recorder {
@@ -88,8 +90,18 @@ impl Backend for GameScreen<Recorder> {
     fn screen(&mut self) -> Option<&mut Self> {
         Some(self)
     }
+    fn needs_consent(&self) -> bool {
+        self.control.needs_consent
+    }
     fn finish(self) -> Result<(), String> {
         self.control.finish_error.map_or(Ok(()), Err)
+    }
+}
+
+fn press_play(app: &mut Application<GameScreen<Recorder>>, button: Button) -> Launch {
+    match app.input(Event::Button(button, false)) {
+        Some(Request::Launch(launch)) => launch,
+        _ => panic!("expected a launch"),
     }
 }
 
@@ -198,9 +210,9 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
             app.input(Event::Button(Button::Y, false));
             app.input(Event::Button(Button::Down, false));
             app.input(Event::Button(Button::Down, false));
-            app.input(Event::Button(Button::A, false)).unwrap()
+            press_play(&mut app, Button::A)
         } else {
-            app.input(Event::Button(Button::X, false)).unwrap()
+            press_play(&mut app, Button::X)
         };
         assert_eq!(launch.platform, platform);
         assert!(launch.fresh);
@@ -240,10 +252,57 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
             "only the library and pause menu were drawn"
         );
         assert!(!app.playing());
-        let retry = app.input(Event::Button(Button::A, false)).unwrap();
+        let retry = press_play(&mut app, Button::A);
         assert!(!retry.fresh);
         assert_eq!(retry.game.path, launch.game.path);
     }
+}
+
+#[test]
+fn a_player_can_decline_or_accept_another_games_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let games = dir.path().join("ROMs/gb");
+    std::fs::create_dir_all(&games).unwrap();
+    std::fs::write(games.join("Tetris.gb"), []).unwrap();
+    let library = Library {
+        root: dir.path().join("ROMs"),
+        options: Default::default(),
+    };
+    let mut app =
+        Application::<GameScreen<Recorder>>::new(Platform::Android, Menu::new(Some(library), true));
+    let mut surface = Surface::default();
+    app.draw(&mut surface, (640, 480), || {}).unwrap();
+    settle(&mut app);
+    let refuse = |app: &mut Application<GameScreen<Recorder>>, launch: Launch| {
+        assert!(!launch.adopt);
+        let (_, frames) = frame_channel();
+        let control = Recorder {
+            finish_error: Some("not this game's".into()),
+            needs_consent: true,
+            ..Recorder::default()
+        };
+        let screen = GameScreen::new(launch.platform, launch.game.name, frames, None, control);
+        app.start(Ok(screen));
+        app.finished(None::<&mut Surface>);
+    };
+    // Back has focus, so repeating A can't accept by accident.
+    let launch = press_play(&mut app, Button::A);
+    refuse(&mut app, launch);
+    assert!(app.input(Event::Button(Button::A, false)).is_none());
+    assert!(app.playable());
+
+    let launch = press_play(&mut app, Button::A);
+    refuse(&mut app, launch);
+    app.input(Event::Button(Button::Down, false));
+    let launch = press_play(&mut app, Button::A);
+    assert!(launch.adopt && launch.fresh);
+    assert_eq!(launch.game.path, games.join("Tetris.gb"));
+
+    // An ordinary failure offers nothing.
+    app.start(Err("broken".into()));
+    app.input(Event::Button(Button::Down, false));
+    assert!(app.input(Event::Button(Button::A, false)).is_none());
+    assert!(app.playable());
 }
 
 #[test]
@@ -354,7 +413,7 @@ fn a_display_change_reaches_the_game_screen_and_paces_the_portal() {
 fn launch_composites_fresh_publications_and_quit_does_not_resume_or_flash_pause() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());
-    app.input(Event::Button(Button::A, false)).unwrap();
+    press_play(&mut app, Button::A);
     let mut video = start_game(&mut app);
     let mut surface = Surface::default();
     let size = (1024, 768);
@@ -396,7 +455,7 @@ fn launch_composites_fresh_publications_and_quit_does_not_resume_or_flash_pause(
 fn pause_background_does_not_count_as_the_first_game_presentation() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());
-    app.input(Event::Button(Button::A, false)).unwrap();
+    press_play(&mut app, Button::A);
     let mut video = start_game(&mut app);
     let mut surface = Surface::default();
     let size = (1024, 768);
@@ -428,7 +487,7 @@ fn library_playtime_accumulates_once_on_return_and_shutdown() {
     let mut app = library_app(temp.path());
     let mut surface = Surface::default();
     let size = (1024, 768);
-    app.input(Event::Button(Button::A, false)).unwrap();
+    press_play(&mut app, Button::A);
     for sessions in 1..=2 {
         let mut video = start_game(&mut app);
         publish(&mut video);
@@ -445,7 +504,7 @@ fn library_playtime_accumulates_once_on_return_and_shutdown() {
         }
         app.close().unwrap();
         settle(&mut app);
-        let next = app.input(Event::Button(Button::A, false)).unwrap();
+        let next = press_play(&mut app, Button::A);
         assert_eq!(next.game.play_count(), sessions);
         let elapsed = next.game.play_time().as_secs();
         let seconds = sessions * 30;
@@ -458,7 +517,7 @@ fn android_destroy_without_terminate_persists_playtime_once_without_another_menu
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());
     app.platform = Platform::Android;
-    app.input(Event::Button(Button::A, false)).unwrap();
+    press_play(&mut app, Button::A);
     let mut video = start_game(&mut app);
     publish(&mut video);
     app.draw(&mut Surface::default(), (1024, 768), || {})
@@ -477,10 +536,7 @@ fn android_destroy_without_terminate_persists_playtime_once_without_another_menu
     drop(app);
 
     let mut reopened = library_app(temp.path());
-    let game = reopened
-        .input(Event::Button(Button::A, false))
-        .unwrap()
-        .game;
+    let game = press_play(&mut reopened, Button::A).game;
     assert_eq!(game.play_count(), 1);
     let elapsed = game.play_time().as_secs();
     assert!((30..35).contains(&elapsed), "{elapsed}");
@@ -490,8 +546,7 @@ fn android_destroy_without_terminate_persists_playtime_once_without_another_menu
 fn failed_unpresented_and_direct_starts_do_not_record_the_selected_game() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());
-    let confirm = || Event::Button(Button::A, false);
-    let original = app.input(confirm()).unwrap().game;
+    let original = press_play(&mut app, Button::A).game;
     app.start(Err("launch failed".into()));
     app.input(Event::Back);
     // A direct start can have a library selection, but no launch request.
@@ -503,18 +558,18 @@ fn failed_unpresented_and_direct_starts_do_not_record_the_selected_game() {
     assert!(draw.presented.is_some());
     app.close().unwrap();
     settle(&mut app);
-    assert_eq!(app.input(confirm()).unwrap().game, original);
+    assert_eq!(press_play(&mut app, Button::A).game, original);
     start_game(&mut app);
     app.finished(None::<&mut Surface>);
     settle(&mut app);
-    assert_eq!(app.input(confirm()).unwrap().game, original);
+    assert_eq!(press_play(&mut app, Button::A).game, original);
 }
 
 #[test]
 fn shutdown_reports_display_and_finish_errors_and_consumes_backend_once() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());
-    app.input(Event::Button(Button::A, false)).unwrap();
+    press_play(&mut app, Button::A);
     let _video = start_game(&mut app);
     app.game().unwrap().control.finish_error = Some("save failed".into());
     let error = app.shutdown(Err("display lost".into())).unwrap_err();
@@ -527,7 +582,7 @@ fn shutdown_reports_display_and_finish_errors_and_consumes_backend_once() {
 fn backend_failure_after_first_frame_keeps_the_launch_but_not_playtime() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());
-    app.input(Event::Button(Button::A, false)).unwrap();
+    press_play(&mut app, Button::A);
     let mut video = start_game(&mut app);
     publish(&mut video);
     app.draw(&mut Surface::default(), (1024, 768), || {})
@@ -540,7 +595,7 @@ fn backend_failure_after_first_frame_keeps_the_launch_but_not_playtime() {
     assert!(app.close().is_err());
     app.close().unwrap();
     settle(&mut app);
-    let next = app.input(Event::Button(Button::A, false)).unwrap();
+    let next = press_play(&mut app, Button::A);
     assert_eq!(next.game.play_count(), 1);
     assert_eq!(next.game.play_time(), Duration::ZERO);
 }

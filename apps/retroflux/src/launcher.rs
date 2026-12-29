@@ -6,8 +6,15 @@ use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use retroflux_frontend::environment::Root;
 use retroflux_frontend::menu::{Menu, ThemeSettings};
+use retroflux_frontend::{Application, Platform, playback::Game};
 
 mod host;
+#[cfg(target_os = "macos")]
+mod installation;
+#[cfg(unix)]
+mod signals;
+#[cfg(target_os = "macos")]
+pub use installation::in_app_bundle;
 #[cfg(target_os = "linux")]
 mod wayland;
 use retroflux_frontend::emulators::Resolver;
@@ -53,7 +60,7 @@ fn shader_path(path: PathBuf) -> Result<PathBuf, String> {
 
 pub fn command() -> Command {
     Command::new("ui")
-        .about("Play from a trusted root using installed or bundled libretro cores, or try the demo without a root")
+        .about("Play from a trusted root using installed or bundled libretro cores, or open the default library without a root")
         .arg(Arg::new("fullscreen").long("fullscreen").action(ArgAction::SetTrue)
             .help("Start the launcher in borderless fullscreen"))
         .arg(Arg::new("shader").long("shader").value_name("PATH").requires("root").conflicts_with("browse-only")
@@ -67,22 +74,48 @@ pub fn command() -> Command {
                 .help("Select a value declared by the theme")))
         .group(clap::ArgGroup::new("theme-source").args(["theme", "root"]).multiple(true))
         .arg(Arg::new("root").value_name("ROOT").value_parser(value_parser!(PathBuf))
-            .help("Library with ROMs/, BIOS/, Saves/, ES-DE/ data, .retroflux/ UI state and optional Theme/ and Themes/. Trusts ROOT/Cores/ then Cores/ beside the executable for in-process native code and ROOT/retroflux.toml for emulator mappings unless --browse-only"))
+            .help("Library with ROMs/, BIOS/, Saves/, States/, ES-DE/ data, .retroflux/ UI state and optional Theme/ and Themes/. Trusts ROOT/Cores/ then Cores/ beside the executable for in-process native code and ROOT/retroflux.toml for emulator mappings unless --browse-only"))
         .arg(Arg::new("browse-only").long("browse-only").action(ArgAction::SetTrue).requires("root")
             .help("Disable playback; ignore both Cores/ directories and retroflux.toml"))
 }
 
 pub fn run(args: &ArgMatches) -> crate::AppResult<()> {
-    let (menu, resolver) = setup(args)?;
+    // Before the library starts its workers.
+    let quit = host::Quit::new()?;
     host::run(
-        menu,
-        resolver,
+        quit,
+        application(args)?,
         args.get_flag("fullscreen"),
         args.get_one::<PathBuf>("shader").cloned(),
     )
 }
 
-fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<Resolver>)> {
+/// Open the installed app without arguments, as Finder does.
+#[cfg(target_os = "macos")]
+pub fn run_app() -> crate::AppResult<()> {
+    let quit = host::Quit::new()?;
+    host::run(
+        quit,
+        Application::installed(Platform::Desktop, installation::find()?),
+        false,
+        None,
+    )
+}
+
+fn application(args: &ArgMatches) -> crate::AppResult<Application<Game>> {
+    // An explicit root or theme preview is for this run only. Without either,
+    // use the player's own library where the host has a folder picker.
+    #[cfg(target_os = "macos")]
+    if !args.contains_id("root") && !args.contains_id("theme") {
+        return Ok(Application::installed(
+            Platform::Desktop,
+            installation::find()?,
+        ));
+    }
+    Ok(Application::new(Platform::Desktop, setup(args)?))
+}
+
+fn setup(args: &ArgMatches) -> crate::AppResult<Menu> {
     let theme = args.get_one::<PathBuf>("theme").map(PathBuf::as_path);
     let setting = |name| args.get_one::<String>(name).cloned().unwrap_or_default();
     let settings = THEME_OPTIONS
@@ -109,13 +142,13 @@ fn setup(args: &ArgMatches) -> crate::AppResult<(Menu, Option<Resolver>)> {
             menu.set_battery_reader(linux_power::battery);
             menu
         };
-        return Ok((menu, resolver));
+        return Ok(menu);
     }
     let mut menu = Menu::new(None, false);
     if let Some(path) = theme {
         menu.set_theme(path, settings.unwrap_or_default())?;
     }
-    Ok((menu, None))
+    Ok(menu)
 }
 
 #[cfg(test)]

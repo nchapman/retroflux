@@ -68,7 +68,12 @@ and RTC. On a codec error discard the cursor and any partial output.
 
 For a load-dependent layout, compute `checked_size(prefix, count, width)?`
 when loading, using trusted dimensions. Enforce the SDK limit (nonzero, at most
-64 MiB) and return that fixed length from `state_bytes()` throughout the load.
+256 MiB) and return that fixed length from `state_bytes()` throughout the load.
+
+Write a layout version first and change it whenever the state layout changes.
+The frontend offers a core the states that its earlier versions saved. Only the
+core can tell whether it still understands them, and it must refuse those it
+doesn't before changing live memory.
 Use `Reader::new(bytes)` or `Writer::new(bytes)` and call `finish()?` after the
 last field, before committing anything. A borrowed block can stay in the input
 through validation, then be copied once into live memory.

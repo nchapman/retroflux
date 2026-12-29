@@ -13,7 +13,7 @@ pub mod emulators;
 pub mod environment;
 #[cfg(feature = "playback")]
 pub mod playback;
-pub use application::{Activity, Application, Backend, Event, Launch, WakeSources};
+pub use application::{Activity, Application, Backend, Event, Launch, Request, WakeSources};
 mod game;
 pub use game::{Control, Draw, GameScreen};
 #[cfg(feature = "playback")]
@@ -24,6 +24,8 @@ pub mod pause;
 mod power;
 pub mod preview;
 mod repeat;
+mod setup;
+pub use setup::Installation;
 pub mod settings;
 pub mod ui;
 pub use ui::Presentation;
@@ -71,6 +73,8 @@ pub enum Command {
     Reset,
     Save,
     Load,
+    /// Take back the last save or load, or repeat it.
+    Undo,
     Slot(bool),
     Preview,
     ToggleFast,
@@ -78,10 +82,18 @@ pub enum Command {
     Mute,
 }
 
+/// Which state command can be undone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undo {
+    Save,
+    Load,
+}
+
 #[derive(Clone, Default)]
 pub struct Status {
     pub settings: Option<std::sync::Arc<settings::Snapshot>>,
     pub slot: preview::Slot,
+    pub undo: Option<Undo>,
     pub loaded: bool,
     pub indicator: Option<&'static str>,
     pub message: String,

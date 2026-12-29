@@ -344,6 +344,7 @@ pub fn play(
         game: retroflux_library::Game::new(content, system.into()),
         platform: Platform::Desktop,
         fresh: true,
+        adopt: false,
     };
     let resources = Resources::from(work.path());
     let (wake, wakes) = mpsc::sync_channel(1);
@@ -475,8 +476,14 @@ pub fn play(
 
 fn check_preview(root: &Path, frames: usize) {
     use retroflux_frontend::preview::Preview;
-    let slots =
-        retroflux_runtime::StateSlots::new(root, "GL benchmark", "1", Some(CONTENT)).unwrap();
+    // The library folder of this one-game system is the root itself.
+    let system = retroflux_library::System::new(root.into(), root.into()).id;
+    let content = retroflux_runtime::ContentId::new(Some(std::io::Cursor::new(CONTENT))).unwrap();
+    let slots = retroflux_runtime::SaveFolders::within(root)
+        .game(Some(&system), "Demo".as_ref(), "GL benchmark")
+        .unwrap()
+        .states("GL benchmark", content)
+        .unwrap();
     let saved = slots.load(1).unwrap();
     assert_eq!(slots.load(2).unwrap(), saved);
     assert!(slots.preview(2).unwrap().is_none(), "stale disc preview");

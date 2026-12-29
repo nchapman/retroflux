@@ -321,7 +321,7 @@ impl Options {
                     .filter_map(|row| Some((row.setting.title(), row.saved?))),
             )
         {
-            eprintln!("Could not save theme settings: {}", error.kind());
+            retroflux_core::log!("Could not save theme settings: {}", error.kind());
         }
     }
 }
@@ -410,6 +410,8 @@ const TABS: [&str; 3] = ["Appearance", "Display", "General"];
 pub(super) struct Picker {
     tabs: [Vec<Message>; 3],
     tab: usize,
+    /// Name of the Retroflux folder, if the player can change it here.
+    folder: Option<String>,
     root: ListState,
     panel: Option<(Panel, ListState)>,
 }
@@ -453,7 +455,7 @@ fn step(current: Option<usize>, count: usize, right: bool) -> usize {
 }
 
 impl Picker {
-    pub fn new(options: Option<&Options>) -> Self {
+    pub fn new(options: Option<&Options>, folder: Option<String>) -> Self {
         use ThemeSetting::*;
         let mut tabs = [
             vec![
@@ -462,7 +464,11 @@ impl Picker {
                 Message::AppOption(AppSetting::AccentColor),
             ],
             vec![Message::AppOption(AppSetting::GameTransition)],
-            Vec::new(),
+            folder
+                .as_ref()
+                .map(|_| Message::LibraryFolder)
+                .into_iter()
+                .collect(),
         ];
         // Resolve once per theme. Keep the runtime's option indices independent
         // of tab order and of the other choices present in the manifest.
@@ -486,6 +492,7 @@ impl Picker {
         Self {
             tabs,
             tab: 0,
+            folder,
             root,
             panel: None,
         }
@@ -602,11 +609,13 @@ impl Picker {
             Message::AppOption(AppSetting::GameTransition) => {
                 "Choose the effect when launching or quitting a game."
             }
+            Message::LibraryFolder => "Your games, saves and BIOS files live here.",
             _ => "",
         };
         let reset = match self.selected() {
             Message::ThemeOption(i) => rows[i].default.is_some(),
             Message::Themes => themes.available() || options.is_none(),
+            Message::LibraryFolder => false,
             _ => true,
         };
         let default = reset.then_some(Hint::new("X", "Default", Message::AppDefault));
@@ -617,6 +626,11 @@ impl Picker {
             let row = match action {
                 Message::Themes => CleanRow::new("Theme", action)
                     .trailing(Trailing::Value(themes.name(current, options).into())),
+                Message::LibraryFolder => {
+                    return CleanRow::new("Retroflux Folder", action).trailing(Trailing::Value(
+                        self.folder.clone().unwrap_or_default().into(),
+                    ));
+                }
                 Message::Sizes => CleanRow::new("UI Size", action)
                     .trailing(Trailing::Value(format!("{percent}%").into())),
                 Message::AppOption(setting) => {
@@ -693,7 +707,10 @@ impl Picker {
 
 impl Menu {
     pub(super) fn open_settings(&mut self) {
-        self.picker = Some(Picker::new(self.theme.as_ref().map(|t| &t.options)));
+        self.picker = Some(Picker::new(
+            self.theme.as_ref().map(|t| &t.options),
+            self.folder.clone(),
+        ));
     }
 
     pub(super) fn navigate_settings(&mut self, movement: Movement, repeat: bool) -> bool {
@@ -797,9 +814,11 @@ impl Menu {
                     },
                 };
                 if let Err(error) = theme.choose(index, value) {
-                    eprintln!("Could not apply theme setting: {error}");
+                    retroflux_core::log!("Could not apply theme setting: {error}");
                 }
             }
+            // A folder has no next or default value.
+            Message::LibraryFolder => return false,
             _ => unreachable!("only settings are added to tabs"),
         }
         true

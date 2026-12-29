@@ -60,7 +60,7 @@ fn finish_submission(
             // Returning to native code or unwinding through Drop could free
             // live core resources. Neither device loss nor completion is known.
             _ => {
-                eprintln!(
+                retroflux_core::log!(
                     "cannot safely retire a Vulkan submission after fence and queue failures"
                 );
                 std::process::abort();
@@ -84,7 +84,7 @@ fn native_submission(
             Err(error) => ("submitting Vulkan frame", error),
         },
     };
-    eprintln!("{message}: {error}");
+    retroflux_core::log!("{message}: {error}");
     if error != vk::Result::ERROR_DEVICE_LOST {
         // No wait was accepted. Drop the appended presentation command and
         // signal, but consume the WSI acquisition and core work together.
@@ -99,7 +99,7 @@ fn native_submission(
             Err(vk::Result::ERROR_DEVICE_LOST) => {}
             Err(error) => {
                 // Idle alone cannot retire a WSI signal without a queue wait.
-                eprintln!("Cannot safely retire Vulkan frame: {error}");
+                retroflux_core::log!("Cannot safely retire Vulkan frame: {error}");
                 std::process::abort();
             }
         }

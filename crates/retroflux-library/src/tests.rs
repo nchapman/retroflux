@@ -88,6 +88,21 @@ fn root_discovery_is_independent_of_xml_and_refreshes_changes_on_open() {
     assert_eq!(names(&read().unwrap()), ["Green"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unreadable_system_does_not_hide_the_others() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb", "private/B.gb"]);
+    let private = catalog.root.join("private");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let hidden = std::fs::read_dir(&private).is_err(); // Not when run as root.
+    let systems = catalog.read_root(&["gb"]);
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(systems.unwrap().len(), if hidden { 1 } else { 2 });
+}
+
 #[test]
 fn unlisted_folders_have_folder_defaults_instead_of_game_defaults() {
     let home = tempfile::tempdir().unwrap();

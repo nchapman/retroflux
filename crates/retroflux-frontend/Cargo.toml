@@ -27,6 +27,7 @@ gif = { version = "=0.14.2", default-features = false, features = ["std", "raii_
 peniko = "0.6"
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 toml.workspace = true
 velato = { version = "=0.13.0", default-features = false }
 retroflux-theme.workspace = true
@@ -45,7 +46,6 @@ wgpu = { workspace = true, optional = true }
 [dev-dependencies]
 image-webp.workspace = true
 png.workspace = true
-tempfile.workspace = true
 retroflux-ui = { workspace = true, features = ["software"] }
 
 [[test]]

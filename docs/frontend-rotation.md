@@ -21,10 +21,14 @@ Source comparison with [RetroArch 1.22.2](https://github.com/libretro/RetroArch/
   log uses modulo four; the stored request is the original integer.
 - `gfx/video_driver.c:1950–1966` resolves explicit or base aspect before
   testing parity. Its expression adds the core request to a getter that
-  already includes the allowed core rotation. Retroflux counts the applied
-  turn **once**: at 90° or 270°, 4:3 displays as 3:4. [Integer scaling](frontend-scaling.md)
-  uses both rotated source dimensions, including when the submitted size
-  differs from base. Legacy Whole rows uses the rotated source height.
+  already includes the applied core rotation, so a core's own turn never
+  inverts the ratio. Cores rely on that and report the shape **on screen**:
+  FBNeo, MAME 2003 and 2003-Plus send 3:4 for vertical games, Beetle
+  WonderSwan 9:14 in portrait. Retroflux uses a reported aspect as is. When
+  there is none, or on the base grid, it turns the base dimensions instead.
+  [Integer scaling](frontend-scaling.md) uses both rotated source dimensions,
+  including when the submitted size differs from base. Legacy Whole rows uses
+  the rotated source height.
 - `gfx/drivers/vulkan.c:4030–4039` changes projection, not core storage.
   `tasks/task_screenshot.c:459–538` distinguishes reading a viewport from
   reading the raw frame cache. Retroflux orients requested images but does
@@ -34,9 +38,10 @@ Source comparison with [RetroArch 1.22.2](https://github.com/libretro/RetroArch/
 
 The SDK's `FrameContext::set_rotation` and the libretro loader use the
 optional `VideoSink::set_rotation` operation. The exporter forwards it to the
-hosting frontend. `Geometry`, AV negotiation, pitch and hardware extents
-remain in source coordinates; an AV change does not reset rotation. The
-loader exposes the accepted turns through `LibretroSession::rotation()`.
+hosting frontend. `Geometry` dimensions, AV negotiation, pitch and hardware
+extents remain in source coordinates; `Geometry::aspect_ratio` is
+the shape on screen. An AV change does not reset rotation. The loader exposes
+the accepted turns through `LibretroSession::rotation()`.
 
 [Rotation](../crates/retroflux-video/src/rotation.rs) owns fitting, pixel
 mapping and GPU transform selection. The frame channel publishes orientation
