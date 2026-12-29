@@ -465,7 +465,9 @@ impl Set {
     }
 }
 
-// The host as Rust expects it.
+// The host as Rust expects it. A short access may leave another mode, which does
+// no harm because no mode of the guest has this number: the next operation that
+// needs one sets it.
 const USUAL: u32 = 0;
 
 /// A register that calls destroy, and the word on the stack that keeps it.

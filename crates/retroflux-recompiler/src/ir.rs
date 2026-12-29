@@ -406,6 +406,30 @@ pub(crate) struct Block {
 }
 
 impl Block {
+    /// Largest retained buffer in entries. Each dot has at most four terms.
+    pub fn room(&self) -> usize {
+        self.ops
+            .capacity()
+            .max(self.writes.capacity())
+            .max(self.leaves.capacity())
+            .max(self.dots.capacity())
+            .max(self.sources.capacity())
+            .max(self.constants.capacity())
+            .max(self.read.capacity())
+    }
+
+    /// Become the same as `other`, in the memory that this has.
+    pub fn copy(&mut self, other: &Self) {
+        self.ops.clone_from(&other.ops);
+        self.leaves.clone_from(&other.leaves);
+        self.writes.clone_from(&other.writes);
+        self.dots.clone_from(&other.dots);
+        self.sources.clone_from(&other.sources);
+        self.constants.clone_from(&other.constants);
+        self.read.clone_from(&other.read);
+        self.last_start = other.last_start;
+    }
+
     /// All memory that it may not write to and go on.
     pub fn itself(&self) -> impl Iterator<Item = (u32, u32)> {
         let read = self.read.iter().map(|&at| (at, at + 4));

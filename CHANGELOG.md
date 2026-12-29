@@ -26,8 +26,9 @@
 - Include 14 more emulators in the Android and macOS apps, for arcade, Neo Geo,
   Sega CD, 32X, PC Engine, Atari and several handhelds, along with all of
   Retroflux's own.
-- Start disc games faster, especially from SD cards: naming their saves no longer
-  reads the whole image.
+- Start disc games without reading the whole image first, which helps most on SD
+  cards. Naming their saves reads only samples of the image. Cores that use
+  `PathContent::content_id` call it as a method, which reads the image then.
 - Use separate libretro libraries for all emulator playback, including Pulse,
   on desktop, Android and Linux handhelds. Remove the `--native` mode and
   built-in emulator features. See [launching games](docs/library.md#launch-games).

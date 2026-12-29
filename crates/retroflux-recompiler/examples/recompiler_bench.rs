@@ -17,6 +17,8 @@ const BLOCKS: u32 = 64;
 const PAD: u32 = 0x1f80_0000;
 const QUEUES: u32 = 0xe000_0000;
 const DEVICE: u32 = 0x8000_0000;
+/// Memory that does nothing else, but is no region.
+const SIMPLE: u32 = 0x8800_0000;
 /// The machine refuses these, so the block has to be interpreted.
 const REFUSED: u32 = 0x9000_0000;
 const HIGH: u32 = 0x0c00_0000;
@@ -147,7 +149,18 @@ const CASES: &[Case] = &[
         block: misses_apart,
         ..USUAL
     },
+    Case {
+        name: "misses-simple",
+        block: misses_simple,
+        ..USUAL
+    },
     // The same, but known when generating code.
+    Case {
+        name: "foreseen-simple",
+        patience: WARM,
+        block: misses_simple,
+        ..USUAL
+    },
     Case {
         name: "foreseen-other",
         patience: WARM,
@@ -416,6 +429,39 @@ impl Machine for Board {
                 self.see(u32::from_le_bytes(*word));
             }
         }
+    }
+}
+
+/// A machine that also has such memory. Others must not pay for it.
+struct Simple(Board);
+
+impl Machine for Simple {
+    const SIMPLE: bool = true;
+
+    #[inline]
+    fn parts(&mut self) -> Parts<'_> {
+        self.0.parts()
+    }
+    fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> Option<u32> {
+        self.0.load(clock, address, width, note)
+    }
+    fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()> {
+        self.0.store(clock, address, width, value)
+    }
+    #[inline]
+    fn simple_load(&mut self, now: u64, address: u32, _: u32, _: u8) -> Option<u32> {
+        (address & 0xff00_0000 == SIMPLE).then_some(address ^ now as u32)
+    }
+    #[inline]
+    fn simple_store(&mut self, _: u64, address: u32, _: u32, value: u32) -> bool {
+        let simple = address & 0xff00_0000 == SIMPLE;
+        if simple {
+            self.0.see(value);
+        }
+        simple
+    }
+    fn call(&mut self, clock: &mut Clock<'_>, id: u32, arg: u32) -> u32 {
+        self.0.call(clock, id, arg)
     }
 }
 
@@ -746,7 +792,15 @@ fn memory_other(_: &Board, b: &Builder, pc: u32) {
 }
 
 fn misses_near(_: &Board, b: &Builder, pc: u32) {
-    let base = b.get(COUNT) & Sym::Imm(0xffc0) | Sym::Imm(DEVICE);
+    misses(b, pc, DEVICE);
+}
+
+fn misses_simple(_: &Board, b: &Builder, pc: u32) {
+    misses(b, pc, SIMPLE);
+}
+
+fn misses(b: &Builder, pc: u32, from: u32) {
+    let base = b.get(COUNT) & Sym::Imm(0xffc0) | Sym::Imm(from);
     let mut sum = b.get(VALUES);
     for n in 0..4 {
         let word = access(b, pc, Width::Word, 0);
@@ -931,19 +985,41 @@ fn constants(board: &Board, b: &Builder, pc: u32) {
 /// Returns a digest of what happened, and what the compiler did.
 fn run(case: &Case, rounds: u32, patience: Patience) -> Option<(u64, Stats)> {
     let layout = (case.layout)();
-    let mut board = Board::new(case, &layout);
+    let board = Board::new(case, &layout);
+    if case.name.ends_with("-simple") {
+        run_on(
+            Simple(board),
+            |board| &mut board.0,
+            layout,
+            case,
+            rounds,
+            patience,
+        )
+    } else {
+        run_on(board, |board| board, layout, case, rounds, patience)
+    }
+}
+
+fn run_on<M: Machine>(
+    mut machine: M,
+    board: fn(&mut M) -> &mut Board,
+    layout: Layout,
+    case: &Case,
+    rounds: u32,
+    patience: Patience,
+) -> Option<(u64, Stats)> {
     let mut compiler = Compiler::new(layout)?;
     compiler.set_patience(patience);
     let (mut at, mut now) = (At::from(CODE), 0);
     for round in 0..rounds {
         for n in 0..case.runs.0 {
-            (case.before)(&mut board, &mut compiler, round * case.runs.0 + n);
+            (case.before)(board(&mut machine), &mut compiler, round * case.runs.0 + n);
             let deadline = now + case.runs.1;
             while now < deadline {
                 let pc = at.pc;
-                let left = compiler.run(&mut board, at, now, deadline, |board, builder| {
+                let left = compiler.run(&mut machine, at, now, deadline, |machine, builder| {
                     builder.source(pc, pc + 16);
-                    (case.block)(board, builder, pc);
+                    (case.block)(board(machine), builder, pc);
                 });
                 (at, now) = (left.at(), left.now);
                 match left.next {
@@ -960,7 +1036,7 @@ fn run(case: &Case, rounds: u32, patience: Patience) -> Option<(u64, Stats)> {
             }
         }
     }
-    Some((board.digest(at, now), compiler.stats()))
+    Some((board(&mut machine).digest(at, now), compiler.stats()))
 }
 
 fn main() {

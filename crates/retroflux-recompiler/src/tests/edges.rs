@@ -694,3 +694,47 @@ fn a_region_is_told_from_everything_else() {
         }
     }
 }
+
+#[test]
+fn short_recordings_with_many_sources_are_not_kept_as_spares() {
+    let Some(mut compiler) = Compiler::new(layout()) else {
+        return;
+    };
+    compiler.set_patience(after(u32::MAX));
+    let mut board = Board::new(&mut Random(1));
+    compiler.run(&mut board, 0, 0, 1, |_, builder| {
+        // Disjoint ranges cannot be merged, even though this needs just one op.
+        for word in 0..1024 {
+            builder.source(8 * word, 8 * word + 4);
+        }
+        builder.exit(Sym::Imm(0), 1, None);
+    });
+    assert!(compiler.room() > 0);
+    compiler.clear(&mut board.map);
+    assert_eq!(compiler.room(), 0);
+}
+
+#[test]
+fn recordings_do_not_keep_the_memory_of_the_longest() {
+    let Some(mut compiler) = Compiler::new(layout()) else {
+        return;
+    };
+    compiler.set_patience(after(u32::MAX));
+    let mut board = Board::new(&mut Random(1));
+    let mut r = Random(1);
+    let mut first = None;
+    for _ in 0..30 {
+        for block in 0..1000 {
+            let length = if r.below(50) == 0 { 1000 } else { 20 };
+            compiler.run(&mut board, 4 * block, 0, 1, |_, builder| {
+                for _ in 0..length {
+                    builder.set(1, builder.get(1).multiply(builder.get(2), false).0);
+                }
+                builder.exit(Sym::Imm(0), 1, None);
+            });
+        }
+        let room = compiler.room();
+        assert!(room < 3 * *first.get_or_insert(room), "{room} operations");
+        compiler.clear(&mut board.map);
+    }
+}
