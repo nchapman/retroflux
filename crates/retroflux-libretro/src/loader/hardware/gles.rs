@@ -13,10 +13,12 @@ use retroflux_libretro_sys::{
     RETRO_HW_CONTEXT_OPENGLES_VERSION, RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3,
     retro_hw_render_callback, retro_proc_address_t,
 };
-use retroflux_video::GlesFrame;
+use retroflux_video::{GlesFrame, GlesReady};
 
-use super::{EGL, Gl, Hardware, HardwareApi, Target};
+use super::{EGL, Egl, Gl, Hardware, HardwareApi, Target};
 
+mod fence;
+pub use fence::GlesFences;
 mod readback;
 #[cfg(test)]
 mod tests;
@@ -78,12 +80,12 @@ static GLES: LazyLock<Result<Library, String>> = LazyLock::new(|| {
     unsafe { Library::new("libGLESv2.so.2") }.map_err(|e| e.to_string())
 });
 
-/// EGL share group and four presentation textures, supplied by the window.
+/// EGL share group and five presentation textures, supplied by the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlesOutput {
     display: usize,
     context: usize,
-    textures: [NonZeroU32; 4],
+    textures: [NonZeroU32; 5],
 }
 
 /// A preference is a hint, not a commitment. Never run a core's stateful
@@ -160,12 +162,12 @@ impl GlesOutput {
     /// Capture the current GLES window for use with one worker at a time.
     ///
     /// # Safety
-    /// Keep the EGL display, context and four distinct, initialized 2D textures
+    /// Keep the EGL display, context and five distinct, initialized 2D textures
     /// alive through all uses of this output (including copies). Finish creating
     /// them before launch. Do not modify the textures or sample them outside a
     /// published frame lease; finish drawing before releasing each lease. Join
     /// the worker and retire its frames before reusing the pool or closing SDL.
-    pub unsafe fn current(textures: [NonZeroU32; 4]) -> Result<Self, String> {
+    pub unsafe fn current(textures: [NonZeroU32; 5]) -> Result<Self, String> {
         let egl = EGL.as_ref().map_err(Clone::clone)?;
         if egl.query_api() != egl::OPENGL_ES_API {
             return Err("window is not using EGL GLES".into());
@@ -295,6 +297,8 @@ pub(super) fn create(
             library,
             pbuffer,
             slots: output.map(|out| out.textures.map(|id| (Arc::new(id), (0, 0)))),
+            fences: output.and_then(|_| GlesFences::new(egl, display)),
+            previous: None,
         }),
         target: None,
         #[cfg(feature = "gpu")]
@@ -338,14 +342,18 @@ pub(super) fn create(
     Ok((gl, context))
 }
 
-type Slots = [(Arc<NonZeroU32>, (u32, u32)); 4];
+type Slots = [(Arc<NonZeroU32>, (u32, u32)); 5];
 
 pub(super) struct Surface {
     library: &'static Library,
     pub(super) pbuffer: egl::Surface,
-    // Visible, waiting, and latest (multiple callbacks per step) may all
-    // differ. The fourth slot remains writable even with a stalled display.
+    // Visible, waiting, latest (multiple callbacks per step) and the one that
+    // the window may still be drawing can all differ. The fifth slot remains
+    // writable even with a stalled display.
     slots: Option<Slots>,
+    fences: Option<GlesFences>,
+    // The copy before this one, so that the GPU stays at most a frame behind.
+    previous: Option<Arc<dyn GlesReady>>,
 }
 
 impl Surface {
@@ -380,13 +388,18 @@ impl Surface {
                 Some(slot)
             })
             .ok_or("all GLES frame leases retained")?;
+        if let Some(fence) = self.previous.take()
+            && !fence.wait()
+        {
+            return Err("GPU stopped finishing frames");
+        }
         target.clear_errors()?;
         let gl = &target.gl;
         let (w, h) = (size.0 as i32, size.1 as i32);
         // SAFETY: The validated rectangle fits the current core FBO. The
         // texture is exclusively writable and belongs to this share group.
         // Keep the core's FBO stable and restore both affected bindings.
-        unsafe {
+        let ready = unsafe {
             let es3 = gl.version().major >= 3;
             let (binding, point) = if es3 {
                 (glow::READ_FRAMEBUFFER_BINDING, glow::READ_FRAMEBUFFER)
@@ -411,19 +424,28 @@ impl Surface {
                 gl.read_buffer(read as u32);
             }
             gl.bind_framebuffer(point, fbo);
-            // GLES 2 has no core sync objects. Flush alone cannot guarantee
-            // completion before the window rebinds the shared texture.
-            gl.finish();
+            // Flush alone cannot guarantee completion before the window rebinds
+            // the shared texture. Let the window wait for a fence, so that the
+            // core can go on, or finish here if the driver has none.
+            let ready = self.fences.and_then(GlesFences::insert);
+            if ready.is_some() {
+                gl.flush();
+            } else {
+                gl.finish();
+            }
             if !target.no_error()? {
                 *previous = (0, 0);
                 return Err("GLES frame copy failed");
             }
             *previous = size;
-        }
+            ready
+        };
+        self.previous.clone_from(&ready);
         Ok(GlesFrame {
             texture: texture.clone(),
             size,
             bottom_left,
+            ready,
         })
     }
 }

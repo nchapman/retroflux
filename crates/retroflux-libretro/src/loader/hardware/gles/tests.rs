@@ -182,7 +182,7 @@ fn shared_frames_pin_their_slots_and_capture_only_on_request() {
     let output = {
         let _current = display.bind().unwrap();
         let gl = context.gl();
-        // SAFETY: Finish initializing four distinct textures before sharing.
+        // SAFETY: Finish initializing five distinct textures before sharing.
         // The display outlives every worker and lease below.
         unsafe {
             let textures = std::array::from_fn(|_| {
@@ -201,7 +201,7 @@ fn shared_frames_pin_their_slots_and_capture_only_on_request() {
     host.prepare(SessionId::new(), video, size)
         .unwrap()
         .unwrap();
-    for red in [1f32, 0., 0., 0.] {
+    for red in [1f32, 0., 0., 0., 0.] {
         host.render(&red, size, false).unwrap();
         host.finish().unwrap();
     }
@@ -209,6 +209,7 @@ fn shared_frames_pin_their_slots_and_capture_only_on_request() {
     host.render(&0f32, size, false).unwrap();
     assert!(host.finish().is_err());
     let first = host.inner().0[0].clone();
+    check_window_pixels(&display, &context, &first);
     assert_eq!(
         host.capture_gles(&first).unwrap(),
         [[0, 255, 0, 255].repeat(3), [255, 0, 0, 255].repeat(3)].concat()
@@ -218,6 +219,44 @@ fn shared_frames_pin_their_slots_and_capture_only_on_request() {
     assert!(host.capture_gles(&foreign).is_err());
     assert_eq!(host.gles_captures(), 1);
     assert_eq!(host.readbacks(), 0);
+}
+
+/// Sample a frame as a window does, relying only on the frame's own fence.
+fn check_window_pixels(display: &Gl, context: &GlesContext, frame: &GlesFrame) {
+    let fenced = EGL
+        .as_ref()
+        .is_ok_and(|egl| GlesFences::new(egl, display.display).is_some());
+    assert_eq!(frame.ready.is_some(), fenced);
+    assert!(frame.wait());
+    assert!(frame.wait(), "a repeated or paused frame waits again");
+    let _current = display.bind().unwrap();
+    let gl = context.gl();
+    let mut pixels = [0; 24];
+    // SAFETY: The window's context is current and the lease pins the texture.
+    unsafe {
+        let framebuffer = gl.create_framebuffer().unwrap();
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+        gl.framebuffer_texture_2d(
+            glow::FRAMEBUFFER,
+            glow::COLOR_ATTACHMENT0,
+            glow::TEXTURE_2D,
+            Some(glow::NativeTexture(*frame.texture)),
+            0,
+        );
+        gl.read_pixels(
+            0,
+            0,
+            3,
+            2,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelPackData::Slice(Some(&mut pixels)),
+        );
+        gl.delete_framebuffer(framebuffer);
+        assert_eq!(gl.get_error(), glow::NO_ERROR);
+    }
+    let rows = [[255, 0, 0, 255].repeat(3), [0, 255, 0, 255].repeat(3)].concat();
+    assert_eq!(pixels, *rows);
 }
 
 #[test]

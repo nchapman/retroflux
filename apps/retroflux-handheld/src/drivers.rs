@@ -152,7 +152,7 @@ pub struct Screens {
     // effective library driver with the launch callback, not a game's override.
     pub library_vulkan: Rc<Cell<bool>>,
     pub panel: Option<Renderer>,
-    pub gles_output: fn(&display::Screen) -> Result<GlesOutput, String>,
+    pub gles_output: fn(&mut display::Screen) -> Result<GlesOutput, String>,
     window: Option<Window>,
     rate: Option<u32>,
 }
@@ -202,11 +202,11 @@ impl Screens {
 
     fn gles(&mut self) -> AppResult<Option<GlesOutput>> {
         // A panel without an EGL share group still accepts readback uploads.
-        let output = if let Some(Renderer::Gles(panel)) = &self.panel {
+        let output = if let Some(Renderer::Gles(panel)) = &mut self.panel {
             (self.gles_output)(panel)
         } else {
-            let panel = display::Screen::new(self.device, self.fullscreen)?;
-            let output = (self.gles_output)(&panel);
+            let mut panel = display::Screen::new(self.device, self.fullscreen)?;
+            let output = (self.gles_output)(&mut panel);
             self.window = None;
             self.panel = Some(Renderer::Gles(Box::new(panel)));
             output
