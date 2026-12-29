@@ -151,10 +151,30 @@ absolute system directory. Consume the bytes via `firmware.get(name)` and
 copy what the machine needs after load. See the
 [synthetic native/export parity test](crates/retroflux-libretro-export/tests/fullpath.rs).
 
+### Mount a disc image
+
+Add [retroflux-disc](crates/retroflux-disc/README.md) at the same revision as
+the SDK. Native and exported cores can share the same `Emulator::load_path`:
+
+1. For CHD, pass `content.file` directly to `Chd::from_reader`. Do not reopen
+   by name. Check `tracks()` against the system's layout, then read and validate
+   the first required sector with `frame()`. Opening checks the container, not
+   every hunk. See the [mount example](crates/retroflux-disc/README.md#reading-a-chd).
+2. Keep the image in the machine. Map guest addresses to physical frames there.
+   Start with synchronous reads; opt into `read_ahead` only if it helps.
+   A host cache hit must not change the emulated drive's completion time.
+3. For [CUE or playlists](crates/retroflux-disc/README.md#sets-and-cue),
+   resolve companions through `RelativeFile`, not by joining unchecked paths.
+   A native host can query a save key covering all mounted tracks with
+   [`NativeSession::load_path_with_metadata`](crates/retroflux-sdk/src/session.rs).
+   A sampled save key is not a recording ID. Mounting a playlist does not
+   provide [libretro disc-switching callbacks](docs/compatibility.md#standard-disk-control-for-psx).
+
 ## Optional capabilities
 
 See [authoring patterns](docs/authoring-patterns.md) for runnable examples,
-shared codecs, time, signal integration, conformance and native diagnostics.
+shared codecs, [core workers](docs/authoring-patterns.md#lend-work-to-a-thread),
+time, signal integration, conformance and native diagnostics.
 On a rejected restore leave the live machine unchanged; session failure
 alone doesn't guarantee this. Test it with [rejects_corruption](docs/conformance.md).
 Once all rejection paths preserve the live machine, set `ATOMIC_RESTORE` to

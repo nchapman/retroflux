@@ -74,6 +74,11 @@ and revision, then `retroflux-cpu.workspace = true` in the machine crate.
 Update the SDK and Lab pins together. Refresh the lockfile and run the
 checks again. Keep recording support out of normal dependencies.
 
+Add other [optional building blocks](authoring-patterns.md) the same way.
+For disc media, use [`retroflux-disc` with the SDK's open handle](../CORE_SDK.md#mount-a-disc-image).
+For ordered background work, use [`retroflux-worker`](authoring-patterns.md#lend-work-to-a-thread).
+Neither requires a CPU toolkit dependency.
+
 A [recompiler](recompiler.md) comes after a working interpreter, if one is
 needed at all. Add `retroflux-recompiler` from the same source and revision as
 `retroflux-cpu`.

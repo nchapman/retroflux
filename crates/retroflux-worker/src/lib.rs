@@ -3,21 +3,51 @@
 //! Never branch on completion time unless both paths have identical guest-visible
 //! results. In particular, meet the worker at an **emulated** deadline, not when
 //! the host happens to finish. Use [`Worker::rest`] at public call boundaries
-//! that require quiescence. Drop closes the queue and joins before returning,
-//! including during unwinding. Jobs must terminate without help from the caller.
+//! that require quiescence.
+//!
+//! # Recycle a bounded set of buffers
+//!
+//! The queue has no built-in limit. Here the caller lends at most two rows,
+//! reclaims the oldest before submitting a third, then drains the last rows
+//! in order. `Vec::append` empties a row without freeing its storage.
 //!
 //! ```
 //! use retroflux_worker::{Mode, Worker};
-//! // Lend the canvas and a batch of commands; get both allocations back.
-//! let mut draw = Worker::new("draw", Mode::Auto, |(pixels, commands): &mut (Vec<u8>, Vec<usize>)| {
-//!     for index in commands.drain(..) { pixels[index] = 255; }
-//! });
-//! draw.submit((vec![0; 2], vec![1]))?;
-//! let (pixels, commands) = draw.receive()?;
-//! assert_eq!(pixels, [0, 255]);
-//! assert!(commands.is_empty());
+//!
+//! for mode in [Mode::Inline, Mode::Thread] {
+//!     let mut draw = Worker::new("rows", mode, |row: &mut Vec<u8>| {
+//!         for pixel in row { *pixel *= 2; }
+//!     });
+//!     let mut frame = Vec::new();
+//!     for shade in 1..=4 {
+//!         let mut row = if draw.pending() == 2 {
+//!             let mut row = draw.receive()?;
+//!             frame.append(&mut row);
+//!             row
+//!         } else {
+//!             Vec::with_capacity(2)
+//!         };
+//!         row.extend([shade; 2]);
+//!         draw.submit(row)?;
+//!     }
+//!     draw.rest(|mut row| frame.append(&mut row))?;
+//!     assert_eq!(draw.pending(), 0);
+//!     assert_eq!(frame, [2, 2, 4, 4, 6, 6, 8, 8]);
+//! }
 //! # Ok::<(), retroflux_worker::Stopped>(())
 //! ```
+//!
+//! # Shutdown and cancellation
+//!
+//! Drop closes the queue and joins the thread, even during unwinding. Unless
+//! the action panics, queued jobs run to completion. Drop discards unreclaimed
+//! results and does not report failure.
+//! Jobs must terminate without help from the caller, which may be waiting in
+//! `submit` (inline), `receive` or Drop.
+//!
+//! To cancel speculative work, have the action check a shared flag and mark
+//! skipped batches. Set the flag **before** calling [`Worker::rest`], reclaim
+//! even the skipped buffers, then clear it. Drop alone does not cancel work.
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -37,7 +67,12 @@ pub enum Mode {
     Thread,
 }
 
-/// A job panicked. Discard the worker and invalidate the affected machine state.
+/// The action panicked or the worker disconnected. This is a terminal failure.
+/// Return recoverable errors in the batch instead.
+///
+/// Discard the worker. Lent state and outstanding batches may be lost. If the
+/// work was speculative, discard partial results and replay from retained
+/// inputs. Otherwise invalidate the affected machine state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stopped;
 
@@ -73,8 +108,8 @@ pub struct Worker<B> {
 }
 
 impl<B> Worker<B> {
-    /// Create a worker. Transfer the closure only *after* successful spawn so
-    /// captured state is still available if the OS refuses a thread.
+    /// Create a worker. If `name` contains a NUL byte or spawning fails, the
+    /// same closure runs inline with its captured state intact.
     pub fn new(name: &str, mode: Mode, action: impl FnMut(&mut B) + Send + 'static) -> Self
     where
         B: Send + 'static,
@@ -122,12 +157,19 @@ impl<B> Worker<B> {
         matches!(self.runner, Runner::Background(_))
     }
 
-    /// Number of batches not yet reclaimed, including completed jobs.
+    /// Successful submissions minus successful receives (including those in
+    /// [`rest`](Self::rest)). Counts queued, running and completed batches,
+    /// even inline. This is not a readiness check. After [`Stopped`], the count
+    /// can include lost batches; do not wait for it to reach zero.
     pub fn pending(&self) -> usize {
         self.pending
     }
 
-    /// Hand off a batch. Inline work runs here, not at the deadline.
+    /// Hand off a batch. This consumes the batch even on `Err`.
+    ///
+    /// Inline work runs here. If the action unwinds, this returns [`Stopped`]
+    /// and discards any unreclaimed results. On a thread, `Ok` means queued,
+    /// not completed: a panic can surface on a later submission or receive.
     pub fn submit(&mut self, mut batch: B) -> Result<(), Stopped> {
         match &mut self.runner {
             Runner::Inline(run, ready) => {
@@ -144,11 +186,11 @@ impl<B> Worker<B> {
         Ok(())
     }
 
-    /// Meet the oldest outstanding batch. A panic disconnects the channel;
-    /// there is no second sender to keep a blocked caller asleep.
+    /// Wait for and reclaim the oldest outstanding batch. If the thread panics,
+    /// earlier results are still delivered in order before [`Stopped`].
     ///
     /// # Panics
-    /// If no batch is outstanding.
+    /// Calling without an outstanding batch can panic.
     pub fn receive(&mut self) -> Result<B, Stopped> {
         if matches!(self.runner, Runner::Failed) {
             return Err(Stopped);
@@ -172,7 +214,12 @@ impl<B> Worker<B> {
         Ok(batch)
     }
 
-    /// Wait for every submitted batch and reclaim its buffers.
+    /// Drain outstanding batches in submission order, leaving the worker reusable
+    /// on success. `rest(drop)` waits without keeping the results.
+    ///
+    /// This is not transactional: `reclaim` may already have run for a prefix
+    /// when a later receive returns [`Stopped`]. Its effects are not rolled back.
+    /// If the results must be applied together, stage them until `rest` succeeds.
     pub fn rest(&mut self, mut reclaim: impl FnMut(B)) -> Result<(), Stopped> {
         if matches!(self.runner, Runner::Failed) {
             return Err(Stopped);

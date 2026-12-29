@@ -2,6 +2,8 @@ use super::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+const TIMEOUT: Duration = Duration::from_secs(5);
+
 #[test]
 fn inline_has_the_same_order_and_reuses_owned_state() {
     let caller = thread::current().id();
@@ -28,16 +30,67 @@ fn inline_has_the_same_order_and_reuses_owned_state() {
 }
 
 #[test]
-fn a_panic_cannot_strand_the_caller() {
-    for mode in [Mode::Thread, Mode::Inline] {
-        let mut worker = Worker::new("fault", mode, |_: &mut ()| panic!("fault"));
-        assert_eq!(
-            worker.submit(()).and_then(|()| worker.receive()),
-            Err(Stopped)
-        );
-        assert_eq!(worker.rest(drop), Err(Stopped));
-        assert_eq!(worker.submit(()), Err(Stopped));
+fn invalid_thread_name_falls_back_with_the_original_capture() {
+    // Force fallback without depending on the CPU count or OS resource limits.
+    let mut input = VecDeque::from([7, 9]);
+    let mut worker = Worker::new("bad\0name", Mode::Thread, move |byte: &mut u8| {
+        *byte = input.pop_front().unwrap();
+    });
+    assert!(!worker.threaded());
+    worker.submit(0).unwrap();
+    worker.submit(0).unwrap();
+    assert_eq!(worker.pending(), 2);
+    assert_eq!(worker.receive(), Ok(7));
+    assert_eq!(worker.receive(), Ok(9));
+}
+
+#[test]
+fn inline_panic_consumes_the_batch_and_discards_ready_results() {
+    let buffer = Arc::new(());
+    let mut worker = Worker::new("fault", Mode::Inline, |(fail, _): &mut (bool, Arc<()>)| {
+        assert!(!*fail, "fault");
+    });
+    worker.submit((false, buffer.clone())).unwrap();
+    assert_eq!(Arc::strong_count(&buffer), 2);
+    assert_eq!(worker.submit((true, buffer.clone())), Err(Stopped));
+    assert_eq!(worker.pending(), 1);
+    assert_eq!(worker.receive(), Err(Stopped));
+    assert_eq!(worker.rest(|_| unreachable!()), Err(Stopped));
+    assert_eq!(worker.submit((false, buffer.clone())), Err(Stopped));
+    assert_eq!(Arc::strong_count(&buffer), 1);
+}
+
+#[test]
+fn threaded_panic_returns_only_the_completed_prefix_without_stranding_rest() {
+    let (resume, pause) = mpsc::channel();
+    let mut worker = Worker::new("fault", Mode::Thread, move |value: &mut u8| {
+        if *value == 3 {
+            // Don't disconnect until the caller has queued the fourth batch.
+            pause.recv_timeout(TIMEOUT).unwrap();
+            panic!("fault");
+        }
+        *value *= 2;
+    });
+    assert!(worker.threaded());
+    for value in 1..=4 {
+        worker.submit(value).unwrap();
     }
+    assert_eq!(worker.pending(), 4);
+    resume.send(()).unwrap();
+
+    let (done, completed) = mpsc::channel();
+    let caller = thread::spawn(move || {
+        let mut reclaimed = Vec::new();
+        assert_eq!(worker.rest(|value| reclaimed.push(value)), Err(Stopped));
+        assert_eq!(reclaimed, [2, 4]);
+        assert_eq!(worker.pending(), 2);
+        assert_eq!(worker.rest(|_| unreachable!()), Err(Stopped));
+        assert_eq!(worker.submit(5), Err(Stopped));
+        drop(worker);
+        done.send(()).unwrap();
+    });
+    completed.recv_timeout(TIMEOUT).unwrap();
+    caller.join().unwrap();
 }
 
 #[test]
@@ -51,46 +104,75 @@ fn closing_joins_busy_worker_and_finishes_queued_jobs() {
             flag.store(true, Ordering::Release);
         } else {
             entered.send(()).unwrap();
-            pause.recv().unwrap();
+            pause.recv_timeout(TIMEOUT).unwrap();
         }
     });
     assert!(worker.threaded());
     worker.submit(false).unwrap();
     worker.submit(true).unwrap();
-    waiting.recv().unwrap();
-    let closer = thread::spawn(move || drop(worker));
+    waiting.recv_timeout(TIMEOUT).unwrap();
+    let (closed, finished) = mpsc::channel();
+    let closer = thread::spawn(move || {
+        drop(worker);
+        closed.send(done.load(Ordering::Acquire)).unwrap();
+    });
     resume.send(()).unwrap();
+    assert!(finished.recv_timeout(TIMEOUT).unwrap());
     closer.join().unwrap();
-    assert!(done.load(Ordering::Acquire));
 }
 
 #[test]
-fn guest_sees_the_same_results_on_either_side_of_a_host_barrier() {
-    fn run(early: bool) -> Vec<i32> {
-        let (resume, pause) = mpsc::channel();
-        let (done, completed) = mpsc::channel();
-        let mut worker = Worker::new("schedule", Mode::Thread, move |value: &mut i32| {
-            pause.recv().unwrap();
-            *value += 10;
-            done.send(()).unwrap();
-        });
-        assert!(worker.threaded());
-        let mut guest = vec![0];
-        for value in 1..=3 {
-            worker.submit(value).unwrap();
-            if early {
-                resume.send(()).unwrap();
-                completed.recv().unwrap();
-            }
-            guest.push(guest.last().unwrap() + 1);
-            if !early {
-                resume.send(()).unwrap();
-            }
-            guest.push(worker.receive().unwrap());
-        }
-        guest
+fn guest_observes_the_same_values_inline_and_with_early_or_late_completion() {
+    enum Schedule {
+        Inline,
+        Early,
+        Late,
     }
-    assert_eq!(run(true), run(false));
+
+    fn run(schedule: Schedule) -> [(usize, u32); 3] {
+        let mode = match schedule {
+            Schedule::Inline => Mode::Inline,
+            Schedule::Early | Schedule::Late => Mode::Thread,
+        };
+        let (resume, pause) = mpsc::channel();
+        let (ready, completed) = mpsc::channel();
+        let mut sum = 0;
+        let mut worker = Worker::new("schedule", mode, move |value: &mut u32| {
+            if mode == Mode::Thread {
+                if sum == 0 {
+                    pause.recv_timeout(TIMEOUT).unwrap();
+                } else {
+                    // Starting the second batch proves the first result is queued.
+                    ready.send(()).unwrap();
+                }
+            }
+            sum += *value;
+            *value = sum;
+        });
+        assert_eq!(worker.threaded(), mode == Mode::Thread);
+        worker.submit(2).unwrap();
+        worker.submit(3).unwrap();
+        if matches!(schedule, Schedule::Early) {
+            resume.send(()).unwrap();
+            completed.recv_timeout(TIMEOUT).unwrap();
+        }
+
+        // Sample queue depth and the visible sum before and at each deadline.
+        let mut visible = 0;
+        let before = (worker.pending(), visible);
+        if matches!(schedule, Schedule::Late) {
+            resume.send(()).unwrap();
+        }
+        visible = worker.receive().unwrap();
+        let first = (worker.pending(), visible);
+        worker.rest(|value| visible = value).unwrap();
+        [before, first, (worker.pending(), visible)]
+    }
+
+    let inline = run(Schedule::Inline);
+    assert_eq!(inline, [(2, 0), (1, 2), (0, 5)]);
+    assert_eq!(run(Schedule::Early), inline);
+    assert_eq!(run(Schedule::Late), inline);
 }
 
 #[test]

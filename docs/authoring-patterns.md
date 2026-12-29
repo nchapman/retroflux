@@ -26,6 +26,8 @@ cargo run --locked -qp retroflux-lab -- inspect-state lamp.json --component lamp
 |---|---|---|
 | CPU execution | [retroflux-cpu](#write-a-cpu) | fetch, state, access order, faults and retirement |
 | Generated code for a CPU that is too slow to interpret | [retroflux-recompiler](recompiler.md) | interpreter, decoding, cycle costs, faults, devices and event timing |
+| Offload ordered batches (drawing, decoding) | [retroflux-worker](#lend-work-to-a-thread) | backlog, failure recovery and when results become visible |
+| CHD, CUE or playlists | [retroflux-disc](../CORE_SDK.md#mount-a-disc-image) | supported formats, guest addressing, drive timing and save identity |
 | Stable binary snapshots | [retroflux-state](state-codecs.md) | version policy, valid combinations, commit after validation |
 | Banked addresses or persistent transfers | [SDK storage](storage.md) | selection, side effects, ownership boundaries |
 | Fractional clocks, epoch, entropy or sampled input | [retroflux-time](time.md) | deadlines, rate changes and external input policy |
@@ -39,6 +41,27 @@ These are independent dependencies. The CPU, math and codec crates don't
 require the SDK. Normal playback never requests a diagnostic capture. Use
 [native comparison](native-comparison.md) for two implementations, not a
 conformance check. None of these replaces a frozen compatibility run.
+
+## Lend work to a thread
+
+Use [retroflux-worker](../crates/retroflux-worker/src/lib.rs) for work that
+can overlap emulation, not to schedule the emulated machine. A batch owns its
+inputs and reusable buffers. Start with `Mode::Inline`. After verifying the
+result, try `Mode::Auto` with a fixed number of batches in circulation.
+
+- **Choose the deadline first.** If a guest read needs the drawing result,
+  take back the canvas at that read, even if the host finished earlier.
+  Never branch on worker progress unless both paths give the guest the same
+  result.
+- **Choose what can be lost.** If a worker stops, discard speculative output
+  and recompute from retained inputs, or fail the machine if it owned the only
+  authoritative copy. Draining the queue does not roll back earlier results.
+- **Test the schedule.** Compare inline, early and deliberately delayed runs
+  at the same guest deadlines. Check interrupts and state as well as pixels.
+  Use [test gates](../crates/retroflux-worker/src/tests.rs), not sleeps.
+
+For CHD reads use the [existing cache](../crates/retroflux-disc/README.md#reading-a-chd)
+before adding a worker of your own.
 
 ## Write a CPU
 
