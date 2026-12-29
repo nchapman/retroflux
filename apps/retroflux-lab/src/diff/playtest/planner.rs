@@ -7,6 +7,7 @@ use std::time::Instant;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::journal::Journal;
 use super::player::{Decision, Player, Screen, ask};
 use super::{AppResult, Gesture, Horizon};
 
@@ -132,20 +133,7 @@ impl<'a> Planner<'a> {
         let Player::Model { endpoint, goal, .. } = player else {
             return Err("--planner-every requires --player model".into());
         };
-        let (origin, model) = endpoint
-            .strip_prefix("http://")
-            .and_then(|s| s.strip_suffix("/v1/decisions"))
-            .and_then(|s| s.split_once("/upstream/"))
-            .filter(|(origin, model)| {
-                !origin.is_empty()
-                    && !origin.contains(['/', '@', '?', '#', '\\'])
-                    && model.split('/').all(|segment| {
-                        !matches!(segment, "" | "." | "..")
-                            && segment
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b"_-.+:".contains(&b))
-                    })
-            })
+        let (origin, model) = super::endpoint::upstream(endpoint)
             .ok_or("--planner-every expects http://HOST/upstream/MODEL/v1/decisions")?;
         let buttons = actions
             .iter()
@@ -191,11 +179,12 @@ impl<'a> Planner<'a> {
         frame: usize,
         time: f64,
         opening: &Screen,
+        capture: &mut Option<Journal>,
         deadline: Instant,
     ) -> AppResult<()> {
         self.window
             .push(Boundary::new(frame, time, "opening", opening));
-        self.review(false, deadline, opening)?;
+        self.review(false, deadline, opening, capture)?;
         Ok(())
     }
 
@@ -250,9 +239,9 @@ impl<'a> Planner<'a> {
 
     pub fn observe(
         &mut self,
-        frame: usize,
-        time: f64,
+        (frame, time): (usize, f64),
         buttons: &str,
+        capture: &mut Option<Journal>,
         screen: &Screen,
         last: bool,
         deadline: Instant,
@@ -297,7 +286,7 @@ impl<'a> Planner<'a> {
         if !last && !lost_control && !revisit_wait && self.pending < next as usize {
             return Ok(Directive::Continue);
         }
-        let directive = self.review(last, deadline, screen)?;
+        let directive = self.review(last, deadline, screen, capture)?;
         if last && matches!(directive, Directive::Continue) {
             eprintln!("Planner: goal not confirmed by frame {frame}");
         }
@@ -540,15 +529,36 @@ impl<'a> Planner<'a> {
         (request, allowed, targets)
     }
 
-    fn review(&mut self, last: bool, deadline: Instant, screen: &Screen) -> AppResult<Directive> {
+    fn review(
+        &mut self,
+        last: bool,
+        deadline: Instant,
+        screen: &Screen,
+        capture: &mut Option<Journal>,
+    ) -> AppResult<Directive> {
         let (request, allowed, targets) = self.request(last, screen);
-        let reply = ask(&self.chat, &request, deadline)?;
+        if let Some(log) = capture {
+            let boundary = self.window.last().unwrap();
+            let forks = targets
+                .iter()
+                .map(|(name, i)| {
+                    let frame = self.window[*i].frame;
+                    json!({"name": name, "frame": frame, "destination": log.boundary(frame)})
+                })
+                .collect::<Vec<_>>();
+            log.event(
+                "review",
+                json!({"frame":boundary.frame,"seconds":boundary.time,"pending":self.pending,
+                "last":last,"targets":forks,"view":log.view(screen)?}),
+            )?;
+        }
+        let reply = ask(capture, "planner", &self.chat, &request, deadline)?;
         let mut review = parse(&reply, &allowed)?;
         if self.recovery && review.branch.as_deref() == Some("recover") {
             if targets.is_empty() || review.achieved_frame != 0 {
                 return Err("invalid planner failure diagnosis".into());
             }
-            review = self.recover(request, &targets, &review.observation, deadline)?;
+            review = self.recover(request, &targets, &review.observation, deadline, capture)?;
         } else if self.recovery && !matches!(review.branch.as_deref(), Some("keep" | "break wait"))
         {
             return Err("invalid planner diagnosis branch".into());
@@ -640,6 +650,14 @@ impl<'a> Planner<'a> {
         } else {
             Directive::Continue
         };
+        if let Some(log) = capture {
+            log.event(
+                "accepted_review",
+                json!({"frame":frame,"branch":review.branch,
+                "evidence_frame":review.achieved_frame,"evidence":log.boundary(review.achieved_frame),
+                "review_after":review.review_after}),
+            )?;
+        }
         self.previous = Some(review);
         if !self.adaptive {
             self.window.drain(..self.window.len() - 1);
@@ -705,7 +723,14 @@ mod tests {
             .collect();
         for n in 9..=11 {
             planner
-                .observe(n, 1.0 + n as f64 * 0.2, "up", &None, false, Instant::now())
+                .observe(
+                    (n, 1.0 + n as f64 * 0.2),
+                    "up",
+                    &mut None,
+                    &None,
+                    false,
+                    Instant::now(),
+                )
                 .unwrap();
         }
         let (_, _, targets) = planner.request(false, &None);
@@ -748,9 +773,9 @@ mod tests {
         for n in 9..=11 {
             planner
                 .observe(
-                    n,
-                    1.0 + n as f64 * 0.2,
+                    (n, 1.0 + n as f64 * 0.2),
                     "idle",
+                    &mut None,
                     &None,
                     false,
                     Instant::now(),

@@ -1,5 +1,5 @@
 //! Rank simulated outcomes and handle model transport. Only the explicit model
-//! player receives images; verification always uses the full diff observations.
+//! player sends images; verification always uses the full diff observations.
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -8,11 +8,12 @@ use base64::prelude::{BASE64_STANDARD, Engine};
 use clap::ArgMatches;
 use serde_json::{Value, json};
 
-use super::{AppResult, Peer, Summary};
+use super::{AppResult, Peer, Summary, journal};
 
 pub(super) type Screen = Option<Picture>;
 
 pub(super) struct Picture {
+    pub(super) original: Option<Vec<u8>>,
     pub(super) url: String,
     width: usize,
     rgb: Vec<u8>,
@@ -109,9 +110,14 @@ impl Picture {
 }
 
 pub(super) enum Player<'a> {
-    First,
-    Novelty,
+    First {
+        capture: bool,
+    },
+    Novelty {
+        capture: bool,
+    },
     Model {
+        capture: bool,
         endpoint: String,
         goal: &'a str,
         player_tip: Option<&'a str>,
@@ -132,9 +138,10 @@ impl<'a> Player<'a> {
         if name != "model" && (args.contains_id("goal") || prefer_new_views) {
             return Err("--goal and --prefer-new-views require --player model".into());
         }
+        let capture = args.contains_id("capture-decisions");
         match name {
-            "first" => Ok(Self::First),
-            "novelty" => Ok(Self::Novelty),
+            "first" => Ok(Self::First { capture }),
+            "novelty" => Ok(Self::Novelty { capture }),
             "model" => {
                 let goal = args.get_one::<String>("goal").unwrap().trim();
                 if goal.is_empty() {
@@ -145,6 +152,7 @@ impl<'a> Player<'a> {
                     return Err("expected a nonempty --player-tip".into());
                 }
                 Ok(Self::Model {
+                    capture,
                     endpoint: endpoint.expect("model endpoint validated"),
                     goal,
                     player_tip,
@@ -157,14 +165,16 @@ impl<'a> Player<'a> {
     }
 
     pub fn screen(&self, core: &mut Peer) -> AppResult<Screen> {
-        if !matches!(self, Self::Model { .. }) {
-            return Ok(None);
-        }
+        let capture = match self {
+            Self::First { capture: false } | Self::Novelty { capture: false } => return Ok(None),
+            Self::Model { capture, .. } => *capture,
+            _ => true,
+        };
         let video = core.screen()?;
         if video.is_empty() {
             return Ok(None);
         }
-        Ok(Some(picture(&video)?))
+        Ok(Some(picture(&video, capture)?))
     }
 
     pub fn choose(
@@ -173,10 +183,11 @@ impl<'a> Player<'a> {
         counts: &[usize],
         advice: Option<&str>,
         deadline: Instant,
+        capture: &mut Option<journal::Journal>,
     ) -> AppResult<usize> {
         match self {
-            Self::First => Ok(0),
-            Self::Novelty => Ok((0..turn.choices.len())
+            Self::First { .. } => Ok(0),
+            Self::Novelty { .. } => Ok((0..turn.choices.len())
                 .max_by_key(|&i| {
                     let c = &turn.choices[i];
                     (
@@ -194,6 +205,7 @@ impl<'a> Player<'a> {
                 player_tip,
                 prefer_new_views,
                 preview_grid,
+                ..
             } => {
                 let started = Instant::now();
                 let combined = player_tip
@@ -201,6 +213,8 @@ impl<'a> Player<'a> {
                     .map(|(tip, plan)| format!("{tip}\n{plan}"));
                 let instructions = combined.as_deref().or(advice).unwrap_or(goal);
                 let answer = ask(
+                    capture,
+                    "player",
                     endpoint,
                     &turn.request(instructions, *prefer_new_views, *preview_grid)?,
                     deadline,
@@ -217,13 +231,37 @@ impl<'a> Player<'a> {
     }
 }
 
-pub(super) fn ask(endpoint: &str, request: &Value, deadline: Instant) -> AppResult<Value> {
+pub(super) fn ask(
+    capture: &mut Option<journal::Journal>,
+    role: &str,
+    endpoint: &str,
+    request: &Value,
+    deadline: Instant,
+) -> AppResult<Value> {
+    let Some(log) = capture else {
+        return send(endpoint, request, deadline);
+    };
+    let id = log.request(role, request)?;
+    let start = Instant::now();
+    let reply = send(endpoint, request, deadline);
+    log.event(
+        "response",
+        json!({
+            "request": id, "elapsed_ms": start.elapsed().as_millis(),
+            "transport_ok": reply.is_ok(),
+            "body": reply.as_ref().ok().map(|body| journal::response(role, body)),
+        }),
+    )?;
+    reply
+}
+
+fn send(endpoint: &str, request: &Value, deadline: Instant) -> AppResult<Value> {
     let body = serde_json::to_vec(request)?;
     let timeout = deadline
         .saturating_duration_since(Instant::now())
         .min(Duration::from_secs(60));
     if timeout.is_zero() {
-        return Err("playtest exceeded its session time budget".into());
+        return Err(super::TIME_BUDGET.into());
     }
     // Images belong only at the selected endpoint. Never follow a
     // redirect or route them through a proxy from the environment.
@@ -251,7 +289,7 @@ pub(super) fn ask(endpoint: &str, request: &Value, deadline: Instant) -> AppResu
 
 // The diff image has a little-endian width, height and presentation count,
 // followed by tightly packed RGBA8. Bound image size and enlarge tiny probes.
-fn picture(video: &[u8]) -> AppResult<Picture> {
+fn picture(video: &[u8], capture: bool) -> AppResult<Picture> {
     let (header, pixels) = video.split_at_checked(12).ok_or("short video header")?;
     let width = u32::from_le_bytes(header[..4].try_into()?) as usize;
     let height = u32::from_le_bytes(header[4..8].try_into()?) as usize;
@@ -261,6 +299,15 @@ fn picture(video: &[u8]) -> AppResult<Picture> {
     {
         return Err("invalid video observation".into());
     }
+    let original = if capture {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.write_header()?.write_image_data(pixels)?;
+        Some(bytes)
+    } else {
+        None
+    };
     let longest = width.max(height);
     let scale =
         |n: usize| ((n as u64 * longest.clamp(256, 384) as u64 / longest as u64) as usize).max(1);
@@ -273,6 +320,7 @@ fn picture(video: &[u8]) -> AppResult<Picture> {
         }
     }
     Ok(Picture {
+        original,
         url: png_url(w, h, &rgb)?,
         width: w,
         rgb,
@@ -316,8 +364,8 @@ pub(super) enum FollowUp<'a> {
 pub(super) struct Choice<'a> {
     buttons: &'a str,
     pub steps: Vec<Summary>,
-    new_images: usize,
-    changes: usize,
+    pub(super) new_images: usize,
+    pub(super) changes: usize,
     pub shutdown: bool,
     pub screen: Screen,
     pub responsive: Option<bool>,
@@ -376,8 +424,8 @@ impl<'a> Choice<'a> {
 // Keep decision boundaries, not a sample of wall-clock time. Model latency
 // and the number of speculative branches must not change the history.
 pub(super) struct Filmstrip<'a> {
-    past: Vec<(Screen, &'a str, usize)>,
-    current: Screen,
+    pub(super) past: Vec<(Screen, &'a str, usize)>,
+    pub(super) current: Screen,
 }
 
 impl<'a> Filmstrip<'a> {
@@ -702,6 +750,7 @@ mod tests {
                     responsive: None,
                     after: None,
                     screen: Some(Picture {
+                        original: None,
                         url: format!("picture {color}"),
                         width: 1,
                         rgb: vec![color; 3],
@@ -728,6 +777,7 @@ mod tests {
     #[test]
     fn sample_clips_at_edges_and_distinguishes_pattern_from_solid() {
         let mut picture = Picture {
+            original: None,
             url: String::new(),
             width: 40,
             rgb: vec![100; 40 * 40 * 3],
@@ -754,6 +804,7 @@ mod tests {
                 rgb[start..start + 30].fill(200);
             }
             Picture {
+                original: None,
                 url: String::new(),
                 width: 100,
                 rgb,
@@ -770,6 +821,7 @@ mod tests {
     #[test]
     fn view_similarity_ignores_less_than_one_percent_of_pixels() {
         let blank = || Picture {
+            original: None,
             url: String::new(),
             width: 20,
             rgb: vec![0; 20 * 10 * 3],

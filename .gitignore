@@ -10,3 +10,6 @@
 .env
 .env.*
 !.env.example
+
+# Private Lab decision journals and screenshots
+*.rfdecisions/

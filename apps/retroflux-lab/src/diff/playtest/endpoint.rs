@@ -60,3 +60,26 @@ pub(in crate::diff) fn decision_url(args: &ArgMatches) -> AppResult<Option<Strin
     }
     Ok(Some(url))
 }
+
+// Only this endpoint shape identifies a model lane. Never use a whole URL
+// (or a guessed last path segment) as model provenance.
+pub(super) fn upstream(endpoint: &str) -> Option<(&str, &str)> {
+    endpoint
+        .strip_prefix("http://")
+        .and_then(|s| s.strip_suffix("/v1/decisions"))
+        .and_then(|s| s.split_once("/upstream/"))
+        .filter(|(origin, model)| {
+            !origin.is_empty()
+                && !origin.contains(['/', '@', '?', '#', '\\'])
+                && valid_model_id(model)
+        })
+}
+
+pub(super) fn valid_model_id(model: &str) -> bool {
+    model.split('/').all(|segment| {
+        !matches!(segment, "" | "." | "..")
+            && segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.+:".contains(&b))
+    })
+}

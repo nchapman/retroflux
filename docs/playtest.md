@@ -8,7 +8,8 @@ to batch these runs or promote existing recordings to offline acceptance tests.
 
 For new port recordings, start with [the suite generator](suites.md#record-a-new-route).
 Use the approved decision player for gameplay and offline Pulse for a smoke test.
-Use the commands below to experiment with one case.
+Use the commands below to experiment with one case. To keep alternatives and
+rewinds as well, opt into a [private decision journal](#capture-decisions-locally).
 
 `--single-pad` selects a digital P1 joypad and disconnects P2 for every
 preview, live and verification worker. Controller choices registered by the
@@ -840,6 +841,117 @@ No ROM bytes, paths, audio, memory dumps or save states are included. Screens
 and goals can still be sensitive. The client disables environment proxies and
 redirects, limits replies to 64 KiB and allows at most 60 seconds per request.
 An invalid reply or request failure aborts the run; there's no fallback move.
+
+## Capture decisions locally
+
+Add `--capture-decisions DIR.rfdecisions` to **standalone** `playtest`. For
+example, with the [Pulse setup](#try-pulse-offline), no model or game is needed:
+
+```sh
+"$lab" playtest --core "$pulse" --choice idle --choice b --choice right \
+  --decisions 3 --hold 3 --record-input target/pilot.rfr \
+  --capture-decisions target/pilot.rfdecisions
+```
+
+Use a **new** directory in a trusted, private location. Lab creates it with
+owner-only access and never resumes or replaces an existing capture. The flag
+works with offline players, model previews, live play and controller experiments.
+It does not enable a player, issue extra inference requests or change the input
+recording. Replay still uses only the recording and the usual trusted resources.
+
+Treat the directory as private, unencrypted data. It can grow by multiple PNGs
+per turn, including discarded turns, without a size cap or automatic cleanup.
+Encoding and writing cost wall time within the usual watchdog. A write failure
+fails the command; already published files remain. Check free space, especially
+with `--until-goal`. Delete the entire directory when done. `*.rfdecisions/`
+is Git-ignored here; don't copy it into a suite, package, log or issue.
+
+Lab does not log endpoint URLs, transport headers, environment, command lines,
+private file names, core option strings, raw errors, ROMs, firmware, audio,
+memory or save states. **Screenshots, goals, tips and model text are private**
+and may themselves reveal sensitive information. Use only approved sources and
+never put paths or credentials into that content. Review permissions separately
+before sharing, curating or training. Keep any derived data outside the journal.
+
+### Decision journal v1
+
+Read the numbered JSON files in lexical order. Each event has a session-local
+`id`, `kind` and `parent` (last `played` ID on this branch, null at the root,
+including after a prefix). Each file is published whole after its referenced
+images. Ignore temporary files and unreferenced PNGs after interruption. There
+is no promise of durability against storage failure or power loss.
+
+- `session` starts with `status: incomplete` and records schema, Lab and prompt
+  versions, objective, player and timing/settings. Without `end`, it **remains
+  incomplete**. `machine` identifies the core and optional prefix by BLAKE3,
+  content by the recording content ID, controls and the model lane when known.
+  The lane is not proof of a particular provider build.
+- `decision` is the pre-choice context: frame, history, current view, advice,
+  ordered `options`, preview lengths, shutdown, optional follow-up and control
+  `responsive` results (null if unavailable). `held` is a zero-based option
+  index. `inputs` are standard base64, one 40-byte recording snapshot per
+  frame in wire order. Options give planned holds; `played` gives actual inputs
+  through any early shutdown. Direct experiments instead give the controller
+  questions in the request. Missing pictures are null. Original views are
+  lossless native-size RGBA PNGs, before resizing or packing. PNG names are
+  BLAKE3 of the file bytes plus `.png`; equal pictures never merge choices.
+- `request` contains the exact model-facing JSON body with generated PNG data
+  URLs replaced by `{"png":"HASH.png"}`. This preserves labels, grids, option
+  order, prompts, schemas and inference settings as sent, not any subsequent
+  provider processing. Roles are `player`, `direct`, `planner` and `recovery`.
+  `response` links by request ID and records elapsed milliseconds, allowlisted
+  answers (including rejected choices or review text), model identifiers,
+  probabilities, token counts and cost when returned. Transport or JSON failure
+  has no answer body. No raw error page is saved.
+- `selected` and `played` link back by `decision` ID. `review` records the game
+  clock, review timing, original view and eligible rewind targets. Only
+  `accepted_review` indicates accepted advice or a goal **claim**; `evidence`
+  points to the played view when present. A `rewind` names its `destination`
+  and `discarded` played IDs; a retry gets fresh IDs, even at the same frame
+  with identical pictures. Discarded does not mean bad.
+- `replay` records the independent power-on verdict, **not** goal verification.
+  `end` records status (`complete` or `failed`), stop reason, current `route`
+  in played-ID order and BLAKE3 of the published recording on success. A
+  decision budget, manual stop or capacity limit can yield a verified recording
+  with no goal. A `diagnostic` hash identifies a separately requested **unverified**
+  divergent input, not a successful replay. No future outcome is added to an earlier context.
+
+### Inspect without a core or service
+
+Run locally against a trusted journal. This prints only event IDs, kinds and
+parents. `requests` reconstructs the original request bodies in memory; there
+are none for the offline Pulse example. To make a different grid, use the
+original `view` files in option order, **not** the served grid or a set of
+unique images. The optional last block uses Pillow to build a single strip.
+
+```python
+import base64, json
+from pathlib import Path
+
+root = Path('target/pilot.rfdecisions')
+events = [json.loads(p.read_bytes()) for p in sorted(root.glob('[0-9]*.json'))]
+for e in events:
+    print(e['id'], e['kind'], e['parent'])
+
+def image(obj):
+    if set(obj) == {'png'}:
+        data = (root / obj['png']).read_bytes()
+        return 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
+    return obj
+
+requests = [json.loads(json.dumps(e['body']), object_hook=image)
+            for e in events if e['kind'] == 'request']
+
+# Optional, for the Pulse example:
+from PIL import Image
+turn = next(e for e in events if e['kind'] == 'decision')
+views = [Image.open(root / o['view']) for o in turn['options'] if o['view']]
+strip = Image.new('RGBA', (sum(v.width for v in views), max(v.height for v in views)))
+x = 0
+for v in views:
+    strip.paste(v, (x, 0))
+    x += v.width
+```
 
 ## What a verified recording means
 

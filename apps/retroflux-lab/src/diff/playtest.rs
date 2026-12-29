@@ -3,6 +3,7 @@
 mod action;
 mod direct;
 mod endpoint;
+mod journal;
 mod planner;
 mod player;
 pub(super) use endpoint::decision_url;
@@ -17,9 +18,12 @@ use super::peer::{Peer, Summary};
 use super::{AppResult, Frame, Replay, recording::Recording};
 use crate::firmware::Firmware;
 use action::Gesture;
+use journal::Journal;
 use player::{Choice, Decision, Filmstrip, Player, Screen};
+use serde_json::json;
 
 pub(super) const MAX_DECISIONS: u32 = 256;
+const TIME_BUDGET: &str = "playtest exceeded its session time budget";
 // Allow a full run at the longest hold to seed a continuation.
 const MAX_PREFIX_FRAMES: u64 = MAX_DECISIONS as u64 * 60;
 
@@ -89,6 +93,9 @@ pub(super) fn command(core: Arg, content: Arg) -> Command {
                 .value_parser(value_parser!(PathBuf))
                 .help("New recording; published only after successful replay"),
         )
+        .arg(Arg::new("capture-decisions").long("capture-decisions").value_name("DIR.rfdecisions")
+            .value_parser(value_parser!(PathBuf))
+            .help("Write a private local decision journal with screenshots to a new directory"))
         .arg(Arg::new("live").long("live").action(ArgAction::SetTrue)
             .conflicts_with_all(["experiment", "preview", "preview-jobs", "preview-grid", "preview-after", "prefer-new-views", "probe-control", "until-goal", "planner-rewind", "planner-recovery"])
             .help("Choose from played screens only, without simulating alternatives (--player model)"))
@@ -266,7 +273,7 @@ struct Route<'a> {
 impl Route<'_> {
     fn advance(&self, core: &mut Peer, frame: usize, input: Frame) -> AppResult<Summary> {
         if Instant::now() >= self.deadline {
-            return Err("playtest exceeded its session time budget".into());
+            return Err(TIME_BUDGET.into());
         }
         core.step(input)?;
         core.receive(frame as u64)
@@ -329,8 +336,28 @@ impl Route<'_> {
         Ok(recording)
     }
 
-    fn verify(&self, args: &ArgMatches, path: &Path) -> AppResult<()> {
-        self.replay(args, Some(self.open_recording(path)?))?.close()
+    fn verify(
+        &self,
+        args: &ArgMatches,
+        path: &Path,
+        capture: &mut Option<Journal>,
+    ) -> AppResult<()> {
+        let result = self
+            .open_recording(path)
+            .and_then(|file| self.replay(args, Some(file)))
+            .and_then(Peer::close);
+        if let Some(log) = capture {
+            let verdict = match &result {
+                Ok(()) => "matched",
+                Err(error) if error.is::<Divergence>() => "diverged",
+                Err(_) => "failed",
+            };
+            log.event(
+                "replay",
+                json!({"verdict":verdict,"frames":self.steps.len()}),
+            )?;
+        }
+        result
     }
 
     // A diagnostic recording must match the inputs, not the divergent observations.
@@ -685,6 +712,18 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
 }
 
 pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppResult<()> {
+    let mut capture = args
+        .get_one::<PathBuf>("capture-decisions")
+        .map(|dir| Journal::create(dir, args))
+        .transpose()?;
+    let result = play(args, firmware, &mut capture);
+    if let Some(log) = capture.as_mut() {
+        log.finish(&result, args.get_one::<PathBuf>("record-input").unwrap())?;
+    }
+    result
+}
+
+fn play(args: &ArgMatches, firmware: &Firmware, capture: &mut Option<Journal>) -> AppResult<()> {
     let experiment = args.get_one::<String>("experiment");
     let actions = if experiment.is_none() {
         actions(args)?
@@ -774,6 +813,9 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
                 if adaptive { Some(1) } else { planner_every },
             ),
     };
+    if let Some(log) = capture {
+        log.opening(args, &route, prefix_frames, &player)?;
+    }
     if args.get_flag("rumble") && route.start.unavailable != 0 {
         return Err("rumble unavailable on reference at frame 0".into());
     }
@@ -793,13 +835,13 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     }
     let prefix_len = route.steps.len();
     if let Some(mode) = experiment {
-        direct::play(args, mode, &player, &mut route, live)?;
+        direct::play(args, mode, &player, &mut route, live, capture)?;
         // Prefix inputs are already recorded. Append only the surviving branch.
         for (input, _) in &route.steps[prefix_len..] {
             recording.push(*input)?;
         }
         let steps = route.steps.len();
-        recording.publish(steps, |path| route.verify(args, path))?;
+        recording.publish(steps, |path| route.verify(args, path, capture))?;
         eprintln!(
             "Verified {steps} frames from power-on in {:.2}s",
             started.elapsed().as_secs_f64()
@@ -812,6 +854,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             route.steps.len(),
             live.game_seconds()?,
             &opening,
+            capture,
             route.deadline,
         )?;
     }
@@ -829,10 +872,16 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             // Continuous play has a watchdog per move, not a deadline for winning.
             route.deadline = Instant::now() + Duration::from_secs(600);
             if stop.try_exists()? {
+                if let Some(log) = capture {
+                    log.stop = "stop_file";
+                }
                 eprintln!("Stop requested; saving progress without a goal verdict");
                 break;
             }
             if route.steps.len() as u64 + u64::from(hold) > retroflux_recording::MAX_STEPS {
+                if let Some(log) = capture {
+                    log.stop = "capacity";
+                }
                 eprintln!("Recording capacity reached without a goal verdict");
                 break;
             }
@@ -884,7 +933,23 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             choices,
         };
         let advice = planner.as_ref().map(planner::Planner::advice);
-        let selected = player.choose(&turn, &counts, advice.as_deref(), route.deadline)?;
+        if let Some(log) = capture {
+            log.decision(
+                &turn,
+                actions,
+                previous.unwrap_or_default(),
+                route.steps.len(),
+                advice.as_deref(),
+                &counts,
+            )?;
+        }
+        let selected = player.choose(&turn, &counts, advice.as_deref(), route.deadline, capture)?;
+        if let Some(log) = capture {
+            log.event(
+                "selected",
+                json!({"key":player::key(selected),"action":actions[selected].0}),
+            )?;
+        }
         if let Some(coach) = &mut planner {
             coach.mark_fork(&turn, selected);
         }
@@ -913,6 +978,12 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         if horizon.live {
             outcome.screen = player.screen(&mut live)?;
         }
+        if let Some(log) = capture {
+            log.played(&route, before, buttons, &outcome.screen)?;
+            if outcome.shutdown {
+                log.stop = "shutdown";
+            }
+        }
         let played = route.steps.len() - before;
         counts[selected] += 1;
         eprintln!(
@@ -922,9 +993,9 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         );
         if let Some(coach) = &mut planner {
             match coach.observe(
-                route.steps.len(),
-                live.game_seconds()?,
+                (route.steps.len(), live.game_seconds()?),
                 buttons,
+                capture,
                 &outcome.screen,
                 outcome.shutdown || last,
                 route.deadline,
@@ -934,7 +1005,12 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
                     eprintln!("Planner: break wait at frame {}", route.steps.len());
                     retry = Some(vec!["idle".into()]);
                 }
-                planner::Directive::Achieved => break,
+                planner::Directive::Achieved => {
+                    if let Some(log) = capture {
+                        log.stop = "goal_claim";
+                    }
+                    break;
+                }
                 planner::Directive::Rewind {
                     frame,
                     seconds,
@@ -955,6 +1031,9 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
                     if live.game_seconds()? != seconds {
                         return Err("game time diverged on planner rewind".into());
                     }
+                    if let Some(log) = capture {
+                        log.rewind(frame)?;
+                    }
                     filmstrip = Filmstrip::new(player.screen(&mut live)?);
                     seen = route.steps.iter().map(|(_, step)| step.hashes[0]).collect();
                     retry = Some(failed);
@@ -969,7 +1048,7 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
         if last {
             break;
         }
-        if matches!(player, Player::Model { .. }) {
+        if capture.is_some() || matches!(player, Player::Model { .. }) {
             filmstrip.advance(buttons, played, outcome.screen);
         }
     }
@@ -980,13 +1059,13 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
     if stop_file.is_some() {
         route.deadline = Instant::now() + Duration::from_secs(600);
     }
-    // Prefix frames have already been written; discarded branches must never reach disk.
+    // Prefix frames have already been written; discarded branches never enter the recording.
     for (input, _) in &route.steps[prefix_len..] {
         recording.push(*input)?;
     }
     seen.remove(blake3::hash(&[]).as_bytes());
     let steps = route.steps.len();
-    if let Err(err) = recording.publish(steps, |path| route.verify(args, path)) {
+    if let Err(err) = recording.publish(steps, |path| route.verify(args, path, capture)) {
         // Never redirect the verified recording. Only an observation mismatch
         // permits writing a separate, explicitly unverified diagnostic route.
         if err.is::<Divergence>()
@@ -996,6 +1075,12 @@ pub(super) fn run_with_firmware(args: &ArgMatches, firmware: &Firmware) -> AppRe
             route
                 .retain_divergent(output)
                 .map_err(|failure| format!("{err}; failed to save divergent input: {failure}"))?;
+            if let Some(log) = capture {
+                log.event(
+                    "diagnostic",
+                    json!({"unverified_blake3": super::suite::digest(&destination)?}),
+                )?;
+            }
             return Err(format!("{err}; saved UNVERIFIED input: {}", destination.display()).into());
         }
         return Err(err);

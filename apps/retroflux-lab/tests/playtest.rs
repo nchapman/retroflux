@@ -86,6 +86,7 @@ fn undo_replays_the_retained_prefix_and_only_memory_reports_discarded_moves() {
         let dir = support::TestDir::new(mode);
         let mut cmd = base_play(&dir.0, pulse());
         cmd.args(["--experiment", mode, "--decisions", "5", "--hold", "3"]);
+        cmd.args(["--capture-decisions", "direct.rfdecisions"]);
         let mut turns = Vec::new();
         let result = model(
             cmd,
@@ -111,6 +112,11 @@ fn undo_replays_the_retained_prefix_and_only_memory_reports_discarded_moves() {
         assert!(after.contains("left"));
         assert_eq!(after.contains("right, then hold b"), mode == "memory");
         assert_eq!(turns[4]["decisions"].as_array().unwrap().len(), 5);
+        let log = events(&dir.0.join("direct.rfdecisions"));
+        let undo = log.iter().find(|e| e["kind"] == "rewind").unwrap();
+        assert_eq!(undo["discarded"].as_array().unwrap().len(), 2);
+        assert_eq!(undo["destination"], log.last().unwrap()["route"][0]);
+        assert_eq!(log.last().unwrap()["route"].as_array().unwrap().len(), 2);
     }
 }
 
@@ -618,6 +624,8 @@ fn recovery_diagnoses_before_showing_paired_retry_choices() {
         "--until-goal",
         "stop",
         "--planner-recovery",
+        "--capture-decisions",
+        "recovery.rfdecisions",
     ]);
     let mut requests = Vec::new();
     let out = model(
@@ -654,6 +662,12 @@ fn recovery_diagnoses_before_showing_paired_retry_choices() {
         serde_json::json!(["nearest", "earlier", "earliest"])
     );
     assert!(requests[6].get("max_tokens").is_none());
+    let capture = dir.0.join("recovery.rfdecisions");
+    let events = events(&capture);
+    let recovery = events.iter().find(|e| e["role"] == "recovery").unwrap();
+    let mut request = recovery["body"].clone();
+    restore_images(&capture, &mut request);
+    assert_eq!(request, requests[6]);
     let parts = requests[6]["messages"][1]["content"].as_array().unwrap();
     assert_eq!(parts.iter().filter(|p| p["type"] == "image_url").count(), 6);
     assert!(
@@ -1176,6 +1190,8 @@ fn follow_up_probes_report_video_response_without_committing_extra_frames() {
                 "--probe-control",
                 "idle",
                 probe,
+                "--capture-decisions",
+                "probe.rfdecisions",
             ]);
             let mut requests = Vec::new();
             let out = model(
@@ -1189,6 +1205,11 @@ fn follow_up_probes_report_video_response_without_committing_extra_frames() {
                     option["description"].as_str().unwrap().contains(response),
                     "{option}"
                 );
+            }
+            let log = events(&dir.0.join("probe.rfdecisions"));
+            let turn = log.iter().find(|e| e["kind"] == "decision").unwrap();
+            for option in turn["options"].as_array().unwrap() {
+                assert_eq!(option["responsive"], probe == "b");
             }
             assert_eq!(masks(&dir.0), [1; 3]);
         }
@@ -2191,7 +2212,12 @@ fn live_replay_mismatch_fails_and_only_retains_explicit_diagnostic_input() {
         cmd.args(["--live", "--choice", "b", "--decisions", "1"])
             .arg(&content);
         if retain {
-            cmd.args(["--divergent-input", "unstable.rfr"]);
+            cmd.args([
+                "--divergent-input",
+                "unstable.rfr",
+                "--capture-decisions",
+                "live.rfdecisions",
+            ]);
         }
         let out = model(cmd, &[B], |_| fs::write(&content, [2]).unwrap());
         let log = String::from_utf8_lossy(&out.stderr);
@@ -2204,10 +2230,23 @@ fn live_replay_mismatch_fails_and_only_retains_explicit_diagnostic_input() {
         assert!(!dir.0.join("route.rfr").exists());
         assert_eq!(
             fs::read_dir(&dir.0).unwrap().count(),
-            1 + usize::from(retain)
+            1 + 2 * usize::from(retain)
         );
         if retain {
             assert!(log.contains("UNVERIFIED"));
+            let journal = events(&dir.0.join("live.rfdecisions"));
+            assert_eq!(journal.last().unwrap()["status"], "failed");
+            assert!(journal.last().unwrap()["recording_blake3"].is_null());
+            assert!(
+                journal
+                    .iter()
+                    .any(|e| e["kind"] == "replay" && e["verdict"] == "diverged")
+            );
+            let diagnostic = journal.iter().find(|e| e["kind"] == "diagnostic").unwrap();
+            assert_eq!(
+                diagnostic["unverified_blake3"],
+                blake3::hash(&fs::read(dir.0.join("unstable.rfr")).unwrap()).to_string()
+            );
             let mut input = Replay::open(&dir.0.join("unstable.rfr")).unwrap();
             assert_eq!(input.frames(), 3);
             for _ in 0..3 {
@@ -2253,4 +2292,233 @@ fn live_rejects_offline_previews_and_aliased_or_existing_outputs() {
     }
     assert_eq!(fs::read(dir.0.join("existing.rfr")).unwrap(), b"keep");
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+
+fn events(dir: &Path) -> Vec<Value> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|s| s == "json"))
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let event: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(event["id"], index + 1);
+            event
+        })
+        .collect()
+}
+
+fn restore_images(dir: &Path, value: &mut Value) {
+    match value {
+        Value::Object(fields) if fields.contains_key("png") => {
+            let bytes = fs::read(dir.join(fields["png"].as_str().unwrap())).unwrap();
+            assert_eq!(fields["png"], format!("{}.png", blake3::hash(&bytes)));
+            *value = Value::String(format!(
+                "data:image/png;base64,{}",
+                BASE64_STANDARD.encode(bytes)
+            ));
+        }
+        Value::Object(fields) => fields.values_mut().for_each(|v| restore_images(dir, v)),
+        Value::Array(items) => items.iter_mut().for_each(|v| restore_images(dir, v)),
+        _ => {}
+    }
+}
+
+#[test]
+fn decision_capture_reconstructs_model_views_and_both_sides_of_a_fork_offline() {
+    let dir = support::TestDir::new("capture");
+    let capture = dir.0.join("pilot.rfdecisions");
+    let run = |root: &Path, enabled: bool| {
+        let mut cmd = play(root, pulse());
+        cmd.args([
+            "--choice",
+            "b",
+            "--choice",
+            "right",
+            "--hold",
+            "30",
+            "--decisions",
+            "3",
+            "--planner-every",
+            "1",
+            "--planner-rewind",
+            "--preview-grid",
+        ]);
+        if enabled {
+            cmd.arg("--capture-decisions").arg(&capture);
+        }
+        let keep = coach(1, "keep", 0);
+        let mut requests = Vec::new();
+        let out = model(
+            cmd,
+            &[
+                &keep,
+                A,
+                &keep,
+                A,
+                &coach(1, "rewind 0.50s", 0),
+                A,
+                &coach(1, "keep", 60),
+            ],
+            |req| {
+                if enabled && requests.len() == 2 {
+                    // Snapshot at an interruption boundary, before the next response.
+                    let partial = events(&capture);
+                    assert_eq!(partial[0]["status"], "incomplete");
+                    assert_eq!(partial.last().unwrap()["kind"], "request");
+                    assert!(partial.iter().any(|e| e["kind"] == "played"));
+                }
+                requests.push(req);
+            },
+        );
+        assert!(out.status.success(), "{out:?}");
+        requests
+    };
+    let baseline = support::TestDir::new("uncaptured");
+    let expected = run(&baseline.0, false);
+    assert_eq!(fs::read_dir(&baseline.0).unwrap().count(), 1);
+    assert_eq!(run(&dir.0, true), expected);
+    let recording = fs::read(dir.0.join("route.rfr")).unwrap();
+    assert_eq!(recording, fs::read(baseline.0.join("route.rfr")).unwrap());
+
+    // From here only the private journal is needed, not Pulse or the service.
+    let log = events(&capture);
+    let by_kind = |kind: &str| log.iter().filter(|e| e["kind"] == kind).collect::<Vec<_>>();
+    let restored = by_kind("request")
+        .iter()
+        .map(|e| {
+            let mut body = e["body"].clone();
+            restore_images(&capture, &mut body);
+            body
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(restored, expected);
+    let plays = by_kind("played");
+    let decisions = by_kind("decision");
+    let rewind = by_kind("rewind")[0];
+    let end = log.last().unwrap();
+    assert_eq!(plays.len(), 3);
+    assert_eq!(plays[1]["frame"], plays[2]["frame"]);
+    assert_eq!(plays[1]["action"], "idle");
+    assert_eq!(plays[2]["action"], "b");
+    assert_eq!(rewind["destination"], plays[0]["id"]);
+    assert_eq!(rewind["discarded"], serde_json::json!([plays[1]["id"]]));
+    for i in 1..=2 {
+        assert_eq!(decisions[i]["parent"], plays[0]["id"]);
+        assert_eq!(plays[i]["decision"], decisions[i]["id"]);
+        assert_eq!(decisions[i]["options"][0]["inputs"], plays[i]["inputs"]);
+        assert_eq!(decisions[i]["current"], plays[0]["view"]);
+        assert!(decisions[i].get("selected").is_none());
+    }
+    assert_eq!(
+        end["route"],
+        serde_json::json!([plays[0]["id"], plays[2]["id"]])
+    );
+    assert_eq!(
+        end["recording_blake3"],
+        blake3::hash(&recording).to_string()
+    );
+    assert_eq!(end["stop"], "goal_claim");
+    assert_eq!(
+        by_kind("accepted_review").last().unwrap()["evidence_frame"],
+        60
+    );
+    assert_eq!(
+        by_kind("accepted_review").last().unwrap()["evidence"],
+        plays[2]["id"]
+    );
+    assert_eq!(by_kind("replay")[0]["verdict"], "matched");
+    // Repack three original 16x8 views vertically instead of the served grid.
+    let mut strip = Vec::new();
+    for option in decisions[0]["options"].as_array().unwrap() {
+        let bytes = fs::read(capture.join(option["view"].as_str().unwrap())).unwrap();
+        let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!(
+            (info.width, info.height, info.color_type),
+            (16, 8, png::ColorType::Rgba)
+        );
+        strip.extend(pixels);
+    }
+    assert_eq!(strip.len(), 16 * 24 * 4);
+    assert_eq!(decode_rgb(&restored[1]["images"][0]).1, 512 * 3);
+}
+
+#[test]
+fn decision_capture_keeps_rejected_answers_not_transport_or_paths() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = support::TestDir::new("capture-rejected");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--choice",
+        "b",
+        "--decisions",
+        "2",
+        "--capture-decisions",
+        "private.rfdecisions",
+    ]);
+    let out = model(
+        cmd,
+        &[
+            r#"{"headers":{"Authorization":"private-key"},"endpoint":"private-url","usage":{"cost":0.2,"private":"private-key"},"decisions":[{"id":"move","type":"choice","choice":"Z","headers":"private-key"}]}"#,
+        ],
+        |_| {},
+    );
+    assert!(!out.status.success());
+    let path = dir.0.join("private.rfdecisions");
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+    let log = events(&path);
+    let response = log.iter().find(|e| e["kind"] == "response").unwrap();
+    assert_eq!(response["body"]["decisions"][0]["choice"], "Z");
+    assert_eq!(response["body"]["usage"]["cost"], 0.2);
+    assert_eq!(log.last().unwrap()["status"], "failed");
+    let text = serde_json::to_string(&log).unwrap();
+    for secret in [
+        "private-key",
+        "private-url",
+        "127.0.0.1",
+        "http://",
+        dir.0.to_str().unwrap(),
+        pulse().to_str().unwrap(),
+    ] {
+        assert!(!text.contains(secret));
+    }
+    assert!(!dir.0.join("route.rfr").exists());
+}
+
+#[test]
+fn decision_capture_offline_keeps_duplicate_views_and_refuses_overwrite() {
+    let dir = support::TestDir::new("offline-capture");
+    let mut cmd = play(&dir.0, pulse());
+    cmd.args([
+        "--player",
+        "first",
+        "--choice",
+        "a",
+        "--choice",
+        "up",
+        "--decisions",
+        "1",
+        "--capture-decisions",
+        "test.rfdecisions",
+    ]);
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let path = dir.0.join("test.rfdecisions");
+    let log = events(&path);
+    assert!(!log.iter().any(|e| e["kind"] == "request"));
+    let options = &log.iter().find(|e| e["kind"] == "decision").unwrap()["options"];
+    assert_eq!(options.as_array().unwrap().len(), 3);
+    assert!(options[0]["view"].is_string());
+    assert_eq!(options[0]["view"], options[2]["view"]);
+    assert_ne!(options[0]["inputs"], options[2]["inputs"]);
+    assert_eq!(log.last().unwrap()["stop"], "decision_budget");
+    fs::remove_file(dir.0.join("route.rfr")).unwrap();
+    assert!(!cmd.output().unwrap().status.success());
+    assert_eq!(log, events(&path));
 }

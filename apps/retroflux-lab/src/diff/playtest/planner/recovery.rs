@@ -1,5 +1,5 @@
 //! Separate the decision to abandon play from the choice of a retry point.
-use super::{AppResult, Boundary, Instant, Planner, Review, Value, ask, json, parse};
+use super::{AppResult, Boundary, Instant, Journal, Planner, Review, Value, ask, json, parse};
 
 pub(super) const DIAGNOSE: &str = "2. branch: Compare movement against landmarks; scrolling is progress. Do not infer lives from an unidentified counter. Keep and adapt if blocked but still in control. Allow automatic transitions, entrances and celebrations to finish. Loss of control alone does not prove failure. Choose recover only for a clear failure (e.g. collision or fall followed by loss of control, respawn, or sustained failed attempts with no progress). State the visible cause in assessment. A separate review will choose where to resume. If unsure, keep.\n";
 
@@ -38,6 +38,7 @@ impl Planner<'_> {
         targets: &[(String, usize)],
         diagnosis: &str,
         deadline: Instant,
+        capture: &mut Option<Journal>,
     ) -> AppResult<Review> {
         eprintln!("Planner failure diagnosis: {diagnosis:?}");
         let mut content = vec![
@@ -71,7 +72,10 @@ impl Planner<'_> {
         let fields = &mut request["response_format"]["json_schema"]["schema"]["properties"];
         fields["branch"]["enum"] = json!(targets.iter().map(|(name, _)| name).collect::<Vec<_>>());
         fields["evidence_frame"]["enum"] = json!([0]);
-        let review = parse(&ask(&self.chat, &request, deadline)?, &[0])?;
+        let review = parse(
+            &ask(capture, "recovery", &self.chat, &request, deadline)?,
+            &[0],
+        )?;
         if !targets
             .iter()
             .any(|(name, _)| Some(name) == review.branch.as_ref())

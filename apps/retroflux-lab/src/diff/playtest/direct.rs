@@ -1,9 +1,10 @@
 //! A bounded NES controller experiment. Rebuild the surviving prefix from
-//! power-on on undo; no save-state assumptions or discarded inputs on disk.
+//! power-on on undo; no save-state assumptions or discarded inputs in the recording.
 use clap::ArgMatches;
 use retroflux_core::{Button, InputSource};
 use serde_json::{Value, json};
 
+use super::journal::Journal;
 use super::player::{ask, key};
 use super::{AppResult, Frame, Peer, Player, Route, Screen, action};
 
@@ -219,6 +220,7 @@ pub(super) fn play(
     player: &Player,
     route: &mut Route,
     mut live: Peer,
+    capture: &mut Option<Journal>,
 ) -> AppResult<()> {
     let Player::Model { endpoint, goal, .. } = player else {
         unreachable!()
@@ -236,13 +238,28 @@ pub(super) fn play(
             hold,
             mode != "direct" && i < decisions,
         );
-        let answer = ask(endpoint, &request, route.deadline)?;
+        if let Some(log) = capture {
+            log.event(
+                "decision",
+                json!({"frame":route.steps.len(),"current":log.view(&current)?}),
+            )?;
+        }
+        let answer = ask(capture, "direct", endpoint, &request, route.deadline)?;
         let [direction, a, b, start, select, undo] = selections(&request, &answer)?;
+        if let Some(log) = capture {
+            log.event(
+                "selected",
+                json!({"indices": [direction, a, b, start, select, undo]}),
+            )?;
+        }
         if undo != 0 {
             let frame = timeline.undo(undo, mode == "memory", current);
             live.close()?;
             route.steps.truncate(frame);
             live = route.replay(args, None)?;
+            if let Some(log) = capture {
+                log.rewind(frame)?;
+            }
             eprintln!("Decision {i}: undo {undo} → frame {frame}");
             continue;
         }
@@ -254,6 +271,12 @@ pub(super) fn play(
             route.steps.push((input, step));
             if shutdown {
                 break;
+            }
+        }
+        if let Some(log) = capture {
+            log.played(route, frame, &next.label, &player.screen(&mut live)?)?;
+            if route.steps.last().unwrap().1.shutdown {
+                log.stop = "shutdown";
             }
         }
         eprintln!("Decision {i}: {} → frame {}", next.label, route.steps.len());
