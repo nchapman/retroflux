@@ -10,7 +10,7 @@ use crate::direct;
 use crate::float::{FloatMode, FloatOp};
 use crate::ir::{At, Block, Builder, Next, Op};
 use crate::memory::{Code, Refused};
-use crate::miss::{Kept, Kind, Misses};
+use crate::miss::{Kept, Kind, Miss, Misses};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 
@@ -196,6 +196,27 @@ pub trait Machine {
     /// starts, an access with a retry is repeated by the interpreter. So start
     /// such transfers later, as an event, or let them be harmless twice.
     fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()>;
+    /// Whether to ask [`Self::simple_load`] and [`Self::simple_store`]. That makes
+    /// accesses that they decline a little slower.
+    const SIMPLE: bool = false;
+    /// What [`Self::load`] would return at the cycle `now`, if nothing else
+    /// comes of it. `None` asks that instead.
+    ///
+    /// This is for memory that cannot be a region, and for registers that only
+    /// show something. It is asked first and costs much less, because generated
+    /// code goes straight on. Bursts may still wait, and floating point may round
+    /// as the guest's does, so depend on neither. Change nothing that
+    /// [`Self::parts`] or [`Self::receives`] returns.
+    #[inline]
+    fn simple_load(&mut self, _now: u64, _address: u32, _width: u32, _note: u8) -> Option<u32> {
+        None
+    }
+    /// The same for [`Self::store`]. Returns whether it is done. The memory
+    /// must not hold code.
+    #[inline]
+    fn simple_store(&mut self, _now: u64, _address: u32, _width: u32, _value: u32) -> bool {
+        false
+    }
     /// Whatever the core chose to leave to Rust with [`Builder::call`].
     fn call(&mut self, clock: &mut Clock<'_>, id: u32, arg: u32) -> u32;
     /// What to do with each [`Layout::burst`] now. Asked at the start and after
@@ -235,8 +256,7 @@ impl<'a> Clock<'a> {
     #[inline]
     #[must_use]
     pub fn now(&self) -> u64 {
-        // An earlier refund can put the start of the block before cycle zero.
-        self.runtime.now().wrapping_add(self.offset.into())
+        self.runtime.now_at(self.offset)
     }
 
     /// Spend more cycles than the block accounts for, or fewer.
@@ -393,6 +413,12 @@ impl Runtime {
     pub(crate) fn now(&self) -> u64 {
         self.deadline.wrapping_sub_signed(i64::from(self.budget))
     }
+
+    #[inline(always)]
+    pub(crate) fn now_at(&self, offset: u32) -> u64 {
+        // An earlier refund can put the start of the block before cycle zero.
+        self.now().wrapping_add(offset.into())
+    }
 }
 
 /// More than this do not wait at once.
@@ -507,9 +533,14 @@ fn return_to_code<M: Machine, const BURSTS: bool>(machine: &mut M, mut clock: Cl
     if BURSTS {
         clock.runtime.collect(machine);
     }
-    let runtime = &*clock.runtime;
-    // Generated code has these addresses in registers, and checks no lengths.
-    let parts = machine.parts();
+    let map = checked_map(machine.parts(), clock.runtime);
+    clock.stop_if_stale(map);
+}
+
+// Even a simple access can move the memory behind these pointers. Generated
+// code keeps them in registers and checks no lengths.
+#[inline(always)]
+fn checked_map<'a>(parts: Parts<'a>, runtime: &Runtime) -> &'a mut CodeMap {
     // Without a branch for each, because this follows every call.
     let differs = |memory: *const u8, size: usize, was: *const u8, had: usize| {
         (memory as usize ^ was as usize) | (size ^ had)
@@ -537,7 +568,7 @@ fn return_to_code<M: Machine, const BURSTS: bool>(machine: &mut M, mut clock: Cl
         runtime.follows,
     );
     assert!(moved == 0, "a machine replaced its memory while it ran");
-    clock.stop_if_stale(map);
+    map
 }
 
 callable! {
@@ -545,6 +576,13 @@ fn load<M, BURSTS>(runtime: *mut Runtime, address: u32, about: u32) -> u32 {
     // SAFETY: `run` made the runtime and its machine pointer from exclusive
     // borrows of these types, which last until generated code returns.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
+    if M::SIMPLE {
+        let now = runtime.now_at(about >> 16);
+        if let Some(value) = machine.simple_load(now, address, about & 0xff, (about >> 8) as u8) {
+            checked_map(machine.parts(), runtime);
+            return value;
+        }
+    }
     let [address] = runtime.compute_as_usual([address]);
     if BURSTS {
         runtime.deliver(machine);
@@ -561,6 +599,13 @@ fn load<M, BURSTS>(runtime: *mut Runtime, address: u32, about: u32) -> u32 {
 fn store<M, BURSTS>(runtime: *mut Runtime, address: u32, about: u32, value: u32) {
     // SAFETY: as for `load`.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
+    if M::SIMPLE {
+        let now = runtime.now_at(about >> 16);
+        if machine.simple_store(now, address, about & 0xff, value) {
+            checked_map(machine.parts(), runtime);
+            return;
+        }
+    }
     let [address, value] = runtime.compute_as_usual([address, value]);
     if BURSTS {
         runtime.deliver(machine);
@@ -588,83 +633,63 @@ fn call<M, BURSTS>(runtime: *mut Runtime, id: u32, offset: u32, arg: u32) -> u32
 }
 
 // An access that generated code could not do, with the registers that matter on
-// the stack.
-// Returns where to go on.
+// the stack. Returns where to go on.
 fn miss<M, BURSTS>(runtime: *mut Runtime, number: u32) -> usize {
-    // SAFETY: as for `load`.
-    let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
-    // SAFETY: `run` made this from what the compiler keeps, which nothing
-    // changes before generated code returns.
-    let misses = unsafe { &*runtime.misses };
-    let miss = misses.get(number);
-    let stack = runtime.stack;
-    let read = |kept| match kept {
-        Kept::Known(n) => n,
-        // SAFETY: the generator chose a word on the stack of generated code,
-        // which waits for us.
-        Kept::Word(n) => unsafe { stack.add(n as usize).read() },
-    };
-    let value = match miss.kind {
-        Kind::Load { .. } => 0,
-        Kind::Store { value } => read(value),
-    };
-    let [address, value] = runtime.compute_as_usual([read(miss.address), value]);
-    if BURSTS {
-        runtime.deliver(machine);
-    }
-    let again = miss.again.as_ref();
-    let mut refused = again.is_some_and(|again| {
-        let computed = matches!(miss.address, Kept::Word(_));
-        let load = matches!(miss.kind, Kind::Load { .. });
-        let itself = || {
-            let offset = runtime.code.code_at(address);
-            offset.is_some_and(|offset| misses.in_block(again, offset))
-        };
-        load && again.loads || computed && address & again.low != 0 || !load && itself()
-    });
-    if !refused {
-        let (width, note) = (miss.about & 0xff, (miss.about >> 8) as u8);
-        let mut clock = Clock {
-            runtime,
-            offset: miss.about >> 16,
-        };
-        match miss.kind {
-            Kind::Load { to, signed, width: size } => {
-                let value = machine.load(&mut clock, address, width, note);
-                refused = value.is_none();
-                if let (Some(to), Some(value)) = (to, value) {
-                    // SAFETY: as for `read`.
-                    unsafe { stack.add(to as usize).write(size.extend(value, signed)) };
-                }
-            }
-            Kind::Store { .. } => {
-                // Only an access with a retry can do anything about it.
-                if again.is_some() {
-                    machine.parts().code_map.listen();
-                }
-                refused = machine.store(&mut clock, address, width, value).is_none();
-                if let Some(again) = again {
-                    let written = machine.parts().code_map.heard();
-                    refused |= written.iter().any(|&at| misses.in_block(again, at));
-                }
-            }
+    if M::SIMPLE {
+        // SAFETY: as for `load`.
+        let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
+        // SAFETY: `run` made this from what the compiler keeps, which nothing
+        // changes before generated code returns.
+        let miss = unsafe { &*runtime.misses }.get(number);
+        if miss_simply(machine, runtime, miss) {
+            checked_map(machine.parts(), runtime);
+            return runtime.base + miss.back as usize;
         }
-        assert!(!refused || again.is_some(), "{REFUSED}");
-        return_to_code::<M, BURSTS>(machine, clock);
     }
-    if let (true, Some(again)) = (refused, again) {
-        let registers = machine.parts().registers;
-        for &(slot, kept) in misses.writes(again) {
-            registers[usize::from(slot)] = read(kept);
-        }
-        runtime.budget = runtime.budget.wrapping_sub(again.cost as i32);
-        (runtime.pc, runtime.context) = (again.at.pc, again.at.context);
-        (runtime.site, runtime.next) = (Out::ELSEWHERE, Next::Interpret);
-        return runtime.left;
-    }
-    runtime.base + miss.back as usize
+    miss_fully::<M, BURSTS>(runtime, number)
 }
 
+}
+
+/// Returns whether that did it.
+#[inline(always)]
+fn miss_simply<M: Machine>(machine: &mut M, runtime: &Runtime, miss: &Miss) -> bool {
+    // SAFETY: that is where generated code left it, which waits for us.
+    let address = unsafe { read(miss.address, runtime.stack) };
+    let again = miss.again.as_ref();
+    if again.is_some_and(|again| address & again.low != 0) {
+        return false;
+    }
+    let now = runtime.now_at(miss.about >> 16);
+    let (width, note) = (miss.about & 0xff, (miss.about >> 8) as u8);
+    if let Kind::Store { value } = miss.kind {
+        // SAFETY: as above.
+        let value = unsafe { read(value, runtime.stack) };
+        return machine.simple_store(now, address, width, value);
+    }
+    if again.is_some_and(|again| again.loads) {
+        return false;
+    }
+    let Some(value) = machine.simple_load(now, address, width, note) else {
+        return false;
+    };
+    // Look again at what to do with it. To keep that meanwhile would mean to
+    // save more registers, which takes longer than a simple access.
+    if let Kind::Load {
+        to: Some(to),
+        signed,
+        width,
+    } = miss.kind
+    {
+        // SAFETY: the generator chose a word on its stack for this.
+        unsafe {
+            runtime
+                .stack
+                .add(to as usize)
+                .write(width.extend(value, signed))
+        };
+    }
+    true
 }
 
 // Most machines have no bursts, and calls are frequent. So those that have none
@@ -700,6 +725,97 @@ fn divide_unsigned(_runtime: *mut Runtime, a: u32, b: u32) -> u32 {
 fn divide_signed(_runtime: *mut Runtime, a: u32, b: u32) -> u32 {
     if b == 0 { 0 } else { (a as i32).wrapping_div(b as i32) as u32 }
 }
+}
+
+/// # Safety
+/// `stack` has to be that of the generated code that left the value there, and
+/// that has to wait.
+#[inline(always)]
+unsafe fn read(kept: Kept, stack: *const u32) -> u32 {
+    match kept {
+        Kept::Known(n) => n,
+        // SAFETY: the generator chose a word on it.
+        Kept::Word(n) => unsafe { stack.add(n as usize).read() },
+    }
+}
+
+// Finds everything out once more, so that `miss` has nothing to keep for it.
+#[inline(never)]
+fn miss_fully<M: Machine, const BURSTS: bool>(runtime: *mut Runtime, number: u32) -> usize {
+    // SAFETY: as in `miss`, which calls this last.
+    let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
+    // SAFETY: as in `miss`.
+    let misses = unsafe { &*runtime.misses };
+    let miss = misses.get(number);
+    // SAFETY: as in `miss_simply`.
+    let values = unsafe {
+        let value = match miss.kind {
+            Kind::Load { .. } => 0,
+            Kind::Store { value } => read(value, runtime.stack),
+        };
+        [read(miss.address, runtime.stack), value]
+    };
+    let stack = runtime.stack;
+    let again = miss.again.as_ref();
+    let (width, note) = (miss.about & 0xff, (miss.about >> 8) as u8);
+    let [address, value] = runtime.compute_as_usual(values);
+    if BURSTS {
+        runtime.deliver(machine);
+    }
+    let mut refused = again.is_some_and(|again| {
+        let computed = matches!(miss.address, Kept::Word(_));
+        let load = matches!(miss.kind, Kind::Load { .. });
+        let itself = || {
+            let offset = runtime.code.code_at(address);
+            offset.is_some_and(|offset| misses.in_block(again, offset))
+        };
+        load && again.loads || computed && address & again.low != 0 || !load && itself()
+    });
+    if !refused {
+        let mut clock = Clock {
+            runtime,
+            offset: miss.about >> 16,
+        };
+        match miss.kind {
+            Kind::Load {
+                to,
+                signed,
+                width: size,
+            } => {
+                let value = machine.load(&mut clock, address, width, note);
+                refused = value.is_none();
+                if let (Some(to), Some(value)) = (to, value) {
+                    // SAFETY: as in `miss_simply`.
+                    unsafe { stack.add(to as usize).write(size.extend(value, signed)) };
+                }
+            }
+            Kind::Store { .. } => {
+                // Only an access with a retry can do anything about it.
+                if again.is_some() {
+                    machine.parts().code_map.listen();
+                }
+                refused = machine.store(&mut clock, address, width, value).is_none();
+                if let Some(again) = again {
+                    let written = machine.parts().code_map.heard();
+                    refused |= written.iter().any(|&at| misses.in_block(again, at));
+                }
+            }
+        }
+        assert!(!refused || again.is_some(), "{REFUSED}");
+        return_to_code::<M, BURSTS>(machine, clock);
+    }
+    if let (true, Some(again)) = (refused, again) {
+        let registers = machine.parts().registers;
+        for &(slot, kept) in misses.writes(again) {
+            // SAFETY: as in `miss_simply`.
+            registers[usize::from(slot)] = unsafe { read(kept, stack) };
+        }
+        runtime.budget = runtime.budget.wrapping_sub(again.cost as i32);
+        (runtime.pc, runtime.context) = (again.at.pc, again.at.context);
+        (runtime.site, runtime.next) = (Out::ELSEWHERE, Next::Interpret);
+        return runtime.left;
+    }
+    runtime.base + miss.back as usize
 }
 
 /// Where a block stopped.
@@ -754,12 +870,22 @@ enum Body {
     Generated(u32),
 }
 
+#[derive(Default)]
 struct Recorded {
     block: Block,
     // How often it ran. None: there can be no code for it.
     runs: Option<u32>,
     // Which of its operations missed their region meanwhile.
-    missed: Box<[bool]>,
+    missed: Vec<bool>,
+}
+
+// Most blocks are shorter. If every one kept the memory of the longest that was
+// ever there, `MOST_OPERATIONS` would limit nothing.
+const MOST_KEPT: usize = 64;
+
+fn small(recorded: Box<Recorded>) -> Option<Box<Recorded>> {
+    (recorded.block.room() <= MOST_KEPT && recorded.missed.capacity() <= MOST_KEPT)
+        .then_some(recorded)
 }
 
 /// Small, for every run looks at one.
@@ -805,8 +931,11 @@ pub struct Compiler {
     // For generated code, see `Burst`.
     bursts: Box<[[u8; 32]]>,
     stats: Stats,
-    // Kept for the memory it has.
+    // Both kept for the memory they have. A block takes several pieces, and
+    // getting them took longer than recording it.
     builder: Builder,
+    #[allow(clippy::vec_box, reason = "blocks have them in boxes")]
+    spare: Vec<Box<Recorded>>,
     // How often blocks had to go because a word changed.
     changes: HashMap<u32, u32, Spread>,
 }
@@ -913,6 +1042,7 @@ impl Compiler {
             values: Vec::new(),
             bursts: vec![[0; 32]; MOST_BURSTS as usize].into(),
             stats: Stats::default(),
+            spare: Vec::new(),
             builder: Builder::default(),
             changes: HashMap::default(),
         }
@@ -942,13 +1072,27 @@ impl Compiler {
         for id in 0..self.blocks.len() {
             self.vacate(self.blocks[id].at);
         }
-        self.blocks.clear();
+        for block in self.blocks.drain(..) {
+            if let Body::Recorded(recorded) = block.body {
+                self.spare.extend(small(recorded));
+            }
+        }
         self.by_start.clear();
         self.by_page.clear();
         self.sites.clear();
         self.recorded.clear();
         self.operations = 0;
         self.stats.emptied += 1;
+    }
+
+    /// Sum of the largest block buffers, including spares.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> usize {
+        let used = self.blocks.iter().filter_map(|block| match &block.body {
+            Body::Recorded(recorded) => Some(recorded),
+            _ => None,
+        });
+        used.chain(&self.spare).map(|r| r.block.room()).sum()
     }
 
     // Have nothing go to the code for `at` by itself any more.
@@ -1094,25 +1238,34 @@ impl Compiler {
         let mut builder = std::mem::take(&mut self.builder);
         builder.reset(self.layout.slots, self.layout.lines, at.context);
         translate(machine, &builder);
-        let block = builder.block();
+        let mut recorded = self.keep(&mut builder);
+        let block = &recorded.block;
         let variable = |at: &u32| self.changes.get(at).is_some_and(|&n| n >= OFTEN);
         let read: Vec<u32> = block.constants.iter().copied().filter(variable).collect();
         let regions = self.layout.regions.iter();
         let home = regions.zip(0..).find(|(region, _)| region.holds_code);
         if let (false, false, Some((region, i))) = (read.is_empty(), block.ops.is_empty(), home) {
-            let held = block.clone();
             builder.reset(self.layout.slots, self.layout.lines, at.context);
             builder.read_first(&read, (i, region.value));
             translate(machine, &builder);
-            if !builder.block().stands_for(&held) {
-                let id = self.add(at, &held, machine.parts().code_map);
-                self.builder = builder;
-                return id;
+            if builder.block().stands_for(&recorded.block) {
+                self.spare.extend(small(recorded));
+                recorded = self.keep(&mut builder);
             }
         }
-        let id = self.add(at, builder.block(), machine.parts().code_map);
         self.builder = builder;
-        id
+        self.add(at, recorded, machine.parts().code_map)
+    }
+
+    // What the builder has recorded, in the memory of a block that is no longer
+    // needed if there is one. The builder keeps its own, which fits the largest.
+    fn keep(&mut self, builder: &mut Builder) -> Box<Recorded> {
+        let mut recorded = self.spare.pop().unwrap_or_default();
+        recorded.block.copy(builder.block());
+        recorded.runs = Some(0);
+        recorded.missed.clear();
+        recorded.missed.resize(recorded.block.ops.len(), false);
+        recorded
     }
 
     // The code for `at`, if generated code could go there by itself. Unlike
@@ -1175,7 +1328,8 @@ impl Compiler {
         }
     }
 
-    fn add(&mut self, at: At, block: &Block, map: &mut CodeMap) -> u32 {
+    fn add(&mut self, at: At, recorded: Box<Recorded>, map: &mut CodeMap) -> u32 {
+        let block = &recorded.block;
         assert!(
             matches!(block.ops.last(), None | Some(Op::Exit(_))),
             "the block at {:#x} was recorded without an exit",
@@ -1185,26 +1339,21 @@ impl Compiler {
         if self.blocks.len() >= MOST_BLOCKS {
             self.clear(map);
         }
-        let body = if block.ops.is_empty() {
+        self.make_room(block.ops.len(), map);
+        let id = self.insert(at, block, map);
+        if block.ops.is_empty() {
             self.stats.declined += 1;
-            Body::Declined
+            self.spare.extend(small(recorded));
         } else {
             self.stats.recorded += 1;
-            Body::Recorded(Box::new(Recorded {
-                block: block.clone(),
-                runs: Some(0),
-                missed: vec![false; block.ops.len()].into(),
-            }))
-        };
-        self.insert(at, body, block, map)
+            self.recorded.push_back(id);
+            self.blocks[id as usize].body = Body::Recorded(recorded);
+        }
+        id
     }
 
-    fn insert(&mut self, at: At, body: Body, block: &Block, map: &mut CodeMap) -> u32 {
+    fn insert(&mut self, at: At, block: &Block, map: &mut CodeMap) -> u32 {
         let id = self.blocks.len() as u32;
-        if let Body::Recorded(recorded) = &body {
-            self.make_room(recorded.block.ops.len(), map);
-            self.recorded.push_back(id);
-        }
         for &(start, end) in &block.sources {
             map.mark(start, end);
         }
@@ -1221,7 +1370,7 @@ impl Compiler {
         }
         self.blocks.push(Compiled {
             at,
-            body,
+            body: Body::Declined,
             longest: block.longest(),
             sources: block.sources.clone(),
             read: block.read.clone(),
@@ -1289,7 +1438,7 @@ impl Compiler {
         let mut id = id;
         if matches!(emitted, Err(Refused::Full)) {
             self.clear(map);
-            id = self.insert(at, Body::Declined, block, map);
+            id = self.insert(at, block, map);
             emitted = self.code.emit(at, block, missed, &self.layout, 0);
         }
         self.blocks[id as usize].body = if let Ok(entry) = emitted {
@@ -1301,6 +1450,7 @@ impl Compiler {
             let sites = self.code.sites().iter();
             self.sites
                 .extend(sites.map(|&way| Site { way, linked: false }));
+            self.spare.extend(small(recorded));
             Body::Generated(entry)
         } else {
             // It must not start to behave in another way now.
@@ -1361,6 +1511,7 @@ impl Compiler {
         let body = std::mem::replace(&mut block.body, Body::Declined);
         if let Body::Recorded(recorded) = body {
             self.operations -= recorded.block.ops.len();
+            self.spare.extend(small(recorded));
         }
         for site in std::mem::take(&mut block.incoming) {
             let site = &mut self.sites[site as usize];
