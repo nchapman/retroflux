@@ -410,7 +410,7 @@ const TABS: [&str; 3] = ["Appearance", "Display", "General"];
 pub(super) struct Picker {
     tabs: [Vec<Message>; 3],
     tab: usize,
-    /// Name of the library folder, if the player can change it here.
+    /// Name of the Retroflux folder, if the player can change it here.
     folder: Option<String>,
     root: ListState,
     panel: Option<(Panel, ListState)>,
@@ -609,7 +609,7 @@ impl Picker {
             Message::AppOption(AppSetting::GameTransition) => {
                 "Choose the effect when launching or quitting a game."
             }
-            Message::LibraryFolder => "Choose where Retroflux finds games and keeps saves.",
+            Message::LibraryFolder => "Your games, saves and BIOS files live here.",
             _ => "",
         };
         let reset = match self.selected() {
@@ -627,7 +627,7 @@ impl Picker {
                 Message::Themes => CleanRow::new("Theme", action)
                     .trailing(Trailing::Value(themes.name(current, options).into())),
                 Message::LibraryFolder => {
-                    return CleanRow::new("Library Folder", action).trailing(Trailing::Value(
+                    return CleanRow::new("Retroflux Folder", action).trailing(Trailing::Value(
                         self.folder.clone().unwrap_or_default().into(),
                     ));
                 }

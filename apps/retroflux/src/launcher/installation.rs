@@ -27,6 +27,13 @@ fn cores(executable: &Path) -> PathBuf {
     }
 }
 
+fn describe(folder: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| folder.strip_prefix(home).ok()) {
+        Some(inside) => Path::new("~").join(inside).display().to_string(),
+        None => folder.display().to_string(),
+    }
+}
+
 pub fn find() -> crate::AppResult<Installation> {
     let user = std::env::home_dir()
         .filter(|path| path.is_absolute())
@@ -38,12 +45,21 @@ pub fn find() -> crate::AppResult<Installation> {
         home: user.join("Retroflux"),
         storage_access: true,
         choosing: false,
+        shows_folders: true,
+        describe: |folder| describe(folder, std::env::home_dir().as_deref()),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_at_home_are_shown_the_short_way() {
+        let show = |path: &str| describe(Path::new(path), Some(Path::new("/Users/me")));
+        assert_eq!(show("/Users/me/Retroflux"), "~/Retroflux");
+        assert_eq!(show("/Volumes/Games/Retroflux"), "/Volumes/Games/Retroflux");
+    }
 
     #[test]
     fn cores_follow_the_app_bundle_or_the_plain_executable() {

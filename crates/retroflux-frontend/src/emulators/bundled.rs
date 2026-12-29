@@ -90,6 +90,14 @@ pub(crate) fn starter_systems(installed: impl Fn(&str) -> bool) -> Vec<&'static 
         .collect()
 }
 
+/// Whether Retroflux has its own emulator for a system's folder name.
+pub(crate) fn plays(folder: &str) -> bool {
+    CORES
+        .iter()
+        .flat_map(|(_, systems, _)| systems.iter())
+        .any(|system| system.eq_ignore_ascii_case(folder))
+}
+
 /// A trusted override can select only known IDs in the application directory.
 pub fn is_bundled_id(id: &str) -> bool {
     id == "retroflux_pico" || CORES.iter().any(|&(known, _, _)| known == id)

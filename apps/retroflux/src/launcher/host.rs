@@ -318,6 +318,17 @@ impl Launcher {
         match self.frontend.input(event) {
             Some(Request::Launch(launch)) => self.launch(launch),
             Some(Request::ChooseFolder) => self.choose_folder(),
+            // Only a macOS installation offers this.
+            Some(Request::ShowFolder(folder)) => {
+                match std::process::Command::new("/usr/bin/open")
+                    .arg(folder)
+                    .spawn()
+                {
+                    // Reap it without holding up the window.
+                    Ok(mut open) => drop(std::thread::spawn(move || open.wait())),
+                    Err(error) => retroflux_core::log!("Could not show the folder: {error}"),
+                }
+            }
             // Desktop systems ask for access when a folder is opened.
             Some(Request::StorageAccess) => self.input(Event::StorageAccess(true)),
             None => (),
@@ -331,7 +342,7 @@ impl Launcher {
         self.folder = Some(receive);
         // AppKit needs the main thread to open the panel, not to wait for it.
         let panel = rfd::AsyncFileDialog::new()
-            .set_title("Choose Games Folder")
+            .set_title("Choose Retroflux Folder")
             .set_can_create_directories(true)
             .set_parent(&self.window)
             .pick_folder();
@@ -347,7 +358,7 @@ impl Launcher {
     #[cfg(not(target_os = "macos"))]
     fn choose_folder(&mut self) {
         self.input(Event::Folder(Err(
-            "Start Retroflux with a library folder on this system.".into(),
+            "Start Retroflux with the path to your Retroflux folder on this system.".into(),
         )));
     }
 

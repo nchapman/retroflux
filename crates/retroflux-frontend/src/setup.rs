@@ -1,14 +1,14 @@
-//! Choosing where games live: first launch, a library that has gone missing,
-//! and changing folders later. The frontend decides when to ask the host for
-//! a folder or permission. The host only reports what the system answered.
+//! Setting up the one Retroflux folder that holds games, saves and BIOS files:
+//! first launch, a folder that has gone missing, and changing it later. The
+//! frontend decides when to ask the host for a folder or permission. The host
+//! only reports what the system answered.
 use std::path::{Path, PathBuf};
 
 use retroflux_ui::clean::{Header, Hint, Icon, Row, Screen, Style};
 use retroflux_ui::{Color, Frame, ListState, Navigation, Ui, Viewport};
 
 use crate::emulators::InstalledCores;
-use crate::environment::location::{Contents, Location, Opened, inspect};
-use crate::environment::{Root, directory_exists};
+use crate::environment::location::{Location, Opened, Picked, has_roms, inspect};
 use crate::menu::{Message, Movement};
 use crate::{AppResult, Request};
 
@@ -18,30 +18,42 @@ pub struct Installation {
     /// App-owned storage for settings and history.
     pub data: PathBuf,
     pub cores: InstalledCores,
-    /// Where a new library goes unless the player picks another folder.
+    /// Where to look for a folder left by an earlier installation. It is at the
+    /// top of the player's own storage. A new one is never made without asking.
     pub home: PathBuf,
     /// Whether the app can already use ordinary paths in shared storage.
     pub storage_access: bool,
     /// The system ended the app while its folder picker was open. The answer
     /// follows as an ordinary event.
     pub choosing: bool,
+    /// The host can open a folder in the system's file manager.
+    pub shows_folders: bool,
+    /// Name a folder the way this system's own screens do.
+    pub describe: fn(&Path) -> String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
-    Choose,
-    Home,
+    /// Explain where a new folder can go.
+    New,
+    /// Pick a folder, either to fill in or that is already set up.
+    Choose {
+        new: bool,
+    },
+    /// Use the folder left by an earlier installation.
+    Found,
     Retry,
     /// Continue to the system's permission screen.
     Allow,
-    /// Use the picked folder as a new library, or only for games.
-    CreateHere,
-    UseGames,
+    /// Set up the folder on the confirmation page.
+    Create,
+    /// Show the folder in the system's file manager.
+    Show,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Waiting {
-    Folder,
+    Folder { new: bool },
     Access(Action),
 }
 
@@ -49,11 +61,13 @@ enum Waiting {
 enum Page {
     #[default]
     Start,
-    Access(Action),
-    Picked {
-        folder: PathBuf,
-        games: bool,
-    },
+    New,
+    /// Ask for permission, then return to the page and continue.
+    Access(Action, Box<Page>),
+    /// Confirm where the folder goes when the player may not expect it.
+    Confirm(PathBuf),
+    /// A new folder is set up. Wait for games before opening the library.
+    Ready,
 }
 
 pub(crate) enum Outcome {
@@ -91,7 +105,7 @@ impl Setup {
                 retroflux_core::log!("Could not read the library location: {error}");
                 (
                     None,
-                    Some("Your saved library folder couldn't be read. Choose it again."),
+                    Some("Your settings couldn't be read. Choose your Retroflux folder again."),
                 )
             }
         };
@@ -107,7 +121,7 @@ impl Setup {
         };
         // Without access Android can still list folders but hides the games.
         if setup.location.is_some() && !setup.installation.storage_access {
-            setup.go(Page::Access(Action::Retry));
+            setup.go(Page::Access(Action::Retry, Box::default()));
             return (setup, None);
         }
         let opened = setup.location.as_ref().and_then(|location| {
@@ -121,7 +135,8 @@ impl Setup {
         }
         if setup.installation.choosing {
             setup.show();
-            setup.waiting = Some(Waiting::Folder);
+            // Which button opened it is lost, so confirm before creating anything.
+            setup.waiting = Some(Waiting::Folder { new: false });
         }
         (setup, opened)
     }
@@ -138,7 +153,7 @@ impl Setup {
     pub fn label(&self) -> String {
         self.location
             .as_ref()
-            .map(|location| name(location.shown()))
+            .map(|location| name(&location.folder))
             .unwrap_or_default()
     }
 
@@ -168,6 +183,9 @@ impl Setup {
     pub fn back(&mut self) -> Outcome {
         if self.waiting.take().is_some() {
             self.cursor = ListState::default();
+        } else if matches!(self.page, Page::Ready) {
+            self.go(Page::Start);
+            return self.apply(Action::Retry);
         } else if !matches!(self.page, Page::Start) {
             self.go(Page::Start);
         } else if self.open {
@@ -193,72 +211,72 @@ impl Setup {
             return Outcome::None;
         }
         let action = match (&self.page, action) {
-            (Page::Access(next), Action::Allow) => {
+            (Page::Access(next, _), Action::Allow) => {
                 self.waiting = Some(Waiting::Access(*next));
                 self.cursor = ListState::default();
                 return Outcome::Request(Request::StorageAccess);
             }
             (_, action) => action,
         };
-        if !self.installation.storage_access && action != Action::Allow {
-            self.go(Page::Access(action));
+        if action == Action::New {
+            self.go(Page::New);
             return Outcome::None;
         }
-        let result = match action {
-            Action::Choose => {
-                self.waiting = Some(Waiting::Folder);
+        if !self.installation.storage_access && action != Action::Allow {
+            let page = std::mem::take(&mut self.page);
+            self.go(Page::Access(action, Box::new(page)));
+            return Outcome::None;
+        }
+        match action {
+            Action::Choose { new } => {
+                self.waiting = Some(Waiting::Folder { new });
                 self.note = None;
                 self.cursor = ListState::default();
-                return Outcome::Request(Request::ChooseFolder);
+                Outcome::Request(Request::ChooseFolder)
             }
-            Action::Home => self.adopt(Location {
-                files: self.installation.home.clone(),
-                games: None,
-            }),
-            Action::Retry => match self.location.clone() {
-                Some(location) => location.open(&self.installation.cores),
-                None => return Outcome::None,
+            Action::Found => self.adopt(self.installation.home.clone()),
+            Action::Create => match &self.page {
+                Page::Confirm(folder) => self.adopt(folder.clone()),
+                _ => Outcome::None,
             },
-            Action::CreateHere | Action::UseGames => {
-                let Page::Picked { folder, .. } = &self.page else {
-                    return Outcome::None;
-                };
-                let folder = folder.clone();
-                self.adopt(if action == Action::UseGames {
-                    self.separate(folder)
-                } else {
-                    Location {
-                        files: folder,
-                        games: None,
-                    }
-                })
-            }
-            Action::Allow => return Outcome::None,
-        };
-        self.finish(result)
-    }
-
-    /// Games stay where they are. BIOS files and saves need a folder of their
-    /// own; creating them beside the games would write outside the choice.
-    fn separate(&self, games: PathBuf) -> Location {
-        let home = &self.installation.home;
-        let own = home.canonicalize().is_ok_and(|home| {
-            games.parent() == Some(&home) && name(&games).eq_ignore_ascii_case("ROMs")
-        });
-        Location {
-            files: home.clone(),
-            games: (!own).then_some(games),
+            Action::Retry => match &self.location {
+                Some(location) => {
+                    let opened = location.open(&self.installation.cores);
+                    self.finish(opened)
+                }
+                None => Outcome::None,
+            },
+            Action::Show => match &self.location {
+                Some(location) => Outcome::Request(Request::ShowFolder(location.folder.clone())),
+                None => Outcome::None,
+            },
+            Action::New | Action::Allow => Outcome::None,
         }
     }
 
-    /// Prepare and open a new choice before recording it. On any failure the
+    /// Prepare and open a folder before recording it. On any failure the
     /// current library and the saved location stay as they were.
-    fn adopt(&mut self, location: Location) -> AppResult<Opened> {
-        location.create(&self.installation.cores)?;
-        let opened = location.open(&self.installation.cores)?;
-        location.save(&self.installation.data)?;
-        self.location = Some(location);
-        Ok(opened)
+    fn adopt(&mut self, folder: PathBuf) -> Outcome {
+        let location = Location { folder };
+        let result = (|| {
+            let new = location.create(&self.installation.cores)?;
+            let opened = location.open(&self.installation.cores)?;
+            location.save(&self.installation.data)?;
+            Ok((new, opened))
+        })();
+        match result {
+            Ok((new, opened)) => {
+                self.location = Some(location);
+                if !new {
+                    return self.finish(Ok(opened));
+                }
+                // Opening again after this page finds games added meanwhile.
+                self.open = false;
+                self.go(Page::Ready);
+                Outcome::None
+            }
+            Err(error) => self.finish(Err(error)),
+        }
     }
 
     fn finish(&mut self, result: AppResult<Opened>) -> Outcome {
@@ -283,7 +301,11 @@ impl Setup {
         };
         self.waiting = None;
         if granted {
-            self.go(Page::Start);
+            let page = match std::mem::take(&mut self.page) {
+                Page::Access(_, page) => *page,
+                page => page,
+            };
+            self.go(page);
             return self.apply(next);
         }
         self.note = Some("Access is still off, so Retroflux can't use your folders yet.".into());
@@ -292,82 +314,102 @@ impl Setup {
 
     /// A late answer to a request that the player gave up on is ignored.
     pub fn folder(&mut self, picked: Result<Option<PathBuf>, String>) -> Outcome {
-        if self.waiting != Some(Waiting::Folder) {
+        let Some(Waiting::Folder { new }) = self.waiting else {
             return Outcome::None;
-        }
+        };
         self.waiting = None;
         let folder = match picked {
             Ok(Some(folder)) => folder,
             Ok(None) => return Outcome::None,
-            Err(error) => {
-                self.note = Some(error);
-                return Outcome::None;
-            }
+            Err(error) => return self.reject(error),
         };
-        self.go(Page::Start);
-        let inspected = Root::open(&folder)
-            .and_then(|root| Ok((root.path().to_owned(), inspect(root.path())?)));
-        match inspected {
-            Ok((folder, Contents::Library)) => {
-                let result = self.adopt(Location {
-                    files: folder,
-                    games: None,
-                });
-                return self.finish(result);
-            }
-            Ok((folder, Contents::System)) => {
-                self.note = Some(format!(
-                    "“{}” holds games for one system. Choose the folder that contains it.",
+        match inspect(&folder, self.installation.home.parent()) {
+            Ok(Picked::Library(folder)) => return self.adopt(folder),
+            Ok(Picked::Fill(folder)) if new => return self.adopt(folder),
+            Ok(Picked::Fill(folder) | Picked::Inside(folder)) => self.go(Page::Confirm(folder)),
+            Ok(Picked::Games) => {
+                return self.reject(format!(
+                    "“{}” is for games only. Make or choose a separate Retroflux folder, then copy your games into it.",
                     name(&folder)
                 ));
             }
-            Ok((folder, contents)) => self.go(Page::Picked {
-                folder,
-                games: contents == Contents::Games,
-            }),
-            Err(error) => self.note = Some(error.to_string()),
+            Err(error) => return self.reject(error.to_string()),
         }
         Outcome::None
     }
 
-    fn text(&self) -> (String, String) {
-        let home = self.installation.home.display();
+    /// Explain why a folder can't be used. The one offered for confirmation
+    /// before it would seem to be the one that the note is about.
+    fn reject(&mut self, note: String) -> Outcome {
+        if matches!(self.page, Page::Confirm(_)) {
+            self.go(Page::New);
+        }
+        self.note = Some(note);
+        Outcome::None
+    }
+
+    /// Reinstalling finds the old folder. Say so instead of offering a new one.
+    fn found(&self) -> bool {
+        has_roms(&self.installation.home).unwrap_or(false)
+    }
+
+    fn text(&self) -> (&'static str, String) {
+        let describe = self.installation.describe;
+        let home = describe(&self.installation.home);
         match (self.waiting, &self.page) {
-            (Some(Waiting::Folder), _) => (
-                "Choose a folder".into(),
-                "Pick your games folder in the window that opened.".into(),
+            (Some(Waiting::Folder { new: true }), _) => (
+                "Choose a folder",
+                "Make a folder called Retroflux in the window that opened, then choose it.".into(),
+            ),
+            (Some(Waiting::Folder { new: false }), _) => (
+                "Choose your Retroflux folder",
+                "Choose your Retroflux folder in the window that opened.".into(),
             ),
             (Some(Waiting::Access(_)), _) => (
-                "Allow file access".into(),
+                "Allow file access",
                 "Turn on file access for Retroflux, then come back here.".into(),
             ),
-            (None, Page::Access(_)) => (
-                "Allow file access".into(),
-                "Retroflux needs your permission to read your games and keep saves in a folder you can reach. Turn it on in the next screen, then come back.".into(),
+            (None, Page::Access(..)) => (
+                "Allow file access",
+                "Retroflux needs this to play games and keep saves in your Retroflux folder. Turn it on in the next screen, then come back.".into(),
             ),
-            (None, Page::Picked { folder, games: true }) => (
-                name(folder),
-                format!("Found games sorted by system. BIOS files and saves will go in {home}."),
+            (None, Page::New) => (
+                "New Retroflux folder",
+                "Pick where to keep your games, such as an SD card or a drive with plenty of space. Make a folder called Retroflux there, then choose it.".into(),
             ),
-            (None, Page::Picked { folder, games: false }) => (
-                name(folder),
-                "No system folders here yet. Start a library with folders for ROMs, BIOS files and saves, or use this folder only for games.".into(),
+            (None, Page::Confirm(folder)) => (
+                "Set up Retroflux here?",
+                format!("We'll set up {} for your games, saves and BIOS files.", describe(folder)),
             ),
+            (None, Page::Ready) => {
+                let folder = self.location.as_ref().map(|l| describe(&l.folder));
+                (
+                    "Add your games",
+                    format!(
+                        "Copy your games into {}/ROMs, in the folder for their system. BIOS files go in the BIOS folder beside it.",
+                        folder.unwrap_or_default()
+                    ),
+                )
+            }
             (None, Page::Start) => match &self.location {
                 Some(location) if self.open => (
-                    "Library folder".into(),
-                    format!("Your games are in {}.", location.shown().display()),
+                    "Retroflux folder",
+                    format!("Your games, saves and BIOS files are in {}.", describe(&location.folder)),
                 ),
                 Some(location) => (
-                    "Library not found".into(),
+                    "Can't open your folder",
                     format!(
-                        "Can't open {}. If it's on a card or drive, connect it and try again.",
-                        location.shown().display()
+                        "{} isn't available. If it's on a card or drive, connect it and try again.",
+                        describe(&location.folder)
                     ),
                 ),
+                None if self.found() => (
+                    "Welcome back",
+                    format!("We found your Retroflux folder at {home}."),
+                ),
                 None => (
-                    "Welcome to Retroflux".into(),
-                    "Choose the folder where you keep your games, or start with a new one.".into(),
+                    "Welcome to Retroflux",
+                    "Your games, saves and BIOS files live together in one Retroflux folder. You choose where it goes.".into(),
                 ),
             },
         }
@@ -379,41 +421,53 @@ impl Setup {
         if self.waiting.is_some() {
             return vec![("Cancel", Icon::Back, Message::Back)];
         }
+        let show = self
+            .installation
+            .shows_folders
+            .then(|| row("Show Folder", Icon::Folder, Show));
         match &self.page {
-            Page::Access(_) => vec![
+            Page::Access(..) => vec![
                 row("Continue", Icon::Check, Allow),
                 ("Not Now", Icon::Back, Message::Back),
             ],
-            Page::Picked { games, .. } => {
-                let mut rows = vec![
-                    row("Use for Games", Icon::Folder, UseGames),
-                    row("Create a Library Here", Icon::Plus, CreateHere),
-                ];
-                if !games {
-                    rows.reverse();
-                }
-                rows.push(row("Choose Another Folder", Icon::Search, Choose));
-                rows
-            }
+            Page::New => vec![row("Choose a Location", Icon::Folder, Choose { new: true })],
+            Page::Confirm(_) => vec![
+                row("Set Up Here", Icon::Check, Create),
+                row("Choose Another Folder", Icon::Folder, Choose { new: true }),
+            ],
+            Page::Ready => show
+                .into_iter()
+                .chain([row("Done", Icon::Check, Retry)])
+                .collect(),
             Page::Start => {
                 let mut rows = Vec::new();
-                if self.location.is_some() && !self.open {
-                    rows.push(row("Try Again", Icon::Reset, Retry));
-                }
-                rows.push(row("Choose Games Folder", Icon::Folder, Choose));
-                let home = &self.installation.home;
-                if self
-                    .location
-                    .as_ref()
-                    .is_none_or(|l| l.files != *home || l.games.is_some())
-                {
-                    // Reinstalling finds the old folder; say so before using it.
-                    let exists = directory_exists(&home.join("ROMs")).unwrap_or(false);
-                    rows.push(if exists {
-                        row("Use Retroflux Folder", Icon::Layers, Home)
+                if self.location.is_some() {
+                    rows.extend(if self.open {
+                        show
                     } else {
-                        row("Create Retroflux Folder", Icon::Plus, Home)
+                        Some(row("Try Again", Icon::Reset, Retry))
                     });
+                    rows.push(row(
+                        "Use Another Retroflux Folder",
+                        Icon::Layers,
+                        Choose { new: false },
+                    ));
+                    rows.push(row("Set Up a New Folder", Icon::Plus, New));
+                } else if self.found() {
+                    rows.push(row("Use This Folder", Icon::Check, Found));
+                    rows.push(row(
+                        "Choose a Different One",
+                        Icon::Folder,
+                        Choose { new: false },
+                    ));
+                    rows.push(row("Set Up a New Folder", Icon::Plus, New));
+                } else {
+                    rows.push(row("Set Up a New Folder", Icon::Plus, New));
+                    rows.push(row(
+                        "I Already Have One",
+                        Icon::Folder,
+                        Choose { new: false },
+                    ));
                 }
                 rows
             }
@@ -430,7 +484,7 @@ impl Setup {
         let mut screen = Screen::with_accent(ui, viewport, Style::Settings, accent);
         let (title, text) = self.text();
         screen.header(Header {
-            title: &title,
+            title,
             context: "Retroflux",
             icon: Icon::Folder,
             ..header

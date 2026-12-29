@@ -32,6 +32,7 @@ impl Root {
             let Some(text) = name.to_str() else { continue };
             if let Some(key) = [
                 "ROMs",
+                "Retroflux",
                 "ES-DE",
                 "Theme",
                 "Themes",
@@ -127,14 +128,9 @@ impl Root {
         if !directory_exists(&root)? {
             return Err(format!("Missing ROMs directory: {}", root.display()).into());
         }
-        self.library_at(root)
-    }
-
-    /// Browse games kept in a folder that the player chose separately.
-    pub(crate) fn library_at(&self, games: PathBuf) -> AppResult<Library> {
         let data = self.directory("ES-DE")?;
         Ok(Library {
-            root: games,
+            root,
             options: retroflux_library::ListingOptions {
                 data_dir: Some(data),
             },

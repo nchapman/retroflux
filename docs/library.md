@@ -17,23 +17,28 @@ write gamelists, but **favoriting or playing a game updates the shared
 library**. Without a root, the launcher runs its generated demo; on macOS it
 opens the folder you chose in the app.
 
-## Choose a folder in the app
+## Set up your Retroflux folder
 
-The [macOS app](macos.md) and [Android app](android.md) ask for a folder on
-first launch and remember it. You can choose:
+Games, saves and BIOS files live together in **one Retroflux folder**. On first
+launch, the [macOS app](macos.md) and [Android app](android.md) offer to:
 
-- **A library** that contains `ROMs/`. Retroflux uses it as is.
-- **A folder of games sorted by system**, such as `gb/` and `snes/`. The games
-  stay there. Saves and system files go in the `Retroflux` folder in your home
-  folder or internal storage.
-- **Another folder**, or the suggested `Retroflux` folder. Retroflux creates `ROMs/`
-  with a folder for each system its installed cores can play, plus `BIOS/`, `Saves/`
-  and `States/`.
+- **Set up a new folder.** In the system's folder picker, go where you want to
+  keep your games, make a folder called `Retroflux` and choose it. The app adds
+  `BIOS/`, `Saves/`, `States/` and `ROMs/`, with a folder for each system its
+  installed cores can play. Then add your games.
+- **Use one you already have.** An existing folder opens as is, including one
+  copied from another device. Only missing folders are added.
+
+Setup never replaces files. If you pick a folder with other things in it, such as
+`Documents`, the app asks to create `Retroflux` inside. It doesn't use a folder of
+games on its own: copy those games into `ROMs/`. After reinstalling, the app finds
+`Retroflux` if it is in your home folder or at the top of internal storage.
+If it is anywhere else, choose it again.
 
 **The app loads only the cores installed with it.** Unlike `retroflux ui ROOT`,
-choosing a folder doesn't authorize its `Cores/` or `retroflux.toml`. To move
-later, open App Settings → **General** → **Library Folder**. This changes where
-Retroflux looks; it doesn't move your files.
+choosing a folder doesn't authorize its `Cores/` or `retroflux.toml`. To use
+another folder, open App Settings → **General** → **Retroflux Folder**. This changes
+where Retroflux looks; it doesn't move your files.
 
 ## Library layout
 

@@ -94,6 +94,9 @@ impl Host {
             home: shared.join("Retroflux"),
             storage_access: system::has_storage_access(app),
             choosing: system::is_choosing(app),
+            // Android has no dependable way to open a file manager at a path.
+            shows_folders: false,
+            describe: crate::storage::describe,
         };
         Ok(Self {
             frontend: Application::installed(Platform::Android, installation),
@@ -113,8 +116,7 @@ impl Host {
             Some(Request::Launch(launch)) => self.launch(app, launch),
             Some(Request::ChooseFolder) => {
                 if !system::choose_folder(app) {
-                    let error =
-                        "This device has no folder picker. Create a Retroflux folder instead.";
+                    let error = "This device has no folder picker. In a file manager, make a folder called Retroflux in internal storage with a folder called ROMs inside. Then open Retroflux again.";
                     self.dispatch(app, Event::Folder(Err(error.into())));
                 }
             }
@@ -124,7 +126,7 @@ impl Host {
                     self.dispatch(app, Event::StorageAccess(false));
                 }
             }
-            None => (),
+            Some(Request::ShowFolder(_)) | None => (),
         }
         self.dirty = true;
     }
