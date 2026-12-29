@@ -154,7 +154,8 @@ def run_case(args, case):
     name = case['id']
     directory = args.output / 'cases' / name
     status = directory / 'result.json'
-    if args.stop.is_set():
+    # A failed worker stops new spending, not validation of earlier captures.
+    if args.stop.is_set() and not status.exists():
         return None
     directory.mkdir(parents=True, exist_ok=True)
     content_hash = checksum(case['content'])
@@ -170,7 +171,7 @@ def run_case(args, case):
                 raise ValueError(f'{name}: completed files missing')
             check_receipt(directory, directory / previous['recording'])
             return previous
-        if not args.retry_failed:
+        if not args.retry_failed or args.stop.is_set():
             return previous
     result = {'id': name, 'status': 'failed'}
     try:
@@ -267,7 +268,8 @@ def main():
     parser.add_argument('--mode', choices=['live', 'auto', 'replay'], default='live')
     parser.add_argument('--option', action='append', default=[])
     parser.add_argument('--controller', action='append', default=[])
-    parser.add_argument('--jobs', type=int, choices=range(1, 9), default=1)
+    parser.add_argument('--jobs', type=int, choices=range(1, 33), default=1, metavar='N',
+                        help='concurrent games after pilot approval (1–32, default 1)')
     parser.add_argument('--decisions', type=int, default=96)
     parser.add_argument('--hold', type=int, default=30)
     parser.add_argument('--research', action='store_true', help='allow paid OpenRouter guide requests')

@@ -307,7 +307,10 @@ The first run plays only the pilot (96 decisions × 30 frames by default).
 Watch `cases/first/route.rfr` on the reference and inspect `review.png`, a
 sampled fresh replay with one-based frame numbers. If you see interactive
 play, repeat the command with `--approve-pilot FRAME 'visible event'` and
-optionally `--jobs 4`. Use the actual frame and event. If not, keep the miss
+optionally `--jobs 8`. This runs up to eight games at once, not eight moves
+per game. Adjust `--jobs` (1–32, default 1) on resume without repinning. More
+workers can increase concurrent charges and provider rate-limit errors.
+Use the actual frame and event. If not, keep the miss
 and start a fresh trial. Later runs resume automatically. Use `--retry-failed`
 for failed steps only; it may incur another research charge. Never combine
 attempts. Use a new output directory for changed builds, settings or inputs.

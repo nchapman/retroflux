@@ -32,6 +32,12 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual(request['plugins'], [{'id': 'response-healing'}])
         self.assertEqual(parse_response(response())['guide'], guide())
 
+    def test_pinned_flash_requires_the_one_search_used_to_verify_a_guide(self):
+        req = request_for('Example', 'nes', campaign.router.FLASH)
+        self.assertEqual(req['model'], 'deepseek/deepseek-v4.1-flash-1214')
+        self.assertEqual(req['tool_choice'], 'required')
+        self.assertEqual(req['tools'][0]['parameters']['max_uses'], 1)
+
     def test_no_partial_json_or_unsubstantiated_search(self):
         for malformed in ('```json\n{}\n```', json.dumps(guide()) + '```', '{}'):
             data = response()
@@ -195,6 +201,59 @@ class CampaignTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'identifiers'):
                     campaign.guide_for(self.args, dict(self.rows[0], guide=override), folder)
                 self.assertFalse((folder / 'guide.json').exists())
+                lab.assert_not_called()
+
+    def cache_completed_cases(self):
+        rows = [*self.rows, dict(self.rows[1], id='third')]
+        self.manifest.write_text(json.dumps(rows))
+        for row in rows:
+            folder = self.output / 'cases' / row['id']
+            folder.mkdir(parents=True)
+            route = folder / 'route.rfr'
+            route.write_bytes(b'cached test fixture')
+            (folder / 'review.png').touch()
+            receipt = dict(file=route.name, sha256=campaign.checksum(route))
+            (folder / 'capture.json').write_text(json.dumps(receipt))
+            result = dict(id=row['id'], status='review', recording=route.name, frames=9,
+                          checksum='sample', replay='matched')
+            (folder / 'result.json').write_text(json.dumps(result))
+
+    def test_stopping_new_work_does_not_hide_a_previous_match_later_in_the_queue(self):
+        self.cache_completed_cases()
+        self.args.stop = campaign.threading.Event()
+        self.args.stop.set()
+        self.args.retry_failed = True
+        previous = campaign.run_case(self.args, campaign.cases(self.manifest)[-1])
+        self.assertIsNotNone(previous)
+        self.assertEqual(previous['replay'], 'matched')
+        self.assertEqual(previous['id'], 'third')
+
+    def test_approved_resume_uses_new_pool_size_and_keeps_completed_cases(self):
+        self.cache_completed_cases()
+        self.args.approve_pilot = ['9', 'jump']
+        for jobs in (8, 32):
+            self.args.jobs = jobs
+            with patch('playtest_campaign.ThreadPoolExecutor', wraps=campaign.ThreadPoolExecutor) as pool:
+                self.assertEqual(campaign.run(self.args), 0)
+                pool.assert_called_once_with(max_workers=jobs)
+            saved = json.loads((self.output / 'results.json').read_text())
+            self.assertEqual([r['id'] for r in saved], ['pilot', 'next', 'third'])
+            self.args.approve_pilot = None
+
+    def test_job_limits_and_pilot_gate(self):
+        argv = ['campaign', str(self.manifest), '--system', 'nes', '--core', str(self.args.core),
+                '--core-sha256', self.args.core_sha256, '--env-file', str(self.args.env_file),
+                '--output', str(self.output), '--lab', str(self.args.lab), '--approve-pilot', '1', 'jump']
+        for jobs in (1, 8, 16, 32, 0, 33):
+            with self.subTest(jobs=jobs), patch.object(sys, 'argv', argv + ['--jobs', str(jobs)]), \
+                    redirect_stderr(StringIO()) as errors, patch('subprocess.Popen') as lab:
+                if jobs in (0, 33):
+                    with self.assertRaises(SystemExit):
+                        campaign.main()
+                    self.assertIn('--jobs', errors.getvalue())
+                else:
+                    self.assertEqual(campaign.main(), 2)
+                    self.assertIn('review the pilot first', errors.getvalue())
                 lab.assert_not_called()
 
     def test_short_hold_rejected_before_research(self):
