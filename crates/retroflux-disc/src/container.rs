@@ -26,6 +26,32 @@ struct Input<R> {
     reader: BufReader<R>,
     position: u64,
     opening: Option<Snapshot>,
+    // chd 0.4.0 discards the I/O kind. Never retain reader-supplied text.
+    io_failure: Option<io::ErrorKind>,
+}
+
+impl<R: Read + Seek> Input<R> {
+    fn read_payload(&mut self, buf: &mut [u8]) -> io::Result<()> {
+        // chd 0.4.0 (chdfile.rs, read_compressed_in/read_uncompressed)
+        // calls read only once. Complete short reads and retry Interrupted.
+        if self.reader.buffer().len() >= buf.len() {
+            return self.reader.read_exact(buf);
+        }
+        if !self.reader.buffer().is_empty() {
+            // Refill from the payload start, not partway through it.
+            self.reader.seek(SeekFrom::Start(self.position))?;
+        }
+        if buf.len() < self.reader.capacity() {
+            if self.reader.read_exact(buf).is_ok() {
+                return Ok(());
+            }
+            // A refill may have failed beyond this payload, even after
+            // consuming a prefix. Retry only the requested range.
+            self.reader.seek(SeekFrom::Start(self.position))?;
+        }
+        // Bypass lookahead for the entire raw read, including short tails.
+        self.reader.get_mut().read_exact(buf)
+    }
 }
 
 impl<R: Read + Seek> Seek for Input<R> {
@@ -33,7 +59,10 @@ impl<R: Read + Seek> Seek for Input<R> {
         // chd 0.4.0 seeks before every payload, even contiguous ones. Keep
         // unread bytes on that exact seek, not across jumps or retries.
         if to != SeekFrom::Start(self.position) || self.reader.buffer().is_empty() {
-            self.position = self.reader.seek(to)?;
+            self.position = self
+                .reader
+                .seek(to)
+                .inspect_err(|err| self.io_failure = Some(err.kind()))?;
         }
         Ok(self.position)
     }
@@ -61,22 +90,10 @@ impl<R: Read + Seek> Read for Input<R> {
             self.position += n as u64;
             return Ok(n);
         }
-        // The codec requires the entire payload in one read. Refill from its
-        // start rather than returning the short tail of the previous buffer.
-        let available = self.reader.buffer().len();
-        if available != 0 && available < buf.len() {
-            self.reader.seek(SeekFrom::Start(self.position))?;
-        }
-        let n = match self.reader.read(buf) {
-            Err(_) if buf.len() < self.reader.capacity() => {
-                // An I/O error beyond this payload must not poison it.
-                self.reader.seek(SeekFrom::Start(self.position))?;
-                self.reader.get_mut().read(buf)?
-            }
-            result => result?,
-        };
-        self.position += n as u64;
-        Ok(n)
+        self.read_payload(buf)
+            .inspect_err(|err| self.io_failure = Some(err.kind()))?;
+        self.position += buf.len() as u64;
+        Ok(buf.len())
     }
 }
 
@@ -102,6 +119,7 @@ impl<R: Read + Seek> Decoder<R> {
                 reader: BufReader::with_capacity(2048, reader),
                 position: 0,
                 opening: Some(snapshot),
+                io_failure: None,
             };
             let mut image = chd::Chd::open(input, None).map_err(codec)?;
             image.inner().opening = None;
@@ -110,7 +128,9 @@ impl<R: Read + Seek> Decoder<R> {
                 compressed: Vec::new(),
             };
             for index in 0..header.hunks {
-                decoder.resolve(index, &header)?;
+                decoder
+                    .resolve(index, &header)
+                    .map_err(|err| invalid(format!("CHD hunk {index}: {err}")))?;
             }
             Ok((decoder, header, tracks))
         })
@@ -168,12 +188,20 @@ impl<R: Read + Seek> Decoder<R> {
     }
 
     pub(super) fn decode(&mut self, index: u32, header: &Header, out: &mut [u8]) -> io::Result<()> {
+        let mut resolved = index;
         guard(|| {
-            let resolved = self.resolve(index, header)?;
-            let mut hunk = self.image.hunk(resolved).map_err(codec)?;
-            let read = hunk
-                .read_hunk_in(&mut self.compressed, out)
-                .map_err(codec)?;
+            resolved = self.resolve(index, header)?;
+            let read = self
+                .image
+                .hunk(resolved)
+                .and_then(|mut hunk| hunk.read_hunk_in(&mut self.compressed, out))
+                .map_err(|err| invalid(format!("codec: {err}")))?;
+            if read != out.len() {
+                return Err(invalid(format!(
+                    "short decode: {read} of {} bytes",
+                    out.len()
+                )));
+            }
             // Match chd 0.4.0's verify_block_crc on the resolved physical hunk,
             // including padding. Its byte-at-a-time CRC dominates fast codecs.
             const CRC16: crc::Crc<u16, crc::Table<16>> =
@@ -183,20 +211,36 @@ impl<R: Read + Seek> Decoder<R> {
                 .map()
                 .get_entry(resolved as usize)
                 .ok_or_else(|| invalid("CHD reference outside map"))?;
-            let valid = match entry {
+            let (bits, expected, actual) = match entry {
                 MapEntry::LegacyEntry(e) => {
-                    e.hunk_crc().is_none_or(|crc| crc32fast::hash(out) == crc)
+                    let Some(crc) = e.hunk_crc() else {
+                        return Ok(());
+                    };
+                    (32, crc, crc32fast::hash(out))
                 }
-                MapEntry::V5Compressed(e) => CRC16.checksum(out) == e.hunk_crc(),
-                MapEntry::V5Uncompressed(_) => true,
+                MapEntry::V5Compressed(e) => {
+                    (16, u32::from(e.hunk_crc()), u32::from(CRC16.checksum(out)))
+                }
+                MapEntry::V5Uncompressed(_) => return Ok(()),
             };
-            if !valid {
-                return Err(codec(chd::Error::DecompressionError));
-            }
-            if read != out.len() {
-                return Err(invalid("short CHD hunk"));
+            if actual != expected {
+                return Err(invalid(format!(
+                    "CRC-{bits} mismatch (expected {expected:#x}, got {actual:#x})"
+                )));
             }
             Ok(())
+        })
+        .map_err(|err| {
+            let context = format!("CHD hunk {index} (resolved to {resolved})");
+            match self.image.inner().io_failure.take() {
+                // A hunk shorter than its validated extent is an invalid image,
+                // not an end-of-stream notification to the drive.
+                Some(io::ErrorKind::UnexpectedEof) => {
+                    invalid(format!("{context}: truncated payload"))
+                }
+                Some(kind) => io::Error::new(kind, format!("{context}: I/O: {kind}")),
+                None => invalid(format!("{context}: {err}")),
+            }
         })
     }
 }

@@ -5,6 +5,24 @@ use std::fs::File;
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 
+/// Lowercase ASCII alphanumeric extension, without a dot, for format dispatch.
+/// Does not read, seek, or verify the file. A hint never authorizes sibling
+/// access: use [`RelativeFile::from_file`] for that. Self-contained images need
+/// not have a recoverable name or extension.
+///
+/// On Apple platforms, Linux and Android, returns `NotFound` for a missing
+/// or unusable extension, or propagates the handle lookup error kind. Other
+/// hosts return `Unsupported`.
+pub fn extension_hint(file: &File) -> io::Result<String> {
+    handle_path(file)
+        .map_err(|err| io::Error::from(err.kind()))?
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no usable disc extension"))
+}
+
 /// An open image with its containing directory pinned for nested CUE lookups.
 #[derive(Debug)]
 pub struct RelativeFile {

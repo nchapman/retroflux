@@ -1,5 +1,5 @@
 use retroflux_disc::{Cue, CueSheet, Playlist, Position, SECTOR_BYTES, fingerprint, identity, msf};
-use std::io::{Cursor, Write};
+use std::io::{self, Cursor, ErrorKind, Write};
 
 fn bin(bytes: &[u8]) -> std::io::Result<std::fs::File> {
     let mut file = tempfile::tempfile()?;
@@ -68,6 +68,162 @@ fn cue_rejects_missing_misplaced_or_impossible_indexes() {
 }
 
 #[test]
+fn cue_diagnostics_locate_bad_directives_and_unfinished_declarations() {
+    const START: &str = "\u{feff}REM test\r\n\r\nFILE private/path.bin BINARY\r\n";
+    for (tail, location, reason) in [
+        ("", "line 3, FILE 1", "no tracks"),
+        ("FILE other.bin BINARY", "line 3, FILE 1", "no tracks"),
+        ("INDEX 01 00:00:00", "line 4, FILE 1", "missing CUE track"),
+        (
+            "TRACK 01",
+            "line 4, FILE 1, TRACK 1",
+            "missing CUE argument",
+        ),
+        ("TRACK 03 AUDIO", "line 4, FILE 1, TRACK 1", "consecutive"),
+        (
+            "TRACK 01 AUDIO\nINDEX 00 00:00:00",
+            "line 4, FILE 1, TRACK 1",
+            "INDEX 01",
+        ),
+        (
+            "TRACK 01 AUDIO\nTRACK 02 AUDIO",
+            "line 4, FILE 1, TRACK 1",
+            "INDEX 01",
+        ),
+        (
+            "TRACK 01 AUDIO\nINDEX 01 private",
+            "line 5, FILE 1, TRACK 1",
+            "time",
+        ),
+        (
+            "TRACK 01 AUDIO\nINDEX 01 00:00:00\nFILE \"private",
+            "line 6, FILE 2",
+            "unclosed",
+        ),
+        (
+            "TRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:00:00",
+            "line 6, FILE 1, TRACK 2",
+            "overlapping",
+        ),
+    ] {
+        let err = CueSheet::parse(&format!("{START}{tail}")).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+        assert!(!format!("{err:?}").contains("private"));
+        let message = err.to_string();
+        assert!(
+            message.contains(location) && message.contains(reason),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn a_trackless_file_keeps_its_simple_name_only_in_parse_diagnostics() {
+    let text = "FILE gone.bin BINARY\n";
+    let err = CueSheet::parse(text).unwrap_err();
+    assert!(err.to_string().contains("gone.bin"), "{err}");
+    let err = Cue::mount(text, |_| panic!("invalid sheet must not resolve")).unwrap_err();
+    assert!(!err.to_string().contains("gone.bin"));
+    for name in [
+        "dir/gone.bin",
+        r"dir\gone.bin",
+        "C:gone.bin",
+        "\x1bgone.bin",
+    ] {
+        let err = CueSheet::parse(&format!("FILE {name} BINARY")).unwrap_err();
+        assert!(!err.to_string().contains("gone.bin"), "{err}");
+    }
+}
+
+#[test]
+fn cue_resolver_errors_keep_the_kind_but_not_the_message() {
+    let text = "FILE private.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00";
+    let err = Cue::mount(text, |name| {
+        Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            format!("secret folder/{name}"),
+        ))
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+    assert!(err.to_string().contains("line 1, FILE 1: cannot open"));
+    for private in ["private", "secret"] {
+        assert!(!err.to_string().contains(private) && !format!("{err:?}").contains(private));
+    }
+}
+
+#[test]
+fn cue_mount_errors_identify_the_file_or_track_declaration() {
+    const FIRST: &str = "FILE a.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n";
+    let file = "line 4, FILE 2";
+    let track = "line 5, FILE 2, TRACK 2";
+    for (format, kind, location, expected, reason) in [
+        ("private", "AUDIO", file, ErrorKind::InvalidData, "format"),
+        ("WAVE", "AUDIO", file, ErrorKind::UnexpectedEof, "WAVE"),
+        (
+            "BINARY",
+            "private",
+            track,
+            ErrorKind::InvalidData,
+            "sector type",
+        ),
+        (
+            "MOTOROLA",
+            "AUDIO",
+            track,
+            ErrorKind::InvalidData,
+            "partial",
+        ),
+    ] {
+        let text = format!("{FIRST}FILE private.bin {format}\nTRACK 02 {kind}\nINDEX 01 00:00:00");
+        let err = Cue::mount(&text, |name| match name {
+            "a.bin" => bin(&[0; SECTOR_BYTES]),
+            "private.bin" => bin(&[1]),
+            _ => panic!("unexpected file"),
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), expected);
+        assert!(!format!("{err:?}").contains("private"));
+        let message = err.to_string();
+        assert!(
+            message.contains(location) && message.contains(reason),
+            "{err}"
+        );
+    }
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[test]
+fn cue_open_rejects_traversal_and_links_without_disclosing_names() -> io::Result<()> {
+    use retroflux_disc::RelativeFile;
+    use std::fs::{self, File};
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("set");
+    fs::create_dir(&dir)?;
+    fs::write(root.path().join("private.bin"), [0; SECTOR_BYTES])?;
+    symlink("../private.bin", dir.join("private-link.bin"))?;
+    let sheet = dir.join("disc.cue");
+    for (name, kind, reason) in [
+        ("../private.bin", ErrorKind::InvalidData, "sibling"),
+        ("private-link.bin", ErrorKind::InvalidData, "without links"),
+        ("private-missing.bin", ErrorKind::NotFound, "open"),
+    ] {
+        fs::write(
+            &sheet,
+            format!("FILE {name} BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00"),
+        )?;
+        let err = Cue::open(RelativeFile::from_file(File::open(&sheet)?)?).unwrap_err();
+        assert!(err.to_string().contains("line 1, FILE 1"));
+        assert!(!format!("{err:?}").contains("private"));
+        assert_eq!(err.kind(), kind);
+        assert!(err.to_string().contains(reason), "{err}");
+    }
+    Ok(())
+}
+
+#[test]
 fn wave_scans_only_bounded_chunks_and_skips_odd_padding() {
     let sheet = "FILE track.wav WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00";
     let mut wave = b"RIFF\0\0\0\0WAVEJUNK\x01\0\0\0a\0data".to_vec();
@@ -113,6 +269,53 @@ fn m3u_limits_and_nonrecursive_local_paths() {
             .entries,
         ["sub/one.cue", "two.CHD"]
     );
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[test]
+fn extension_hint_borrows_the_handle_without_authorizing_a_descriptor() -> io::Result<()> {
+    use retroflux_disc::{RelativeFile, extension_hint};
+    use std::fs::{self, File};
+    use std::io::{Read, Seek};
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("private.disc.M3U");
+    fs::write(&path, "A.CHD")?;
+    let mut file = File::open(&path)?;
+    file.seek(io::SeekFrom::Start(2))?;
+    assert_eq!(extension_hint(&file)?, "m3u");
+    let mut suffix = String::new();
+    file.read_to_string(&mut suffix)?;
+    assert_eq!(suffix, "CHD");
+    fs::hard_link(&path, dir.path().join("copy.M3U"))?;
+    assert_eq!(extension_hint(&file)?, "m3u");
+    assert!(RelativeFile::from_file(file).is_err());
+    Ok(())
+}
+
+#[test]
+fn missing_extension_hint_does_not_prevent_reading_a_standalone_image() -> io::Result<()> {
+    use std::fs::{self, File};
+    use std::io::Read;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("private");
+    fs::write(&path, b"MComprHD")?;
+    let mut file = File::open(&path)?;
+    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+    assert_eq!(
+        retroflux_disc::extension_hint(&file).unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    #[cfg(unix)]
+    fs::remove_file(&path)?;
+    let err = retroflux_disc::extension_hint(&file).unwrap_err();
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    assert!(!err.to_string().contains('/') && !format!("{err:?}").contains("private"));
+    let mut magic = [0; 8];
+    file.read_exact(&mut magic)?;
+    assert_eq!(&magic, b"MComprHD");
+    Ok(())
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

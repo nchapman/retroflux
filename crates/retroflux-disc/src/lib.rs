@@ -10,7 +10,7 @@ mod track;
 pub use cache::Chd;
 pub use container::Header;
 pub use cue::{Cue, CueFile, CueSheet, CueTrack};
-pub use files::{Playlist, RelativeFile};
+pub use files::{Playlist, RelativeFile, extension_hint};
 pub use position::{Position, bcd, msf};
 pub use track::{Gap, Track};
 

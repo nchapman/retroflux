@@ -44,6 +44,17 @@ joins it. Keep image contents and length stable throughout the session.
 
 ## Sets and CUE
 
+Both native and exported SDK cores receive an open `PathContent.file`, not
+its path. `extension_hint(&file)` borrows the handle without reading or
+seeking. It returns just a lowercase ASCII alphanumeric suffix (`.M3U` →
+`"m3u"`). For example, use `extension_hint(&file).is_ok_and(|s| s == "m3u")`
+to select a playlist reader. The hint can change after a rename, may differ
+from the name selected by the host, and grants **no** access to siblings.
+Verify descriptors with `RelativeFile` and validate the actual content.
+A missing or unusable suffix, unavailable handle path or unsupported host
+is an error, not a reason to reject a self-contained CHD: pass the original
+handle to `Chd::from_reader` without requiring a hint.
+
 ```rust
 use retroflux_disc::{Cue, Playlist, RelativeFile};
 use std::{fs::File, io};
@@ -55,14 +66,14 @@ fn cue_set(list: File) -> io::Result<Vec<Cue>> {
 ```
 
 For mixed sets dispatch on each entry's `name` and validate its content.
-`RelativeFile::from_file` uses handle paths on Apple platforms and procfs on
-Linux/Android. `verify` accepts an absolute path and matching open handle on
-Unix. Relative opens stay anchored to a directory handle and reject links,
-non-regular files and traversal. A single leading slash in M3U means the list's
-directory, never the system root. M3U is UTF-8, at most 128 KiB, 99 entries
-or a lower caller limit, and non-recursive. Descriptor text can retain its
-BOM for ID calculations. Compare its byte length with `PathContent.size` if
-an SDK mount requires that invariant.
+`extension_hint` and `RelativeFile::from_file` use handle paths on Apple
+platforms and procfs on Linux/Android. `verify` accepts an absolute path and
+matching open handle on Unix. Relative opens stay anchored to a directory
+handle and reject links, non-regular files and traversal. A single leading
+slash in M3U means the list's directory, never the system root. M3U is UTF-8,
+at most 128 KiB, 99 entries or a lower caller limit, and non-recursive.
+Descriptor text can retain its BOM for ID calculations. Compare its byte
+length with `PathContent.size` if an SDK mount requires that invariant.
 
 `Cue::open` mounts sibling BINARY/MOTOROLA/WAVE files. `Cue::mount` accepts
 a resolver for other host policies; it must not give an untrusted name
@@ -71,6 +82,16 @@ filesystem. CUE accepts up to 99 sequential tracks and 1 MiB of UTF-8 text.
 Track times are file-local. INDEX 00 is stored; PREGAP and POSTGAP are virtual.
 Mixed INDEX 00 and PREGAP on one track, non-increasing or missing indexes,
 unknown directives and partial binary sectors are deliberately rejected.
+
+CUE directive and mount errors identify the line and applicable FILE and
+TRACK ordinals (all one-based). For a malformed TRACK number the ordinal is
+the expected one. Checks that run later point back to the declaration.
+Mount errors don't echo filenames or directive text. Standalone `CueSheet::parse`
+retains a simple basename when a FILE has no tracks, but omits paths.
+`Cue::mount` retains a custom
+resolver's `io::ErrorKind` but drops its potentially private message. Parsed
+sheets still contain the original names and remarks; don't log them.
+
 `read_sector(track_index, relative_frame, out)` uses a **zero-based** track
 index and a signed offset from INDEX 01. Use the exact `sector_bytes()` size.
 RIFF handling locates bounded sample data only, not audio conversion or format

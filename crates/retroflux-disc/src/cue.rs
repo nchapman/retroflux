@@ -1,4 +1,5 @@
 use crate::{Gap, RelativeFile, invalid};
+use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 
@@ -45,6 +46,43 @@ pub struct CueSheet {
     pub files: Vec<CueFile>,
     pub tracks: Vec<CueTrack>,
     pub remarks: Vec<String>,
+}
+
+// Keep source locations through mount without changing the public sheet.
+#[derive(Default)]
+struct Declarations {
+    files: Vec<Location>,
+    tracks: Vec<Location>,
+}
+
+#[derive(Clone, Copy)]
+struct Location {
+    line: usize,
+    file: usize,
+    track: Option<usize>,
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CUE line {}", self.line)?;
+        if self.file != 0 {
+            write!(f, ", FILE {}", self.file)?;
+        }
+        if let Some(number) = self.track {
+            write!(f, ", TRACK {number}")?;
+        }
+        Ok(())
+    }
+}
+
+impl Location {
+    fn invalid(self, reason: &str) -> io::Error {
+        invalid(format!("{self}: {reason}"))
+    }
+
+    fn context(self, err: io::Error) -> io::Error {
+        io::Error::new(err.kind(), format!("{self}: {err}"))
+    }
 }
 
 fn pair(args: &str) -> io::Result<(&str, &str)> {
@@ -142,17 +180,18 @@ impl Pending {
         Ok(())
     }
 
-    fn finish(self, sheet: &mut CueSheet) -> io::Result<()> {
+    fn finish(self, sheet: &mut CueSheet, declarations: &Declarations) -> io::Result<()> {
         let file = sheet.files.len() - 1;
+        let here = declarations.tracks[usize::from(self.number) - 1];
         let mut indexes = self.indexes.into_iter().peekable();
         let zero = indexes.next_if(|(n, _)| *n == 0).map(|(_, t)| t);
         let (_, one) = indexes
             .next()
-            .ok_or_else(|| invalid("CUE track requires INDEX 01"))?;
+            .ok_or_else(|| here.invalid("CUE track requires INDEX 01"))?;
         if let Some(last) = sheet.tracks.last().filter(|t| t.file == file)
             && zero.unwrap_or(one) <= last.indexes.last().map_or(last.index_one, |&(_, t)| t)
         {
-            return Err(invalid("overlapping CUE tracks"));
+            return Err(here.invalid("overlapping CUE tracks"));
         }
         sheet.tracks.push(CueTrack {
             file,
@@ -178,12 +217,22 @@ impl Pending {
 impl CueSheet {
     /// Parse up to 99 sequential tracks in at most 1 MiB of UTF-8 text.
     pub fn parse(text: &str) -> io::Result<Self> {
+        Self::parse_with_lines(text, true).map(|(sheet, _)| sheet)
+    }
+
+    fn parse_with_lines(text: &str, name_trackless_file: bool) -> io::Result<(Self, Declarations)> {
         if text.len() > 1 << 20 || text.contains('\0') {
             return Err(invalid("invalid or oversize CUE"));
         }
         let mut sheet = Self::default();
+        let mut declarations = Declarations::default();
         let mut pending: Option<Pending> = None;
         for (line, raw) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+            let mut here = Location {
+                line: line + 1,
+                file: sheet.files.len(),
+                track: None,
+            };
             let raw = raw.trim();
             let (op, args) = raw.split_once(char::is_whitespace).unwrap_or((raw, ""));
             let args = args.trim();
@@ -191,58 +240,75 @@ impl CueSheet {
             if matches!(op.as_str(), "FILE" | "TRACK")
                 && let Some(track) = pending.take()
             {
-                track.finish(&mut sheet)?;
+                track.finish(&mut sheet, &declarations)?;
             }
             match op.as_str() {
                 "" | "TITLE" | "PERFORMER" | "SONGWRITER" | "ISRC" | "CATALOG" | "CDTEXTFILE" => (),
                 "REM" => sheet.remarks.push(args.into()),
                 "FILE" => {
-                    sheet.check_file()?;
-                    sheet.files.push(CueFile::parse(args)?);
+                    sheet.check_file(&declarations, name_trackless_file)?;
+                    here.file += 1;
+                    sheet
+                        .files
+                        .push(CueFile::parse(args).map_err(|e| here.context(e))?);
+                    declarations.files.push(here);
                 }
                 "TRACK" => {
-                    let (number, kind) = pair(args)?;
+                    let expected = sheet.tracks.len() + 1;
+                    here.track = Some(expected);
+                    let (number, kind) = pair(args).map_err(|e| here.context(e))?;
                     if sheet.files.is_empty()
-                        || sheet.tracks.len() >= 99
-                        || number.parse::<usize>() != Ok(sheet.tracks.len() + 1)
+                        || expected > 99
+                        || number.parse::<usize>() != Ok(expected)
                         || kind.contains(char::is_whitespace)
                     {
-                        return Err(invalid("expected consecutive CUE tracks within FILE"));
+                        return Err(here.invalid("expected consecutive CUE tracks within FILE"));
                     }
+                    declarations.tracks.push(here);
                     pending = Some(Pending {
-                        number: (sheet.tracks.len() + 1) as u8,
+                        number: expected as u8,
                         kind: kind.to_ascii_uppercase(),
                         ..Pending::default()
                     });
                 }
-                _ => pending
-                    .as_mut()
-                    .ok_or_else(|| invalid("missing CUE track"))?
-                    .directive(&op, args)
-                    .map_err(|e| invalid(format!("CUE line {}: {e}", line + 1)))?,
+                _ => {
+                    let track = pending
+                        .as_mut()
+                        .ok_or_else(|| here.invalid("missing CUE track"))?;
+                    here.track = Some(usize::from(track.number));
+                    track.directive(&op, args).map_err(|e| here.context(e))?;
+                }
             }
         }
         if let Some(track) = pending {
-            track.finish(&mut sheet)?;
+            track.finish(&mut sheet, &declarations)?;
         }
-        sheet.check_file()?;
+        sheet.check_file(&declarations, name_trackless_file)?;
         if sheet.tracks.is_empty() {
             return Err(invalid("empty CUE"));
         }
-        Ok(sheet)
+        Ok((sheet, declarations))
     }
 
-    fn check_file(&self) -> io::Result<()> {
-        if !self.files.is_empty()
+    fn check_file(&self, declarations: &Declarations, name_trackless_file: bool) -> io::Result<()> {
+        if let Some(here) = declarations.files.last()
             && self
                 .tracks
                 .last()
                 .is_none_or(|t| t.file + 1 != self.files.len())
         {
-            return Err(invalid(format!(
-                "CUE FILE {} has no tracks",
-                self.files.last().unwrap().name
-            )));
+            // Preserve the parser's missing-track hint for simple names. Mount
+            // errors never include names, even when parsing fails before I/O.
+            let name = &self.files[here.file - 1].name;
+            if name_trackless_file
+                && name.len() <= 128
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._- ".contains(&b))
+            {
+                return Err(here.invalid(&format!("FILE {name} has no tracks")));
+            }
+            return Err(here.invalid("FILE has no tracks"));
         }
         Ok(())
     }
@@ -262,7 +328,7 @@ impl Cue {
     /// Mount sibling BINs. A CUE cannot address directories or links here.
     pub fn open(mut descriptor: RelativeFile) -> io::Result<Self> {
         let text = descriptor.text(1 << 20)?;
-        Self::mount(&text, |name| {
+        Self::mount_with(&text, |name| {
             if name.contains('/') {
                 return Err(invalid("expected sibling CUE file"));
             }
@@ -272,32 +338,48 @@ impl Cue {
 
     /// Mount with caller-controlled filename policy (e.g. legacy DOS basenames).
     /// The resolver must confine untrusted filenames to the authorized directory.
+    /// Only its error kind is retained; its message may contain private paths.
     pub fn mount(
         text: &str,
         mut resolve: impl FnMut(&str) -> io::Result<File>,
     ) -> io::Result<Self> {
-        let sheet = CueSheet::parse(text)?;
+        Self::mount_with(text, |name| resolve(name).map_err(|err| err.kind().into()))
+    }
+
+    // Only the built-in resolver's path-free diagnostics may pass through.
+    fn mount_with(
+        text: &str,
+        mut resolve: impl FnMut(&str) -> io::Result<File>,
+    ) -> io::Result<Self> {
+        let (sheet, declarations) = CueSheet::parse_with_lines(text, false)?;
         let mut files = Vec::new();
         let mut sectors = Vec::new();
         let mut offsets = Vec::new();
         for (id, spec) in sheet.files.iter().enumerate() {
-            let mut file = resolve(&spec.name)
-                .map_err(|e| io::Error::new(e.kind(), format!("CUE {}: {e}", spec.name)))?;
-            let length = file.metadata()?.len();
+            let here = declarations.files[id];
+            let mut file = resolve(&spec.name).map_err(|err| {
+                io::Error::new(
+                    err.kind(),
+                    format!("{here}: cannot open referenced file: {err}"),
+                )
+            })?;
+            let length = file.metadata().map_err(|e| here.context(e))?.len();
             let (mut offset, end) = match spec.format.as_str() {
                 "BINARY" | "MOTOROLA" => (0, length),
-                "WAVE" => wave(&mut file, length)?,
-                _ => return Err(invalid("unsupported CUE file format")),
+                "WAVE" => wave(&mut file, length)
+                    .map_err(|err| io::Error::new(err.kind(), format!("{here}: WAVE: {err}")))?,
+                _ => return Err(here.invalid("unsupported CUE file format")),
             };
             let mut tracks = sheet.tracks.iter().filter(|t| t.file == id).peekable();
             let mut first = true;
             while let Some(track) = tracks.next() {
+                let here = declarations.tracks[usize::from(track.number) - 1];
                 let width = track
                     .sector_bytes()
-                    .ok_or_else(|| invalid("unsupported CUE sector type"))?
+                    .ok_or_else(|| here.invalid("unsupported CUE sector type"))?
                     as u64;
                 if spec.format == "WAVE" && track.kind != "AUDIO" {
-                    return Err(invalid("non-audio WAVE track"));
+                    return Err(here.invalid("non-audio WAVE track"));
                 }
                 if first {
                     first = false;
@@ -307,11 +389,11 @@ impl Cue {
                 offsets.push(offset);
                 let bytes = end
                     .checked_sub(offset)
-                    .ok_or_else(|| invalid("CUE track outside file"))?;
+                    .ok_or_else(|| here.invalid("CUE track outside file"))?;
                 let count = match tracks.peek() {
                     Some(next) => u64::from(next.first() - track.index_one),
                     None if bytes.is_multiple_of(width) || spec.format == "WAVE" => bytes / width,
-                    None => return Err(invalid("partial CUE sector")),
+                    None => return Err(here.invalid("partial CUE sector")),
                 };
                 if count == 0
                     || count > 1_000_000
@@ -321,7 +403,7 @@ impl Cue {
                         .last()
                         .is_some_and(|&(_, at)| u64::from(at - track.index_one) >= count)
                 {
-                    return Err(invalid("invalid CUE track extent"));
+                    return Err(here.invalid("invalid CUE track extent"));
                 }
                 sectors.push(count as u32);
                 offset += count * width;

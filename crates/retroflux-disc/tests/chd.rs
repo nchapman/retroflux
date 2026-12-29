@@ -133,7 +133,11 @@ fn cd_codec_integrity_and_v5_aliases() {
     bytes[135] ^= 1;
     assert!(Chd::from_reader(Cursor::new(bytes)).is_err());
     let mut disc = Chd::from_reader(Cursor::new(compressed(0, true))).unwrap();
-    assert!(disc.frame(4).is_err());
+    let error = disc.frame(4).unwrap_err().to_string();
+    assert!(
+        error.contains("CHD hunk 1 (resolved to 0): CRC-16 mismatch"),
+        "{error}"
+    );
 }
 
 fn tiny_hunks(count: usize) -> Vec<u8> {
@@ -155,6 +159,69 @@ fn tiny_hunks(count: usize) -> Vec<u8> {
     }
     bytes.truncate(HUNK + count * payload.len());
     bytes
+}
+
+struct Capped {
+    bytes: Cursor<Vec<u8>>,
+    limit: usize,
+    interrupt: bool,
+}
+
+impl Seek for Capped {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.bytes.seek(to)
+    }
+}
+
+impl Read for Capped {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.interrupt {
+            self.interrupt = false;
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        self.interrupt = self.bytes.position() >= HUNK as u64;
+        let n = out.len().min(self.limit);
+        self.bytes.read(&mut out[..n])
+    }
+}
+
+fn capped(bytes: Vec<u8>, limit: usize, depth: u32) -> Chd<Capped> {
+    let mut disc = Chd::from_reader(Capped {
+        bytes: Cursor::new(bytes),
+        limit,
+        interrupt: false,
+    })
+    .unwrap();
+    disc.read_ahead(depth).unwrap();
+    disc
+}
+
+#[test]
+fn raw_payloads_accept_short_and_interrupted_reads() {
+    for depth in [0, 2] {
+        for limit in [1, 3000] {
+            let mut disc = capped(image(4), limit, depth);
+            for frame in [0, 5, 9, 15, 2] {
+                assert_eq!(disc.frame(frame).unwrap(), &[frame as u8 + 1; FRAME_BYTES]);
+            }
+        }
+    }
+}
+
+#[test]
+fn compressed_payloads_accept_short_and_interrupted_reads() {
+    for depth in [0, 2] {
+        let mut disc = capped(tiny_hunks(4), 7, depth);
+        for frame in [0, 5, 9, 15, 2] {
+            assert_eq!(disc.frame(frame).unwrap(), &[42; FRAME_BYTES]);
+        }
+        let mut disc = capped(compressed(0, false), 1, depth);
+        for frame in [0, 4, 3] {
+            let bytes = disc.frame(frame).unwrap();
+            assert_eq!(&bytes[..SECTOR_BYTES], &[42; SECTOR_BYTES]);
+            assert_eq!(&bytes[SECTOR_BYTES..], &[17; 96]);
+        }
+    }
 }
 
 #[test]
@@ -182,6 +249,23 @@ fn sequential_tiny_hunks_share_reads_without_splitting_a_payload() {
 }
 
 #[test]
+fn raw_hunk_after_a_tiny_payload_starts_inside_the_read_buffer() {
+    let mut bytes = tiny_hunks(2);
+    let second = 108 + 16;
+    let offset = u64::from_be_bytes(bytes[second..second + 8].try_into().unwrap());
+    let raw = &image(1)[HUNK..];
+    bytes.truncate(offset as usize);
+    bytes.extend_from_slice(raw);
+    let crc = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC).checksum(raw);
+    put(&mut bytes, second + 8, crc.to_be_bytes());
+    put(&mut bytes, second + 12, (HUNK as u16).to_be_bytes());
+    bytes[second + 15] = 2;
+    let mut disc = Chd::from_reader(Cursor::new(bytes)).unwrap();
+    assert_eq!(disc.frame(0).unwrap(), &[42; FRAME_BYTES]);
+    assert_eq!(disc.frame(4).unwrap(), &[1; FRAME_BYTES]);
+}
+
+#[test]
 fn failed_lookahead_does_not_hide_the_good_hunks_around_a_bad_sector() {
     struct BadSector(Cursor<Vec<u8>>, u64);
     impl Seek for BadSector {
@@ -192,18 +276,42 @@ fn failed_lookahead_does_not_hide_the_good_hunks_around_a_bad_sector() {
     impl Read for BadSector {
         fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
             let start = self.0.position();
-            if (start..start + out.len() as u64).contains(&self.1) {
-                return Err(io::Error::other("bad sector"));
+            // The first speculative read succeeds only partially, then a
+            // refill reaches the bad sector just past the first payload.
+            if start != HUNK as u64 && (start..start + out.len() as u64).contains(&self.1) {
+                return Err(io::Error::other("untrusted reader path"));
             }
-            self.0.read(out)
+            // Even the exact-range retry can require several reads.
+            let n = out.len().min(7);
+            self.0.read(&mut out[..n])
         }
     }
-    let bytes = tiny_hunks(3);
-    let second = u64::from_be_bytes(bytes[124..132].try_into().unwrap());
-    let mut disc = Chd::from_reader(BadSector(Cursor::new(bytes), second)).unwrap();
-    assert_eq!(disc.frame(0).unwrap(), &[42; FRAME_BYTES]);
-    assert!(disc.frame(4).is_err());
-    assert_eq!(disc.frame(8).unwrap(), &[42; FRAME_BYTES]);
+    for depth in [0, 2] {
+        let mut bytes = tiny_hunks(4);
+        // A CRC failure following the bad sector must retain its own diagnostic.
+        bytes[108 + 3 * 16 + 8] ^= 1;
+        let second = u64::from_be_bytes(bytes[124..132].try_into().unwrap());
+        let mut disc = Chd::from_reader(BadSector(Cursor::new(bytes), second)).unwrap();
+        disc.read_ahead(depth).unwrap();
+        assert_eq!(disc.frame(0).unwrap(), &[42; FRAME_BYTES]);
+        // Skip the failed speculative hunk before demanding it explicitly.
+        assert_eq!(disc.frame(8).unwrap(), &[42; FRAME_BYTES]);
+        let crc = disc.frame(12).unwrap_err();
+        assert_eq!(crc.kind(), io::ErrorKind::InvalidData);
+        assert!(crc.to_string().contains("CRC-32 mismatch"), "{crc}");
+        assert_eq!(disc.frame(0).unwrap(), &[42; FRAME_BYTES]);
+        let error = disc.frame(4).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        let message = error.to_string();
+        assert!(
+            message.contains("CHD hunk 1 (resolved to 1): I/O"),
+            "{message}"
+        );
+        assert!(!message.contains("untrusted"));
+        assert_eq!(disc.fills(), 3);
+        assert_eq!(disc.frame(8).unwrap(), &[42; FRAME_BYTES]);
+        assert_eq!(disc.frame(0).unwrap(), &[42; FRAME_BYTES]);
+    }
 }
 
 #[test]
@@ -219,10 +327,25 @@ fn repeated_zlib_payloads_still_check_each_physical_hunk() {
     assert_eq!(disc.fills(), 1);
     // The second hunk and its alias must both fail.
     for frame in [4, 8] {
-        let error = disc.frame(frame).unwrap_err();
-        assert_eq!(error.to_string(), "CHD: decompression error");
+        let error = disc.frame(frame).unwrap_err().to_string();
+        let context = format!("CHD hunk {} (resolved to 1): CRC-32 mismatch", frame / 4);
+        assert!(error.contains(&context), "{error}");
     }
     assert_eq!(disc.fills(), 1);
+}
+
+#[test]
+fn bad_compressed_payload_reports_a_codec_failure_not_a_checksum_failure() {
+    let mut bytes = tiny_hunks(2);
+    bytes[HUNK] = 0xff; // Reserved DEFLATE block type.
+    let mut disc = Chd::from_reader(Cursor::new(bytes)).unwrap();
+    disc.read_ahead(1).unwrap();
+    let error = disc.frame(0).unwrap_err().to_string();
+    assert!(
+        error.contains("CHD hunk 0 (resolved to 0): codec: decompression error"),
+        "{error}"
+    );
+    assert_eq!(disc.frame(4).unwrap(), &[42; FRAME_BYTES]);
 }
 
 #[test]
@@ -353,7 +476,11 @@ impl Read for Damaged {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         match self.0.position() as usize / HUNK {
             2 => panic!("decoder fault"),
-            3 => self.0.read(&mut out[..1]),
+            3 if self.0.position() == (3 * HUNK) as u64 => {
+                let n = out.len().min(17);
+                self.0.read(&mut out[..n])
+            }
+            3 => Ok(0), // Premature EOF after a partial payload.
             _ => self.0.read(out),
         }
     }
@@ -374,8 +501,17 @@ fn prefetch_rest_and_seeks_do_not_publish_partial_or_failed_hunks() {
                 disc.resume().unwrap();
             }
             let sector = disc.frame(frame);
-            if (4..12).contains(&frame) {
+            if (4..8).contains(&frame) {
                 assert!(sector.is_err());
+            } else if (8..12).contains(&frame) {
+                let error = sector.unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert!(
+                    error
+                        .to_string()
+                        .contains("CHD hunk 2 (resolved to 2): truncated payload"),
+                    "{error}"
+                );
             } else {
                 assert_eq!(
                     sector.unwrap()[0],
