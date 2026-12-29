@@ -57,6 +57,8 @@ impl Host {
                 home: self.path("Retroflux"),
                 storage_access: self.access,
                 choosing: self.choosing,
+                shows_folders: !self.package,
+                describe: |folder| folder.display().to_string(),
             },
         )
     }
@@ -65,6 +67,10 @@ impl Host {
         let path = self.path(name);
         fs::create_dir_all(path.join("gb")).unwrap();
         fs::write(path.join("gb/Game.gb"), []).unwrap();
+        // Our other folders are what tell a library from a drive with ROMs.
+        if name.to_ascii_lowercase().ends_with("/roms") {
+            fs::create_dir_all(path.with_file_name("Saves")).unwrap();
+        }
         path
     }
 }
@@ -84,8 +90,20 @@ fn choose(app: &mut App, action: crate::setup::Action) -> Option<Request> {
 
 use crate::setup::Action;
 
+const EXISTING: Action = Action::Choose { new: false };
+const NEW: Action = Action::Choose { new: true };
+
 fn pick(app: &mut App, folder: &Path) {
-    let request = choose(app, Action::Choose);
+    pick_with(app, EXISTING, folder);
+}
+
+fn pick_new(app: &mut App, folder: &Path) {
+    choose(app, Action::New);
+    pick_with(app, NEW, folder);
+}
+
+fn pick_with(app: &mut App, action: Action, folder: &Path) {
+    let request = choose(app, action);
     let request = if matches!(request, Some(Request::ChooseFolder)) {
         request
     } else {
@@ -127,35 +145,137 @@ fn every_host_reaches_the_same_library_and_remembers_it() {
 }
 
 #[test]
-fn a_games_folder_is_used_in_place_with_saves_in_the_home_folder() {
-    let host = Host::new(false);
-    let games = host.games("Games");
-    let mut app = host.start();
-    pick(&mut app, &games);
-    assert!(app.resolver().is_none(), "ask before using the folder");
-    choose(&mut app, Action::UseGames);
-    let game = first_game(&mut app).game;
-    assert_eq!(game.path, games.join("gb/Game.gb"));
-    let selected = app.resolver().unwrap().resolve(&game).unwrap();
-    assert_eq!(selected.saves(), host.path("Retroflux/Saves"));
-    assert_eq!(fs::read_dir(&games).unwrap().count(), 1);
-    assert!(!host.path("Retroflux/ROMs").exists());
+fn a_folder_made_in_the_picker_is_filled_in_and_waits_for_games() {
+    for android in [false, true] {
+        let host = Host::new(android);
+        let folder = host.path("Card/Retroflux");
+        fs::create_dir_all(&folder).unwrap();
+        let mut app = host.start();
+        pick_new(&mut app, &folder);
+        for name in ["ROMs/gb", "BIOS", "Saves", "States"] {
+            assert!(folder.join(name).is_dir(), "{name}");
+        }
+        assert!(app.setup_visible(), "say where games go");
+        fs::write(folder.join("ROMs/gb/Game.gb"), []).unwrap();
+        choose(&mut app, Action::Retry);
+        assert_eq!(
+            first_game(&mut app).game.path,
+            folder.join("ROMs/gb/Game.gb")
+        );
+    }
 }
 
 #[test]
-fn a_new_library_is_created_only_when_asked() {
+fn a_new_folder_can_be_shown_before_opening_the_library() {
+    let host = Host::new(false);
+    let folder = host.path("Retroflux");
+    fs::create_dir(&folder).unwrap();
+    let mut app = host.start();
+    pick_new(&mut app, &folder);
+    let Some(Request::ShowFolder(shown)) = choose(&mut app, Action::Show) else {
+        panic!("the folder wasn't shown");
+    };
+    assert_eq!(shown, folder);
+    app.input(Event::Back);
+    assert!(!app.setup_visible() && app.resolver().is_some());
+}
+
+#[test]
+fn a_folder_with_other_files_gets_a_retroflux_folder_after_asking() {
+    let host = Host::new(false);
+    let documents = host.path("Documents");
+    fs::create_dir_all(documents.join("ROMs/gb")).unwrap();
+    let mut app = host.start();
+    pick_new(&mut app, &documents);
+    assert!(!documents.join("Retroflux").exists());
+    choose(&mut app, Action::Create);
+    assert!(documents.join("Retroflux/ROMs/gb").is_dir());
+    assert_eq!(fs::read_dir(&documents).unwrap().count(), 2);
+}
+
+#[test]
+fn an_empty_folder_chosen_as_an_existing_one_is_not_filled_in_silently() {
     let host = Host::new(false);
     let empty = host.path("Empty");
     fs::create_dir(&empty).unwrap();
     let mut app = host.start();
     pick(&mut app, &empty);
     assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
-    choose(&mut app, Action::CreateHere);
+    choose(&mut app, Action::Create);
     assert!(empty.join("ROMs/gb").is_dir());
-    assert!(app.resolver().is_some());
-    let mut app = Host::new(false).start();
-    choose(&mut app, Action::Home);
-    assert!(app.resolver().is_some());
+}
+
+#[test]
+fn a_games_folder_is_explained_and_left_alone() {
+    let host = Host::new(false);
+    let games = host.games("Games");
+    let mut app = host.start();
+    pick(&mut app, &games);
+    assert!(app.setup_visible() && app.resolver().is_none());
+    assert_eq!(fs::read_dir(&games).unwrap().count(), 1);
+    assert!(!host.path("data/library.toml").exists());
+}
+
+#[test]
+fn a_rejected_folder_withdraws_the_one_waiting_for_confirmation() {
+    for answer in ["missing", "error"] {
+        let host = Host::new(false);
+        let documents = host.path("Documents");
+        fs::create_dir_all(documents.join("Letters")).unwrap();
+        let mut app = host.start();
+        pick_new(&mut app, &documents);
+        choose(&mut app, NEW);
+        app.input(Event::Folder(match answer {
+            "missing" => Ok(Some(host.path("missing"))),
+            _ => Err("That folder isn't on this device.".into()),
+        }));
+        app.draw(&mut Surface::default(), (640, 480), || {})
+            .unwrap();
+        assert_eq!(
+            app.frame.as_ref().unwrap().confirm(),
+            Some(&Message::Setup(NEW)),
+            "{answer}"
+        );
+        assert!(!documents.join("Retroflux").exists(), "{answer}");
+    }
+}
+
+#[test]
+fn allowing_access_continues_with_the_confirmed_folder() {
+    let host = Host::new(true);
+    let documents = host.path("Documents");
+    fs::create_dir_all(documents.join("Letters")).unwrap();
+    let mut app = host.start();
+    pick_new(&mut app, &documents);
+    app.input(Event::StorageAccess(false));
+    choose(&mut app, Action::Create);
+    choose(&mut app, Action::Allow);
+    app.input(Event::StorageAccess(true));
+    assert!(documents.join("Retroflux/ROMs/gb").is_dir());
+}
+
+#[test]
+fn a_reinstalled_app_finds_its_folder_in_any_letter_case() {
+    let host = Host::new(false);
+    host.games("Retroflux/roms");
+    let mut app = host.start();
+    choose(&mut app, Action::Found);
+    assert_eq!(
+        first_game(&mut app).game.path,
+        host.path("Retroflux/roms/gb/Game.gb")
+    );
+}
+
+#[test]
+fn a_reinstalled_app_finds_its_folder() {
+    let host = Host::new(false);
+    host.games("Retroflux/ROMs");
+    let mut app = host.start();
+    choose(&mut app, Action::Found);
+    assert_eq!(
+        first_game(&mut app).game.path,
+        host.path("Retroflux/ROMs/gb/Game.gb")
+    );
 }
 
 #[test]
@@ -173,7 +293,7 @@ fn cancelling_or_failing_keeps_the_current_library() {
     ] {
         app.setup.as_mut().unwrap().show();
         assert!(matches!(
-            choose(&mut app, Action::Choose),
+            choose(&mut app, EXISTING),
             Some(Request::ChooseFolder)
         ));
         app.input(Event::Folder(answer));
@@ -196,7 +316,7 @@ fn a_late_or_unrequested_folder_changes_nothing() {
     host.games("Games/ROMs");
     let mut app = host.start();
     app.input(Event::Folder(Ok(Some(games.clone()))));
-    choose(&mut app, Action::Choose);
+    choose(&mut app, EXISTING);
     app.input(Event::Back);
     app.input(Event::Folder(Ok(Some(games))));
     assert!(app.resolver().is_none());
@@ -207,7 +327,7 @@ fn a_late_or_unrequested_folder_changes_nothing() {
 fn denied_access_can_be_retried() {
     let host = Host::new(true);
     let mut app = host.start();
-    assert!(choose(&mut app, Action::Choose).is_none());
+    assert!(choose(&mut app, EXISTING).is_none());
     choose(&mut app, Action::Allow);
     assert!(app.input(Event::StorageAccess(false)).is_none());
     assert!(matches!(
@@ -321,13 +441,24 @@ fn settings_offer_the_folder_only_when_the_player_chose_it() {
 fn setup_pages_fit_supported_screens() {
     for size in [(640, 480), (1280, 720), (1080, 2400), (720, 720)] {
         let host = Host::new(true);
+        fs::create_dir_all(host.path("Documents/Letters")).unwrap();
         let mut app = host.start();
-        for action in [Action::Choose, Action::Allow] {
+        let check = |app: &mut App| {
             app.draw(&mut Surface::default(), size, || {}).unwrap();
             assert!(app.frame.as_ref().unwrap().confirm().is_some(), "{size:?}");
+        };
+        check(&mut app);
+        choose(&mut app, Action::New);
+        for action in [NEW, Action::Allow] {
+            check(&mut app);
             choose(&mut app, action);
         }
-        app.draw(&mut Surface::default(), size, || {}).unwrap();
-        assert_eq!(app.frame.as_ref().unwrap().confirm(), Some(&Message::Back));
+        check(&mut app);
+        app.input(Event::StorageAccess(true));
+        check(&mut app);
+        app.input(Event::Folder(Ok(Some(host.path("Documents")))));
+        check(&mut app);
+        choose(&mut app, Action::Create);
+        check(&mut app);
     }
 }

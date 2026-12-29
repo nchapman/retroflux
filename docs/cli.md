@@ -19,7 +19,7 @@ same process and window. **Esc** ends the game and returns to the library.
 The launcher also [resumes games](library.md#launch-games) automatically.
 Use **X** instead of Play to start from power-on with battery saves.
 Without a root, `retroflux ui` opens the [generated demo](ui.md), or on macOS
-the [folder you chose in the app](library.md#choose-a-folder-in-the-app).
+the [folder you chose in the app](library.md#set-up-your-retroflux-folder).
 
 ### Game shaders
 

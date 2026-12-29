@@ -48,7 +48,7 @@ the worker; a host may attach a surface but must not retry or rerank cores.
 For example, when choosing a library, the [frontend](../crates/retroflux-frontend/src/setup.rs)
 decides **when and why** to request a folder or file access. An installed app
 describes itself once with `Installation`: its data directory, trusted cores,
-suggested folder and current access. `Application::input` returns a `Request`
+usual folder and current access. `Application::input` returns a `Request`
 when the frontend needs something from the system. Android opens its document
 picker or access settings; macOS shows a native panel. The host answers with an
 `Event`: a selection, cancellation or error. The frontend decides

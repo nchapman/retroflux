@@ -242,8 +242,7 @@ mod tests {
         let open_card = || split.menu([]);
         let open_private = || {
             let location = Location {
-                files: root.path().into(),
-                games: None,
+                folder: root.path().into(),
             };
             let opened = location.open(&InstalledCores::Package(root.path().into()))?;
             Ok(opened.menu(private.path()))

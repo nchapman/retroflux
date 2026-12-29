@@ -30,8 +30,8 @@ Gatekeeper blocks a downloaded copy.
 
 ## Use
 
-On first launch, [choose a games folder](library.md#choose-a-folder-in-the-app) or
-create `~/Retroflux`. The app keeps its settings and the chosen location in
+On first launch, [set up your Retroflux folder](library.md#set-up-your-retroflux-folder),
+such as `~/Retroflux`. The app keeps its settings and the chosen location in
 `~/Library/Application Support/Retroflux/`. Games, saves and system files stay
 in your folder. With no arguments, the bundled executable opens the library;
 with arguments it is the ordinary [command-line tool](cli.md). Quitting with

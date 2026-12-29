@@ -47,6 +47,9 @@ pub enum Request {
     /// Ask for ordinary file access to shared storage, then report the current
     /// state with [`Event::StorageAccess`].
     StorageAccess,
+    /// Open this folder in the system's file manager. Sent only to hosts that
+    /// say they can.
+    ShowFolder(std::path::PathBuf),
 }
 
 pub enum Event {

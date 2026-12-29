@@ -42,6 +42,24 @@ pub fn folder(answer: &str, shared: &Path) -> Result<Option<PathBuf>, String> {
     }))
 }
 
+/// Name a folder as the picker does, instead of by its mount point.
+pub fn describe(folder: &Path) -> String {
+    let named = |place: &str, inside: &Path| Path::new(place).join(inside).display().to_string();
+    let Ok(volume) = folder.strip_prefix("/storage") else {
+        return folder.display().to_string();
+    };
+    let mut parts = volume.components();
+    match parts.next() {
+        // The next part is the Android user.
+        Some(Component::Normal(name)) if name == "emulated" => {
+            parts.next();
+            named("Internal storage", parts.as_path())
+        }
+        Some(_) => named("SD card", parts.as_path()),
+        None => folder.display().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +84,23 @@ mod tests {
             ("1A2B-3C4D:", "/storage/1A2B-3C4D"),
         ] {
             assert_eq!(pick(DEVICE_STORAGE, id).unwrap(), Some(path.into()));
+        }
+    }
+
+    #[test]
+    fn folders_are_described_without_mount_points() {
+        for (path, shown) in [
+            (
+                "/storage/emulated/0/Retroflux",
+                "Internal storage/Retroflux",
+            ),
+            (
+                "/storage/1A2B-3C4D/Games/Retroflux",
+                "SD card/Games/Retroflux",
+            ),
+            ("/data/x", "/data/x"),
+        ] {
+            assert_eq!(describe(Path::new(path)), shown);
         }
     }
 

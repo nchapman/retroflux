@@ -5,7 +5,7 @@ The default build includes [Pulse](../cores/pulse/src/lib.rs), a diagnostic
 machine that needs no game or firmware. The app uses the same
 [Rust application and menus](architecture.md#graphical-application) as desktop.
 It needs no network access. It asks for file access when you
-[choose a library folder](#choose-a-library-folder).
+[set up your Retroflux folder](#set-up-your-retroflux-folder).
 
 ## Build and install
 
@@ -58,10 +58,10 @@ and verify they support repeated initialization on successive playback
 threads and coexistence with other loaded cores. Review each core's license,
 notices and corresponding source requirements before distributing an APK.
 
-## Choose a library folder
+## Set up your Retroflux folder
 
-On first launch, choose the folder that holds your games or create
-`Retroflux` in internal storage. [Setup](library.md#choose-a-folder-in-the-app)
+On first launch, choose or create one folder for everything, on an SD card or in
+internal storage. Retroflux fills it in. [Setup](library.md#set-up-your-retroflux-folder)
 is the same as on desktop. Two system screens appear on Android:
 
 - **File access.** Emulators open games and write saves with ordinary paths.
@@ -72,12 +72,12 @@ is the same as on desktop. Two system screens appear on Android:
   itself; choose or create a folder inside. Cloud folders have no path and
   are refused.
 
-To choose another folder, press Start and open **General** → **Library Folder**.
+To use another folder, press Start and open **General** → **Retroflux Folder**.
 
 ## Add a game
 
 Copy games into your folder with a file manager, over USB or with `adb`.
-For example, after choosing **Create Retroflux Folder**, add a cartridge you
+For example, with `Retroflux` at the top of internal storage, add a cartridge you
 have permission to use, such as Tangram Games' [Tobu Tobu Girl](https://tangramgames.itch.io/tobutobugirl):
 
 ```sh
@@ -100,7 +100,7 @@ them at clean exit. The pause menu has ten manual state slots. **Play** can
 the resume state but keeps battery saves.
 A folder that Retroflux creates contains `.nomedia`, so its box art stays out of
 the gallery.
-Uninstalling deletes the app's settings, but not your library folder. Shared
+Uninstalling deletes the app's settings, but not your Retroflux folder. Shared
 storage has no file locks, so don't let another app write the same saves
 while a game is running.
 
