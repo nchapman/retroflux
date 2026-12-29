@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{Root, catalog, directory_exists};
-use crate::emulators::{InstalledCores, Resolver, plays, starter_systems};
+use crate::emulators::{InstalledCores, Resolver, plays, system_folders};
 use crate::menu::Menu;
 use crate::{AppResult, Library};
 
@@ -129,6 +129,29 @@ fn empty(folder: &Path) -> io::Result<bool> {
     }
 }
 
+/// Like ES-DE 0b2897d (SystemData.cpp::createSystemDirectories), make a folder
+/// per system with a note about what goes in it, and list them all in one file.
+fn add_systems(roms: &Path) -> AppResult<()> {
+    let mut index = String::new();
+    for system in system_folders() {
+        let folder = roms.join(system.id);
+        fs::create_dir(&folder)?;
+        let extensions: Vec<_> = system.extensions.iter().map(|e| format!(".{e}")).collect();
+        fs::write(
+            folder.join("systeminfo.txt"),
+            format!(
+                "System name:\n{}\n\nFull system name:\n{}\n\nSupported file extensions:\n{}\n",
+                system.id,
+                system.name,
+                extensions.join(" ")
+            ),
+        )?;
+        index += &format!("{}: {}\n", system.id, system.name);
+    }
+    fs::write(roms.join("systems.txt"), index)?;
+    Ok(())
+}
+
 impl Location {
     pub fn load(data: &Path) -> AppResult<Option<Self>> {
         let path = data.join(FILE);
@@ -153,9 +176,9 @@ impl Location {
     }
 
     /// Add whatever is missing and prove that saves can be written. Existing
-    /// files are never replaced, and only a new ROMs folder gets system folders.
-    /// Returns whether the ROMs folder is new.
-    pub fn create(&self, cores: &InstalledCores) -> AppResult<bool> {
+    /// files are never replaced, and only an empty ROMs folder gets system
+    /// folders. Returns whether it was empty, so games are still to come.
+    pub fn create(&self) -> AppResult<bool> {
         // Android's gallery would otherwise fill up with box art. Mark only a
         // folder that's ours: in one that already holds a player's files, this
         // would also hide their photos.
@@ -175,16 +198,10 @@ impl Location {
             .check()
             .map_err(|error| format!("Can't write to {}: {error}", root.path().display()))?;
         let roms = root.child("ROMs")?;
-        let new = !directory_exists(&roms)?;
+        let new = !directory_exists(&roms)? || empty(&roms)?;
         if new {
-            let resolver = Resolver::installed(cores, &root)?;
-            fs::create_dir(&roms)?;
-            for system in starter_systems(|id| resolver.has(id)) {
-                fs::create_dir(roms.join(system))?;
-                if system == "pulse" {
-                    fs::write(roms.join("pulse/Pulse.pulse"), [0])?;
-                }
-            }
+            fs::create_dir_all(&roms)?;
+            add_systems(&roms)?;
         }
         Ok(new)
     }
@@ -338,18 +355,31 @@ mod tests {
     }
 
     #[test]
-    fn a_new_library_has_folders_only_for_installed_systems() {
+    fn a_new_library_has_the_same_folders_as_es_de() {
         let temp = tempfile::tempdir().unwrap();
-        let cores = cores(temp.path(), &["retroflux_gb", "retroflux_snes"]);
+        let cores = cores(temp.path(), &["retroflux_gb"]);
         let location = Location {
             folder: temp.path().join("Retroflux"),
         };
-        location.create(&cores).unwrap();
+        location.create().unwrap();
         assert_eq!(
             names(&location.folder),
             [".retroflux", "BIOS", "ROMs", "Saves", "States"]
         );
-        assert_eq!(names(&location.folder.join("ROMs")), ["gb", "gbc", "snes"]);
+        let roms = location.folder.join("ROMs");
+        let folders = names(&roms);
+        for system in ["gb", "genesis", "megadrive", "n64", "sfc", "snes", "steam"] {
+            assert!(roms.join(system).is_dir(), "{system}");
+        }
+        // ES-DE has no use for xboxone yet, and Pulse isn't a player's system.
+        for system in ["xboxone", "pulse"] {
+            assert!(!folders.iter().any(|name| name == system), "{system}");
+        }
+        let index = fs::read_to_string(roms.join("systems.txt")).unwrap();
+        assert!(index.contains("snes: Nintendo SNES (Super Nintendo)\n"));
+        assert_eq!(index.lines().count(), folders.len() - 1);
+        let info = fs::read_to_string(roms.join("snes/systeminfo.txt")).unwrap();
+        assert!(info.contains("Nintendo SNES (Super Nintendo)\n") && info.contains(" .sfc "));
         assert!(names(&location.folder.join("Saves")).is_empty());
         location.open(&cores).unwrap();
     }
@@ -357,13 +387,12 @@ mod tests {
     #[test]
     fn an_existing_library_is_completed_without_adding_system_folders() {
         let temp = tempfile::tempdir().unwrap();
-        let cores = cores(temp.path(), &["retroflux_gb"]);
         let files = temp.path().join("Emulation");
         fs::create_dir_all(files.join("roms/nes")).unwrap();
         fs::create_dir_all(files.join("bios")).unwrap();
         fs::write(files.join("bios/scph.bin"), [1]).unwrap();
         let location = Location { folder: files };
-        location.create(&cores).unwrap();
+        location.create().unwrap();
         assert_eq!(
             names(&location.folder),
             [".retroflux", "Saves", "States", "bios", "roms"]
@@ -376,13 +405,36 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_roms_folder_is_filled_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("Retroflux");
+        fs::create_dir_all(folder.join("ROMs")).unwrap();
+        let location = Location { folder };
+        assert!(location.create().unwrap(), "it still needs games");
+        assert!(location.folder.join("ROMs/snes").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_roms_folder_is_never_filled_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let elsewhere = temp.path().join("Elsewhere");
+        let folder = temp.path().join("Retroflux");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, folder.join("ROMs")).unwrap();
+        assert!(Location { folder }.create().is_err());
+        assert!(names(&elsewhere).is_empty());
+    }
+
+    #[test]
     fn themes_come_from_the_library_and_loose_games_are_explained() {
         let temp = tempfile::tempdir().unwrap();
         let cores = cores(temp.path(), &[]);
         let location = Location {
             folder: temp.path().join("Retroflux"),
         };
-        location.create(&cores).unwrap();
+        location.create().unwrap();
         let data = temp.path().join("data");
         fs::create_dir(&data).unwrap();
         let theme = location.folder.join("Theme");

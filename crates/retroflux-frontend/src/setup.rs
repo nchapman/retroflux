@@ -259,7 +259,7 @@ impl Setup {
     fn adopt(&mut self, folder: PathBuf) -> Outcome {
         let location = Location { folder };
         let result = (|| {
-            let new = location.create(&self.installation.cores)?;
+            let new = location.create()?;
             let opened = location.open(&self.installation.cores)?;
             location.save(&self.installation.data)?;
             Ok((new, opened))

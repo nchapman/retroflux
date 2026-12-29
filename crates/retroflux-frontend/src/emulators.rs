@@ -5,8 +5,10 @@ mod bundled;
 #[cfg(feature = "playback")]
 pub(crate) use bundled::bundled_extensions;
 pub use bundled::fixture_system;
+pub(crate) use bundled::plays;
 use bundled::{bundled_core, is_bundled_id};
-pub(crate) use bundled::{plays, starter_systems};
+mod es_de;
+pub(crate) use es_de::system_folders;
 mod installed;
 mod metadata;
 mod resolver;

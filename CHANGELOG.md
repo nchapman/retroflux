@@ -26,6 +26,10 @@
 - Use separate libretro libraries for all emulator playback, including Pulse,
   on desktop, Android and Linux handhelds. Remove the `--native` mode and
   built-in emulator features. See [launching games](docs/library.md#launch-games).
+- After Retroflux's own emulators, try others in ES-DE's order. Arcade and CPS now
+  prefer MAME to FBNeo, PC Engine prefers Beetle PCE to PCE Fast, and NES and
+  PlayStation fallbacks change too. States belong to one emulator, so choose the
+  old one in **Game Actions → Emulator** to keep using them.
 
 ## 0.2.0 — 2026-12-21
 

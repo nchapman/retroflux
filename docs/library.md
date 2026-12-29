@@ -24,10 +24,12 @@ launch, the [macOS app](macos.md) and [Android app](android.md) offer to:
 
 - **Set up a new folder.** In the system's folder picker, go where you want to
   keep your games, make a folder called `Retroflux` and choose it. The app adds
-  `BIOS/`, `Saves/`, `States/` and `ROMs/`, with a folder for each system its
-  installed cores can play. Then add your games.
+  `BIOS/`, `Saves/`, `States/` and `ROMs/`, with the same system folders
+  as ES-DE. `ROMs/systems.txt` lists them, and `systeminfo.txt` in each folder
+  says which files go there. Then add your games.
 - **Use one you already have.** An existing folder opens as is, including one
-  copied from another device. Only missing folders are added.
+  copied from another device. Only missing folders are
+  added, and system folders only if `ROMs/` is empty.
 
 Setup never replaces files. If you pick a folder with other things in it, such as
 `Documents`, the app asks to create `Retroflux` inside. It doesn't use a folder of
@@ -264,7 +266,8 @@ is required for the following v0.2.0 cores:
 | Genesis / Master System / Game Gear | [retroflux_genesis](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.0) (noncommercial preview; not Sega CD) |
 
 Explicit mappings below take precedence. Otherwise, for matching cartridges
-and ZIP or 7z archives, the launcher checks these IDs and then the [other defaults](../crates/retroflux-frontend/src/emulators/resolver.rs)
+and ZIP or 7z archives, the launcher checks these IDs and then [ES-DE's libretro emulators](../crates/retroflux-frontend/src/emulators/es_de.rs)
+for the system, in its order for your platform,
 in your library first. A Zstandard file such as `Game.gb.zst` is treated as
 its original format for discovery, titles, artwork and core selection. Keep the
 original extension: `Game.zst`, compressed archives and compressed `.cue`, `.gdi`
