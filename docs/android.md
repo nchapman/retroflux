@@ -1,7 +1,8 @@
 # Retroflux on Android
 
 The ARM64 app runs software-rendered libretro cores packaged in the APK.
-The default build includes [Pulse](../cores/pulse/src/lib.rs), a diagnostic
+The build includes Retroflux's own emulators, a set of
+[others](#bundled-emulators) and [Pulse](../cores/pulse/src/lib.rs), a diagnostic
 machine that needs no game or firmware. The app uses the same
 [Rust application and menus](architecture.md#graphical-application) as desktop.
 It needs no network access. It asks for file access when you
@@ -23,7 +24,7 @@ mise run android:build
 ```
 
 The [build script](../apps/retroflux-android/build.sh) packages the optimized
-host and Pulse libraries in `target/android/retroflux.apk`. It signs with a
+host, Pulse and the bundled emulators in `target/android/retroflux.apk`. It signs with a
 **local test key**, not a distribution key. Keep the generated `retroflux/android-debug.p12`
 in your XDG data directory (default `~/.local/share`) to install updates
 without removing the app and its preferences. The debug password is public;
@@ -33,25 +34,30 @@ Enable USB debugging and authorize this computer on **one** USB device.
 `mise run android:run` builds, installs with `adb -d install -r` and launches
 `org.retroflux.handheld`. You can also open **Retroflux** from the app drawer.
 
-## Package additional cores
+## Bundled emulators
 
-Pass each trusted **Android ARM64** shared object explicitly to the build.
-For example, to play Game Boy and Game Boy Color games, use an extracted
-[Android core package](core-packaging.md) or its Cargo build output:
+Each build [fetches](../tools/fetch-bundled-cores.sh) Retroflux's own emulators from
+their latest GitHub releases and [the others](../crates/retroflux-frontend/src/emulators/third_party.txt)
+from [libretro's nightly builds](https://buildbot.libretro.com/nightly/), so it needs a
+network connection. The nightlies change daily and aren't pinned yet: the build prints
+the SHA-256 of each one, and two builds can differ. Ours come first, then
+[ES-DE's order](library.md) decides.
+
+To try your own build of one, pass its **Android ARM64** shared object. It replaces
+the bundled one with the same name:
 
 ```sh
-mise run android:build -- /path/to/retroflux_gb_libretro_android.so
+mise run android:build -- /path/to/libretroflux_gb_libretro.so
 adb -d install -r target/android/retroflux.apk
 ```
 
-The script also accepts `libretroflux_gb_libretro.so`. Both names install as
-`lib/arm64-v8a/libretroflux_gb_libretro.so` in the APK. Supply all desired
-cores on **every** build. `mise run android:run` rebuilds with Pulse only;
-after a custom build, install as above and launch from the app drawer.
+The script also accepts names like `retroflux_gb_libretro_android.so`. Supply it on
+**every** build: `mise run android:run` rebuilds with the bundled ones only.
 
-Only cores in the frontend's bundled system/extension mapping can run. The
-library can list a game even if the corresponding core wasn't packaged;
-opening it reports the missing library. Copying a library into `ROMs/` won't
+The build warns about cores linked for 4 KB memory pages, which may not load on
+devices with 16 KB pages. Retroflux's own 0.2.1 releases are among them.
+
+Only emulators in the frontend's list can run. Copying a library into `ROMs/` won't
 install it. The app loads cores only alongside the installer-extracted host.
 Cores run native code with the app's privileges. Trust their dependencies
 and verify they support repeated initialization on successive playback
@@ -86,14 +92,14 @@ adb -d shell am start -S -W -n org.retroflux.handheld/.MainActivity
 ```
 
 Quit any running game first: this restarts the app. Use `ROMs/gbc/` for Game
-Boy Color. With the corresponding cores packaged, use `ROMs/gba/`, `ROMs/nes/`
+Boy Color. Use `ROMs/gba/`, `ROMs/nes/`
 and `ROMs/snes/` (`.sfc` or `.smc`). Put optional [ES-DE data](library.md#library-layout)
 in `ES-DE/` and trusted [themes](emulationstation-themes.md#using-a-theme) in
 `Theme/` or `Themes/<name>/`, beside `ROMs/`.
 
 Use `.gb` or `.gbc` files for Game Boy, optionally [compressed](architecture.md#content)
 as ZIP, 7z or `.gb.zst`. No Game Boy game is included. To check an app
-with only the default Pulse core, copy any one-byte file to `ROMs/pulse/Demo.pulse`. Cores use the library's `BIOS/`, and
+without a game, copy any one-byte file to `ROMs/pulse/Demo.pulse`. Cores use the library's `BIOS/`, and
 [saves](library.md#find-and-move-saves) go in `Saves/` and `States/`. Where
 supported, the frontend checkpoints battery RAM and RTC on pause and saves
 them at clean exit. The pause menu has ten manual state slots. **Play** can

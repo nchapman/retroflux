@@ -32,8 +32,6 @@ pub fn fixture_system(folder: &str, extension: &str) -> Option<&'static str> {
         .or_else(|| systems.first().copied())
 }
 
-// Genesis is recognized for separate installs, not part
-// of the GPL bundle.
 const CORES: &[(&str, &[&str], &[&str])] = &[
     ("retroflux_pulse", &["pulse"], &["pulse", "zip", "7z"]),
     // P8 loads PNG cartridges, not plain .p8 source.
@@ -79,9 +77,17 @@ pub(crate) fn plays(folder: &str) -> bool {
         .any(|system| system.eq_ignore_ascii_case(folder))
 }
 
-/// A trusted override can select only known IDs in the application directory.
+/// Other emulators that ship with the apps, for systems that ours don't play.
+/// `tools/fetch-bundled-cores.sh` packages the same list.
+fn third_party() -> impl Iterator<Item = &'static str> {
+    include_str!("third_party.txt").lines()
+}
+
+/// Only known IDs can run from the application directory.
 pub fn is_bundled_id(id: &str) -> bool {
-    id == "retroflux_pico" || CORES.iter().any(|&(known, _, _)| known == id)
+    id == "retroflux_pico"
+        || CORES.iter().any(|&(known, _, _)| known == id)
+        || third_party().any(|known| known == id)
 }
 
 /// Return the core ID (without `_libretro` or a platform suffix).
@@ -111,6 +117,17 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn third_party_cores_are_es_de_choices() {
+        for id in third_party() {
+            assert!(
+                crate::emulators::system_folders()
+                    .any(|def| crate::emulators::es_de::emulators(def.id).contains(&id)),
+                "{id}"
+            );
         }
     }
 

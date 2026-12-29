@@ -1,7 +1,7 @@
 # Retroflux on macOS
 
-`Retroflux.app` packages the desktop player with the libretro cores you
-choose. It opens the same [library and menus](ui.md) as the command line.
+`Retroflux.app` packages the desktop player with the same
+[emulators as the Android app](android.md#bundled-emulators). It opens the same [library and menus](ui.md) as the command line.
 
 ## Build
 
@@ -12,16 +12,16 @@ mise run macos:build
 open target/macos/Retroflux.app
 ```
 
-The [build script](../apps/retroflux/macos/build.sh) includes only
-[Pulse](../cores/pulse/src/lib.rs), a diagnostic machine. To start it,
-copy any one-byte file to `ROMs/pulse/Demo.pulse` in your Retroflux folder. Pass
-each additional trusted core for this Mac's architecture on **every** build:
+The [build script](../apps/retroflux/macos/build.sh) needs Apple silicon and a network
+connection. It also includes [Pulse](../cores/pulse/src/lib.rs), a diagnostic
+machine. To start it, copy any one-byte file to `ROMs/pulse/Demo.pulse` in your
+Retroflux folder. To try your own build of an emulator, pass it on **every** build:
 
 ```sh
-mise run macos:build -- /path/to/retroflux_gb_libretro.dylib
+mise run macos:build -- /path/to/libretroflux_gb_libretro.dylib
 ```
 
-It also accepts Cargo's `libretroflux_gb_libretro.dylib`. Cores go in
+It replaces the bundled one with the same name. Cores go in
 `Contents/Frameworks/Cores/`; the app loads no others. They run native code
 with your account's privileges. Review each core's license, notices and source
 requirements before sharing the app.

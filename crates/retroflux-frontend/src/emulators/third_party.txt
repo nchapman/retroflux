@@ -1,0 +1,14 @@
+a5200
+fbneo
+genesis_plus_gx
+handy
+mame2003_plus
+mednafen_ngp
+mednafen_pce
+mednafen_vb
+mednafen_wswan
+neocd
+picodrive
+pokemini
+prosystem
+stella
