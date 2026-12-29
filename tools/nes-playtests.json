@@ -295,9 +295,9 @@
     "genre": "Turn-based RPG"
   },
   {
-    "id": "wizardry",
-    "game": "Wizardry - Proving Grounds of the Mad Overlord (USA)",
-    "genre": "Dungeon crawler"
+    "id": "deadly-towers",
+    "game": "Deadly Towers (USA)",
+    "genre": "Action RPG"
   },
   {
     "id": "crystalis",
@@ -310,9 +310,9 @@
     "genre": "Stealth action"
   },
   {
-    "id": "maniac-mansion",
-    "game": "Maniac Mansion (USA)",
-    "genre": "Point-and-click adventure"
+    "id": "wai-wai-world-2",
+    "game": "Wai Wai World 2 - SOS!! Paseri Jou (Japan)",
+    "genre": "Action platformer"
   },
   {
     "id": "shadowgate",
@@ -360,9 +360,9 @@
     "genre": "Soccer"
   },
   {
-    "id": "nes-open-tournament-golf",
-    "game": "NES Open Tournament Golf (USA)",
-    "genre": "Golf"
+    "id": "thunder-and-lightning",
+    "game": "Thunder & Lightning (USA)",
+    "genre": "Brick breaker"
   },
   {
     "id": "rad-racer-ii",
@@ -405,14 +405,14 @@
     "genre": "Trading simulation"
   },
   {
-    "id": "fire-emblem",
-    "game": "Fire Emblem - Ankoku Ryuu to Hikari no Tsurugi (Japan)",
-    "genre": "Tactical RPG"
+    "id": "fantasy-zone",
+    "game": "Fantasy Zone (Japan) (Sunsoft)",
+    "genre": "Horizontal shooter"
   },
   {
-    "id": "famicom-wars",
-    "game": "Famicom Wars (Japan)",
-    "genre": "Turn-based strategy"
+    "id": "armadillo",
+    "game": "Armadillo (Japan)",
+    "genre": "Platformer"
   },
   {
     "id": "lagrange-point",
@@ -430,8 +430,8 @@
     "genre": "Platformer"
   },
   {
-    "id": "famicom-jump-ii",
-    "game": "Famicom Jump II - Saikyou no 7 Nin (Japan)",
+    "id": "madoola-no-tsubasa",
+    "game": "Madoola no Tsubasa (Japan)",
     "genre": "Action RPG"
   },
   {
