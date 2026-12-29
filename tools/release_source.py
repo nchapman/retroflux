@@ -15,6 +15,7 @@ import tomllib
 
 import pgo
 import release_notices
+from package_core import ANDROID_RUSTFLAGS
 
 
 PRODUCTS = ("retroflux", "retroflux-nes", "retroflux-snes", "retroflux-gb",
@@ -227,6 +228,7 @@ tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export CC_aarch64_linux_android="$tools/aarch64-linux-android24-clang"
 export AR_aarch64_linux_android="$tools/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="{ANDROID_RUSTFLAGS}"
 {build} --target aarch64-linux-android
 """
 

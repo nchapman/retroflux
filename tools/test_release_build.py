@@ -4,6 +4,7 @@ from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -84,6 +85,11 @@ class ReleaseTests(unittest.TestCase):
                 elf = bytearray(64)
                 elf[:7] = b"\x7fELF\x02\x01\x01"
                 elf[16:20] = bytes([3, 0, 183 if android else 62, 0])
+                pages = "-Clink-arg=-Wl,-z,max-page-size=16384"
+                self.assertEqual(pages in env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"), android)
+                if android:
+                    elf[32], elf[54], elf[56] = 64, 56, 1  # One program header after this one.
+                    elf += struct.pack("<II6Q", 1, 5, 0, 0, 0, 0, 0, 0x4000)
                 if triple == "armv7-unknown-linux-gnueabihf":
                     self.assertIn("-Ctarget-cpu=cortex-a7", env["CARGO_ENCODED_RUSTFLAGS"])
                     self.assertIn("--sysroot=", env["CFLAGS_armv7_unknown_linux_gnueabihf"])
