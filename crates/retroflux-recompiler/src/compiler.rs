@@ -884,7 +884,8 @@ struct Recorded {
 const MOST_KEPT: usize = 64;
 
 fn small(recorded: Box<Recorded>) -> Option<Box<Recorded>> {
-    (recorded.block.room() <= MOST_KEPT).then_some(recorded)
+    (recorded.block.room() <= MOST_KEPT && recorded.missed.capacity() <= MOST_KEPT)
+        .then_some(recorded)
 }
 
 /// Small, for every run looks at one.
@@ -1084,7 +1085,7 @@ impl Compiler {
         self.stats.emptied += 1;
     }
 
-    /// How many operations recorded blocks and spare ones have memory for.
+    /// Sum of the largest block buffers, including spares.
     #[cfg(test)]
     pub(crate) fn room(&self) -> usize {
         let used = self.blocks.iter().filter_map(|block| match &block.body {
