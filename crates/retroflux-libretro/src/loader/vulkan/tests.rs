@@ -61,7 +61,7 @@ fn only_read_the_known_negotiation_prefix() {
 }
 
 #[test]
-fn no_gpu_releases_core_resources_before_the_negotiated_instance() {
+fn no_gpu_releases_core_resources_before_an_instance_raised_to_vulkan_1_1() {
     use std::ffi::CStr;
     use std::sync::Mutex;
     use vk::Handle;
@@ -70,15 +70,23 @@ fn no_gpu_releases_core_resources_before_the_negotiated_instance() {
 
     unsafe extern "C" fn instance(
         _: vk::PFN_vkGetInstanceProcAddr,
-        _: *const vk::ApplicationInfo<'_>,
+        app: *const vk::ApplicationInfo<'_>,
         _: InstanceWrapper,
         _: *mut c_void,
     ) -> vk::Instance {
-        EVENTS.lock().unwrap().push("create");
+        // SAFETY: The host lends its description, raised from the core's 1.0.
+        let raised = unsafe { (*app).api_version } == vk::API_VERSION_1_1;
+        let event = if raised { "create 1.1" } else { "create other" };
+        EVENTS.lock().unwrap().push(event);
         vk::Instance::from_raw(1)
     }
     unsafe extern "C" fn cleanup() {
         EVENTS.lock().unwrap().push("cleanup");
+    }
+    unsafe extern "system" fn version(version: *mut u32) -> vk::Result {
+        // SAFETY: Vulkan supplies a writable version.
+        unsafe { version.write(vk::API_VERSION_1_3) };
+        vk::Result::SUCCESS
     }
     unsafe extern "system" fn enumerate(
         _: vk::Instance,
@@ -96,13 +104,15 @@ fn no_gpu_releases_core_resources_before_the_negotiated_instance() {
         handle: vk::Instance,
         name: *const c_char,
     ) -> vk::PFN_vkVoidFunction {
-        if handle == vk::Instance::null() {
-            return None;
-        }
         // SAFETY: Ash asks for NUL-terminated names. Erase only the matching
         // Vulkan function types; no synthetic handle ever reaches a driver.
         unsafe {
             match CStr::from_ptr(name).to_bytes() {
+                b"vkEnumerateInstanceVersion" => std::mem::transmute::<
+                    vk::PFN_vkEnumerateInstanceVersion,
+                    vk::PFN_vkVoidFunction,
+                >(version),
+                _ if handle == vk::Instance::null() => None,
                 b"vkEnumeratePhysicalDevices" => std::mem::transmute::<
                     vk::PFN_vkEnumeratePhysicalDevices,
                     vk::PFN_vkVoidFunction,
@@ -137,7 +147,10 @@ fn no_gpu_releases_core_resources_before_the_negotiated_instance() {
         .err()
         .expect("no physical devices");
     assert!(error.contains("no Vulkan graphics and compute queue"));
-    assert_eq!(*EVENTS.lock().unwrap(), ["create", "cleanup", "release"]);
+    assert_eq!(
+        *EVENTS.lock().unwrap(),
+        ["create 1.1", "cleanup", "release"]
+    );
 }
 
 // A small, opt-in Vulkan producer. Never load an external core or content.

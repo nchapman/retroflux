@@ -89,7 +89,7 @@ impl VkRequirements {
 pub enum Api {
     Gl(GlRequirements),
     Gles(GlesRequirements),
-    /// Vulkan 1.0 graphics queue. No optional extensions or features assumed.
+    /// Vulkan 1.1 graphics queue. No optional extensions or features assumed.
     Vulkan(VkRequirements),
 }
 

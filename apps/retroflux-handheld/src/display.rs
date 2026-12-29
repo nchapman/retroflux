@@ -3,15 +3,16 @@
 #![allow(unsafe_code)]
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use glow::HasContext;
 use retroflux_core::Geometry;
 use retroflux_frontend::playback::log_launch;
 use retroflux_frontend::ui::PresentedScene;
 use retroflux_frontend::{AppResult, Presentation};
-use retroflux_libretro::GlesOutput;
+use retroflux_libretro::{GlesFences, GlesOutput};
 use retroflux_ui::{Frame, GlesRenderer, Ui};
-use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
+use retroflux_video::{FrameReceiver, GlesFrame, GlesReady, Scale, SoftwareVideo};
 use sdl2::video::{GLContext, GLProfile, SwapInterval, Window};
 
 #[cfg(all(test, feature = "parity"))]
@@ -30,7 +31,10 @@ pub struct Screen {
     blitter: Blitter,
     frame: Texture,
     scene: PresentedScene,
-    shared: [Texture; 4],
+    shared: [Texture; 5],
+    fences: Option<GlesFences>,
+    /// The shared frame that the GPU may still be sampling, and when it ends.
+    sampling: Option<(GlesFrame, Arc<dyn GlesReady>)>,
     scale: Scale,
     max_viewport: [u32; 2],
     gl: Rc<glow::Context>,
@@ -146,7 +150,12 @@ impl Screen {
                 Texture::new(gl.clone())?,
                 Texture::new(gl.clone())?,
                 Texture::new(gl.clone())?,
+                Texture::new(gl.clone())?,
             ],
+            // SAFETY: SDL keeps this display until the window goes. Screen drops
+            // or retires its fence first, and workers join before that.
+            fences: unsafe { GlesFences::current() },
+            sampling: None,
             scale: Scale::Fit,
             max_viewport: max_viewport.map(|n| n as u32),
             gl,
@@ -162,11 +171,12 @@ impl Screen {
 
     /// The host owns one game at a time and drops it (joining the worker)
     /// before this screen, including on error.
-    pub fn output(&self) -> Result<GlesOutput, String> {
-        // SAFETY: The window stays current on this thread, owns four distinct
+    pub fn output(&mut self) -> Result<GlesOutput, String> {
+        // SAFETY: The window stays current on this thread, owns five distinct
         // textures and only samples them under leases in video() below.
         unsafe {
             self.gl.finish();
+            self.sampling = None;
             GlesOutput::current(self.shared.each_ref().map(|t| t.id.0))
         }
     }
@@ -179,6 +189,17 @@ impl Screen {
 
     pub fn showing_uploaded_frame(&self) -> bool {
         self.scene == PresentedScene::Video && !self.frame.empty()
+    }
+
+    /// Give back the last shared frame once the GPU has drawn it.
+    fn end_sampling(&mut self) -> AppResult<()> {
+        if let Some((_frame, fence)) = &self.sampling
+            && !fence.wait()
+        {
+            return Err("GPU stopped drawing".into());
+        }
+        self.sampling = None;
+        Ok(())
     }
 
     fn begin(&self) {
@@ -205,6 +226,11 @@ impl Screen {
             let viewport = rotation
                 .fit_with_limit(size, frame.size, geometry, self.scale, self.max_viewport)
                 .ok_or("Invalid GLES viewport")?;
+            if !frame.wait() {
+                return Err("GLES frame never finished".into());
+            }
+            let frame = frame.clone();
+            self.end_sampling()?;
             self.blitter.draw(
                 glow::NativeTexture(*frame.texture),
                 frame.size,
@@ -212,9 +238,17 @@ impl Screen {
                 viewport,
                 (rotation, frame.bottom_left),
             )?;
-            // SAFETY: Complete sampling before releasing the lease back to
-            // the worker. The GLES 2 baseline doesn't include fence sync.
-            unsafe { self.gl.finish() };
+            // Complete sampling before releasing the lease back to the worker:
+            // at the next draw, or here if the driver has no fences.
+            match self.fences.and_then(GlesFences::insert) {
+                Some(fence) => {
+                    // SAFETY: The window thread owns the current context.
+                    unsafe { self.gl.flush() };
+                    self.sampling = Some((frame, fence));
+                }
+                // SAFETY: As above.
+                None => unsafe { self.gl.finish() },
+            }
             self.frame.clear();
             return Ok(());
         }
@@ -268,6 +302,9 @@ impl crate::renderer::Panel for Screen {
 
 impl Presentation for Screen {
     fn clear_frame(&mut self) {
+        // SAFETY: The window thread owns the current context.
+        unsafe { self.gl.finish() };
+        self.sampling = None;
         self.scene = PresentedScene::Library;
         self.scale = Scale::Fit;
         self.frame.clear();

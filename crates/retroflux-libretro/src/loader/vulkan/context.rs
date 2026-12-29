@@ -351,12 +351,13 @@ impl InstanceOwner {
             .api_version(vk::API_VERSION_1_0);
         // SAFETY: The core lends its application description through creation.
         let app = unsafe { app.as_ref() }.unwrap_or(&default_app);
-        #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "gpu")))]
         let app = &{
             let mut app = *app;
-            // Libretro permits raising the minimum instance version. Vulkan
-            // 1.1 provides device IDs and the instance dependencies of both
-            // Linux FD sharing and the macOS portability subset.
+            // Libretro permits raising the minimum instance version, and
+            // RetroArch does (vulkan_common.c, vulkan_context_init). The SDK
+            // promises 1.1, which compute shaders need for storage buffers.
+            // It also provides device IDs and the instance dependencies of
+            // both Linux FD sharing and the macOS portability subset.
             // SAFETY: The loader is live; a 1.0 loader returns None.
             if unsafe { entry.try_enumerate_instance_version() }
                 .ok()

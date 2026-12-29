@@ -64,7 +64,7 @@ working [GL renderer](../cores/pulse/src/gl.rs) and [Vulkan renderer](../cores/p
 
 | Hook | GL Core | Vulkan |
 | --- | --- | --- |
-| `REQUIREMENTS` | `GlRequirements::core(3, 3)`, depth/stencil and origin | `VkRequirements::GRAPHICS` or `GRAPHICS_COMPUTE` on one Vulkan 1.0 queue; no optional device features assumed |
+| `REQUIREMENTS` | `GlRequirements::core(3, 3)`, depth/stencil and origin | `VkRequirements::GRAPHICS` or `GRAPHICS_COMPUTE` on one Vulkan 1.1 queue; no optional device features assumed |
 | `create` | Current context and resolved `glow` entry points | Borrowed `ash` instance, physical device, device and graphics family |
 | `render` | Bind the current `GlFrame` framebuffer and draw its active extent | Record directly in the primary command buffer supplied by `VkFrame` |
 | `destroy` | Release owned resources with the original context current | Release renderer-owned resources after retirement |

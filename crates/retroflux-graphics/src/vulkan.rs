@@ -1,4 +1,4 @@
-//! Vulkan 1.0 graphics queue, top-down RGBA8 output. The host owns the device,
+//! Vulkan 1.1 graphics queue, top-down RGBA8 output. The host owns the device,
 //! waits for sync slots and submits the final picture. Renderers record into a borrowed
 //! primary command buffer, outside a render pass on entry and return. They must
 //! draw the entire image, synchronize their own draws and return the image in

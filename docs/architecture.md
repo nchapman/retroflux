@@ -428,9 +428,12 @@ host reverses rows for bottom-left sources.
 
 On Linux the [GLES worker](../crates/retroflux-libretro/src/loader/hardware/gles.rs)
 uses a pbuffer. Desktop and Lab read the active rectangle as RGBA bytes
-and convert it to native XRGB8888. Handheld GLES instead shares four texture
+and convert it to native XRGB8888. Handheld GLES instead shares five texture
 slots with the window. A frame lease pins a slot until the last user lets go;
-producer and consumer finish GPU work before handoff. A paused handheld save
+each frame carries an EGL fence that the window waits for before it samples, so
+the core can start its next frame meanwhile. The worker waits for the frame
+before that, and finishes GPU work itself on drivers without fences. The window
+keeps a slot until a fence of its own says that the drawing has ended. A paused handheld save
 reads the retained texture, not the composited window. See the
 [GLES contract and upstream references](sdk-gles-plan.md).
 

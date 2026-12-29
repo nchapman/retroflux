@@ -29,9 +29,9 @@ fn receive(receiver: &mut FrameReceiver, expected: Geometry, blue: u8) {
 
 #[cfg(feature = "gles")]
 #[test]
-fn four_texture_pool_covers_stalled_display_and_multiple_callbacks_per_step() {
+fn five_texture_pool_covers_stalled_display_and_multiple_callbacks_per_step() {
     let (mut tx, mut rx) = frame_channel();
-    let mut slots = [1, 2, 3, 4].map(|id| Arc::new(std::num::NonZeroU32::new(id).unwrap()));
+    let mut slots = [1, 2, 3, 4, 5].map(|id| Arc::new(std::num::NonZeroU32::new(id).unwrap()));
     let mut send = |tx: &mut FramePublisher| {
         let texture = slots
             .iter_mut()
@@ -43,9 +43,14 @@ fn four_texture_pool_covers_stalled_display_and_multiple_callbacks_per_step() {
         assert!(tx.submit_external(&GlesFrame {
             texture,
             size: (1, 1),
-            bottom_left: true
+            bottom_left: true,
+            ready: None,
         }));
     };
+    send(&mut tx);
+    tx.publish(BASE).unwrap();
+    // A window can still be drawing one frame when it already has the next.
+    let drawing = rx.latest().unwrap().0.gles_frame().unwrap().clone();
     send(&mut tx);
     tx.publish(BASE).unwrap();
     let held = rx.latest().unwrap().0.gles_frame().unwrap();
@@ -54,11 +59,9 @@ fn four_texture_pool_covers_stalled_display_and_multiple_callbacks_per_step() {
         send(&mut tx);
         assert!(tx.publish(BASE).unwrap());
     }
-    assert_eq!(held.texture.get(), 1);
-    assert_ne!(
-        rx.latest().unwrap().0.gles_frame().unwrap().texture.get(),
-        1
-    );
+    assert_eq!((drawing.texture.get(), held.texture.get()), (1, 2));
+    let next = rx.latest().unwrap().0.gles_frame().unwrap();
+    assert!(![1, 2].contains(&next.texture.get()));
 }
 
 #[cfg(feature = "gles")]
@@ -70,6 +73,7 @@ fn shared_texture_survives_repeats_and_is_retired_by_software_video() {
         texture: texture.clone(),
         size: (1, 1),
         bottom_left: false,
+        ready: None,
     }));
     assert!(tx.publish(BASE).unwrap());
     assert!(tx.repeat_frame());
@@ -95,6 +99,7 @@ fn capture_pins_only_a_published_texture_and_its_final_geometry() {
         texture: Arc::new(std::num::NonZeroU32::new(7).unwrap()),
         size: (3, 5),
         bottom_left: true,
+        ready: None,
     };
     assert!(tx.snapshot_gles().is_none());
     assert!(tx.submit_external(&frame));
