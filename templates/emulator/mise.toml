@@ -68,7 +68,15 @@ run = "cargo run --release --locked --example bench"
 
 [tasks."bench:compare"]
 description = "Compare synthetic native frames against a trusted local Git revision"
-run = "python3 -B tools/bench_compare.py"
+run = "sh tools/lab.sh bench-compare"
+
+[tasks.profile]
+description = "Profile the synthetic route with separate native release passes"
+run = "sh tools/lab.sh profile capture --workload examples/profile.json --case bar"
+
+[tasks."profile:compare"]
+description = "Compare the synthetic route against a trusted --base revision"
+run = "sh tools/lab.sh profile capture --workload examples/profile.json --case bar --compare"
 
 [tasks.lint]
 depends = ["lock"]

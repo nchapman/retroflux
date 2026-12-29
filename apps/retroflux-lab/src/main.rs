@@ -7,6 +7,8 @@ mod diff;
 #[cfg(unix)]
 mod firmware;
 mod inspection;
+#[cfg(unix)]
+mod native;
 mod profile;
 #[cfg(unix)]
 mod project;
@@ -33,16 +35,26 @@ fn cli() -> Command {
         .about("Compare, benchmark and inspect emulator behavior");
     #[cfg(unix)]
     let cli = project::commands(diff::commands(cli))
+        .subcommand(native::command(
+            "bench-compare",
+            "Compare a trusted Git revision and worktree with a native release benchmark",
+        ))
         .subcommand(firmware::command())
         .subcommand(scaffold::command())
         .subcommand(project::minimize::command());
+    let profile = profile::command();
+    #[cfg(unix)]
+    let profile = profile.subcommand(native::command(
+        "capture",
+        "Run trusted native replay builds, optionally with sampled stacks or a paired base",
+    ));
     recording::commands(trace::commands(cli))
         .subcommand(inspection::capabilities())
         .subcommand(inspection::state())
         .subcommand(conformance::command())
         .subcommand(core_info::command())
         .subcommand(coverage::command())
-        .subcommand(profile::command())
+        .subcommand(profile)
         .subcommand(timeline::command())
 }
 
@@ -63,6 +75,8 @@ fn main() -> ExitCode {
         "conformance" => checked(conformance::run(args)),
         "core-info" => checked(core_info::run(args)),
         "coverage" => coverage::run(args),
+        #[cfg(unix)]
+        "bench-compare" => checked(native::run(args, native::Driver::Benchmark)),
         "profile" => checked(profile::run(args)),
         "timeline" => timeline::run(args),
         #[cfg(unix)]

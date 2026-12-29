@@ -13,8 +13,8 @@ inputs against two builds to find the first frame where they disagree.
   and export the same implementation as a libretro library.
 - **Port:** Use [Retroflux Lab and the AI playtester](#start-an-emulator-port-with-retroflux-lab)
   to scaffold a new emulator and record gameplay on a reference core.
-- **Profile:** [Explore native frame timings](docs/profiling.md) offline, compare
-  sampled scenes and check whether a performance finding repeats.
+- **Profile:** [Capture native timings and stacks](docs/profiling.md#run-a-native-capture),
+  compare sampled scenes offline and [benchmark two revisions](docs/bench-compare.md).
 - **Debug:** Compare pixels, audio samples, timing settings and selected memory.
   For Game Boy ports, follow a mismatch down to an [instruction or bus access](docs/traces.md).
 

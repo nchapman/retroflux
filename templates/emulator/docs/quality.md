@@ -34,8 +34,11 @@ mise run bench:native
 mise run bench:compare -- HEAD --pairs 4 --json
 ```
 
-This executes both revisions. Use Python 3, Git and tar on an idle machine.
-The [driver](../tools/bench_compare.py) builds the same current
+This executes both revisions. Use Unix, Python 3.9+, Git and tar on an idle
+machine. Check `mise run lab -- bench-compare --help` and `mise run lab --
+profile capture --help` first. If the starter’s published pin predates these
+commands, set `RETROFLUX_LAB` to the trusted Lab binary that generated this
+project until you can update the pin. Lab builds the same current
 [probe](../examples/bench.rs) against the selected commit and worktree
 in separate release directories. It alternates order and reports the median
 paired change (negative is faster). Each process warms up for 30 steps and
@@ -49,24 +52,22 @@ at boundary cases. A matching digest is not a hardware correctness test.
 ## Profiling without release overhead
 
 The [synthetic profile example](../examples/profile.rs) uses separate
-release builds to time steps and count work. Generate a capture with no ROM:
+release builds to time steps and count work. From a trusted Git checkout
+with a committed lockfile, generate a private report with no ROM:
 
 ```sh
-mise run lock
-umask 077
-mkdir -p target
-cargo run --release --locked --example profile > target/timing.json
-cargo run --release --locked --example profile --features profile -- target/timing.json > target/capture.json
+mise run profile -- --output target/map
+mise run profile:compare -- --base HEAD --first 21 --frames 60 --output target/pair
 ```
 
-Render the capture with the pinned Lab:
+Open `target/map/index.html` locally. Keep `capture.json` for offline Lab
+queries. This fixed synthetic route (`examples/profile.json`) demonstrates
+the format, not a performance claim. The `sample` mode demonstrates the
+`READY`/`DONE` protocol; very short runs may yield no in-window samples.
+With cartridge support replace `--workload examples/profile.json --case bar`
+in both tasks with `--suite NAME` and read verified frozen workloads.
 
-```sh
-mise run lab -- profile report --input target/capture.json --output target/report.json --html target/profile.html
-```
-
-Open the HTML locally. This single synthetic trial demonstrates the format,
-not a performance claim. For a real core, keep a small set of counters at
+For a real core, keep a small set of counters at
 actual CPU, video, audio and scheduling events. Count zeroes and drain once
 per host step; keep the hooks and storage behind `#[cfg(feature = "profile")]`.
 Normal exports must not enable `profile`. Use frozen routes for performance

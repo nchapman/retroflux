@@ -1,9 +1,9 @@
 # Native frame profiling
 
 Use `retroflux-lab profile` to find slow frames, see what work changed,
-and check whether a finding repeats. **The port captures; Lab analyzes.**
-Lab reads **capture JSON**, not the generated report JSON. It doesn't run
-a core, need sampling tools or open the original workloads.
+and check whether a finding repeats. On Unix, **only `profile capture` runs native code**. The other profile
+commands read **capture JSON**, not generated report JSON. Offline analysis
+needs no Python, core, sampling tools or original workloads.
 
 ## Start here
 
@@ -62,6 +62,117 @@ whole capture's stack samples to that frame.
 Read `target/demo.md` for the brief and queries against `target/demo.json`.
 Use new output names if you rerun the report. This tiny example is for
 navigation, not statistical conclusions or sampled window comparisons.
+
+## Run a native capture
+
+Run from the **root of a trusted port Git checkout**, not the frontend
+workspace. Use Python 3.9+, Git, tar and the port’s Rust toolchain. Both
+revisions execute native code. Keep the checkout, build flags and frozen inputs
+stable and avoid other builds in `target/profile-build` while capturing.
+Neither the frontend nor the libretro export participates in native timings.
+
+```sh
+mise run lab -- profile capture --suite gba --case ID --first 101 --frames 240 --output target/scene
+mise run lab -- profile capture --suite gba --case ID --first 101 --frames 240 --sample --repeat 30
+mise run lab -- profile capture --suite gba --case ID --first 101 --frames 240 --base HEAD --trials 8
+```
+
+Use the port’s task instead if it adds settings below. Substitute a registered
+suite and case ID. Without `--case`, measure the whole selection or add `--fast`.
+Lab resolves [suite workload](projects.md#export-inputs-for-a-native-benchmark)
+once, before compiling. Pass `--local FILE` only for explicitly trusted local
+configuration. Each process gets the same one-line JSON via stdin. The driver
+never saves the workload. `--timeout` bounds each timing/counter pass (default
+600 seconds); `--timing-only` skips counters and conflicts with sampling.
+
+Lab runs three trials by default. `--compare` requires `--base` and defaults
+to eight pairs; `--base` alone pairs the requested 2–64 trials. Base uses
+`git archive` plus the current harness and any extra `--source` files, not
+an old measurement loop. Each build uses its own locked dependencies and
+separate release directory. A new random pair ID binds the two sides. Work
+counts and stacks describe **only the candidate**. No trial contributes if
+a replay diverges. `profile report` or `profile compare` validates the captures
+and produces `report.json`, `report.md` and `index.html` alongside `capture.json`
+and, for pairs, `base.json`. Use a fresh `--output` **directory** (default:
+`target/profiles/<id>`). No files are replaced. Keep the whole directory private.
+
+### Migrate a port
+
+Update the trusted Lab pin in `tools/lab.sh` to a revision containing both
+commands. Before publication, test with an absolute `RETROFLUX_LAB` override.
+Replace the [benchmark task](bench-compare.md#port-contract-and-older-revisions)
+and replace the two capture tasks in `mise.toml`, for example:
+
+```toml
+[tasks.profile]
+run = "sh tools/lab.sh profile capture --suite gba --protocol positional --drilldowns examples/drilldowns.json"
+[tasks."profile:compare"]
+run = "sh tools/lab.sh profile capture --suite gba --protocol positional --drilldowns examples/drilldowns.json --compare"
+```
+
+Keep project choices in those arguments and in the native example, not a
+copy of the driver. Replace old JSON-file destinations with a directory and
+point downstream analysis at `DIRECTORY/capture.json`. Test the synthetic
+benchmark, a frozen case and a paired run; compare ordered identities, frame
+counts, digests and counters, not identical host timings. Remove replaced
+Python drivers, sampler tests and references in CI and docs; retain any
+notices needed by remaining code. Updating Lab now updates the drivers.
+
+- **GBA / NES:** `--protocol positional` passes `FIRST [FRAMES]` for timings
+  and counters. GB uses `--protocol positional-zero` (`FIRST 0` through end).
+  Pass the same extra harness sources as for the benchmark where needed.
+  For GBA use `--counter-feature profile-arm` to opt into detail, and move
+  declarations to a JSON array of [drilldowns](#capture-contract-for-ports).
+  Additional probes and the sample entry point belong to the native example.
+- **SNES / Genesis / PSX:** default `--protocol mode`. Add `--source` for
+  each support module, e.g. `examples/profile/digest.rs` for SNES or
+  `examples/profile/workload.rs` for Genesis. Choose a compatible SDK base;
+  Lab does not inject a legacy digest shim. Have the harness choose summary
+  counters for suites, and detailed counters for one route. Lab preserves
+  zeros; it never prunes opcodes or infers missing measurements.
+- **Special workloads:** `--workload -` accepts a trusted, already selected
+  JSON envelope on stdin instead of `suite workload` (also accepts a file;
+  up to 4 MiB). This bypasses Lab selection, **not** the port’s pin checks.
+  Include `project` and ordered `cases` with `suite`, `id`, `frames`,
+  `content_id` and `recording_checksum`; `--case` asserts one exact ID.
+  Keep firmware, path-session verification and mode restrictions in the port
+  adapter for PSX and MVS; never silently fall back on a failed export.
+  Use `--example mvs_profile` and optionally `--sample-feature sample-sound`
+  for a compatible worker marker. PSX `--features` and `--options` apply only
+  to unpaired, unsampled runs. Pico’s custom mask and partition checks need a
+  native adapter before removing its driver. DC’s separate replay tool isn’t
+  the capture protocol.
+
+### Native harness protocol
+
+Build `examples/profile.rs` by default. [Validate the workload](native-workloads.md)
+and recheck assets before replay. The default CLI is `--mode time|instrument|summary
+--first N [--frames N]`. Pre-roll from power-on, then time only the selected
+SDK steps. In a separate `--features profile` build drain counters once per
+frame (`instrument` for one `--case`, `summary` otherwise). Emit **one JSON
+line per selected case**, in order, with `name` (`SUITE/ID`), `first`,
+`content_id`, `recording_checksum`, `digest` of a fresh **whole recording**
+replay and either `ns` or `counters` (dense arrays as in the capture below).
+No raw paths. Lab checks every pass against the requested identity and length
+and one common digest per route across both revisions. A whole-capture limit
+still applies; shorten intervals rather than thinning measurements.
+
+`--sample` requires one `--case`. Even with positional timing, implement
+`--mode sample --first N --repeat R [--frames N]`. Read just one bounded line,
+not to EOF. Load and verify inputs, flush `READY` on stdout and wait for a
+second newline on stdin. Lab releases the replay only after the sampler
+acknowledges attachment. For each repeat start fresh, pre-roll **outside** an
+`#[inline(never)] fn profile_window` and execute just the measured steps inside
+it. Keep verification, hashing and setup outside that stack. Print `DONE` and
+exit successfully. See the [synthetic harness](../templates/emulator/examples/profile.rs).
+Lab uses a separate optimized build with symbols, macOS `sample` or Linux
+`perf record` with DWARF call stacks and control-fd support. Only rooted stacks
+survive. The sample handshake confirms completion, not a separate digest;
+the timing and counter passes supply replay evidence. No samples is an error.
+
+The embedded sampler and its tests come from the explicitly MIT-marked files
+in retroflux-snes `9c3db2e` (Nick Chapman). The coordinator implements the
+native JSON and process contracts here, not a copy of the GPL port drivers.
 
 ## Find a slow interval, then explain it
 

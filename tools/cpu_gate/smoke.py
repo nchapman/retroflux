@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sys
 
-from templates.emulator.tools.bench_compare import trial
+from tools.native.bench_compare import trial
 from .codegen import inspect_pair
 
 

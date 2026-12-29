@@ -5,7 +5,7 @@ from pathlib import Path, PureWindowsPath
 from statistics import median
 import subprocess
 
-from templates.emulator.tools.bench_compare import summarize, trial
+from tools.native.bench_compare import summarize, trial
 
 
 def _run(binary, workload, timeout, label):

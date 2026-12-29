@@ -97,7 +97,7 @@ fn creates_an_independent_project_without_running_tools() {
     assert!(read("libretro/src/lib.rs").contains("export_core!"));
     assert!(read("tests/headless.rs").contains("native_test_port2"));
     assert!(read("examples/bench.rs").contains("native_test_port2"));
-    assert!(root.join("tools/bench_compare.py").is_file());
+    assert!(!root.join("tools/bench_compare.py").exists());
     let policy: toml::Table = toml::from_str(&read("deny.toml")).unwrap();
     assert_eq!(policy["sources"]["required-git-spec"].as_str(), Some("rev"));
     for path in [".git", "target", "retroflux.local.toml"] {
@@ -189,6 +189,15 @@ fn generated_tasks_only_authorize_local_paths_for_acceptance() {
         ),
         ("verify", "--local retroflux.local.toml verify"),
         ("bench:suite", "--local retroflux.local.toml suite bench"),
+        ("bench:compare", "bench-compare"),
+        (
+            "profile",
+            "profile capture --workload examples/profile.json --case bar",
+        ),
+        (
+            "profile:compare",
+            "profile capture --workload examples/profile.json --case bar --compare",
+        ),
     ] {
         let output = Command::new("sh")
             .current_dir(&root)
@@ -233,37 +242,48 @@ fn use_local_crates(root: &Path) {
 }
 
 fn check_profile(root: &Path, target: &Path, use_checkout: bool) {
-    let run = |extra: &[&str]| {
+    // Exercise both real example builds using the starter's warm dependency cache.
+    let fixture: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("examples/profile.json")).unwrap()).unwrap();
+    let input = root.join("target/fixture.json");
+    fs::create_dir_all(input.parent().unwrap()).unwrap();
+    fs::write(&input, format!("{fixture}\n")).unwrap();
+    let run = |mode: &str| -> serde_json::Value {
         let mut command = Command::new(env!("CARGO"));
         command.current_dir(root).env("CARGO_TARGET_DIR", target);
         if use_checkout {
             command.env("CARGO_NET_OFFLINE", "true");
         }
-        command
-            .args(["run", "--release", "--locked", "--example", "profile"])
-            .args(extra)
+        command.args(["run", "--release", "--locked", "--example", "profile"]);
+        if mode == "instrument" {
+            command.args(["--features", "profile"]);
+        }
+        let output = command
+            .args(["--", "--mode", mode, "--first", "21", "--frames", "60"])
+            .stdin(fs::File::open(&input).unwrap())
             .output()
-            .unwrap()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
     };
-    let timing = run(&[]);
-    assert!(timing.status.success(), "{timing:?}");
-    let raw: serde_json::Value = serde_json::from_slice(&timing.stdout).unwrap();
-    assert!(raw["cases"][0].get("counters").is_none());
-    fs::write(root.join("timing.json"), timing.stdout).unwrap();
-    let capture = run(&["--features", "profile", "--", "timing.json"]);
-    assert!(capture.status.success(), "{capture:?}");
-    let data: serde_json::Value = serde_json::from_slice(&capture.stdout).unwrap();
-    let case = &data["cases"][0];
-    assert_eq!(case["trials"], raw["cases"][0]["trials"]);
+    let timing = run("time");
+    let mut case = run("instrument");
+    assert!(timing.get("counters").is_none());
+    assert!(case.get("ns").is_none());
+    assert_eq!(case["digest"], timing["digest"]);
+    assert_eq!(case["first"], 21);
     assert_eq!(
         case["counters"]["dist.bar.direction.forward"],
-        serde_json::json!(vec![1; 120])
+        serde_json::json!(vec![1; 60])
     );
     assert_eq!(
         case["counters"]["dist.bar.direction.reverse"],
-        serde_json::json!(vec![0; 120])
+        serde_json::json!(vec![0; 60])
     );
-    fs::write(root.join("capture.json"), capture.stdout).unwrap();
+    case["trials"] = serde_json::json!([timing["ns"]]);
+    let capture = serde_json::json!({"schema":"retroflux.profile.v1", "project":"test-port",
+        "revision":"fixture", "toolchain":"test", "cases":[case]});
+    fs::write(root.join("capture.json"), capture.to_string()).unwrap();
     let report = lab(
         root,
         &[

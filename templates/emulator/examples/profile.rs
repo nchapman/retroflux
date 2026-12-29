@@ -1,98 +1,129 @@
-//! Capture one synthetic route for offline Lab analysis. Not a hardware benchmark.
+//! One native pass over the fixed synthetic fixture. Lab joins and checks the passes.
 use native_{{crate}}::Core;
 use retroflux_sdk::{Content, CoreError, Step};
-use retroflux_test_host::{TestHost, bench};
+use retroflux_test_host::{AudioCount, LatestAv, TestHost, VideoCount, bench};
 use serde_json::{Value, json};
-use std::io::Read;
+use std::io::{self, BufRead, Read, Write};
 
+type Player = TestHost<Core, VideoCount, AudioCount, LatestAv>;
 const FRAMES: usize = 120;
 
+fn advance(host: &mut Player, count: usize) -> Result<(), CoreError> {
+    if count > 0 && host.run_frames(count)? != Step::Continue {
+        return Err("unexpected synthetic shutdown".into());
+    }
+    Ok(())
+}
+
+// Only this stack, not power-on, pre-roll or verification, counts as a sample.
+#[inline(never)]
+fn profile_window(host: &mut Player, count: usize) -> Result<(), CoreError> {
+    for _ in 0..count {
+        advance(host, 1)?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), CoreError> {
-    let mut args = std::env::args_os().skip(1);
+    let mut flags = std::collections::BTreeMap::new();
+    let mut args = std::env::args().skip(1);
+    while let Some(flag) = args.next() {
+        if flags
+            .insert(flag, args.next().ok_or("missing value")?)
+            .is_some()
+        {
+            return Err("duplicate flag".into());
+        }
+    }
+    let mode = flags.remove("--mode").ok_or("missing mode")?;
+    let first: usize = flags.remove("--first").ok_or("missing first")?.parse()?;
+    if !(1..=FRAMES).contains(&first) {
+        return Err("first outside fixture".into());
+    }
+    let left = FRAMES - first + 1;
+    let count = flags
+        .remove("--frames")
+        .map(|n| n.parse())
+        .transpose()?
+        .unwrap_or(left);
+    let repeat = flags
+        .remove("--repeat")
+        .map(|n| n.parse::<usize>())
+        .transpose()?
+        .unwrap_or(1);
+    if !flags.is_empty() || !(1..=left).contains(&count) || !(1..=1000).contains(&repeat) {
+        return Err("invalid profile arguments".into());
+    }
+    let mut input = io::stdin().lock();
+    let mut line = Vec::new();
+    input.by_ref().take(4096).read_until(b'\n', &mut line)?;
+    let fixture: Value = serde_json::from_str(include_str!("profile.json"))?;
+    if line.last() != Some(&b'\n') || serde_json::from_slice::<Value>(&line)? != fixture {
+        return Err("expected the synthetic fixture".into());
+    }
+    if mode == "sample" && !cfg!(feature = "profile") {
+        println!("READY");
+        io::stdout().flush()?;
+        if input.fill_buf()?.first() != Some(&b'\n') {
+            return Err("missing sampler acknowledgement".into());
+        }
+        for _ in 0..repeat {
+            let mut host = TestHost::<Core>::load_counting(Content::None)?;
+            advance(&mut host, first - 1)?;
+            profile_window(&mut host, count)?;
+        }
+        println!("DONE");
+        return Ok(());
+    }
+    if !matches!(
+        (mode.as_str(), cfg!(feature = "profile")),
+        ("time", false) | ("summary" | "instrument", true)
+    ) {
+        return Err("wrong build for profile mode".into());
+    }
     let mut host = TestHost::<Core>::load_counting(Content::None)?;
-    // The public SDK pin provides the verification replay through bench::run.
-    // Discard its aggregate timing; only the separate timing build supplies trials.
-    let digest = bench::run::<Core>(
+    advance(&mut host, first - 1)?;
+    let mut row = measure(host, count)?;
+    // Discard aggregate timing. Only the independent full replay digest is needed.
+    let result = bench::run::<Core>(
         "bar",
         Content::None,
         bench::Inputs::Synthetic {
             warmup: 0,
             frames: FRAMES,
         },
-    )?
-    .digest;
-    let mut capture = json!({
-        "schema": "retroflux.profile.v1",
-        "project": env!("CARGO_PKG_NAME"),
-        "revision": env!("CARGO_PKG_VERSION"),
-        "toolchain": "synthetic demo",
-        "cases": [{
-            "name": "synthetic/bar",
-            "content_id": "0".repeat(64), // No cartridge.
-            "recording_checksum": "0".repeat(64), // No recording.
-            "digest": digest,
-            "first": 1,
-        }],
-    });
-    if cfg!(feature = "profile") {
-        let path = args
-            .next()
-            .ok_or("expected the uninstrumented timing capture path")?;
-        if args.next().is_some() {
-            return Err("expected only the timing capture path".into());
-        }
-        const MAX_TIMING_BYTES: u64 = 16 * 1024;
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(MAX_TIMING_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_TIMING_BYTES {
-            return Err("synthetic timing capture exceeds 16 KiB".into());
-        }
-        let mut timing: Value = serde_json::from_slice(&bytes)?;
-        let trials = timing
-            .get_mut("cases")
-            .and_then(|cases| cases.get_mut(0))
-            .and_then(Value::as_object_mut)
-            .and_then(|case| case.remove("trials"))
-            .ok_or("missing timing trials")?;
-        // Verify the replay and fixed fixture metadata before mixing the passes.
-        if timing != capture || trials[0].as_array().map(Vec::len) != Some(FRAMES) {
-            return Err("timing capture does not match the synthetic replay".into());
-        }
-        capture["cases"][0]["trials"] = trials;
-    } else if args.next().is_some() {
-        return Err("the timing build takes no arguments".into());
+    )?;
+    row["digest"] = json!(result.digest);
+    row["first"] = json!(first);
+    row["name"] = json!("synthetic/bar");
+    for key in ["content_id", "recording_checksum"] {
+        row[key] = fixture["cases"][0][key].clone();
     }
-
-    #[cfg(feature = "profile")]
-    let mut counters = std::collections::BTreeMap::<_, Vec<_>>::new();
-    #[cfg(feature = "profile")]
-    native_{{crate}}::profile::take(); // Discard the benchmark and verification passes.
-    #[cfg(not(feature = "profile"))]
-    let mut times = Vec::new();
-    for _ in 0..FRAMES {
-        #[cfg(not(feature = "profile"))]
-        let start = std::time::Instant::now();
-        let step = host.run_frames(1)?;
-        #[cfg(not(feature = "profile"))]
-        times.push(start.elapsed().as_nanos().max(1));
-        if step != Step::Continue {
-            return Err("unexpected shutdown in synthetic replay".into());
-        }
-        #[cfg(feature = "profile")]
-        for (name, count) in native_{{crate}}::profile::take() {
-            counters.entry(name).or_default().push(count);
-        }
-    }
-    #[cfg(feature = "profile")]
-    {
-        capture["cases"][0]["counters"] = json!(counters);
-    }
-    #[cfg(not(feature = "profile"))]
-    {
-        capture["cases"][0]["trials"] = json!([times]);
-    }
-    println!("{capture}");
+    println!("{row}");
     Ok(())
+}
+
+#[cfg(not(feature = "profile"))]
+fn measure(mut host: Player, count: usize) -> Result<Value, CoreError> {
+    let mut times = Vec::with_capacity(count);
+    for _ in 0..count {
+        let start = std::time::Instant::now();
+        advance(&mut host, 1)?;
+        times.push(start.elapsed().as_nanos().max(1));
+    }
+    Ok(json!({"ns": times}))
+}
+
+#[cfg(feature = "profile")]
+fn measure(mut host: Player, count: usize) -> Result<Value, CoreError> {
+    use native_{{crate}}::profile;
+    let mut counters = std::collections::BTreeMap::<_, Vec<_>>::new();
+    profile::take(); // Discard pre-roll.
+    for _ in 0..count {
+        advance(&mut host, 1)?;
+        for (name, value) in profile::take() {
+            counters.entry(name).or_default().push(value);
+        }
+    }
+    Ok(json!({"counters": counters}))
 }

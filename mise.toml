@@ -135,6 +135,7 @@ run = [
     "python3 -B tools/test_check_frontend.py",
     "python3 -B tools/check_frontend.py",
     "python3 -B tools/test_native_bench.py",
+    "python3 -B -m unittest discover -s tools/native -t .",
     "python3 -B tools/test_frontend_bench.py",
     { task = "dsp:check" },
     { task = "saves:recovery" },

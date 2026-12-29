@@ -4,7 +4,7 @@
 import os
 import subprocess
 
-from templates.emulator.tools.bench_compare import parse_results
+from tools.native.bench_compare import parse_results
 
 EVENTS = ('cycles:u', 'instructions:u', 'branches:u', 'branch-misses:u')
 

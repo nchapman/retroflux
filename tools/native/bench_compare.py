@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
+# Weighted totals and 30-frame blocks: retroflux-gb f26ce4d, (c) 2026 Nick Chapman (MIT).
 """Compare native SDK frame times against a trusted Git revision, alternating AB/BA."""
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 from statistics import median
@@ -11,28 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-
-def build(root, target):
-    subprocess.run(['cargo', 'build', '--release', '--locked', '--example', 'bench',
-                    '--target-dir', target, '--quiet'], cwd=root, check=True)
-    return target / 'release/examples' / ('bench.exe' if os.name == 'nt' else 'bench')
-
-
-def build_base(commit, tmp):
-    base = tmp / 'base'
-    base.mkdir()
-    archive = tmp / 'base.tar'
-    subprocess.run(['git', 'archive', '--format=tar', '--output', archive, commit], check=True)
-    subprocess.run(['tar', '-xf', archive, '-C', base], check=True)
-    harness = Path('examples/bench.rs')
-    (base / harness).parent.mkdir(exist_ok=True)
-    (base / harness).write_bytes(harness.read_bytes())
-    try:
-        return build(base, tmp / 'a')
-    except subprocess.CalledProcessError as error:
-        raise ValueError(f'Cannot build {commit} with the current examples/bench.rs. '
-                         'Check Cargo diagnostics above; choose a base with a compatible '
-                         'SDK benchmark API and committed Cargo.lock.') from error
+from .build_native import build, build_base, revision, workload_bytes
 
 
 def parse_results(output):
@@ -63,11 +42,19 @@ def parse_results(output):
     return results
 
 
-def trial(binary, workload, timeout):
+def trial(binary, workload, timeout, windows=False):
     # A CPU regression can stop the guest from ever reaching VBlank.
     command = [binary] if workload is None else [binary, '--workload']
+    if windows:
+        command.insert(1, '--windows')
     output = subprocess.check_output(command, input=workload or b'', timeout=timeout)
-    return parse_results(output)
+    cases = parse_results(output)
+    if windows:
+        for row in cases.values():
+            minimum = 1 if row['frames'] >= 30 else 0
+            if type(row.get('block_ns')) is not int or row['block_ns'] < minimum:
+                raise ValueError('Invalid 30-frame window')
+    return cases
 
 
 def summarize(rows):
@@ -83,13 +70,13 @@ def summarize(rows):
     }
 
 
-def measure(binaries, pairs, workload, timeout):
+def measure(binaries, pairs, workload, timeout, windows=False):
     runs = [[], []]
     for pair in range(pairs):
         for side in (0, 1) if pair % 2 == 0 else (1, 0):
             label = 'worktree' if side else 'base'
             try:
-                cases = trial(binaries[side], workload, timeout)
+                cases = trial(binaries[side], workload, timeout, windows)
             except (ValueError, subprocess.SubprocessError) as error:
                 raise ValueError(f'{label}, pair {pair + 1}: {error}') from error
             if runs[0]:
@@ -108,29 +95,28 @@ def measure(binaries, pairs, workload, timeout):
         reports.append({'name': name, 'frames': first['frames'], 'digest': first['digest'],
                         'base': summarize(before), 'worktree': summarize(after),
                         'paired_change_percent': delta * 100})
-    return reports
+        if windows and first['frames'] >= 30:
+            for key, rows in [('base', before), ('worktree', after)]:
+                reports[-1][key]['block_ns'] = median(row['block_ns'] for row in rows)
+    frames = sum(case['frames'] for case in reports)
+    totals = [[sum(row['elapsed_ns'] for row in run.values()) for run in side] for side in runs]
+    weighted = {'frames': frames, 'base_ns_per_frame': median(totals[0]) / frames,
+                'worktree_ns_per_frame': median(totals[1]) / frames,
+                'paired_change_percent': 100 * median(b / a - 1 for a, b in zip(*totals))}
+    return reports, weighted
 
 
 def compare(args, tmp):
-    workload = None
-    if args.workload is not None:
-        limit = 4 * 1024 * 1024
-        if args.workload == '-':
-            workload = sys.stdin.buffer.read(limit + 1)
-        else:
-            with Path(args.workload).open('rb') as source:
-                workload = source.read(limit + 1)
-        if len(workload) > limit:
-            raise ValueError('Workload exceeds 4 MiB')
-        if not workload.strip():
-            raise ValueError('Empty workload')
-    commit = subprocess.check_output(['git', 'rev-parse', '--verify', '--end-of-options',
-                                      args.base + '^{commit}'], text=True).strip()
-    rustc = subprocess.check_output(['rustc', '-V'], text=True).strip()
-    binaries = [build_base(commit, tmp), build('.', tmp / 'b')]
-    cases = measure(binaries, args.pairs, workload, args.timeout)
+    workload = workload_bytes(args.workload) if args.workload is not None else None
+    commit = revision(args.base)
+    rustc = subprocess.check_output(['rustc', '-V'], text=True, timeout=30).strip()
+    binaries = [build_base(commit, tmp, sources=args.source), build('.', tmp / 'b', 'bench')]
+    cases, weighted = measure(binaries, args.pairs, workload, args.timeout, args.windows)
     if args.json:
-        print(json.dumps({'base': commit, 'rustc': rustc, 'pairs': args.pairs, 'cases': cases}))
+        report = dict(base=commit, rustc=rustc, pairs=args.pairs, cases=cases)
+        if args.weighted or args.windows:
+            report['weighted'] = weighted
+        print(json.dumps(report))
         return
     print(f'{commit} vs worktree | release | {rustc} | {args.pairs} pairs')
     for case in cases:
@@ -143,17 +129,28 @@ def compare(args, tmp):
         for label, row in [('base', a), ('worktree', b)]:
             print(f"  Slowest {label} window {row['slowest_ns']/1e6:.3f} ms "
                   f"at frame {row['slowest_start']} (pair {row['slowest_pair']})")
+        if 'block_ns' in a:
+            print(f"  Median slowest 30-frame block us/frame {a['block_ns']/30000:.2f} -> "
+                  f"{b['block_ns']/30000:.2f}")
+    if not (args.weighted or args.windows):
+        return
+    print(f"Weighted total: {weighted['frames']} frames, median us/frame "
+          f"{weighted['base_ns_per_frame']/1000:.2f} -> {weighted['worktree_ns_per_frame']/1000:.2f}; "
+          f"paired change {weighted['paired_change_percent']:+.2f}%")
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    revision = parser.add_mutually_exclusive_group(required=True)
-    revision.add_argument('ref', nargs='?', help='trusted Git revision (executes native code)')
-    revision.add_argument('--base', help='trusted Git revision instead of positional ref')
+    parser = argparse.ArgumentParser(prog='retroflux-lab bench-compare', description=__doc__, allow_abbrev=False)
+    choice = parser.add_mutually_exclusive_group(required=True)
+    choice.add_argument('ref', nargs='?', help='trusted Git revision (executes native code)')
+    choice.add_argument('--base', help='trusted Git revision instead of positional ref')
     parser.add_argument('--pairs', type=int, default=4)
     parser.add_argument('--timeout', type=int, default=120, help='seconds per process (default: 120)')
     parser.add_argument('--workload', nargs='?', const='-', metavar='FILE',
                         help='private workload JSON; omit FILE or use - to read stdin')
+    parser.add_argument('--source', type=Path, action='append', default=[], help='additional current .rs harness file (repeatable)')
+    parser.add_argument('--weighted', action='store_true', help='include a frame-weighted total')
+    parser.add_argument('--windows', action='store_true', help='also time blocks of 30 frames')
     parser.add_argument('--json', action='store_true', help='print one JSON report')
     args = parser.parse_args()
     if args.base is None:

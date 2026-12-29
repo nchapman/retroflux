@@ -1,14 +1,14 @@
 # Compare native frame times across revisions
 
-Use the [portable driver](../templates/emulator/tools/bench_compare.py) from the
+On Unix, run `retroflux-lab bench-compare` from the
 root of a trusted emulator checkout, not the Retroflux workspace. It builds
-and runs native code from **both** revisions. Use an idle machine, Python 3,
+and runs native code from **both** revisions. Use an idle machine, Python 3.9+,
 Git, tar and the port's Rust toolchain. Keep the worktree and inputs unchanged
 throughout the run.
 
 ```sh
-mise exec -- python3 -B tools/bench_compare.py --base HEAD --pairs 4
-mise exec -- python3 -B tools/bench_compare.py HEAD --pairs 4 --json
+mise run lab -- bench-compare --base HEAD --pairs 4
+mise run lab -- bench-compare HEAD --pairs 4 --json
 ```
 
 `HEAD` measures uncommitted changes against the last commit. To compare two
@@ -22,8 +22,8 @@ Lab workload. Set `WORKLOAD` to the local export path. These commands are
 equivalent:
 
 ```sh
-mise exec -- python3 -B tools/bench_compare.py --base HEAD --workload "$WORKLOAD" --timeout 600
-mise exec -- python3 -B tools/bench_compare.py --base HEAD --workload - --timeout 600 < "$WORKLOAD"
+mise run lab -- bench-compare --base HEAD --workload "$WORKLOAD" --timeout 600
+mise run lab -- bench-compare --base HEAD --workload - --timeout 600 < "$WORKLOAD"
 ```
 
 The driver reads the export once and sends the same bytes to each process on
@@ -59,9 +59,25 @@ and `slowest_pair`. JSON durations are in nanoseconds.
 
 ## Port contract and older revisions
 
-Keep `tools/bench_compare.py` unchanged. Put port-specific probes in a
-self-contained `examples/bench.rs`. The driver extracts `git archive` into a
-temporary directory and replaces only that example with the current one. It
+Put probes in `examples/bench.rs`. The pinned Lab embeds the driver; no
+scripts are installed in the port. List any extra harness files in the
+port’s `mise.toml`, not the emulator implementation. For example:
+
+```toml
+[tasks."bench:compare"]
+run = "sh tools/lab.sh bench-compare --source examples/profile/workload.rs"
+```
+
+Repeat `--source` for each additional project-relative `.rs` file. Genesis
+needs the file above; NES needs `examples/compat/mod.rs` and
+`examples/compat/bench.rs`; GB needs `examples/support/workload.rs`. For GB
+add `--weighted` for the median total ns/frame and paired change across the
+whole workload. `--windows` also passes that flag to both harnesses and
+requires `block_ns` (slowest 30-step total, zero allowed for shorter routes).
+Other ports need no flags for a self-contained example.
+
+Lab extracts `git archive` into a temporary directory and overlays the
+current example and listed files at their original relative paths. It
 builds both sources with `cargo build --release --locked --example bench` in
 separate temporary target directories. Each revision retains its own manifest,
 SDK pin and lockfile. Use matching SDK measurement implementations to isolate a

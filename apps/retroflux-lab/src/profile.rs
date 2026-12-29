@@ -1,4 +1,4 @@
-//! Offline analysis only. Capture tools own native code execution and private paths.
+//! Only the explicit capture command executes native code.
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use crate::AppResult;
 const MAX_BYTES: u64 = retroflux_profile::MAX_BYTES as u64;
 
 const PROFILE_HELP: &str = r#"Start with capture.json from a port's profiling task, not the generated report.json.
-Lab analyzes files offline. It doesn't run the core or collect samples.
+Analysis is offline. Only profile capture (Unix) runs trusted native code.
 
   retroflux-lab profile report --input capture.json --output report.json --html index.html
 
@@ -23,7 +23,7 @@ Choose the question:
   Same workload, different builds? profile compare --help (paired captures)
   Shared hotspots across routes?   profile opportunities --input capture.json
 
-Report and compare write new files. Other commands print JSON to stdout.
+Report and compare write new files. Analysis queries print JSON to stdout.
 ROM-free walkthrough and capture format: docs/profiling.md"#;
 
 const REPORT_HELP: &str = r#"Examples (use fresh output paths each time):
@@ -77,7 +77,7 @@ pub fn command() -> Command {
             )
     };
     Command::new("profile")
-        .about("Analyze native frame timings, work counters and sampled stacks offline")
+        .about("Inspect native frame timings, work counters and sampled stacks")
         .after_help(PROFILE_HELP)
         .subcommand_required(true)
         .subcommand(report("report").about("Explore routes, contrast sampled windows or check repeatability")
@@ -230,6 +230,10 @@ fn investigation(
 
 pub fn run(args: &ArgMatches) -> AppResult<()> {
     let (mode, args) = args.subcommand().unwrap();
+    #[cfg(unix)]
+    if mode == "capture" {
+        return crate::native::run(args, crate::native::Driver::Capture);
+    }
     let path = |name: &str| args.get_one::<PathBuf>(name).unwrap().as_path();
     let mut inputs = Vec::new();
     let mut remaining = MAX_BYTES;

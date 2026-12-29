@@ -116,7 +116,9 @@ mise run lab -- suite bench --help
 mise run lab -- profile --help
 ```
 
-Use [the native frame profiler](profiling.md) to analyze capture JSON offline.
+On Unix, [compare native benchmarks](bench-compare.md) with `bench-compare`
+or run [native capture](profiling.md#run-a-native-capture) with `profile capture`
+from a trusted port checkout. Other `profile` commands analyze JSON offline.
 Try the [ROM-free walkthrough](profiling.md#try-it-without-a-rom), or run
 `mise run lab -- profile report --help` for examples. Use `report --control`
 for different scenes on one build and `compare` for paired builds doing
