@@ -135,8 +135,8 @@ impl<E: Emulator> NativeSession<E> {
     }
 
     /// Load a stable, nonempty regular file by absolute path. Supply options
-    /// and firmware as for [`Self::load_with_firmware`]. The SDK streams the
-    /// image once and passes the same open handle to [`Emulator::load_path`].
+    /// and firmware as for [`Self::load_with_firmware`]. The SDK passes the open
+    /// handle to [`Emulator::load_path`], and reads none of the image itself.
     pub fn load_path(
         path: &Path,
         choices: &[(&str, &str)],

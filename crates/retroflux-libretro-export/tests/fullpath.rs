@@ -52,7 +52,8 @@ impl Emulator for Disc {
         if content.size != OFFSET + 3 {
             return Err("invalid image size".into());
         }
-        let mut ram = content.content_id.to_vec();
+        let mut ram = content.content_id()?.to_vec();
+        assert_eq!(content.file.stream_position()?, 0);
         ram.extend_from_slice(firmware.get("boot.bin").unwrap());
         content.file.seek(SeekFrom::Start(OFFSET - 1))?;
         let mut boundary = [0; 4];
@@ -172,6 +173,30 @@ fn full_path_and_pinned_firmware_reach_the_same_constructor() {
         retro_unload_game();
         retro_deinit();
     }
+}
+
+#[test]
+fn identity_rewinds_the_same_handle_after_short_and_long_images() {
+    let dir = support::TestDir::new("identity-length");
+    let path = dir.0.join("disc.chd");
+    fs::write(&path, b"disc").unwrap();
+    let mut content = PathContent {
+        file: fs::File::open(&path).unwrap(),
+        size: 4,
+    };
+    for bytes in [b"di".as_slice(), b"disc!"] {
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            content.content_id().unwrap_err().to_string(),
+            "content length changed while hashing"
+        );
+        assert_eq!(content.file.stream_position().unwrap(), 0);
+    }
+    fs::write(&path, b"disc").unwrap();
+    content.file.seek(SeekFrom::Start(2)).unwrap();
+    let expected = retroflux_recording::content_id(Some(&b"disc"[..])).unwrap();
+    assert_eq!(content.content_id().unwrap(), expected);
+    assert_eq!(content.file.stream_position().unwrap(), 0);
 }
 
 #[test]
