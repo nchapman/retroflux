@@ -9,6 +9,16 @@ pub use audio::{AudioBuffer, AudioSink, StereoSample};
 pub use input::{Button, Control, Device, InputSource, Joypad};
 pub use video::{Geometry, PixelFormat, VideoFrame, VideoSink};
 
+/// Print a diagnostic line to stderr. Unlike `eprintln!`, never panic if the
+/// terminal or pipe is gone: a game must still get to save.
+#[macro_export]
+macro_rules! log {
+    ($($message:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::writeln!(::std::io::stderr(), $($message)*);
+    }};
+}
+
 /// A physical byte in a named memory region, independent of logical aliases
 /// and the currently selected bank.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,11 +121,12 @@ pub trait Rtc: Session {
 }
 
 /// Maximum opaque save state payload, excluding any file metadata.
-pub const MAX_STATE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_STATE_BYTES: usize = 256 * 1024 * 1024;
 
 /// Optional persistent snapshots of a loaded session. Payloads are nonempty,
 /// at most [`MAX_STATE_BYTES`] long and may be incomplete for exact replay.
-/// The caller must match the core, version, content and platform before restore.
+/// The caller must match the core, content and platform before restore. The core
+/// may have changed version, so it must reject payloads that it can't read.
 pub trait SaveState: Session {
     /// A final capture is permitted after clean shutdown, before unload.
     fn capture_state(&mut self, host: &mut Host<'_>) -> Result<Vec<u8>, Self::Error>;

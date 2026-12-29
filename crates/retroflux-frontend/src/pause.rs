@@ -7,7 +7,7 @@ mod view;
 use crate::Presentation;
 use crate::preview::{Preview, SLOT_COUNT, Slot};
 use crate::settings::{DiscStatus, Edit, Field, Snapshot};
-use crate::{AppResult, Command, Platform};
+use crate::{AppResult, Command, Platform, Undo};
 use pages::{Choice, Page, Row, TABS, Target};
 use retroflux_input::PLAYERS;
 use retroflux_ui::{Frame, ListState, Navigation, Press, Ui, Viewport};
@@ -44,6 +44,7 @@ enum Action {
     Resume,
     Save,
     Load,
+    Undo,
     Advance,
     Reset,
     Quit,
@@ -65,13 +66,14 @@ impl Panel {
         settings: Option<&Snapshot>,
         player: usize,
         capabilities: crate::Capabilities,
+        undo: Option<Undo>,
     ) -> Self {
         Self {
             name: match page {
                 Page::Pause | Page::Category(_) => name,
                 _ => "Game settings".into(),
             },
-            rows: pages::rows(&page, settings, player, capabilities),
+            rows: pages::rows(&page, settings, player, capabilities, undo),
             page,
             cursor: ListState::default(),
         }
@@ -84,11 +86,12 @@ impl Panel {
 
     fn rebuild(
         &mut self,
-        settings: &Snapshot,
+        settings: Option<&Snapshot>,
         player: usize,
         capabilities: crate::Capabilities,
+        undo: Option<Undo>,
     ) -> bool {
-        let rows = pages::rows(&self.page, Some(settings), player, capabilities);
+        let rows = pages::rows(&self.page, settings, player, capabilities, undo);
         // Dependencies may insert or hide rows above the setting that changed.
         let index = self.selected().and_then(|selected| {
             rows.iter()
@@ -127,6 +130,7 @@ pub struct Menu {
     confirming: Option<Action>,
     picker: Option<ListState>,
     pub slot: Slot,
+    undo: Option<Undo>,
     // Only the worker knows which slots have saves. Remember observed previews
     // for this pause session, never infer a successful save from a command.
     saved: [bool; SLOT_COUNT as usize],
@@ -216,6 +220,7 @@ impl Menu {
                 None,
                 0,
                 platform.capabilities(),
+                None,
             ),
             parents: Vec::new(),
             settings: None,
@@ -223,6 +228,7 @@ impl Menu {
             confirming: None,
             picker: None,
             slot: Slot::default(),
+            undo: None,
             saved: [false; SLOT_COUNT as usize],
             requested_slot: None,
         }
@@ -238,11 +244,11 @@ impl Menu {
         }
         self.invalidate_frame();
         for panel in &mut self.parents {
-            panel.rebuild(&settings, self.player, self.capabilities);
+            panel.rebuild(Some(&settings), self.player, self.capabilities, self.undo);
         }
         if !self
             .panel
-            .rebuild(&settings, self.player, self.capabilities)
+            .rebuild(Some(&settings), self.player, self.capabilities, self.undo)
         {
             self.picker = None;
             self.confirming = None;
@@ -257,6 +263,22 @@ impl Menu {
         if self.panel.rows.is_empty() {
             self.back();
         }
+    }
+
+    /// Offer to undo the last state command, on the first page only.
+    pub(crate) fn set_undo(&mut self, undo: Option<Undo>) {
+        if self.undo == undo {
+            return;
+        }
+        self.undo = undo;
+        self.invalidate_frame();
+        let root = self.parents.first_mut().unwrap_or(&mut self.panel);
+        root.rebuild(
+            self.settings.as_deref(),
+            self.player,
+            self.capabilities,
+            undo,
+        );
     }
 
     fn active_picker(&self) -> Option<Picker<'_>> {
@@ -278,6 +300,7 @@ impl Menu {
             self.settings.as_deref(),
             self.player,
             self.capabilities,
+            self.undo,
         );
     }
 
@@ -292,8 +315,12 @@ impl Menu {
 
     fn set_player(&mut self, player: usize) {
         self.player = player;
-        self.panel
-            .rebuild(self.settings.as_ref().unwrap(), player, self.capabilities);
+        self.panel.rebuild(
+            self.settings.as_deref(),
+            player,
+            self.capabilities,
+            self.undo,
+        );
     }
 
     fn key(&mut self, code: Key, repeat: bool) -> Option<Action> {
@@ -374,6 +401,7 @@ impl Menu {
                     self.settings.as_deref(),
                     self.player,
                     self.capabilities,
+                    self.undo,
                 );
                 self.parents.push(std::mem::replace(&mut self.panel, next));
             }
@@ -425,6 +453,7 @@ impl Menu {
             Some(Action::Reset) => command(Command::Reset),
             Some(Action::Save) => command(Command::Save),
             Some(Action::Load) => command(Command::Load),
+            Some(Action::Undo) => command(Command::Undo),
             Some(Action::Quit) => command(Command::Quit),
             Some(Action::ChangeDisc(index)) => command(Command::ChangeDisc(index)),
             Some(Action::Edit(edit)) => command(Command::Edit(edit)),

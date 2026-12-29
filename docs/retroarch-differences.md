@@ -90,11 +90,16 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   existing image. The [SDK and exporter still lack standard disk control](compatibility.md#standard-disk-control-for-psx).
   The host accepts nonempty UTF-8 terminated inside a 4,096-byte buffer,
   not arbitrary native path bytes. Unavailable metadata returns `None`;
-  we never open it or edit the playlist. Revisit before adding initial-disc
-  persistence, editing or native path handling. See [disc tests](../crates/retroflux-libretro/src/loader/disc/tests.rs).
+  we never open it or edit the playlist. The frontend remembers the disc in
+  `.retroflux/states/` and offers it before loading (`disk_control_interface.c:680–915`).
+  A core that inserts another file under that index goes back to the first disc.
+  Revisit before adding playlist editing or native path handling. See [disc tests](../crates/retroflux-libretro/src/loader/disc/tests.rs).
 - **Save RAM and RTC.** RetroArch can load partial data or truncate. We
+  accept the shorter files it writes for mGBA and Genesis Plus GX, and otherwise
   stop on nonempty size mismatches to protect existing saves; zero-byte
-  recovery has separate checks. Revisit only with explicit migration and
+  recovery has separate checks. Clocks are kept per emulator. After a conflict we
+  write a recovery file beside the save, and use the temporary folder only if
+  that fails (`save.c:401–444`). Revisit only with explicit migration and
   backups. See [source and recovery rules](architecture.md#save-ram) and
   [save tests](../crates/retroflux-runtime/src/save/tests.rs).
 - **`SET_SERIALIZATION_QUIRKS`.** RetroArch stores the supplied mask

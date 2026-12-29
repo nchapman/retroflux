@@ -140,6 +140,7 @@ pub struct LibretroCore {
     reject_software_gpu: bool,
     pacing: Pacing,
     log_level: CoreLogLevel,
+    initial_disc: Option<(u32, CString)>,
     api: HardwareApi,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     request_window: Option<native::RequestWindow>,
@@ -300,6 +301,7 @@ impl LibretroCore {
             reject_software_gpu: false,
             pacing: Pacing::Unblocked,
             log_level: CoreLogLevel::default(),
+            initial_disc: None,
             api: HardwareApi::Auto,
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             request_window: None,
@@ -322,6 +324,13 @@ impl LibretroCore {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_reject_software_gpu(&mut self, reject: bool) {
         self.reject_software_gpu = reject;
+    }
+
+    /// Ask the core to start with a zero-based disc from its playlist, along
+    /// with the path it reported for that disc. Cores without this feature, or
+    /// whose playlist has changed, start with the first disc as usual.
+    pub fn set_initial_disc(&mut self, index: u32, path: &str) {
+        self.initial_disc = CString::new(path).ok().map(|path| (index, path));
     }
 
     /// Report initial pacing. Manual steps always use the frame-time reference.

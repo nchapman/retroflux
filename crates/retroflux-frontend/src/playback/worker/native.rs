@@ -204,7 +204,7 @@ impl NativeDisplay {
         if let Err(error) = self.draw_ui(size, ui, frame, None, || {}) {
             // A valid GPU library can exceed the software compositor's
             // artwork budget. Never fail gameplay for an optional animation.
-            eprintln!("Skipping native transition: {error}");
+            retroflux_core::log!("Skipping native transition: {error}");
             self.skip_transition = true;
             self.submit(None);
         }

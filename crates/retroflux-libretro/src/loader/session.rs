@@ -241,7 +241,7 @@ impl LibretroSession {
             if required {
                 return Err(CoreError::Hardware(reason));
             }
-            eprintln!("Hardware video: {reason}; using readback");
+            retroflux_core::log!("Hardware video: {reason}; using readback");
         }
         Ok(())
     }
@@ -303,6 +303,9 @@ impl LibretroSession {
         };
         self.core_name = info.name;
         self.core_version = info.version;
+        if let Some((index, path)) = self.core.initial_disc.take() {
+            disc::set_initial(&mut self.env, index, &path)?;
+        }
         let special = self.subsystem().map(|s| s.id);
         let mut games = Vec::new();
         if !self.content.is_empty() {
@@ -819,6 +822,12 @@ impl LibretroSession {
                 self.check_shutdown()?;
             }
             if data.is_null() {
+                if matches!(transfer, MemoryTransfer::Size) {
+                    // RetroArch 69a4f0e, save.c:322-335, has nothing to save
+                    // here either. Playing without a save is still useful.
+                    self.state = state;
+                    return Ok(0);
+                }
                 return Err(transfer.invalid("nonempty region has a null pointer"));
             }
             // SAFETY: The open contract guarantees initialized readable bytes
@@ -851,14 +860,15 @@ impl LibretroSession {
 
     /// Check persistent serialization support before an interactive save/load.
     /// A zero size or unsupported quirks need not end an otherwise healthy game.
+    /// This also works before a final capture, after a clean shutdown.
     pub fn supports_states(&mut self, host: &mut Host<'_>) -> Result<bool, CoreError> {
-        self.begin_operation()?;
-        let supported = match self.state_size(host, State::Active) {
+        let state = self.begin_read()?;
+        let supported = match self.state_size(host, state) {
             Ok(_) => true,
             Err(CoreError::SaveState(_)) => false,
             Err(error) => return Err(error),
         };
-        self.state = State::Active;
+        self.state = state;
         Ok(supported)
     }
 
@@ -1151,15 +1161,45 @@ impl Rtc for LibretroSession {
 fn check_state_length(len: usize) -> Result<(), CoreError> {
     if !(1..=MAX_STATE_BYTES).contains(&len) {
         return Err(CoreError::SaveState(
-            "payload must be nonempty and at most 64 MiB",
+            "payload must be nonempty and at most 256 MiB",
         ));
     }
     Ok(())
 }
 
 impl SaveState for LibretroSession {
+    /// A core can refuse to save at any moment, such as during a cutscene.
+    /// [`CoreError::SaveState`] then leaves the session exactly as it was.
     fn capture_state(&mut self, host: &mut Host<'_>) -> Result<Vec<u8>, CoreError> {
         let state = self.begin_read()?;
+        let result = self.serialize(host, state);
+        // A refusal together with a shutdown request must not turn into a
+        // clean exit: report it as the failed command that it is.
+        if result.is_ok() || (is_refusal(&result) && !self.env.shutdown) {
+            self.state = state;
+        }
+        result
+    }
+
+    /// Like RetroArch 69a4f0e, let the core judge a state from another version
+    /// of itself. After [`CoreError::SaveState`] the session still runs, but the
+    /// core may have applied part of the state: restore a good one or reset it.
+    fn restore_state(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
+        self.begin_operation()?;
+        let result = self.unserialize(host, bytes);
+        if result.is_ok() || (is_refusal(&result) && !self.env.shutdown) {
+            self.state = State::Active;
+        }
+        result
+    }
+}
+
+fn is_refusal<T>(result: &Result<T, CoreError>) -> bool {
+    matches!(result, Err(CoreError::SaveState(_)))
+}
+
+impl LibretroSession {
+    fn serialize(&mut self, host: &mut Host<'_>, state: State) -> Result<Vec<u8>, CoreError> {
         let size = self.state_size(host, state)?;
         let mut bytes = vec![0; size];
         let saved = invoke(&mut self.env, Some(host), false, || {
@@ -1167,8 +1207,6 @@ impl SaveState for LibretroSession {
             // and is exclusively writable for this synchronous call.
             unsafe { (self.core.exports.retro_serialize)(bytes.as_mut_ptr().cast(), size) }
         })?;
-        // A shutdown request must not turn a rejected save into a clean
-        // exit: report the failed command and preserve the existing slot.
         if !saved {
             return Err(self.env.quirks.unavailable("retro_serialize failed"));
         }
@@ -1176,12 +1214,10 @@ impl SaveState for LibretroSession {
             self.check_shutdown()?;
         }
         self.env.quirks.check_persistent()?;
-        self.state = state;
         Ok(bytes)
     }
 
-    fn restore_state(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
-        self.begin_operation()?;
+    fn unserialize(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
         check_state_length(bytes.len())?;
         // Current capture size establishes support, not the size a core can
         // read from another session. Pass the bounded payload unchanged.
@@ -1199,9 +1235,7 @@ impl SaveState for LibretroSession {
         }
         self.check_shutdown()?;
         self.env.quirks.check_persistent()?;
-        self.configure(host)?;
-        self.state = State::Active;
-        Ok(())
+        self.configure(host)
     }
 }
 

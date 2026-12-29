@@ -34,7 +34,8 @@ On first launch, [choose a games folder](library.md#choose-a-folder-in-the-app) 
 create `~/Retroflux`. The app keeps its settings and the chosen location in
 `~/Library/Application Support/Retroflux/`. Games, saves and system files stay
 in your folder. With no arguments, the bundled executable opens the library;
-with arguments it is the ordinary [command-line tool](cli.md).
+with arguments it is the ordinary [command-line tool](cli.md). Quitting with
+Command-Q, from the Dock or by logging out saves the running game first.
 
 ## Update the icon
 

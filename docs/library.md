@@ -333,7 +333,8 @@ For multi-disc games, launch an existing `.m3u` supported by your core.
 If the core reports multiple images, use **Options → Disc** in the game
 menu. Highlight the new disc and confirm with **A**.
 **B** cancels. The menu numbers discs from 1 in the order reported by
-the core. A change affects this session, not the playlist or preferences.
+the core. If the core can start with another disc, **Play** begins with the
+one that was last in the drive. **Start Fresh** begins with the first.
 If the core refuses a change, check the current disc before retrying.
 When the tray is open or empty, the picker stays available as long as the
 core offers at least one image. Highlighting an image doesn't insert it.
@@ -348,16 +349,22 @@ closing the window exits the application. [Saves](#find-and-move-saves) go in
 `.retroflux/` in the selected root.
 
 **Play** automatically resumes the last clean exit for cores that support
-persistent states. MAME 2003 (0.78) and MAME 2003-Plus start fresh because
-restoring before the first frame can crash or fail. Manual slots remain
+persistent states. The state loads after one hidden frame, because some cores
+finish starting up only then. MAME 2003 (0.78) always starts fresh, since it can
+crash on a restore. Manual slots remain
 available, but support varies by game. Only use trusted local save files.
 **Actions → Start Fresh** (or X)
 starts at power-on with battery data intact; playing and quitting replaces
 the resume point. The launcher keeps it in `.state.auto`, separate from
-manual slots 0–9. A newer battery file takes priority. Damaged or incompatible
-snapshots are skipped and preserved until you launch fresh. If the core itself
-rejects a restore, the launch stops rather than continuing with partially
-restored memory. Use Fresh to recover. Headless `run` never auto-resumes.
+manual slots 0–9. It belongs to the battery save it was made with: if you replace
+that file, even with an older one, the game starts from your file instead.
+If the state is damaged or the emulator refuses it, for example after an
+update, a message says so and the game starts from its battery save. The next
+exit keeps the old state as `.state.auto.prev`. Headless `run` never auto-resumes.
+
+If you save or load a state by mistake, choose **Undo Save State** or **Undo Load
+State** in the pause menu before quitting the game. Choosing it again reverses
+the undo. Loading a state in play first writes the battery save.
 
 ### Find and move saves
 
@@ -368,7 +375,8 @@ Files use the game's name and keep its folders under `ROMs/<system>/`. For
 | --- | --- |
 | `Saves/gb/Homebrew/Moon Garden.srm` | Battery save |
 | `Saves/gb/Homebrew/Moon Garden.srm.prev` | [Previous version](autosaves.md#recovery-at-launch) of the battery save |
-| `Saves/gb/Homebrew/Moon Garden.rtc` | Clock, for games that have one |
+| `Saves/gb/Homebrew/Moon Garden.srm.recovered` | Progress that couldn't be [saved normally](autosaves.md#recovered-saves) |
+| `States/gb/retroflux_gb/Homebrew/Moon Garden.rtc` | Clock, for games that have one |
 | `States/gb/retroflux_gb/Homebrew/Moon Garden.state` | State slot 0 |
 | `States/gb/retroflux_gb/Homebrew/Moon Garden.state1` … `.state9` | State slots 1–9 |
 | `States/gb/retroflux_gb/Homebrew/Moon Garden.state.auto` | Automatic resume |
@@ -377,21 +385,25 @@ Files use the game's name and keep its folders under `ROMs/<system>/`. For
 emulators. Some emulators use different save formats. If the size doesn't
 match, the game doesn't start and the file is left alone. A matching size
 can't prove that the format matches, so back up before switching emulators.
-**States also belong to one emulator** and can't be used by another.
-Some cores write their own files, such as memory cards, in `Saves/<system>/`
-or `BIOS/`.
+**States and clocks belong to one emulator** and can't be used by another.
+Some cores write their own files, such as memory cards, beside the game's battery
+save or in `BIOS/`. Games in one folder share a card if the core uses one name
+for all of them.
 
 **Renaming or moving a game?** Quit first, then rename or move its save files
 the same way. **Bringing a save from elsewhere?** Copy the battery save to the
 path above. RetroArch `.srm` files work when both cores use the same raw
-format. RetroArch states can't be loaded.
+format, including the shorter files that mGBA and Genesis Plus GX write.
+RetroArch states can't be loaded. A `.rtc` file from elsewhere is ignored, since
+every emulator has its own clock format.
 
 Two games in one folder can share a name, such as `Tetris.gb` and
 `Tetris.zip`. Retroflux remembers which game the saves belong to and asks
 before another one uses them. Choose **Back** to leave them alone, then rename
 one of the games to give it its own saves. **Use These Saves** keeps the battery
 save for the new game and starts it from power-on. You'll see the same
-question after replacing a game with a different version. Saves copied from
+question after replacing a game with a different version, but not after editing
+a playlist or disc sheet such as `.m3u` or `.cue`. Saves copied from
 elsewhere belong to the first game that opens them. This check doesn't cover
 files that a core writes itself: keep separate names for games whose core
 names its own memory cards after them.

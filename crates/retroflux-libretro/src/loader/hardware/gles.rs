@@ -333,7 +333,7 @@ pub(super) fn create(
         return Err("GLES display textures not visible from worker".into());
     }
     if request.context_reset.is_some() {
-        eprintln!("GLES {major}.{minor} requested, got {actual:?}");
+        retroflux_core::log!("GLES {major}.{minor} requested, got {actual:?}");
     }
     Ok((gl, context))
 }

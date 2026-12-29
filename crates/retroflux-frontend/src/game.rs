@@ -41,6 +41,7 @@ pub struct GameScreen<C> {
     menu: Option<Menu>,
     settings: Option<Arc<Snapshot>>,
     slot: preview::Slot,
+    undo: Option<crate::Undo>,
     applied: Option<Video>,
     video: Option<Video>,
     overlay: Overlay,
@@ -73,6 +74,7 @@ impl<C: Control> GameScreen<C> {
             menu: None,
             settings: None,
             slot: Default::default(),
+            undo: None,
             applied: None,
             overlay: Default::default(),
             notification: None,
@@ -136,6 +138,7 @@ impl<C: Control> GameScreen<C> {
                 menu.update(settings.clone());
             }
             menu.slot = self.slot.clone();
+            menu.set_undo(self.undo);
             self.menu = Some(menu);
         }
     }
@@ -200,8 +203,10 @@ impl<C: Control> GameScreen<C> {
                 self.settings = Some(settings);
             }
             self.slot = std::mem::take(&mut status.slot);
+            self.undo = status.undo;
             if let Some(menu) = &mut self.menu {
                 menu.slot = self.slot.clone();
+                menu.set_undo(self.undo);
             }
             self.overlay.apply_status(status, now);
         }

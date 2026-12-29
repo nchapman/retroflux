@@ -239,6 +239,9 @@ extern "C" fn retro_init() {
     with_core(|core| {
         trace("init");
         core.probe_storage(Some("init"));
+        if core.scenario == "state-playlist" {
+            core.register_playlist();
+        }
         if core.scenario == "off-thread-init" {
             core.check_off_thread();
         }

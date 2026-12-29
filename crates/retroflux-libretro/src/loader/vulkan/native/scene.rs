@@ -229,7 +229,7 @@ impl Scene {
                 let (effects, fallback) =
                     effect::install(texts, |chain| Effects::new(ctx, &output, chain)).map_err(
                         |error| {
-                            eprintln!("Hardware video: {error}");
+                            retroflux_core::log!("Hardware video: {error}");
                             "creating Vulkan effects"
                         },
                     )?;

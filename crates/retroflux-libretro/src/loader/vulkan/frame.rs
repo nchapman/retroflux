@@ -54,7 +54,7 @@ pub(super) fn finish_refresh(
     if result.is_err()
         && let Err(error) = retire()
     {
-        eprintln!("Retiring failed Vulkan refresh: {error}");
+        retroflux_core::log!("Retiring failed Vulkan refresh: {error}");
     }
     result
 }
@@ -68,14 +68,16 @@ pub(super) fn acquired(
     match result {
         Ok(image) => Ok((image, frame)),
         Err(error) => {
-            eprintln!("Hardware video: {error}");
+            retroflux_core::log!("Hardware video: {error}");
             // The video callback returns void. A failed swapchain doesn't
             // cancel the core's commands or its one-shot reuse signal.
             if frame.has_work()
                 && error.downcast_ref::<vk::Result>() != Some(&vk::Result::ERROR_DEVICE_LOST)
                 && let Err(error) = submit(frame)
             {
-                eprintln!("Retiring core work after Vulkan acquisition failure: {error}");
+                retroflux_core::log!(
+                    "Retiring core work after Vulkan acquisition failure: {error}"
+                );
             }
             Err("acquiring Vulkan swapchain image")
         }

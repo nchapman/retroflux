@@ -182,7 +182,7 @@ in an emulator.
   fixed for the load. Native sessions borrow the bytes; the exporter copies
   them on each data query. These views are not persistent storage.
 - **Machine snapshots.** Set `STATE_BYTES` or override `state_bytes()` (maximum
-  64 MiB) and implement
+  256 MiB) and implement
   `serialize` and `unserialize` over exact-size byte slices. Use an explicit
   portable format, validate before mutation and never serialize pointers or
   Rust layout. Keep AV settings fixed. The SDK exposes `SaveState` to hosts;

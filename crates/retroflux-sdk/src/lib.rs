@@ -210,7 +210,7 @@ pub trait Emulator: Sized {
     /// Set power-on contents of nonempty RTC storage, like [`Self::init_save_ram`].
     fn init_rtc(&self, _bytes: &mut [u8]) {}
 
-    /// Sampled once after configured load, at most 64 MiB.
+    /// Sampled once after configured load, at most 256 MiB.
     fn state_bytes(&self) -> usize {
         Self::STATE_BYTES
     }

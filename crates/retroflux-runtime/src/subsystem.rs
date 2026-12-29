@@ -44,18 +44,12 @@ impl SubsystemIdentity {
     }
 
     /// Several files have no single name to share, so name states by content.
-    pub fn states(
-        self,
-        folders: &SaveFolders,
-        core: &str,
-        version: &str,
-    ) -> io::Result<StateSlots> {
+    pub fn states(self, folders: &SaveFolders, core: &str) -> io::Result<StateSlots> {
         let key = self.save_key(core).to_hex();
         StateSlots::open(
             folders.states.join(key.as_str()),
             folders.private.join("states").join(key.as_str()),
             core,
-            version,
             self.into(),
         )
     }
@@ -82,6 +76,7 @@ impl SubsystemIdentity {
             folders.saves.join(&name),
             &folders.private.join("saves").join(&name),
             size,
+            None,
         )
     }
 }
@@ -109,7 +104,7 @@ mod tests {
         assert_ne!(original.save_key("a"), original.save_key("b"));
         let dir = tempfile::tempdir().unwrap();
         let folders = SaveFolders::within(dir.path());
-        let states = |core| original.states(&folders, core, "1").unwrap().path(0);
+        let states = |core| original.states(&folders, core).unwrap().path(0);
         assert_ne!(states("a"), states("b"));
         assert!(
             original

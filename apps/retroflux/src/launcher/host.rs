@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "linux")]
 use std::time::Duration;
 use std::time::Instant;
@@ -31,7 +32,39 @@ use std::sync::mpsc;
 
 const TITLE: &str = "Retroflux · Library";
 
+/// Requests from outside the window to exit.
+pub struct Quit {
+    requested: Arc<AtomicBool>,
+    #[cfg(unix)]
+    signals: super::signals::Signals,
+}
+
+impl Quit {
+    /// Call this before any other thread starts.
+    pub fn new() -> std::io::Result<Self> {
+        Ok(Self {
+            requested: Arc::default(),
+            #[cfg(unix)]
+            signals: super::signals::Signals::hold()?,
+        })
+    }
+
+    fn connect(self, proxy: EventLoopProxy<()>) -> std::io::Result<Arc<AtomicBool>> {
+        #[cfg(unix)]
+        let requested = self.requested.clone();
+        #[cfg(unix)]
+        self.signals.on_quit(move || {
+            requested.store(true, Ordering::Release);
+            let _ = proxy.send_event(());
+        })?;
+        #[cfg(not(unix))]
+        drop(proxy);
+        Ok(self.requested)
+    }
+}
+
 pub fn run(
+    quit: Quit,
     frontend: Application<Game>,
     fullscreen: bool,
     shader: Option<PathBuf>,
@@ -42,23 +75,16 @@ pub fn run(
         fullscreen,
         shader,
         proxy: events.create_proxy(),
+        quit: quit.connect(events.create_proxy())?,
         launcher: None,
         error: None,
     };
     let result = loop_result(
         events.run_app(&mut app).map_err(Box::<dyn Error>::from),
-        app.error,
+        app.error.take(),
     );
-    if let Some(host) = &mut app.launcher {
-        // A queued surface request can no longer be serviced. Disconnect the
-        // reply before joining a worker that may still be inside core startup.
-        #[cfg(target_os = "linux")]
-        {
-            host.native = None;
-        }
-        return host.frontend.shutdown(result);
-    }
-    result
+    // Already done, unless the event loop itself failed.
+    app.close(result)
 }
 
 fn loop_result(
@@ -78,11 +104,28 @@ fn input_active(focused: bool, occluded: bool) -> bool {
 
 struct App {
     proxy: EventLoopProxy<()>,
+    quit: Arc<AtomicBool>,
     frontend: Option<Application<Game>>,
     fullscreen: bool,
     shader: Option<PathBuf>,
     launcher: Option<Launcher>,
     error: Option<Box<dyn Error>>,
+}
+
+impl App {
+    /// Finish the game and publish its saves.
+    fn close(&mut self, result: Result<(), Box<dyn Error>>) -> Result<(), Box<dyn Error>> {
+        let Some(mut host) = self.launcher.take() else {
+            return result;
+        };
+        // A queued surface request can no longer be serviced. Disconnect the
+        // reply before joining a worker that may still be inside core startup.
+        #[cfg(target_os = "linux")]
+        {
+            host.native = None;
+        }
+        host.frontend.shutdown(result)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -196,7 +239,7 @@ impl Launcher {
             Presenter::with_adapter_policy(window.clone(), Scale::Fit, adapter_policy())?;
         let shader_loaded = shader.is_some_and(|path| {
             if let Err(error) = video.set_shader_preset(&path) {
-                eprintln!("--shader: {error}");
+                retroflux_core::log!("--shader: {error}");
                 frontend.shader_error(format!(
                     "Cannot load shader {}. Continuing without a shader.",
                     path.display()
@@ -232,7 +275,7 @@ impl Launcher {
             check_display: false,
             refresh_millihertz,
             pads: Gamepads::new()
-                .map_err(|e| eprintln!("Gamepad input unavailable: {e}"))
+                .map_err(|e| retroflux_core::log!("Gamepad input unavailable: {e}"))
                 .ok(),
         };
         launcher.refresh();
@@ -478,7 +521,24 @@ impl Launcher {
 }
 
 impl ApplicationHandler<()> for App {
-    fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
+    /// The last chance to save on macOS: Command-Q, the Dock and logging out
+    /// end the process without returning from the event loop.
+    fn exiting(&mut self, events: &ActiveEventLoop) {
+        let result = self.error.take().map_or(Ok(()), Err);
+        if let Err(error) = self.close(result) {
+            if !events.exiting() {
+                // Nobody is left to report it.
+                retroflux_core::log!("error: {error}");
+            }
+            self.error = Some(error);
+        }
+    }
+
+    fn user_event(&mut self, events: &ActiveEventLoop, (): ()) {
+        if self.quit.load(Ordering::Acquire) {
+            events.exit();
+            return;
+        }
         if let Some(app) = &mut self.launcher {
             app.notice();
         }

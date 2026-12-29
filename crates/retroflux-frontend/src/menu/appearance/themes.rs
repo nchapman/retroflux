@@ -162,7 +162,7 @@ impl Themes {
         if let Some(file) = &self.file
             && let Err(err) = save(file, [("Theme", self.entries[index].id())])
         {
-            eprintln!("Could not save theme choice: {}", err.kind());
+            retroflux_core::log!("Could not save theme choice: {}", err.kind());
         }
     }
 }

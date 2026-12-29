@@ -88,7 +88,7 @@ impl Setup {
         let (location, note) = match Location::load(&installation.data) {
             Ok(location) => (location, None),
             Err(error) => {
-                eprintln!("Could not read the library location: {error}");
+                retroflux_core::log!("Could not read the library location: {error}");
                 (
                     None,
                     Some("Your saved library folder couldn't be read. Choose it again."),
@@ -113,7 +113,7 @@ impl Setup {
         let opened = setup.location.as_ref().and_then(|location| {
             location
                 .open(&setup.installation.cores)
-                .map_err(|error| eprintln!("Could not open the library: {error}"))
+                .map_err(|error| retroflux_core::log!("Could not open the library: {error}"))
                 .ok()
         });
         if opened.is_some() {
@@ -268,7 +268,7 @@ impl Setup {
                 Outcome::Open(Box::new(opened))
             }
             Err(error) => {
-                eprintln!("Could not open the library: {error}");
+                retroflux_core::log!("Could not open the library: {error}");
                 self.note = Some(error.to_string());
                 Outcome::None
             }

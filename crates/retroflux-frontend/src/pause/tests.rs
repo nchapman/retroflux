@@ -72,7 +72,13 @@ fn frontend_offers_scaling_sound_and_speed_on_every_host() {
         Platform::Rg40xxV,
         Platform::MiyooMini,
     ] {
-        let rows = pages::rows(&Page::Frontend, Some(&settings), 0, platform.capabilities());
+        let rows = pages::rows(
+            &Page::Frontend,
+            Some(&settings),
+            0,
+            platform.capabilities(),
+            None,
+        );
         assert_eq!(
             rows.iter()
                 .map(|row| row.label.as_str())
@@ -267,6 +273,7 @@ fn uncategorized_and_empty_cores_have_a_safe_return_path() {
         Some(&snapshot),
         0,
         Platform::Desktop.capabilities(),
+        None,
     );
     assert_eq!(rows[0].label, "Video: color");
     snapshot.options.clear();
@@ -321,6 +328,36 @@ fn wrap_on_press_stop_on_hold_and_confirm_destructive_actions() {
         enter(&mut menu, &[Back, Down, Down, Accept, Accept]),
         Some(Action::Reset)
     );
+}
+
+#[test]
+fn undo_is_offered_only_while_there_is_something_to_undo() {
+    use crate::Undo;
+
+    let mut menu = Menu::new("Test Game", Platform::Desktop);
+    menu.update(Arc::new(settings()));
+    layout(&mut menu);
+    enter(&mut menu, &[Down, Down]);
+    let selected = |menu: &Menu| menu.panel.selected().unwrap().label.to_string();
+    assert_eq!(selected(&menu), "Load State");
+    menu.set_undo(Some(Undo::Load));
+    layout(&mut menu);
+    assert_eq!(selected(&menu), "Load State");
+    enter(&mut menu, &[Down]);
+    assert_eq!(selected(&menu), "Undo Load State");
+    menu.set_undo(Some(Undo::Save));
+    layout(&mut menu);
+    assert_eq!(selected(&menu), "Undo Save State");
+    assert_eq!(enter(&mut menu, &[Accept]), Some(Action::Undo));
+    // Another page keeps its rows when a command finishes.
+    enter(&mut menu, &[Down, Accept]);
+    let rows = menu.panel.rows.len();
+    menu.set_undo(None);
+    layout(&mut menu);
+    assert_eq!(menu.panel.rows.len(), rows);
+    enter(&mut menu, &[Back]);
+    assert_eq!(selected(&menu), "Game Settings");
+    assert!(!menu.panel.rows.iter().any(|r| r.label.contains("Undo")));
 }
 
 #[test]
@@ -793,6 +830,7 @@ fn controls_prioritize_the_current_ports_layout_without_losing_other_bindings() 
             Some(&snapshot),
             0,
             Platform::Android.capabilities(),
+            None,
         );
         assert_eq!(rows.len(), 2 + Button::ALL.len());
         let Target::Choose(stick) = &rows.last().unwrap().target else {
@@ -818,6 +856,7 @@ fn controls_prioritize_the_current_ports_layout_without_losing_other_bindings() 
             Some(&snapshot),
             1,
             Platform::MiyooMini.capabilities(),
+            None,
         );
         assert_eq!(second[1].label, "Button X · Player two");
         assert_eq!(second.len(), rows.len());

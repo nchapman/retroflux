@@ -16,6 +16,7 @@ fn open_file(directory: &Path, extension: &str, size: usize) -> io::Result<SaveF
         directory.join("saves").join(&name),
         &directory.join("records").join(name),
         size,
+        None,
     )
 }
 
@@ -47,7 +48,7 @@ fn a_save_and_its_previous_checkpoint_can_be_renamed_together() {
     let new = old.with_file_name("Renamed.srm");
     fs::rename(previous_path(&old), previous_path(&new)).unwrap();
     fs::write(&new, []).unwrap();
-    let file = SaveFile::open(new, &dir.path().join("records/Renamed.srm"), 4).unwrap();
+    let file = SaveFile::open(new, &dir.path().join("records/Renamed.srm"), 4, None).unwrap();
     assert_eq!(file.original.as_deref(), Some(b"safe".as_slice()));
 }
 
@@ -56,6 +57,7 @@ fn competing_changes_are_preserved_and_temporary_files_cleaned_up() {
     let dir = tempfile::tempdir().unwrap();
     let open = || open_ram(dir.path(), 4).unwrap();
     let path = open().path().to_owned();
+    let mut kept = 0;
     for competing in [Some(b"kept"), Some(b"edit"), None] {
         let file = open();
         if let Some(bytes) = competing {
@@ -65,15 +67,95 @@ fn competing_changes_are_preserved_and_temporary_files_cleaned_up() {
         }
         let pending = PendingSave {
             file,
-            bytes: b"play".to_vec(),
+            image: Image::Whole(b"play".to_vec()),
         };
-        assert!(pending.commit().is_err());
+        let error = pending.commit().unwrap_err().to_string();
         assert_eq!(fs::read(&path).ok(), competing.map(|bytes| bytes.to_vec()));
+        // Nothing can retry the last save, so the player keeps both versions.
+        let copy = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| error.ends_with(path.to_str().unwrap()))
+            .expect("the message names the copy");
+        assert_eq!(fs::read(&copy).unwrap(), b"play");
+        kept += 1;
         assert_eq!(
             fs::read_dir(path.parent().unwrap()).unwrap().count(),
-            usize::from(competing.is_some())
+            kept + usize::from(competing.is_some())
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn saves_have_ordinary_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = open_ram(dir.path(), 4).unwrap();
+    file.autosave(copy(b"data")).unwrap();
+    let ordinary = dir.path().join("ordinary");
+    fs::write(&ordinary, []).unwrap();
+    let mode = |path: &Path| path.metadata().unwrap().permissions().mode();
+    assert_eq!(mode(file.path()), mode(&ordinary));
+}
+
+#[test]
+fn a_shorter_save_is_continued_only_by_a_core_that_accepts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Game.srm");
+    let open = |shorter| SaveFile::open(path.clone(), &dir.path().join("record"), 8, shorter);
+    let shorter = ShorterSaves {
+        accepts: |size| size == 2,
+        fill: 0xff,
+    };
+    fs::write(&path, b"ab").unwrap();
+    assert!(open(None).is_err());
+    let mut file = open(Some(shorter)).unwrap();
+    let full = b"ab\xff\xff\xff\xff\xff\xff";
+    assert_eq!(file.original.as_deref(), Some(full.as_slice()));
+    file.autosave(copy(full)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"ab", "unchanged");
+    file.autosave(copy(b"progress")).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"progress");
+    drop(file);
+    for other in [&b"abc"[..], b"longer than 8"] {
+        fs::write(&path, other).unwrap();
+        assert!(open(Some(shorter)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), other);
+    }
+}
+
+#[test]
+fn a_compressed_save_explains_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Game.srm");
+    fs::write(&path, b"#RZIPv\x01#data").unwrap();
+    let any = ShorterSaves {
+        accepts: |_| true,
+        fill: 0,
+    };
+    let record = dir.path().join("record");
+    let error = SaveFile::open(path, &record, 64, Some(any)).err().unwrap();
+    assert!(error.to_string().contains("compressed"), "{error}");
+}
+
+#[test]
+fn a_hidden_or_resized_region_keeps_the_last_save() {
+    with_ram(|file, host| {
+        let path = file.path().to_owned();
+        let mut ram = BatteryRam::from(file);
+        ram.autosave(&mut Ram(b"safe"), host).unwrap();
+        // PicoDrive hides its save RAM while it's blank.
+        ram.autosave(&mut Ram(b""), host).unwrap();
+        let error = ram.autosave(&mut Ram(b"longer"), host).unwrap_err();
+        assert!(matches!(error, AutosaveError::Publish(_)));
+        assert_eq!(fs::read(&path).unwrap(), b"safe");
+        ram.autosave(&mut Ram(b"next"), host).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"next");
+        assert!(ram.capture(&mut Ram(b""), host).unwrap().is_none());
+        assert_eq!(fs::read(&path).unwrap(), b"next");
+    });
 }
 
 #[cfg(unix)]
@@ -101,7 +183,7 @@ fn rtc_shares_ram_identity_but_not_its_lock_or_payload() {
     assert!(open(2).is_err());
     PendingSave {
         file: rtc,
-        bytes: vec![12, 34],
+        image: Image::Whole(vec![12, 34]),
     }
     .commit()
     .unwrap();
@@ -270,13 +352,13 @@ fn trimmed_ram_only_publishes_empty_images_over_existing_saves() {
 }
 
 #[test]
-fn unexpected_prefix_lengths_require_exact_full_image_transfers() {
+fn unexpected_prefix_lengths_are_not_saved() {
     for bytes in [b"abc".as_slice(), b"abcde"] {
         with_ram(|file, host| {
             let mut ram = BatteryRam::prefix(file, &[2, 4, 5], &mut Ram(b"abcd"), host).unwrap();
             assert!(matches!(
                 ram.autosave(&mut Ram(bytes), host),
-                Err(AutosaveError::Capture("size changed"))
+                Err(AutosaveError::Publish(_))
             ));
             assert!(!ram.file().path().exists());
         });
@@ -426,18 +508,24 @@ fn interrupted_rotation_and_repair_preserve_the_recovery_source() {
         let reset = PUBLISH_PROBE.replace(fail);
         let result = file.autosave(copy(b"next"));
         PUBLISH_PROBE.set(reset);
-        assert!(matches!(result, Err(AutosaveError::Publish(_))));
-        assert_eq!(fs::read(&path).unwrap(), b"safe");
-        assert_eq!(backup.exists(), stage == PublishStage::Replaced);
+        // Once renamed, the save is in place whether or not the folder syncs.
+        let replaced = stage == PublishStage::Replaced;
+        assert_eq!(result.is_ok(), replaced);
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            if replaced { b"next" } else { b"safe" }
+        );
+        assert_eq!(backup.exists(), replaced);
+        // Either way this session can keep saving.
+        file.autosave(copy(b"next")).unwrap();
         drop(file);
-        open().autosave(copy(b"next")).unwrap();
         let source = fs::read(&backup).unwrap();
         fs::write(&path, []).unwrap();
         let mut recovered = open();
         PUBLISH_PROBE.set(fail);
         let result = recovered.autosave(copy(b"play"));
         PUBLISH_PROBE.set(reset);
-        assert!(matches!(result, Err(AutosaveError::Publish(_))));
+        assert_eq!(result.is_ok(), replaced);
         drop(recovered);
         assert_eq!(fs::read(backup).unwrap(), source);
         let expected = if stage == PublishStage::Staged {

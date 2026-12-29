@@ -319,7 +319,7 @@ impl Menu {
         if let Some(path) = path
             && let Err(error) = self.set_theme(&path, ThemeSettings::default())
         {
-            eprintln!("Could not load theme: {error}");
+            retroflux_core::log!("Could not load theme: {error}");
         }
         Ok(())
     }
@@ -327,7 +327,7 @@ impl Menu {
     /// Optional installations must not prevent the app from opening.
     pub fn load_optional_theme(&mut self, path: &Path) {
         if let Err(error) = self.load_themes(path, &path.with_file_name("Themes"), None, None) {
-            eprintln!("Could not load themes: {error}");
+            retroflux_core::log!("Could not load themes: {error}");
         }
     }
 
@@ -577,7 +577,7 @@ impl Menu {
     }
 
     pub fn failed(&mut self, message: String) {
-        eprintln!("Launch failed: {message}");
+        retroflux_core::log!("Launch failed: {message}");
         self.error = Some(("Could not play game", message));
     }
 
@@ -774,7 +774,7 @@ impl Menu {
                     if let Some(value) = picker.open(index, &theme.options)
                         && let Err(error) = theme.choose(index, value)
                     {
-                        eprintln!("Could not apply theme setting: {error}");
+                        retroflux_core::log!("Could not apply theme setting: {error}");
                     }
                     return None;
                 }
@@ -783,7 +783,9 @@ impl Menu {
                         Ok(()) => {
                             picker.back();
                         }
-                        Err(error) => eprintln!("Could not apply theme setting: {error}"),
+                        Err(error) => {
+                            retroflux_core::log!("Could not apply theme setting: {error}")
+                        }
                     }
                     return None;
                 }

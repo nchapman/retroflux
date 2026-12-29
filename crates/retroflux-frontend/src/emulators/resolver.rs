@@ -56,11 +56,7 @@ pub(crate) struct Storage {
 
 impl Storage {
     fn library(root: &Root, by_path: bool) -> AppResult<Self> {
-        let folders = SaveFolders {
-            saves: root.child("Saves")?,
-            states: root.child("States")?,
-            ..SaveFolders::within(root.path())
-        };
+        let folders = root.save_folders()?;
         let system = root.child("BIOS")?;
         let storage = Self {
             folders,

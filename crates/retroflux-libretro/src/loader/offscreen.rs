@@ -248,10 +248,10 @@ impl<S: VideoSink> Graphics for OffscreenVideo<S> {
                             errors.push(format!("{api:?} GPU connection failed: {reason}"));
                             continue;
                         }
-                        eprintln!("offscreen: {reason}; using readback");
+                        retroflux_core::log!("offscreen: {reason}; using readback");
                     }
                     if !errors.is_empty() {
-                        eprintln!("offscreen: {}; selected {api:?}", errors.join("; "));
+                        retroflux_core::log!("offscreen: {}; selected {api:?}", errors.join("; "));
                     }
                     self.active = Some(Active {
                         session,
@@ -269,7 +269,7 @@ impl<S: VideoSink> Graphics for OffscreenVideo<S> {
         }
         if video.pixels().is_some() || !video.hardware() {
             if !errors.is_empty() {
-                eprintln!("offscreen: {}; selected pixels", errors.join("; "));
+                retroflux_core::log!("offscreen: {}; selected pixels", errors.join("; "));
             }
             Ok(None)
         } else {
@@ -343,7 +343,7 @@ impl<S: VideoSink> Graphics for OffscreenVideo<S> {
                     self.publish_pixels(width, height);
                     return Ok(());
                 }
-                Err(error) => eprintln!("offscreen: {error}; trying readback"),
+                Err(error) => retroflux_core::log!("offscreen: {error}; trying readback"),
                 Ok(None) => {}
             }
         }

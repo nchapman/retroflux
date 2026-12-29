@@ -2,13 +2,14 @@ use std::sync::atomic::Ordering;
 
 use retroflux_audio::Sound;
 use retroflux_core::AvInfo;
-use retroflux_libretro::{Directories, LibretroCore, LibretroSession};
-use retroflux_runtime::{Claim, GameFiles};
+use retroflux_libretro::{CoreError, Directories, LibretroCore, LibretroSession};
+use retroflux_runtime::{BatteryId, Claim, GameFiles};
 use retroflux_video::FrameReceiver;
 
 use super::super::{Launch, Resources};
 use super::saves::{self, Saves};
 use super::settings::Settings;
+use super::states::{self, DiscMemory};
 use super::{Actions, Discard, LiveInput, Playback, Player, log_launch, log_mode, run};
 
 impl Playback {
@@ -36,8 +37,11 @@ impl Playback {
                     .files(&launch.game, &info.name)
                     .map_err(|e| format!("Opening saves: {e}"))?;
                 // Cores can add their own files, such as memory cards, beside ours.
-                let core_save = resources.folders.saves.join(&launch.game.system.id);
-                std::fs::create_dir_all(&core_save).map_err(|e| format!("Opening saves: {e}"))?;
+                std::fs::create_dir_all(files.core_folder())
+                    .map_err(|e| format!("Opening saves: {e}"))?;
+                // Read this first, since loading a game can already update them.
+                let battery = files.battery_id();
+                let discs = DiscMemory::open(&files, &mut core, launch.fresh);
                 let settings = Settings::open(
                     &info.name,
                     path,
@@ -55,7 +59,7 @@ impl Playback {
                         Some(path),
                         Directories {
                             system: resources.system,
-                            save: core_save,
+                            save: files.core_folder().to_owned(),
                         },
                         settings.core.clone(),
                     )
@@ -67,19 +71,20 @@ impl Playback {
                     &mut player,
                     &mut session,
                     &mut input,
-                    settings,
                     &files,
+                    battery,
                     &launch,
                     &mut claim,
                 )
                 .map_err(|e| e.to_string())
-                .and_then(|menu| {
-                    menu.ok_or_else(|| {
+                .and_then(|saves| {
+                    saves.ok_or_else(|| {
                         worker.controls.consent.store(true, Ordering::Release);
                         "These saves belong to another game with the same name".into()
                     })
                 })
-                .and_then(|mut menu| {
+                .and_then(|mut saves| {
+                    discs.verify(&mut session).map_err(|e| e.to_string())?;
                     #[cfg(all(target_os = "linux", feature = "gpu"))]
                     let offscreen = !session.presents_natively();
                     #[cfg(all(target_os = "macos", feature = "gpu"))]
@@ -98,6 +103,15 @@ impl Playback {
                         display.connect(&mut session, video)?;
                         (worker.wake)();
                     }
+                    if states::resume(&mut saves, &mut session, &mut player, &mut input)? {
+                        #[cfg(all(target_os = "linux", feature = "gpu"))]
+                        if let Some(display) = &worker.controls.native {
+                            display.invalidate();
+                        }
+                        log_launch("resumed");
+                    }
+                    let mut menu = Actions::new(settings, saves, discs, &mut session, &player)
+                        .map_err(|e| e.to_string())?;
                     let name = session.core_name().to_owned();
                     if let Some(mode) = player.mode() {
                         log_mode(&name, session.core_version(), mode);
@@ -112,12 +126,21 @@ impl Playback {
                         |mode| audio(mode, 100),
                     )?;
                     // A cancelled Start Fresh must leave the previous resume intact.
-                    Ok(if player.stats().steps == 0 {
-                        Default::default()
-                    } else {
-                        menu.saves
-                            .capture(&mut session, &mut player.host(&mut Discard, &mut input))
-                    })
+                    if player.stats().steps == 0 {
+                        return Ok(Default::default());
+                    }
+                    let mut discard = Discard;
+                    let host = &mut player.host(&mut discard, &mut input);
+                    let mut pending = menu.saves.capture(&mut session, host);
+                    pending.capture_resume(&mut session, host);
+                    // After the captures: a failure here must not lose them.
+                    match menu.discs.save(&mut session) {
+                        Ok(()) | Err(CoreError::Ended) => (),
+                        Err(error) => {
+                            retroflux_core::log!("warning: remembering the disc: {error}")
+                        }
+                    }
+                    Ok(pending)
                 });
                 // Always tear down with the same host. Publish only after clean teardown.
                 let closed = session.close(&mut player.host(&mut Discard, &mut input));
@@ -134,30 +157,29 @@ fn prepare(
     player: &mut Player,
     session: &mut LibretroSession,
     input: &mut LiveInput<()>,
-    settings: Settings,
     files: &GameFiles,
+    battery: std::io::Result<BatteryId>,
     launch: &Launch,
     claim: &mut Option<Claim>,
-) -> Result<Option<Actions>, Box<dyn std::error::Error>> {
+) -> Result<Option<Saves>, Box<dyn std::error::Error>> {
     let mut discard = Discard;
     let mut host = player.host(&mut discard, input);
     for (port, device) in session.single_player_pads(host.input.max_users()) {
         session.set_controller(&mut host, port, device)?;
     }
-    let content = saves::identify(session, &mut host)?;
+    let content = saves::identify(&launch.game.path, session, &mut host)?;
     if let Some(content) = content {
         *claim = files.claim(content, launch.adopt)?;
         if claim.is_none() {
             return Ok(None);
         }
     }
-    let saves = Saves::restore(files, content, launch.fresh, session, &mut host)?;
+    let saves = Saves::restore(files, content, launch.fresh, battery, session, &mut host)?;
     if let Some(claim) = claim {
         claim.commit()?;
     }
-    let menu = Actions::new(settings, saves, session, player)?;
     log_launch("saves ready");
-    Ok(Some(menu))
+    Ok(Some(saves))
 }
 
 #[cfg(test)]

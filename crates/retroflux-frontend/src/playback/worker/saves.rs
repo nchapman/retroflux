@@ -1,29 +1,49 @@
 use std::io;
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use retroflux_core::{Host, Rtc, SaveRam, SaveState};
 use retroflux_libretro::{CoreError, LibretroSession};
-use retroflux_runtime::{BatteryRam, ContentId, GameFiles, PendingSave, SaveFile, StateSlots};
+use retroflux_runtime::{
+    BatteryId, BatteryRam, ContentId, GameFiles, PendingSave, SaveFile, ShorterSaves, StateSlots,
+};
+
+use super::states::Resume;
 
 /// Restore the initial image and track the core's visible RAM layout. The
 /// same content must use the same save format in library and headless runs.
 pub fn restore_ram(
-    file: SaveFile,
+    files: &GameFiles,
     size: usize,
     session: &mut LibretroSession,
     host: &mut Host<'_>,
-) -> Result<BatteryRam, CoreError> {
+) -> Result<BatteryRam, Box<dyn std::error::Error>> {
+    // Both cores fill their region with 0xff, then offer less of it once they
+    // know what the game uses. RetroArch 69a4f0e, save.c:322-385, saves only
+    // that much and loads any length, so its saves can be shorter than ours.
+    let shorter = match (session.core_name(), size) {
+        ("mGBA", 131_072) => Some(ShorterSaves {
+            accepts: |size| MGBA_SIZES.contains(&size),
+            fill: 0xff,
+        }),
+        ("Genesis Plus GX", 65_536) => Some(ShorterSaves {
+            accepts: |_| true,
+            fill: 0xff,
+        }),
+        _ => None,
+    };
+    let file = files.ram_accepting(size, shorter)?;
     file.restore(session, host)?;
     match (session.core_name(), size) {
-        ("mGBA", 131_072) => {
-            BatteryRam::prefix(file, &[512, 8192, 32_768, 65_536, 131_072], session, host)
-        }
+        ("mGBA", 131_072) => Ok(BatteryRam::prefix(file, &MGBA_SIZES, session, host)?),
         ("Genesis Plus GX", 65_536) => Ok(BatteryRam::trimmed(file, 0xff)),
         _ => Ok(BatteryRam::from(file)),
     }
 }
+
+const MGBA_SIZES: [usize; 5] = [512, 8192, 32_768, 65_536, 131_072];
 
 // RetroArch 69a4f0e, config.def.h:1315–1323. One cadence across hosts.
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(10);
@@ -35,25 +55,41 @@ pub(super) struct Saves {
     // None only while the writer owns both regions and their locks.
     battery: Option<BatteryFiles>,
     writer: Option<Writer>,
+    /// The last failure shown while playing. Retries don't repeat it.
+    reported: String,
     /// Absent if the content couldn't be identified.
-    pub(super) states: Option<StateSlots>,
-    /// Present if exit should replace the resume state.
-    resume: Option<StateSlots>,
+    pub(super) resume: Option<Resume>,
+}
+
+/// Identify a game by its bytes, or a playlist or disc sheet by being one.
+pub fn content_id(session: &LibretroSession, path: Option<&Path>) -> io::Result<ContentId> {
+    if path.is_some_and(is_sheet) {
+        return Ok(ContentId::sheet());
+    }
+    ContentId::new(session.content_reader()?)
+}
+
+fn is_sheet(path: &Path) -> bool {
+    const SHEETS: [&str; 6] = ["m3u", "cue", "gdi", "ccd", "toc", "mds"];
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| SHEETS.iter().any(|sheet| sheet.eq_ignore_ascii_case(ext)))
 }
 
 /// Hash the content once for its saves, states and their owner. Only battery
 /// data makes a failure fatal: without it, the game can still be played.
 pub(super) fn identify(
+    path: &Path,
     session: &mut LibretroSession,
     host: &mut Host<'_>,
 ) -> Result<Option<ContentId>, Box<dyn std::error::Error>> {
-    match session.content_reader().and_then(ContentId::new) {
+    match content_id(session, Some(path)) {
         Ok(content) => Ok(Some(content)),
         Err(error) if session.save_ram_size(host)? > 0 || session.rtc_size(host)? > 0 => {
             Err(error.into())
         }
         Err(error) => {
-            eprintln!("warning: states unavailable: {error}");
+            retroflux_core::log!("warning: states unavailable: {error}");
             Ok(None)
         }
     }
@@ -78,7 +114,7 @@ impl BatteryFiles {
                 .map_err(|e| format!("Reading RAM: {e}"))?;
         }
         if let Some(rtc) = &mut self.rtc {
-            rtc.stage(|bytes| session.read_rtc(host, bytes))
+            rtc.stage_rtc(session, host)
                 .map_err(|e| format!("Reading RTC: {e}"))?;
         }
         Ok(())
@@ -88,7 +124,7 @@ impl BatteryFiles {
         let mut warnings = Vec::new();
         let mut report = |region, result: io::Result<()>| {
             if let Err(e) = result {
-                eprintln!("{region} save failed, will retry: {e}");
+                retroflux_core::log!("{region} save failed, will retry: {e}");
                 warnings.push(format!("{region} save failed, will retry"));
             }
         };
@@ -138,7 +174,7 @@ impl Drop for Writer {
         // one reply, so the thread never needs us to receive before joining.
         drop(self.jobs.take());
         if self.thread.take().unwrap().join().is_err() {
-            eprintln!("Battery writer panicked");
+            retroflux_core::log!("Battery writer panicked");
         }
     }
 }
@@ -150,11 +186,12 @@ impl Saves {
         files: &GameFiles,
         content: Option<ContentId>,
         fresh: bool,
+        battery: io::Result<BatteryId>,
         session: &mut LibretroSession,
         host: &mut Host<'_>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let ram = if let size @ 1.. = session.save_ram_size(host)? {
-            Some(restore_ram(files.ram(size)?, size, session, host)?)
+            Some(restore_ram(files, size, session, host)?)
         } else {
             None
         };
@@ -178,44 +215,39 @@ impl Saves {
             battery: Some(BatteryFiles { ram, rtc }),
             writer: None,
             warning,
-            states: content.and_then(|content| {
-                files
-                    .states(session.core_name(), session.core_version(), content)
-                    .inspect_err(|e| eprintln!("warning: states unavailable: {e}"))
-                    .ok()
-            }),
+            reported: String::new(),
             resume: None,
         };
-        // RetroArch 69a4f0e, runloop.c:4307–4366: load battery before auto-state.
-        // Plus rejects pre-step restores; 0.78 can crash on CPS-2 restores.
-        if !matches!(session.core_name(), "MAME 2003-Plus" | "MAME 2003 (0.78)")
-            && session.supports_states(host)?
-            && let Some(slots) = saves.states.clone()
-        {
-            match saves.resume_state(&slots, fresh) {
-                Ok(bytes) => {
-                    if let Some(bytes) = bytes {
-                        // Rejection may have mutated the core. Only teardown is safe.
-                        session.restore_state(host, &bytes).map_err(|e| {
-                            format!("automatic resume failed: {e}; launch fresh to skip this state")
-                        })?;
-                    }
-                    saves.resume = Some(slots);
+        if let Some(content) = content {
+            match Resume::open(files, session.core_name(), content, fresh, battery) {
+                Ok((resume, warning)) => {
+                    saves.resume = Some(resume);
+                    saves.warn(warning.unwrap_or_default());
                 }
-                // Do not overwrite damaged or incompatible states on exit.
-                Err(e) => eprintln!("warning: skipping automatic resume: {e}"),
+                Err(e) => retroflux_core::log!("warning: states unavailable: {e}"),
             }
         }
         Ok(saves)
     }
 
-    fn resume_state(&self, slots: &StateSlots, fresh: bool) -> io::Result<Option<Vec<u8>>> {
-        if fresh {
-            return Ok(None);
+    pub fn states(&self) -> Option<&StateSlots> {
+        self.resume.as_ref().map(Resume::slots)
+    }
+
+    /// Put back the battery data from launch, after a failed state and a reset.
+    pub fn rewrite(
+        &self,
+        session: &mut LibretroSession,
+        host: &mut Host<'_>,
+    ) -> Result<(), CoreError> {
+        let files = self.battery.as_ref().expect("nothing is saving yet");
+        if let Some(ram) = &files.ram {
+            ram.rewrite(session, host)?;
         }
-        let files = self.battery.as_ref().unwrap();
-        let battery = [files.ram.as_ref().map(BatteryRam::file), files.rtc.as_ref()];
-        slots.load_if_current(StateSlots::RESUME, battery.into_iter().flatten())
+        if let Some(rtc) = &files.rtc {
+            rtc.restore_rtc(session, host)?;
+        }
+        Ok(())
     }
 
     pub fn schedule(&mut self, now: Instant) {
@@ -257,10 +289,10 @@ impl Saves {
                 Err(TryRecvError::Empty) => return Ok(false),
                 Err(TryRecvError::Disconnected) => return Err(WRITER_FAILED.into()),
             };
-            self.complete(result);
+            let announce = self.complete(result);
             // Never catch up missed intervals, even after prolonged I/O.
             self.schedule(clock());
-            return Ok(!self.warning.is_empty());
+            return Ok(announce);
         };
         let Some(due) = self.next_checkpoint else {
             return Ok(false);
@@ -276,10 +308,9 @@ impl Saves {
             None => match spawn() {
                 Ok(writer) => self.writer.insert(writer),
                 Err(e) => {
-                    eprintln!("Cannot start battery writer: {e}");
-                    self.warn("Battery checkpoint unavailable, will retry");
+                    retroflux_core::log!("Cannot start battery writer: {e}");
                     self.schedule(now);
-                    return Ok(true);
+                    return Ok(self.report("Battery checkpoint unavailable, will retry"));
                 }
             },
         };
@@ -290,7 +321,17 @@ impl Saves {
         Ok(false)
     }
 
-    fn warn(&mut self, warning: &str) {
+    /// Whether this is news. A full card would otherwise warn every time.
+    fn report(&mut self, warning: &str) -> bool {
+        let news = self.reported != warning;
+        if news {
+            warning.clone_into(&mut self.reported);
+            self.warn(warning);
+        }
+        news && !warning.is_empty()
+    }
+
+    pub(super) fn warn(&mut self, warning: &str) {
         if !warning.is_empty() {
             if !self.warning.is_empty() {
                 self.warning.push_str("; ");
@@ -299,9 +340,9 @@ impl Saves {
         }
     }
 
-    fn complete(&mut self, (battery, warning): (BatteryFiles, String)) {
+    fn complete(&mut self, (battery, warning): (BatteryFiles, String)) -> bool {
         self.battery = Some(battery);
-        self.warn(&warning);
+        self.report(&warning)
     }
 
     fn drain(&mut self) -> Result<(), String> {
@@ -331,20 +372,17 @@ impl Saves {
         battery.stage(session, host)?;
         let warning = battery.publish();
         self.warn(&warning);
+        self.reported = warning;
         Ok(())
     }
 
     /// Stop reading on core failure, retaining earlier independent captures.
-    pub fn capture<S: SaveRam + Rtc + SaveState>(
-        mut self,
-        session: &mut S,
-        host: &mut Host<'_>,
-    ) -> Pending
+    pub fn capture<S: SaveRam + Rtc>(mut self, session: &mut S, host: &mut Host<'_>) -> Pending
     where
         S::Error: std::fmt::Display,
     {
         let mut pending = Pending::default();
-        let capture = || -> Result<(), String> {
+        let mut capture = || -> Result<(), String> {
             self.drain()?;
             let battery = self.battery.take().unwrap();
             if let Some(ram) = battery.ram {
@@ -353,20 +391,14 @@ impl Saves {
                     .map_err(|e| format!("capturing RAM: {e}"))?;
             }
             if let Some(rtc) = battery.rtc {
-                pending.rtc = Some(
-                    rtc.capture_rtc(session, host)
-                        .map_err(|e| format!("capturing RTC: {e}"))?,
-                );
-            }
-            if let Some(slots) = self.resume {
-                let bytes = session
-                    .capture_state(host)
-                    .map_err(|e| format!("capturing resume state: {e}"))?;
-                pending.state = Some((slots, bytes));
+                pending.rtc = rtc
+                    .capture_rtc(session, host)
+                    .map_err(|e| format!("capturing RTC: {e}"))?;
             }
             Ok(())
         };
         pending.error = capture().err();
+        pending.resume = self.resume.take();
         pending
     }
 }
@@ -375,28 +407,61 @@ impl Saves {
 pub(super) struct Pending {
     ram: Option<PendingSave>,
     rtc: Option<PendingSave>,
-    state: Option<(StateSlots, Vec<u8>)>,
+    resume: Option<Resume>,
+    state: Option<Vec<u8>>,
     error: Option<String>,
 }
 
 impl Pending {
+    /// Add a state for the next launch, unless the core can't save one now.
+    /// That never costs the battery save. RetroArch 69a4f0e,
+    /// task_save.c:1410-1427, only logs it too.
+    pub fn capture_resume(&mut self, session: &mut LibretroSession, host: &mut Host<'_>) {
+        // MAME 2003 0.78 can crash when it restores CPS-2 games.
+        if self.error.is_some()
+            || self.resume.is_none()
+            || session.core_name() == "MAME 2003 (0.78)"
+        {
+            return;
+        }
+        let state = match session.supports_states(host) {
+            Ok(true) => session.capture_state(host),
+            Ok(false) => return,
+            Err(error) => Err(error),
+        };
+        match state {
+            Ok(bytes) => self.state = Some(bytes),
+            Err(CoreError::SaveState(reason)) => {
+                retroflux_core::log!("warning: couldn't save where to resume: {reason}");
+            }
+            Err(error) => self.error = Some(format!("capturing resume state: {error}")),
+        }
+    }
+
     pub fn commit(self) -> Result<(), String> {
         let mut failures: Vec<_> = self.error.into_iter().collect();
+        let mut current = failures.is_empty();
         for save in [self.ram, self.rtc].into_iter().flatten() {
+            let resized = save.resized();
             if let Err(e) = save.commit() {
+                current &= resized;
                 failures.push(e.to_string());
             }
         }
         // The resume state must never supersede an unpublished battery image.
-        if !failures.is_empty() {
-            return Err(failures.join("; "));
+        // A resized one can't be published, but its files haven't changed
+        // either, so the state is the best way to continue.
+        if current
+            && let (Some(resume), Some(bytes)) = (self.resume, self.state)
+            && let Err(e) = resume.commit(&bytes)
+        {
+            failures.push(format!("saving resume state: {e}"));
         }
-        if let Some((slots, bytes)) = self.state {
-            slots
-                .save(StateSlots::RESUME, &bytes)
-                .map_err(|e| format!("saving resume state: {e}"))?;
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("; "))
         }
-        Ok(())
     }
 }
 

@@ -47,7 +47,7 @@ fn a_player_sees_only_named_saves_grouped_by_system_and_emulator() {
         })
         .unwrap();
     }
-    let states = game.states("Core", "1", id(b"rom")).unwrap();
+    let states = game.states("Core", id(b"rom")).unwrap();
     for slot in [0, 9, StateSlots::RESUME] {
         states.save(slot, b"state").unwrap();
     }
@@ -70,8 +70,80 @@ fn a_player_sees_only_named_saves_grouped_by_system_and_emulator() {
     drop(ram);
     let other = folders.game(Some("gb"), name, "gambatte").unwrap();
     assert!(other.ram(1).unwrap().has_snapshot());
-    let other = other.states("Core", "1", id(b"rom")).unwrap();
+    let other = other.states("Core", id(b"rom")).unwrap();
     assert_eq!(other.load(0).unwrap_err().kind(), ErrorKind::NotFound);
+}
+
+#[test]
+fn each_emulator_keeps_its_own_clock_format() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = SaveFolders::within(root.path());
+    let game = |emulator| {
+        folders
+            .game(Some("gb"), Path::new("Clock"), emulator)
+            .unwrap()
+    };
+    let (first, second) = (game("one"), game("two"));
+    let save = |files: &GameFiles, data: &'static [u8]| {
+        let mut clock = files.rtc(data.len()).unwrap();
+        clock
+            .autosave(|bytes| {
+                bytes.copy_from_slice(data);
+                io::Result::Ok(())
+            })
+            .unwrap();
+    };
+    save(&first, b"8 bytes!");
+    save(&second, b"longer clock");
+    assert!(first.rtc(8).unwrap().has_snapshot());
+    // A clock alone still belongs to its game.
+    assert!(play(&first, id(b"first"), true));
+    assert!(!play(&second, id(b"second"), false));
+}
+
+#[test]
+fn battery_identity_follows_contents_not_times_or_other_emulators() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = SaveFolders::within(root.path());
+    let files = folders.game(Some("gb"), Path::new("Game"), "one").unwrap();
+    let write = |path: &Path, bytes: &[u8]| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    };
+    let id = || files.battery_id().unwrap();
+    let mut seen = vec![id()];
+    let ram = files.ram_path();
+    for (path, bytes) in [
+        (ram.clone(), &b""[..]),
+        (ram.clone(), b"a"),
+        // Cores such as bsnes write their own clock beside the battery save.
+        (ram.with_extension("rtc"), b"a"),
+        (folders.states.join("gb/one/Game.rtc"), b"a"),
+    ] {
+        write(&path, bytes);
+        assert!(!seen.contains(&id()), "{}", path.display());
+        seen.push(id());
+    }
+    write(&folders.states.join("gb/two/Game.rtc"), b"other");
+    write(&ram, b"a");
+    assert_eq!(seen.last(), Some(&id()));
+}
+
+#[test]
+fn an_inserted_disc_is_remembered_privately() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = SaveFolders::within(root.path());
+    let game = folders.game(Some("psx"), Path::new("Game"), "one").unwrap();
+    assert_eq!(game.disc(), None);
+    for path in ["", "/roms/Disc 2.chd"] {
+        let disc = Disc {
+            index: 1,
+            path: path.into(),
+        };
+        game.save_disc(&disc).unwrap();
+        assert_eq!(game.disc(), Some(disc));
+    }
+    assert!(!folders.saves.exists() && !folders.states.exists());
 }
 
 #[test]
@@ -94,7 +166,7 @@ fn saves_belong_to_one_game_until_the_player_hands_them_over() {
     fs::write(&save, [1]).unwrap();
     assert!(!play(&files, first, false));
     fs::remove_file(&save).unwrap();
-    let states = files.states("One", "1", second).unwrap();
+    let states = files.states("One", second).unwrap();
     states.save(StateSlots::RESUME, b"state").unwrap();
     assert!(!play(&game("two"), first, false));
     assert!(play(&files, second, false), "still the owner");
@@ -197,7 +269,7 @@ fn names_cannot_leave_the_folders_or_exceed_the_file_name_limit() {
             })
             .unwrap();
         }
-        let states = files.states("Core", "1", id(b"rom")).unwrap();
+        let states = files.states("Core", id(b"rom")).unwrap();
         for slot in [0, 1, 9, StateSlots::RESUME] {
             states.save(slot, b"state").unwrap();
         }
@@ -225,4 +297,17 @@ fn names_cannot_leave_the_folders_or_exceed_the_file_name_limit() {
 #[test]
 fn no_content_is_not_an_empty_game() {
     assert_ne!(ContentId::new(None::<&[u8]>).unwrap(), id(b""));
+}
+
+#[test]
+fn checking_storage_leaves_nothing_in_the_players_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let folders = SaveFolders::within(dir.path());
+    folders.check().unwrap();
+    assert_eq!(folders.saves.read_dir().unwrap().count(), 0);
+    folders.check().unwrap();
+    // Something else in the way, as when a card's file system is damaged.
+    fs::remove_dir(&folders.saves).unwrap();
+    fs::write(&folders.saves, []).unwrap();
+    assert!(folders.check().is_err());
 }

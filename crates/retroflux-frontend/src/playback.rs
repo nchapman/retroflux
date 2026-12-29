@@ -5,7 +5,7 @@ pub use plan::LaunchPlan;
 mod worker;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use worker::native::NativeDisplay;
-pub use worker::restore_ram;
+pub use worker::{content_id, restore_ram};
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;

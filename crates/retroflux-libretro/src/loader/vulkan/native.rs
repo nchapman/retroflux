@@ -213,7 +213,7 @@ impl Presenter {
                         unsafe { self.device.queue_wait_idle(self.queue) }
                     }) == Err(vk::Result::ERROR_DEVICE_LOST)
                 {
-                    eprintln!("Rebuilding Vulkan swapchain: {error}");
+                    retroflux_core::log!("Rebuilding Vulkan swapchain: {error}");
                     return Box::new(vk::Result::ERROR_DEVICE_LOST) as Box<dyn std::error::Error>;
                 }
                 error
@@ -347,7 +347,7 @@ impl Presenter {
                     .commands
                     .submit_native(ctx, &self.shared, frame, None)
             {
-                eprintln!("Retiring rejected Vulkan frame: {failure}");
+                retroflux_core::log!("Retiring rejected Vulkan frame: {failure}");
             }
             return Err(error);
         }
@@ -475,7 +475,7 @@ impl Presenter {
             (self.suboptimal || suboptimal) && self.window.handheld_surface().is_none()
         });
         let shown = self.recovery.presented(result, vulkan).map_err(|error| {
-            eprintln!("Hardware video: {error}");
+            retroflux_core::log!("Hardware video: {error}");
             "presenting Vulkan swapchain image"
         })?;
         if shown {

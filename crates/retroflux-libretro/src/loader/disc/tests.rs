@@ -23,6 +23,7 @@ struct Drive {
     on_label: Option<u32>,
     response: Option<(&'static [u8], bool)>,
     queries: Vec<u32>,
+    initial: Option<(u32, String)>,
     actions: Vec<Action>,
 }
 
@@ -101,6 +102,13 @@ unsafe extern "C" fn path(index: u32, out: *mut std::ffi::c_char, len: usize) ->
     true
 }
 
+unsafe extern "C" fn initial(index: u32, path: *const std::ffi::c_char) -> bool {
+    // SAFETY: The host passes a C string that lives through this call.
+    let path = unsafe { CStr::from_ptr(path) }.to_str().unwrap().to_owned();
+    DRIVE.with_borrow_mut(|d| d.initial = Some((index, path)));
+    false
+}
+
 fn register(cmd: u32) -> Environment {
     register_with(cmd, None, None)
 }
@@ -139,7 +147,7 @@ fn register_with(
         get_num_images: legacy.get_num_images,
         replace_image_index: None,
         add_image_index: None,
-        set_initial_image: None,
+        set_initial_image: Some(initial),
         get_image_path,
         get_image_label,
     };
@@ -211,6 +219,22 @@ fn both_interfaces_copy_hooks_and_switch_existing_images_only() {
         assert!(change(&mut env, 2).is_err());
         assert!(actions().is_empty());
     }
+}
+
+#[test]
+fn the_initial_disc_is_offered_only_to_cores_that_support_it() {
+    let offered = |env: &mut Environment| {
+        // The fixture refuses, which must not prevent the game from loading.
+        set_initial(env, 1, c"/roms/Disc 2.chd").unwrap();
+        DRIVE.with_borrow_mut(|d| d.initial.take())
+    };
+    let mut env = register(EXT);
+    let expected = (1, "/roms/Disc 2.chd".to_owned());
+    assert_eq!(offered(&mut env), Some(expected));
+    assert_eq!(offered(&mut register(LEGACY)), None);
+    env.discs = None;
+    assert_eq!(offered(&mut env), None);
+    assert!(actions().is_empty());
 }
 
 #[test]
