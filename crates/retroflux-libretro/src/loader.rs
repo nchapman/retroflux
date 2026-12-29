@@ -47,7 +47,7 @@ mod vulkan;
 pub use disc::DiscStatus;
 pub use environment::{FastForwardOverride, Pacing};
 #[cfg(all(target_os = "linux", feature = "gles"))]
-pub use hardware::gles::GlesOutput;
+pub use hardware::gles::{GlesFences, GlesOutput};
 pub use input::{ControllerType, InputDescriptor};
 pub use options::{CoreOption, CoreOptionCategory};
 pub use report::CompatibilityReport;

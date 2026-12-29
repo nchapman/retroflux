@@ -28,8 +28,6 @@ pub use content::{
 #[allow(unsafe_code)]
 mod loader;
 
-#[cfg(all(target_os = "linux", feature = "gles"))]
-pub use loader::GlesOutput;
 #[cfg(all(
     any(
         feature = "gl",
@@ -44,6 +42,8 @@ pub use loader::{
     DiscStatus, FastForwardOverride, HardwareApi, InputDescriptor, LibretroCore, LibretroSession,
     MemoryRegion, Pacing, Subsystem, SubsystemMemory, SubsystemRom,
 };
+#[cfg(all(target_os = "linux", feature = "gles"))]
+pub use loader::{GlesFences, GlesOutput};
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use loader::{
     HandheldSurface, NativeComposition, NativeOverlay, NativePresentation, NativeWindow,

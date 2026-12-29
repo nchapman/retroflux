@@ -9,15 +9,33 @@ const MAX_RGBA_BYTES: usize = 256 * 1024 * 1024;
 /// Width, height and tightly packed RGBA8 pixels.
 pub type Upload<'a> = (u32, u32, &'a [u8]);
 
-/// A completed GL_TEXTURE_2D in a shared GLES context. The producing pool
+/// Tells when the GPU has finished a [`GlesFrame`].
+#[cfg(feature = "gles")]
+pub trait GlesReady: Send + Sync {
+    /// Block until the frame is complete, from any thread. False if the GPU
+    /// failed. Later calls return at once.
+    fn wait(&self) -> bool;
+}
+
+/// A GL_TEXTURE_2D in a shared GLES context. The producing pool
 /// retains ownership of the name and won't write it while a lease is held.
-/// Finish sampling on the consumer context before releasing the last lease.
+/// Wait for `ready` before binding the texture in another context. Finish sampling on the consumer context before releasing the last lease.
 #[cfg(feature = "gles")]
 #[derive(Clone)]
 pub struct GlesFrame {
     pub texture: Arc<std::num::NonZeroU32>,
     pub size: (u32, u32),
     pub bottom_left: bool,
+    /// None if the frame is already complete.
+    pub ready: Option<Arc<dyn GlesReady>>,
+}
+
+#[cfg(feature = "gles")]
+impl GlesFrame {
+    /// Block until the texture is complete. False if the GPU failed.
+    pub fn wait(&self) -> bool {
+        self.ready.as_ref().is_none_or(|ready| ready.wait())
+    }
 }
 
 #[derive(Clone)]
