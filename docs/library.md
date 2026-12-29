@@ -254,16 +254,17 @@ To add a core, download the matching desktop ZIP from a trusted release,
 verify it against its published `SHA256SUMS`, and unpack the library directly
 into your library's `Cores/`. Keep the original filename: `<id>_libretro.so` on Linux,
 `.dylib` on macOS or `.dll` on Windows. No configuration or `.info` file
-is required for the following v0.2.0 cores:
+is required for automatic selection of these cores in the current launcher:
 
 | System | Release and core ID |
 | --- | --- |
-| Game Boy / Color | [retroflux_gb](https://github.com/nchapman/retroflux-gb/releases/tag/v0.2.0) |
-| Game Boy Advance | [retroflux_gba](https://github.com/nchapman/retroflux-gba/releases/tag/v0.2.0) |
-| NES / Famicom | [retroflux_nes](https://github.com/nchapman/retroflux-nes/releases/tag/v0.2.0) |
-| SNES / Super Famicom | [retroflux_snes](https://github.com/nchapman/retroflux-snes/releases/tag/v0.2.0) |
-| PlayStation | [retroflux_psx](https://github.com/nchapman/retroflux-psx/releases/tag/v0.2.0) (requires a compatible US `scph5501.bin` in `BIOS/`) |
-| Genesis / Master System / Game Gear | [retroflux_genesis](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.0) (noncommercial preview; not Sega CD) |
+| Game Boy / Color | [retroflux_gb](https://github.com/nchapman/retroflux-gb/releases/tag/v0.3.0) |
+| Game Boy Advance | [retroflux_gba](https://github.com/nchapman/retroflux-gba/releases/tag/v0.3.0) |
+| NES / Famicom | [retroflux_nes](https://github.com/nchapman/retroflux-nes/releases/tag/v0.3.0) |
+| SNES / Super Famicom | [retroflux_snes](https://github.com/nchapman/retroflux-snes/releases/tag/v0.3.0) |
+| PlayStation | [retroflux_psx](https://github.com/nchapman/retroflux-psx/releases/tag/v0.3.0) (requires a compatible US `scph5501.bin` in `BIOS/`) |
+| Genesis / Master System / Game Gear | [retroflux_genesis](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.3.0) (noncommercial; automatic selection excludes Sega CD) |
+| PICO-8 cartridge PNGs | [retroflux_p8](https://github.com/nchapman/retroflux-p8/releases/tag/v0.2.0) (falls back to the older `retroflux_pico` ID) |
 
 Explicit mappings below take precedence. Otherwise, for matching cartridges
 and ZIP or 7z archives, the launcher checks these IDs and then [ES-DE's libretro emulators](../crates/retroflux-frontend/src/emulators/es_de.rs)

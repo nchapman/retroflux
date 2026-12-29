@@ -55,7 +55,8 @@ The script also accepts names like `retroflux_gb_libretro_android.so`. Supply it
 **every** build: `mise run android:run` rebuilds with the bundled ones only.
 
 The build warns about cores linked for 4 KB memory pages, which may not load on
-devices with 16 KB pages. Retroflux's own 0.2.1 releases are among them.
+devices with 16 KB pages. The [pinned releases](releases.md#emulator-cores)
+now target 16 KB pages, but older builds and local overrides may not.
 To refuse those builds, use `mise run android:build -- --require-16k` followed
 by any replacement cores. This checks every staged ARM64 library, including
 the host and Pulse, before signing. It checks ELF alignment, not playback
