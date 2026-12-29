@@ -88,8 +88,9 @@ class NativeBenchTests(unittest.TestCase):
                                    source=['examples/support/workload.rs'], windows=False, weighted=False)
             stdout = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             run = stack.enter_context(patch.object(subprocess, 'run'))
+            compiler = 'rustc 1.99.0 (b940084d7 2026-09-28)\nhost: aarch64-apple-darwin\n'
             check = stack.enter_context(patch.object(subprocess, 'check_output',
-                                        side_effect=['abcd\n', 'rustc test\n', result(), result()]))
+                                        side_effect=['abcd\n', compiler, compiler, result(), result()]))
             bench.compare(args, tmp)
             self.assertEqual((tmp / 'base/examples/bench.rs').read_text(), 'probe')
             self.assertEqual((tmp / 'base/examples/support/workload.rs').read_text(), 'helper')
@@ -104,6 +105,7 @@ class NativeBenchTests(unittest.TestCase):
             self.assertNotIn('private', stdout.getvalue())
             report = json.loads(stdout.getvalue())
             self.assertEqual(report['base'], 'abcd')
+            self.assertEqual(report['rustc'], compiler.splitlines()[0])
             self.assertEqual(report['cases'][0]['digest'], 'a' * 64)
 
     def test_optional_windows_and_weighted_total(self):

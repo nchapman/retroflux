@@ -57,7 +57,15 @@ fn main() -> Result<(), CoreError> {
     let mut input = io::stdin().lock();
     let mut line = Vec::new();
     input.by_ref().take(4096).read_until(b'\n', &mut line)?;
-    let fixture: Value = serde_json::from_str(include_str!("profile.json"))?;
+    // Lab overlays this harness on the base, not the worktree's profile.json.
+    let identity = "0".repeat(64);
+    let fixture = json!({
+        "project": "{{name}}",
+        "cases": [{
+            "suite": "synthetic", "id": "bar", "frames": FRAMES,
+            "content_id": identity, "recording_checksum": identity
+        }]
+    });
     if line.last() != Some(&b'\n') || serde_json::from_slice::<Value>(&line)? != fixture {
         return Err("expected the synthetic fixture".into());
     }

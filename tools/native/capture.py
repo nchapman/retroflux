@@ -13,14 +13,17 @@ import sys
 import tempfile
 
 from .build_native import build, build_base, revision, workload_bytes
-from .profile_sample import sample
+from .profile_sample import sample, sampler_tool
 
 LIMIT = 32 << 20
 
 
 def arguments():
-    parser = argparse.ArgumentParser(prog='retroflux-lab profile capture', description=__doc__,
-                                     allow_abbrev=False)
+    parser = argparse.ArgumentParser(
+        prog='retroflux-lab profile capture', description=__doc__, allow_abbrev=False,
+        epilog='Prefer the port task (mise run profile) to include its harness settings. '
+               'In a fresh scaffold, try: retroflux-lab profile capture '
+               '--workload examples/profile.json --case bar --frames 60')
     parser.add_argument('--suite', help='frozen Lab suite (default: acceptance group)')
     parser.add_argument('--case', help='one case ID')
     parser.add_argument('--fast', action='store_true', help='only cases marked fast')
@@ -198,27 +201,32 @@ def serialize(metadata, commit, cases):
 
 
 def capture(lab, args, tmp):
+    sampler = sampler_tool() if args.sample else None
     project, payload, windows = selection(lab, args)
     head = revision('HEAD')
     if subprocess.check_output(['git', 'status', '--porcelain'], timeout=30):
         head += '-dirty'
-    metadata = dict(project=project, toolchain=subprocess.check_output(
-        ['rustc', '-V'], text=True, timeout=30).strip())
+    metadata = dict(project=project)
     if args.drilldowns:
         metadata['drilldowns'] = json.loads(workload_bytes(args.drilldowns))
     candidate, previous, digests = {}, {}, {}
     builds = []
+    expected = None
     if args.base:
         commit = revision(args.base)
         metadata.update(pairing='ab-ba', pair_id=secrets.token_hex(32))
-        builds.append((build_base(commit, tmp, args.example, args.source), previous))
+        base, expected = build_base(commit, tmp, args.example, args.source)
+        builds.append((base, previous))
     targets = Path('target/profile-build').resolve()
-    builds.append((build('.', targets / 'time', args.example, args.features), candidate))
+    timing, compiler = build('.', targets / 'time', args.example, args.features, expected=expected)
+    metadata['toolchain'] = compiler[0]
+    builds.append((timing, candidate))
     if not args.timing_only:
         features = ','.join(filter(None, [args.counter_feature, args.features]))
-        counter = build('.', targets / 'instrument', args.example, features)
+        counter, _ = build('.', targets / 'instrument', args.example, features, expected=compiler)
     if args.sample:
-        symbols = build('.', targets / 'sample', args.example, args.sample_feature, symbols=True)
+        symbols, _ = build('.', targets / 'sample', args.example, args.sample_feature,
+                           symbols=True, expected=compiler)
     for i in range(args.trials):
         print(f'Timing {i + 1}/{args.trials}', file=sys.stderr)
         for binary, cases in builds:
@@ -228,7 +236,7 @@ def capture(lab, args, tmp):
         collect(command(counter, args, False), payload, args.timeout, windows, digests, candidate, timing=False)
     if args.sample:
         (case,) = candidate.values()
-        case['stacks'] = sample(symbols, payload, args.first, args.frames, args.repeat)
+        case['stacks'] = sample(symbols, payload, args.first, args.frames, args.repeat, sampler=sampler)
     files = {'capture.json': serialize(metadata, head, candidate)}
     if args.base:
         files['base.json'] = serialize(metadata, commit, previous)

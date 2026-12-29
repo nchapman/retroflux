@@ -206,18 +206,22 @@ def _linux(target, tool, directory):
         return _fold(_perf_paths(script))
 
 
-def sample(binary, workload, first, frames, repeat):
+def sampler_tool():
+    if sys.platform not in ('darwin', 'linux'):
+        raise ValueError('Sampling requires macOS sample or Linux perf')
+    name = 'sample' if sys.platform == 'darwin' else 'perf'
+    tool = shutil.which(name)
+    if not tool:
+        raise ValueError(f'Sampling requires {name} on PATH')
+    return name, tool
+
+
+def sample(binary, workload, first, frames, repeat, *, sampler=None):
     """Run one single-line Lab workload and return weighted root-first stacks."""
     workload = workload.rstrip(b'\r\n')
     if not workload or b'\n' in workload or b'\r' in workload:
         raise ValueError('Sample workload must be one JSON line')
-    if sys.platform not in ('darwin', 'linux'):
-        raise ValueError('Sampling requires macOS sample or Linux perf')
-    mac = sys.platform == 'darwin'
-    name = 'sample' if mac else 'perf'
-    tool = shutil.which(name)
-    if not tool:
-        raise ValueError(f'Sampling requires {name} on PATH')
+    name, tool = sampler or sampler_tool()
     command = [binary, '--mode', 'sample', '--first', str(first), '--repeat', str(repeat)]
     if frames is not None:
         command.extend(['--frames', str(frames)])
@@ -226,7 +230,7 @@ def sample(binary, workload, first, frames, repeat):
             with _process(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as target:
                 _prepare(target, workload)
-                return (_mac if mac else _linux)(target, tool, Path(directory))
+                return (_mac if name == 'sample' else _linux)(target, tool, Path(directory))
     except subprocess.TimeoutExpired as error:
         raise ValueError('Sampling timed out') from error
     except OSError as error:

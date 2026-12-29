@@ -109,9 +109,10 @@ def measure(binaries, pairs, workload, timeout, windows=False):
 def compare(args, tmp):
     workload = workload_bytes(args.workload) if args.workload is not None else None
     commit = revision(args.base)
-    rustc = subprocess.check_output(['rustc', '-V'], text=True, timeout=30).strip()
-    binaries = [build_base(commit, tmp, sources=args.source), build('.', tmp / 'b', 'bench')]
-    cases, weighted = measure(binaries, args.pairs, workload, args.timeout, args.windows)
+    base, compiler = build_base(commit, tmp, sources=args.source)
+    current, _ = build('.', tmp / 'b', 'bench', expected=compiler)
+    rustc = compiler[0]
+    cases, weighted = measure([base, current], args.pairs, workload, args.timeout, args.windows)
     if args.json:
         report = dict(base=commit, rustc=rustc, pairs=args.pairs, cases=cases)
         if args.weighted or args.windows:

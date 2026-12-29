@@ -243,12 +243,13 @@ fn use_local_crates(root: &Path) {
 
 fn check_profile(root: &Path, target: &Path, use_checkout: bool) {
     // Exercise both real example builds using the starter's warm dependency cache.
-    let fixture: serde_json::Value =
-        serde_json::from_slice(&fs::read(root.join("examples/profile.json")).unwrap()).unwrap();
+    let workload = root.join("examples/profile.json");
+    let original = fs::read(&workload).unwrap();
+    let fixture: serde_json::Value = serde_json::from_slice(&original).unwrap();
     let input = root.join("target/fixture.json");
     fs::create_dir_all(input.parent().unwrap()).unwrap();
-    fs::write(&input, format!("{fixture}\n")).unwrap();
     let run = |mode: &str| -> serde_json::Value {
+        fs::write(&input, format!("{fixture}\n")).unwrap();
         let mut command = Command::new(env!("CARGO"));
         command.current_dir(root).env("CARGO_TARGET_DIR", target);
         if use_checkout {
@@ -266,7 +267,33 @@ fn check_profile(root: &Path, target: &Path, use_checkout: bool) {
         assert!(output.status.success(), "{output:?}");
         serde_json::from_slice(&output.stdout).unwrap()
     };
+    // An archived base gets only the current Rust harness, not the workload file.
+    fs::remove_file(&workload).unwrap();
     let timing = run("time");
+    for (field, value) in [
+        ("/project", serde_json::json!("other")),
+        ("/cases/0/suite", serde_json::json!("other")),
+        ("/cases/0/id", serde_json::json!("other")),
+        ("/cases/0/frames", serde_json::json!(121)),
+        ("/cases/0/content_id", serde_json::json!("1".repeat(64))),
+        (
+            "/cases/0/recording_checksum",
+            serde_json::json!("1".repeat(64)),
+        ),
+    ] {
+        let mut changed = fixture.clone();
+        *changed.pointer_mut(field).unwrap() = value;
+        fs::write(&input, format!("{changed}\n")).unwrap();
+        let output = Command::new(target.join("release/examples/profile"))
+            .current_dir(root)
+            .args(["--mode", "time", "--first", "21", "--frames", "60"])
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "accepted changed {field}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("expected the synthetic fixture"));
+    }
+    fs::write(workload, original).unwrap();
     let mut case = run("instrument");
     assert!(timing.get("counters").is_none());
     assert!(case.get("ns").is_none());
