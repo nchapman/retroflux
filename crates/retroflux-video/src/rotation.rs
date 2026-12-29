@@ -118,7 +118,7 @@ mod tests {
         let geometry = Geometry {
             width: 320,
             height: 240,
-            aspect_ratio: Some(2.),
+            aspect_ratio: Some(0.5),
         };
         for turns in [1, 3] {
             let rotation = Rotation::new(turns);
@@ -166,6 +166,27 @@ mod tests {
                     width: 540,
                     height: 720
                 }
+            );
+        }
+    }
+
+    #[test]
+    fn reported_aspect_is_the_shape_on_screen_after_a_quarter_turn() {
+        // MAME 2003-Plus running Galaga: a 288x224 raster turned to portrait.
+        let galaga = Geometry {
+            width: 288,
+            height: 224,
+            aspect_ratio: Some(3. / 4.),
+        };
+        for turns in [1, 3] {
+            assert_eq!(
+                Rotation::new(turns).fit((1920, 1080), (288, 224), galaga, Scale::Fit),
+                Some(Viewport {
+                    x: 555,
+                    y: 0,
+                    width: 810,
+                    height: 1080
+                })
             );
         }
     }

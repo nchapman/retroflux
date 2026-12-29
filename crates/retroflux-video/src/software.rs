@@ -392,19 +392,20 @@ impl Viewport {
         if [sw, sh, frame.0, frame.1, geometry.width, geometry.height].contains(&0) {
             return None;
         }
-        let aspect = geometry
-            .aspect_ratio
-            .map(f64::from)
-            .unwrap_or_else(|| f64::from(geometry.width) / f64::from(geometry.height));
-        if !aspect.is_finite() || aspect <= 0.0 {
+        let base = f64::from(geometry.width) / f64::from(geometry.height);
+        let base = if invert { base.recip() } else { base };
+        // Base dimensions describe the raster, so they turn with it. A reported
+        // aspect is already the shape on screen: RetroArch 69a4f0e
+        // gfx/video_driver.c, video_driver_get_core_aspect.
+        let core = geometry.aspect_ratio.map_or(base, f64::from);
+        if !core.is_finite() || core <= 0.0 {
             return None;
         }
         let aspect = if matches!(scale, Scale::FitBase | Scale::CroppedBase) {
-            f64::from(geometry.width) / f64::from(geometry.height)
+            base
         } else {
-            aspect
+            core
         };
-        let aspect = if invert { aspect.recip() } else { aspect };
         let width_at = |height| (f64::from(height) * aspect).round().max(1.0);
         let center = |width, height| {
             Some(Self {

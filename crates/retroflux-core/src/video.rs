@@ -9,7 +9,8 @@ pub enum PixelFormat {
 pub struct Geometry {
     pub width: u32,
     pub height: u32,
-    /// None means use the ratio of width to height.
+    /// The shape on screen, after any rotation. None means use the ratio of
+    /// width to height, turned with the picture.
     pub aspect_ratio: Option<f32>,
 }
 
