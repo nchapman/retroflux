@@ -371,6 +371,16 @@ If the state is damaged or the emulator refuses it, for example after an
 update, a message says so and the game starts from its battery save. The next
 exit keeps the old state as `.state.auto.prev`. Headless `run` never auto-resumes.
 
+Two emulators have special startup behavior in the player:
+
+- **ProSystem 1.3e** boots directly into the cartridge, even with an optional
+  Atari 7800 BIOS installed. If an old resume still hangs at the logo, choose
+  **Start Fresh**, then play and quit to replace it.
+- **MAME 2003-Plus** defaults to **Skip Disclaimer** so the copyright box
+  doesn't cover a resumed game. To see it again, disable that option under
+  **Emulator** and save the setting before relaunching. **Skip Warnings**
+  is unchanged.
+
 If you save or load a state by mistake, choose **Undo Save State** or **Undo Load
 State** in the pause menu before quitting the game. Choosing it again reverses
 the undo. Loading a state in play first writes the battery save.

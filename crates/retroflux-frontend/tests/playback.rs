@@ -1049,6 +1049,14 @@ fn resume_respects_fresh_stale_and_damaged_states() {
     fs::write(&ram, battery).unwrap();
     assert_eq!(run(false, false), [9]);
 
+    // A core may accept a state that is stuck in its boot screen. Start Fresh
+    // followed by one step and a clean exit must replace even a valid state.
+    let (mut game, wakes) = start(true);
+    game.screen().unwrap().control.command(Command::Advance);
+    next(&mut game, &wakes);
+    game.finish().unwrap();
+    assert_eq!(run(false, false), [4]);
+
     // Neither a rejected nor a damaged state blocks the game. The next exit
     // replaces it and keeps the old file.
     let state = slots.path(StateSlots::RESUME);

@@ -46,7 +46,8 @@ const fn definition(
     }
 }
 
-static SYSTEMS: &[Definition] = include!("systems/data.rs");
+/// All registered system folders in canonical ID order.
+pub static SYSTEMS: &[Definition] = include!("systems/data.rs");
 
 #[cfg(test)]
 mod tests {

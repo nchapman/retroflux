@@ -682,6 +682,49 @@ fn clean_rows_stay_full_width_and_scrolling_does_not_request_artwork() {
 }
 
 #[test]
+fn system_tabs_keep_variants_and_custom_folder_names() {
+    for (id, expected) in [
+        ("wonderswan", "WS"),
+        ("wonderswancolor", "WSC"),
+        ("pcengine", "PCE"),
+        ("pcenginecd", "PCE CD"),
+        ("supergrafx", "SGX"),
+        ("virtualboy", "VB"),
+        ("neogeocd", "NGCD"),
+        ("psx", "PS1"),
+        ("pico8", "PICO-8"),
+        ("My games", "MY GAMES"),
+    ] {
+        assert_eq!(system_label(id), expected);
+    }
+}
+
+#[test]
+fn registered_system_tabs_are_distinct_and_fit_even_in_a_crowded_strip() {
+    let mut ui = crate::ui::new();
+    let mut canvas = ui.canvas::<()>(Viewport::new(1920, 1080, 480., 1.).unwrap());
+    // Clean's tabs reserve at least 4.8 em per visible tab. Even in the
+    // equal-cell fallback, two 0.2 em gaps leave at least 4.4 em for text.
+    let font = retroflux_ui::TextStyle {
+        size: 16.,
+        weight: 530,
+        tracking: -0.025,
+        ..Default::default()
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut too_wide = Vec::new();
+    for system in retroflux_library::systems::SYSTEMS {
+        let label = system_label(system.id);
+        assert!(!label.is_empty() && seen.insert(label.clone()), "{label}");
+        let em = canvas.text_width(&label, font) / font.size;
+        if em > 4.4 {
+            too_wide.push((label, em));
+        }
+    }
+    assert!(too_wide.is_empty(), "{too_wide:?}");
+}
+
+#[test]
 fn system_tabs_follow_discovery_and_restore_games_even_when_shortcuts_shift() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("roms");

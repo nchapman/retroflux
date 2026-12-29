@@ -241,6 +241,32 @@ fn taps_follow_the_same_scrolling_row_but_not_a_neighbor_with_the_same_action() 
 }
 
 #[test]
+fn tabs_with_spare_room_keep_intrinsic_widths_at_every_zoom() {
+    let mut ui = ui();
+    for (w, h) in [
+        (320, 240),
+        (720, 720),
+        (720, 480),
+        (1280, 800),
+        (1920, 1080),
+    ] {
+        for percent in (75..=125).step_by(5) {
+            let viewport = Viewport::new(w, h, 480., percent as f32 / 100.).unwrap();
+            let mut screen = Screen::new(&mut ui, viewport, Style::Library);
+            screen.tabs(&["GB", "WS", "PCE CD", "VB", "DC"], 2, |i| i);
+            let frame = screen.finish();
+            // The first two targets are the shoulders. Equalizing the cells
+            // here can truncate the longer name despite ample spare space.
+            let tabs = &frame.targets[2..];
+            assert!(
+                tabs[2].bounds.width > tabs[0].bounds.width,
+                "{w}x{h} {percent}%"
+            );
+        }
+    }
+}
+
+#[test]
 fn tabs_space_intrinsic_labels_and_keep_shoulders_at_the_edges() {
     let mut ui = ui();
     let viewport = Viewport::new(640, 480, 480., 1.).unwrap();

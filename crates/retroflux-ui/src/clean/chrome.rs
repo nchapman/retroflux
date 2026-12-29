@@ -204,7 +204,10 @@ impl<M> Screen<'_, M> {
             .map(|name| self.canvas.text_width(name, font) + size * 0.5)
             .collect();
         let total = widths.iter().sum::<f32>();
-        let spacing = ((available - total) / (count + 1) as f32).max(0.2 * size);
+        // Decide before rounding the gaps back into a total: a small error
+        // there can force equal cells and truncate a label that fit.
+        let natural_gap = (available - total) / (count + 1) as f32;
+        let spacing = natural_gap.max(0.2 * size);
         let cells = available - spacing * (count + 1) as f32;
         let mut x = area.x + key_width + spacing;
         self.canvas.fill(
@@ -214,7 +217,7 @@ impl<M> Screen<'_, M> {
         );
         for (i, name) in names[first..first + count].iter().enumerate() {
             let index = i + first;
-            let width = if total > cells {
+            let width = if natural_gap < spacing {
                 cells / count as f32
             } else {
                 widths[i]

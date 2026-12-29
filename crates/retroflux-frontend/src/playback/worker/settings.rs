@@ -41,7 +41,7 @@ impl Settings {
         // over those saved by `run --save-dir Saves`. Apps identify their
         // cores by name and the library by its saves.
         let settings = folders.settings();
-        let (directory, identity, base) = match library {
+        let (directory, identity, mut base) = match library {
             Some(library) => {
                 let defaults = OptionFile::open(&folders.saves, library)?;
                 (settings, library, defaults.values().clone())
@@ -55,6 +55,12 @@ impl Settings {
                 (directory, folders.saves.as_path(), Choices::new())
             }
         };
+        // MAME 2003-Plus queues an eight-second overlay during content load,
+        // before we can resume. Leave game warnings and saved choices alone.
+        if name == "MAME 2003-Plus" {
+            base.entry("mame2003-plus_skip_disclaimer".into())
+                .or_insert_with(|| "enabled".into());
+        }
         let file = OptionFile::open(&directory, identity)?.open_menu()?;
         let mut files = MenuPreferences::open(file, Some(path), base)?;
         let mut front = Frontend::default();
@@ -192,6 +198,44 @@ impl Settings {
 mod tests {
     use super::*;
     use retroflux_video::Scale;
+
+    #[test]
+    fn mame_plus_disclaimer_is_a_default_not_a_forced_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let folders = SaveFolders::within(root);
+        std::fs::create_dir(&folders.saves).unwrap();
+        let library = root.join("arcade.so");
+        std::fs::write(&library, []).unwrap();
+        let key = "mame2003-plus_skip_disclaimer";
+        for identity in [None, Some(library.as_path())] {
+            let open = |game: &str| {
+                Settings::open("MAME 2003-Plus", &root.join(game), &folders, identity).unwrap()
+            };
+            let mut system = open("a");
+            assert_eq!(system.core, Choices::from([(key.into(), "enabled".into())]));
+            system.core.insert(key.into(), "disabled".into());
+            system.save(false).unwrap();
+            let mut game = open("a");
+            assert_eq!(game.core[key], "disabled");
+            game.core = game.files.defaults();
+            game.save(true).unwrap();
+            assert_eq!(open("a").core[key], "enabled");
+            assert_eq!(open("b").core[key], "disabled");
+        }
+        let cli = root.join("other.so");
+        std::fs::write(&cli, []).unwrap();
+        let choices = Choices::from([(key.into(), "disabled".into())]);
+        OptionFile::open(&folders.saves, &cli)
+            .unwrap()
+            .commit(&choices)
+            .unwrap();
+        let saved =
+            Settings::open("MAME 2003-Plus", &root.join("a"), &folders, Some(&cli)).unwrap();
+        assert_eq!(saved.core, choices);
+        let other = Settings::open("MAME 2003 (0.78)", &root.join("a"), &folders, None).unwrap();
+        assert!(other.core.is_empty());
+    }
 
     #[test]
     fn legacy_system_and_new_game_scaling_round_trip_independently() {

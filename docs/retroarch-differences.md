@@ -79,6 +79,19 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
 
 ## Content, discs and persistence
 
+- **ProSystem 1.3e — boot the cartridge.** RetroArch supplies the configured
+  system or content directory and passes the state to the core (`runloop.c:1935–1976,7943–7957`).
+  ProSystem `8a88014` [loads the optional BIOS](https://github.com/libretro/prosystem-libretro/blob/8a88014287c7a01cd568067e5a557d0a2b2a051f/core/libretro.c#L579-L590)
+  [instead of the cartridge at reset](https://github.com/libretro/prosystem-libretro/blob/8a88014287c7a01cd568067e5a557d0a2b2a051f/core/ProSystem.c#L61-L66).
+  [Ordinary restore](https://github.com/libretro/prosystem-libretro/blob/8a88014287c7a01cd568067e5a557d0a2b2a051f/core/ProSystem.c#L286-L308)
+  restores the PC and bank but not that mapping. **Observed** with a local
+  macOS build, a synthetic 4 KiB cartridge incrementing RAM and a looping
+  test BIOS at the same address: after one hidden step, restore succeeded
+  but the BIOS opcode remained and the counter stopped. With an empty system
+  directory the counter continued. The [worker and test](../crates/retroflux-frontend/src/playback/worker/libretro.rs)
+  use an empty directory even on fresh launches to avoid saving BIOS states.
+  Revisit when persistent states restore the mapping. No firmware files change.
+
 - **`GET_CORE_ASSETS_DIRECTORY`, `GET_PLAYLIST_DIRECTORY`, `GET_FILE_BROWSER_START_DIRECTORY`.**
   RetroArch can return configured paths. We match its unset case only:
   success with a null string in a valid output slot. We reject a missing
@@ -115,6 +128,19 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   and [export tests](../crates/retroflux-libretro-export/tests/persistence.rs).
 
 ## Options, input and presentation
+
+- **MAME 2003-Plus — Skip Disclaimer.** RetroArch uses the advertised default
+  absent a saved choice (`core_option_manager.c:1019–1032`). At `d8f78d7`
+  (source reference, not a pin for the Android nightly), the core [reads options during load](https://github.com/libretro/mame2003-plus-libretro/blob/d8f78d701e03bb2b9bf04d19557afe12ac916a3e/src/mame2003/mame2003.c#L326-L327)
+  and [queues the eight-second overlay](https://github.com/libretro/mame2003-plus-libretro/blob/d8f78d701e03bb2b9bf04d19557afe12ac916a3e/src/usrintrf.c#L2566-L2719)
+  before it [accepts states](https://github.com/libretro/mame2003-plus-libretro/blob/d8f78d701e03bb2b9bf04d19557afe12ac916a3e/src/mame2003/mame2003.c#L515-L526).
+  The [player and tests](../crates/retroflux-frontend/src/playback/worker/settings.rs)
+  default to skipping only the disclaimer on all launches, below saved choices.
+  [Warnings are independent](https://github.com/libretro/mame2003-plus-libretro/blob/d8f78d701e03bb2b9bf04d19557afe12ac916a3e/src/mame2003/core_options.c#L134-L162).
+  **Observed** in an isolated harness of the upstream option and UI routines
+  with a synthetic 60 Hz driver: enabling the option changed the overlay
+  from 480 frames to zero; the imperfect-graphics warning still fired.
+  Revisit if the core clears the overlay on restore.
 
 - **Core options.** RetroArch [starts at choice zero](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/core_option_manager.c#L990-L1030)
   if a modern default doesn't match. We ignore that definition per the ABI.
