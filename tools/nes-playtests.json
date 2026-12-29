@@ -1,0 +1,502 @@
+[
+  {
+    "id": "super-mario-bros",
+    "game": "Super Mario Bros. (World)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "super-mario-bros-2",
+    "game": "Super Mario Bros. 2 (USA) (Rev 1)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "zanac",
+    "game": "Zanac (USA)",
+    "genre": "Vertical shooter"
+  },
+  {
+    "id": "donkey-kong",
+    "game": "Donkey Kong (World) (Rev 1)",
+    "genre": "Arcade platformer"
+  },
+  {
+    "id": "donkey-kong-jr",
+    "game": "Donkey Kong Jr. (World) (Rev 1)",
+    "genre": "Arcade platformer"
+  },
+  {
+    "id": "donkey-kong-3",
+    "game": "Donkey Kong 3 (World)",
+    "genre": "Fixed shooter"
+  },
+  {
+    "id": "balloon-fight",
+    "game": "Balloon Fight (USA)",
+    "genre": "Arcade action"
+  },
+  {
+    "id": "ice-climber",
+    "game": "Ice Climber (USA, Europe, Korea) (En)",
+    "genre": "Arcade platformer"
+  },
+  {
+    "id": "excitebike",
+    "game": "Excitebike (Japan, USA) (En)",
+    "genre": "Motocross racing"
+  },
+  {
+    "id": "popeye",
+    "game": "Popeye (World) (Rev 1)",
+    "genre": "Arcade platformer"
+  },
+  {
+    "id": "pinball",
+    "game": "Pinball (Japan, USA) (En)",
+    "genre": "Pinball"
+  },
+  {
+    "id": "kung-fu",
+    "game": "Kung Fu (Japan, USA) (En)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "wrecking-crew",
+    "game": "Wrecking Crew (World)",
+    "genre": "Puzzle platformer"
+  },
+  {
+    "id": "mario-bros",
+    "game": "Mario Bros. (World)",
+    "genre": "Arcade platformer"
+  },
+  {
+    "id": "pac-man",
+    "game": "Pac-Man (USA) (Namco)",
+    "genre": "Maze chase"
+  },
+  {
+    "id": "galaga",
+    "game": "Galaga - Demons of Death (USA)",
+    "genre": "Fixed shooter"
+  },
+  {
+    "id": "1942",
+    "game": "1942 (Japan, USA) (En)",
+    "genre": "Vertical shooter"
+  },
+  {
+    "id": "xevious-the-avenger",
+    "game": "Xevious - The Avenger (USA)",
+    "genre": "Vertical shooter"
+  },
+  {
+    "id": "gradius",
+    "game": "Gradius (USA)",
+    "genre": "Horizontal shooter"
+  },
+  {
+    "id": "life-force",
+    "game": "Life Force (USA)",
+    "genre": "Scrolling shooter"
+  },
+  {
+    "id": "contra",
+    "game": "Contra (USA)",
+    "genre": "Run and gun"
+  },
+  {
+    "id": "super-c",
+    "game": "Super C (USA)",
+    "genre": "Run and gun"
+  },
+  {
+    "id": "castlevania",
+    "game": "Castlevania (USA) (Rev 1)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "castlevania-iii",
+    "game": "Castlevania III - Dracula's Curse (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "mega-man",
+    "game": "Mega Man (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "mega-man-2",
+    "game": "Mega Man 2 (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "mega-man-3",
+    "game": "Mega Man 3 (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "ninja-gaiden",
+    "game": "Ninja Gaiden (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "ninja-gaiden-ii",
+    "game": "Ninja Gaiden II - The Dark Sword of Chaos (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "batman-the-video-game",
+    "game": "Batman - The Video Game (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "adventure-island",
+    "game": "Adventure Island (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "adventure-island-ii",
+    "game": "Adventure Island II (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "ghosts-n-goblins",
+    "game": "Ghosts'n Goblins (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "ducktales",
+    "game": "DuckTales (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "chip-n-dale-rescue-rangers",
+    "game": "Chip 'n Dale - Rescue Rangers (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "trojan",
+    "game": "Trojan (USA)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "double-dragon-ii",
+    "game": "Double Dragon II - The Revenge (USA) (Rev 1)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "bubble-bobble",
+    "game": "Bubble Bobble (USA)",
+    "genre": "Arcade platformer"
+  },
+  {
+    "id": "star-force",
+    "game": "Star Force (USA)",
+    "genre": "Vertical shooter"
+  },
+  {
+    "id": "blaster-master",
+    "game": "Blaster Master (USA)",
+    "genre": "Action adventure"
+  },
+  {
+    "id": "metroid",
+    "game": "Metroid (USA)",
+    "genre": "Action adventure"
+  },
+  {
+    "id": "kid-icarus",
+    "game": "Kid Icarus (USA, Europe) (Rev 1)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "rush-n-attack",
+    "game": "Rush'n Attack (USA)",
+    "genre": "Run and gun"
+  },
+  {
+    "id": "jackal",
+    "game": "Jackal (USA)",
+    "genre": "Vehicular combat"
+  },
+  {
+    "id": "twin-cobra",
+    "game": "Twin Cobra (USA)",
+    "genre": "Vertical shooter"
+  },
+  {
+    "id": "battletoads",
+    "game": "Battletoads (USA)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "tetris",
+    "game": "Tetris (USA)",
+    "genre": "Falling block puzzle"
+  },
+  {
+    "id": "dr-mario",
+    "game": "Dr. Mario (Japan, USA) (En) (Rev 1)",
+    "genre": "Falling block puzzle"
+  },
+  {
+    "id": "r-c-pro-am",
+    "game": "R.C. Pro-Am (USA) (Rev 1)",
+    "genre": "Racing"
+  },
+  {
+    "id": "joust",
+    "game": "Joust (USA)",
+    "genre": "Arcade action"
+  },
+  {
+    "id": "super-mario-bros-3",
+    "game": "Super Mario Bros. 3 (USA) (Rev 1)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "legend-of-zelda",
+    "game": "Legend of Zelda, The (USA) (Rev 1)",
+    "genre": "Action adventure"
+  },
+  {
+    "id": "zelda-ii",
+    "game": "Zelda II - The Adventure of Link (USA)",
+    "genre": "Action RPG"
+  },
+  {
+    "id": "kirbys-adventure",
+    "game": "Kirby's Adventure (USA) (Rev 1)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "mike-tysons-punch-out",
+    "game": "Mike Tyson's Punch-Out!! (Japan, USA) (En) (Rev 1)",
+    "genre": "Boxing"
+  },
+  {
+    "id": "star-tropics",
+    "game": "StarTropics (USA)",
+    "genre": "Action adventure"
+  },
+  {
+    "id": "pin-bot",
+    "game": "Pin Bot (USA)",
+    "genre": "Pinball"
+  },
+  {
+    "id": "final-fantasy",
+    "game": "Final Fantasy (USA)",
+    "genre": "Turn-based RPG"
+  },
+  {
+    "id": "dragon-warrior",
+    "game": "Dragon Warrior (USA) (Rev 1)",
+    "genre": "Turn-based RPG"
+  },
+  {
+    "id": "wizardry",
+    "game": "Wizardry - Proving Grounds of the Mad Overlord (USA)",
+    "genre": "Dungeon crawler"
+  },
+  {
+    "id": "crystalis",
+    "game": "Crystalis (USA)",
+    "genre": "Action RPG"
+  },
+  {
+    "id": "metal-gear",
+    "game": "Metal Gear (USA)",
+    "genre": "Stealth action"
+  },
+  {
+    "id": "maniac-mansion",
+    "game": "Maniac Mansion (USA)",
+    "genre": "Point-and-click adventure"
+  },
+  {
+    "id": "shadowgate",
+    "game": "Shadowgate (USA)",
+    "genre": "First-person adventure"
+  },
+  {
+    "id": "river-city-ransom",
+    "game": "River City Ransom (USA)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "tmnt-tournament-fighters",
+    "game": "Teenage Mutant Ninja Turtles - Tournament Fighters (USA)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "bionic-commando",
+    "game": "Bionic Commando (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "batman-return-of-the-joker",
+    "game": "Batman - Return of the Joker (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "tecmo-super-bowl",
+    "game": "Tecmo Super Bowl (USA)",
+    "genre": "American football"
+  },
+  {
+    "id": "baseball-stars",
+    "game": "Baseball Stars (USA)",
+    "genre": "Baseball"
+  },
+  {
+    "id": "blades-of-steel",
+    "game": "Blades of Steel (USA)",
+    "genre": "Ice hockey"
+  },
+  {
+    "id": "nintendo-world-cup",
+    "game": "Nintendo World Cup (USA) (Rev 1)",
+    "genre": "Soccer"
+  },
+  {
+    "id": "nes-open-tournament-golf",
+    "game": "NES Open Tournament Golf (USA)",
+    "genre": "Golf"
+  },
+  {
+    "id": "rad-racer-ii",
+    "game": "Rad Racer II (USA)",
+    "genre": "Racing"
+  },
+  {
+    "id": "marble-madness",
+    "game": "Marble Madness (USA)",
+    "genre": "Isometric racing"
+  },
+  {
+    "id": "solar-jetman",
+    "game": "Solar Jetman - Hunt for the Golden Warpship (USA)",
+    "genre": "Gravity shooter"
+  },
+  {
+    "id": "adventures-of-lolo",
+    "game": "Adventures of Lolo (USA)",
+    "genre": "Block puzzle"
+  },
+  {
+    "id": "lemmings",
+    "game": "Lemmings (USA)",
+    "genre": "Puzzle strategy"
+  },
+  {
+    "id": "bomberman-ii",
+    "game": "Bomberman II (USA)",
+    "genre": "Maze action"
+  },
+  {
+    "id": "pirates",
+    "game": "Pirates! (USA)",
+    "genre": "Naval simulation"
+  },
+  {
+    "id": "uncharted-waters",
+    "game": "Uncharted Waters (USA)",
+    "genre": "Trading simulation"
+  },
+  {
+    "id": "fire-emblem",
+    "game": "Fire Emblem - Ankoku Ryuu to Hikari no Tsurugi (Japan)",
+    "genre": "Tactical RPG"
+  },
+  {
+    "id": "famicom-wars",
+    "game": "Famicom Wars (Japan)",
+    "genre": "Turn-based strategy"
+  },
+  {
+    "id": "lagrange-point",
+    "game": "Lagrange Point (Japan)",
+    "genre": "Turn-based RPG"
+  },
+  {
+    "id": "esper-dream-2",
+    "game": "Esper Dream 2 - Aratanaru Tatakai (Japan)",
+    "genre": "Action RPG"
+  },
+  {
+    "id": "mappy-kids",
+    "game": "Mappy Kids (Japan)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "famicom-jump-ii",
+    "game": "Famicom Jump II - Saikyou no 7 Nin (Japan)",
+    "genre": "Action RPG"
+  },
+  {
+    "id": "dragon-ball-z-ii",
+    "game": "Dragon Ball Z II - Gekishin Freeza!! (Japan) (Rev 1)",
+    "genre": "Card RPG"
+  },
+  {
+    "id": "pizza-pop",
+    "game": "Pizza Pop! (Japan)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "crisis-force",
+    "game": "Crisis Force (Japan)",
+    "genre": "Vertical shooter"
+  },
+  {
+    "id": "twinbee-3",
+    "game": "TwinBee 3 - Poko Poko Daimaou (Japan)",
+    "genre": "Vertical shooter"
+  },
+  {
+    "id": "gradius-ii",
+    "game": "Gradius II (Japan) (En)",
+    "genre": "Horizontal shooter"
+  },
+  {
+    "id": "major-league",
+    "game": "Major League (Japan)",
+    "genre": "Baseball"
+  },
+  {
+    "id": "don-doko-don",
+    "game": "Don Doko Don (Japan)",
+    "genre": "Arcade platformer"
+  },
+  {
+    "id": "spartan-x-2",
+    "game": "Spartan X 2 (Japan)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "fantasy-zone-ii",
+    "game": "Fantasy Zone II - Opa-Opa no Namida (Japan)",
+    "genre": "Horizontal shooter"
+  },
+  {
+    "id": "after-burner",
+    "game": "After Burner (Japan)",
+    "genre": "Rail shooter"
+  },
+  {
+    "id": "king-kong-2",
+    "game": "King Kong 2 - Ikari no Megaton Punch (Japan)",
+    "genre": "Action adventure"
+  },
+  {
+    "id": "holy-diver",
+    "game": "Holy Diver (Japan)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "dragon-buster",
+    "game": "Dragon Buster (Japan)",
+    "genre": "Action RPG"
+  }
+]

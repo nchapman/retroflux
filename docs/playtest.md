@@ -214,6 +214,70 @@ new, distinct filenames. This second file is written only on replay observation
 divergence, never on a match or model error. It is a normal input file with
 no embedded failure marker; keep it separate from verified routes.
 
+### Split a library into 100 playtests and boot tests
+
+For a flat cartridge library, pick 100 exact editions in a public JSON list
+like [the NES selection](../tools/nes-playtests.json). The first row is the
+pilot. The NES list keeps the existing 50 IDs and adds another 50 games.
+Generate both private manifests in one pass:
+
+```sh
+trial=.retroflux/nes-trial
+mise run lab:library -- "$NES_LIBRARY" --extension .nes \
+  --selection tools/nes-playtests.json --output "$trial"
+```
+
+`game` matches the filename without `.nes` or `.nes.zst`. Hidden entries are
+ignored. Unexpected formats, subdirectories, symlinks, duplicate editions and
+missing picks are errors. Use a new directory for a new split. `games.json`
+contains the picks; `boot.json` covers every remaining title, if any.
+
+**Boot regressions are offline.** Use a trusted known-good build for the
+baseline and the build under test for later checks:
+
+```sh
+mise run lab -- boot record "$trial/boot.json" --reference "$BASELINE" -j 6
+mise run lab -- boot check "$trial/boot.json" --candidate "$CANDIDATE" -j 6 --json
+```
+
+Each boot runs from power-on for 600 neutral frames (`lab:library --frames`
+changes this). `record` requires two matching cold runs before saving the
+input and ordered video, audio, AV and shutdown fingerprints in `boots/ID/`.
+Repeat to resume; changed pins block rather than overwrite. Pass reference
+settings with `lab:library --option KEY=VALUE` and candidate settings with
+`boot check --candidate-option KEY=VALUE`. No external firmware is staged.
+`check` runs only the candidate. Use `--case ID` to isolate a failure. Exit 0
+means all selected cases matched, 1 means a difference (first frame reported),
+2 means blocked or invalid, even if other cases differed. A match against an
+earlier build detects regressions, not compatibility or player control.
+
+**Playtests are separate and paid.** With Pillow installed in the campaign's
+Python environment and `OPENROUTER_API_KEY` exported, run the pilot on the
+trusted, pinned gameplay reference:
+
+```sh
+mise run lab:campaign -- "$trial/games.json" --system nes \
+  --core "$REFERENCE" --core-sha256 "$PIN" --option fceumm_up_down_allowed=enabled \
+  --output "$trial/play" --research --openrouter --mode auto --planner-every 4
+```
+
+`--research` authorizes automatic guide generation on cache misses.
+`--openrouter` replaces `--env-file` and authorizes sending screenshots and
+instructions to OpenRouter. It pins `typesafe/jev-1.16` for moves and
+`deepseek/deepseek-v4.1-flash-1214` for guides and optional coaching. Jev
+gets one Decisions request per move, not the local two-order evaluation.
+Small player views are padded to 512×512. The key stays in Python; Lab gets
+a temporary loopback URL. `usage.jsonl` per case contains reported move and
+planner costs, not a spending cap or a complete bill. Use a limited key.
+
+Follow the [pilot review](#run-a-private-campaign) below before batching.
+The example uses previews and asks the planner every four turns to sustain
+play through 96 × 30 (2,880 frames), treating guide objectives as waypoints.
+OpenRouter coaching requests advice without a goal verdict so entering a level
+doesn't end the recording. Check the actual length and watch for stalls.
+Keep older routes unless review shows a better or longer gameplay recording. Freeze
+only reviewed inputs in a [gameplay suite](suites.md) for offline regression.
+
 ### Run a private campaign
 
 On Unix with Python 3.11+, create `.retroflux/games.json` with public titles,

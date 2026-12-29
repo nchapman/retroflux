@@ -88,6 +88,8 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         "doctor" | "verify" => project::exit(project::run(command, args)),
         #[cfg(unix)]
+        "boot" => project::exit(diff::suite::boot::run(args)),
+        #[cfg(unix)]
         "suite" => diff::suite::run(args),
         #[cfg(unix)]
         "firmware" => project::exit(firmware::describe(args)),

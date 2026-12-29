@@ -86,7 +86,14 @@ impl Socket {
     }
 
     fn read_exact(&mut self, bytes: &mut [u8]) -> io::Result<()> {
-        self.0.read_exact(bytes)
+        self.0.read_exact(bytes).map_err(|error| {
+            // On blocking Unix sockets, EAGAIN means SO_RCVTIMEO elapsed.
+            if error.kind() == io::ErrorKind::WouldBlock {
+                io::ErrorKind::TimedOut.into()
+            } else {
+                error
+            }
+        })
     }
 
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -144,6 +151,7 @@ pub(super) struct WorkerSettings<'a> {
     pub devices: &'a [(u32, u32)],
     pub recording: bool,
     pub audio_probe: bool,
+    pub private: bool,
     pub single_pad: bool,
     // None leaves the loader default intact for non-suite commands.
     pub verbose_core_logs: Option<bool>,
@@ -238,6 +246,10 @@ impl Peer {
             )
             .stdin(OwnedFd::from(remote))
             .stdout(Stdio::null());
+        if settings.private {
+            // Plugin diagnostics and loader errors can include private paths.
+            command.stderr(Stdio::null());
+        }
         if let Some(verbose) = settings.verbose_core_logs {
             command.arg("--verbose-core-logs").arg(verbose.to_string());
         }
@@ -480,12 +492,31 @@ impl Peer {
         ))
     }
 
-    pub fn close(mut self) -> AppResult<()> {
+    pub fn close(self) -> AppResult<()> {
+        self.finish_close(false)
+    }
+
+    pub fn close_bounded(self) -> AppResult<()> {
+        self.finish_close(true)
+    }
+
+    fn finish_close(mut self, bound_exit: bool) -> AppResult<()> {
         self.socket.write_all(&[CLOSE, 0, 0])?;
         // Wait for teardown before accepting even a clean match.
         self.socket
             .read_exact(&mut [0])
             .map_err(|e| format!("{} teardown: {e}", self.side))?;
+        if bound_exit {
+            // The ACK precedes library unload and process exit. A stalled
+            // destructor must not hold up the rest of a boot batch.
+            let start = Instant::now();
+            while self.child.try_wait()?.is_none() {
+                if start.elapsed() >= TIMEOUT {
+                    return Err("worker exit timed out".into());
+                }
+                std::thread::sleep(Duration::from_micros(250));
+            }
+        }
         let status = self.child.wait()?;
         if !status.success() {
             return Err(format!("{} worker: {status}", self.side).into());
@@ -908,6 +939,16 @@ mod tests {
         assert_eq!(input.0, frame.0);
         receiver.read_exact(&mut command).unwrap();
         assert_eq!(command, [CLOSE, 0, 0]);
+    }
+
+    #[test]
+    fn stalled_worker_read_reports_a_timeout() {
+        let (_sender, receiver) = UnixStream::pair().unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        let error = Socket::new(receiver).read_exact(&mut [0]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

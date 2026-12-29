@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import fcntl
 import hashlib
 import json
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import threading
 
+import playtest_openrouter as router
 from playtest_controls import controls, goal, validate_guide
 from playtest_research import get_guide, write_json
 from playtest_sheet import make_sheet
@@ -24,7 +26,10 @@ def checksum(path):
 
 
 def cases(path):
-    rows = json.loads(path.read_text())
+    return validate_cases(json.loads(path.read_text()), path.parent)
+
+
+def validate_cases(rows, root):
     if not isinstance(rows, list) or not rows:
         raise ValueError('expected a nonempty list of games')
     seen = set()
@@ -38,18 +43,27 @@ def cases(path):
             raise ValueError(f'{name}: expected a public game title, not a file path')
         for field in ('content', 'guide'):
             if field in row or field == 'content':
-                file = (path.parent / row[field]).resolve(strict=True)
+                file = (root / row[field]).resolve(strict=True)
                 if not file.is_file():
                     raise ValueError(f'{name}: expected a file for {field}')
                 row[field] = file
     return rows
 
 
-def play_command(args, case, directory, guide):
+def play_command(args, case, directory, guide, env_file=None):
+    objective = goal(guide, args.system)
+    if args.planner_every:
+        # A nearby guide objective is a waypoint, not a reason to end a regression route.
+        objective = (f'Sustain active play through frame {args.decisions * args.hold}. '
+                     'Until then report achieved_frame=0, even after reaching gameplay or a waypoint. '
+                     'Keep progressing, change tactics when stuck, resume if paused and retry after loss. '
+                     + objective)
     cmd = [args.lab, 'playtest', '--core', args.core, '--player', 'model',
-           '--env-file', args.env_file, '--record-input', directory / 'route.rfr',
+           '--env-file', env_file or args.env_file, '--record-input', directory / 'route.rfr',
            '--decisions', str(args.decisions), '--hold', str(args.hold),
-           '--goal', goal(guide, args.system)]
+           '--goal', objective]
+    if args.planner_every:
+        cmd.extend(['--planner-every', str(args.planner_every)])
     if args.mode == 'live':
         cmd.extend(['--live', '--divergent-input', directory / 'divergent.rfr'])
     else:
@@ -71,7 +85,8 @@ def guide_for(args, case, directory):
     elif 'guide' in case:
         entry = {'guide': json.loads(case['guide'].read_text()), 'override': True}
     else:
-        entry, cached = get_guide(args.cache, case['game'], args.system, args.research, args.key)
+        entry, cached = get_guide(args.cache, case['game'], args.system, args.research, args.key,
+                                  model=router.FLASH if args.openrouter else None)
         entry = dict(entry, cached=cached)
     guide = validate_guide(entry['guide'])
     if (guide['game'], guide['system']) != (case['game'], args.system):
@@ -83,18 +98,20 @@ def guide_for(args, case, directory):
 
 def capture(args, case, directory, entry, result):
     result['research_cost'] = 0 if entry.get('cached') else entry.get('cost', 0)
-    cmd = play_command(args, case, directory, entry['guide'])
     route = directory / 'route.rfr'
     divergent = directory / 'divergent.rfr'
     receipt = directory / 'capture.json'
     if not receipt.exists():
         if route.exists() or divergent.exists():
             raise ValueError('recording without a capture receipt; inspect and use a new output directory')
-        if checksum(args.env_file) != args.env_digest:
+        if args.env_file and checksum(args.env_file) != args.env_digest:
             args.stop.set()
             raise ValueError('decision configuration changed during campaign')
-        with (directory / 'play.log').open('ab') as log, subprocess.Popen(
-                cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True) as child:
+        endpoint = (router.bridge(args.key, directory, args.planner_every) if args.openrouter
+                    else nullcontext(args.env_file))
+        with endpoint as env_file, (directory / 'play.log').open('ab') as log, subprocess.Popen(
+                play_command(args, case, directory, entry['guide'], env_file),
+                stdout=log, stderr=subprocess.STDOUT, start_new_session=True) as child:
             try:
                 code = child.wait(timeout=3600)
             except (subprocess.TimeoutExpired, KeyboardInterrupt):
@@ -195,12 +212,19 @@ def run(args):
         raise ValueError('trusted core SHA-256 mismatch')
     args.key = os.environ.pop('OPENROUTER_API_KEY', None)
     args.stop = threading.Event()
-    args.env_digest = checksum(args.env_file)
+    if args.openrouter:
+        router.preflight(args.key)
+    args.env_digest = checksum(args.env_file) if args.env_file else None
     config = dict(system=args.system, mode=args.mode, options=args.option,
                   decision_env=args.env_digest,
                   controllers=args.controller, decisions=args.decisions, hold=args.hold,
                   core=args.core_sha256, lab=checksum(args.lab), manifest=checksum(args.manifest),
                   overrides={r['id']: checksum(r['guide']) for r in rows if 'guide' in r})
+    if args.planner_every:
+        config.update(planner_every=args.planner_every, planner_goal='sustained-v1')
+    if args.openrouter:
+        config['openrouter'] = dict(player=router.PLAYER, flash=router.FLASH,
+                                    adapter_sha256=checksum(Path(router.__file__)))
     pin = args.output / 'campaign.json'
     if pin.exists():
         if json.loads(pin.read_text()) != config:
@@ -232,7 +256,12 @@ def main():
     parser.add_argument('--lab', type=Path, default=Path('target/release/retroflux-lab'))
     parser.add_argument('--core', type=Path, required=True)
     parser.add_argument('--core-sha256', required=True)
-    parser.add_argument('--env-file', type=Path, required=True, help='trusted decision service file')
+    endpoint = parser.add_mutually_exclusive_group(required=True)
+    endpoint.add_argument('--env-file', type=Path, help='trusted decision service file')
+    endpoint.add_argument('--openrouter', action='store_true',
+                          help='authorize paid Jev moves and optional Flash coaching with screenshots')
+    parser.add_argument('--planner-every', type=int, choices=range(1, 9),
+                        help='coach sustained gameplay after this many turns')
     parser.add_argument('--output', type=Path, required=True, help='private campaign directory')
     parser.add_argument('--cache', type=Path, default=Path('.retroflux/guides'))
     parser.add_argument('--mode', choices=['live', 'auto', 'replay'], default='live')

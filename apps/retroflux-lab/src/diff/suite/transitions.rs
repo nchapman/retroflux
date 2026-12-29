@@ -187,6 +187,7 @@ impl Route<'_> {
             self.content.as_ref(),
             channels,
             WorkerSettings {
+                private: false,
                 audio_probe: false,
                 recording: true,
                 single_pad: self.single_pad,

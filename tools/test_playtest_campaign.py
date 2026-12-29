@@ -87,6 +87,7 @@ class CampaignTests(unittest.TestCase):
                                     core=root / 'game.nes', lab=root / 'game.nes',
                                     core_sha256=campaign.checksum(root / 'game.nes'),
                                     system='nes', option=[], controller=[], hold=30, decisions=96,
+                                    openrouter=False, planner_every=None,
                                     env_file=root / '.env', mode='live', retry_failed=False,
                                     approve_pilot=None)
         self.args.env_file.write_text('DECISION_URL=http://first.invalid\n')
@@ -119,6 +120,47 @@ class CampaignTests(unittest.TestCase):
         preview = campaign.play_command(self.args, self.rows[0], self.output, guide())
         self.assertNotIn('--live', preview)
         self.assertNotIn('--divergent-input', preview)
+
+    def test_planner_goal_requires_sustained_play_to_the_last_frame(self):
+        self.args.planner_every = 4
+        self.args.decisions, self.args.hold = 80, 24
+        cmd = campaign.play_command(self.args, self.rows[0], self.output, guide())
+        goal = cmd[cmd.index('--goal') + 1]
+        self.assertIn('through frame 1920', goal)
+        self.assertIn('achieved_frame=0', goal)
+        self.assertIn('Example', goal)
+
+    def test_openrouter_requires_key_before_any_research_or_play(self):
+        self.args.openrouter, self.args.env_file = True, None
+        os.environ.pop('OPENROUTER_API_KEY')
+        with self.assertRaisesRegex(ValueError, 'OPENROUTER_API_KEY'):
+            campaign.run(self.args)
+        self.assertFalse((self.output / 'campaign.json').exists())
+
+    def test_openrouter_pins_models_and_planner_without_sharing_the_key(self):
+        try:
+            import PIL
+        except ImportError:
+            self.skipTest('OpenRouter requires Pillow')
+        self.args.openrouter, self.args.env_file, self.args.planner_every = True, None, 4
+        os.environ['OPENROUTER_API_KEY'] = 'secret-test-key'
+        with patch('subprocess.Popen') as lab:
+            lab.return_value.__enter__.return_value.wait.return_value = 1
+            with self.assertRaisesRegex(ValueError, 'pilot'):
+                campaign.run(self.args)
+            cmd = lab.call_args.args[0]
+            self.assertEqual(cmd[cmd.index('--planner-every') + 1], '4')
+            self.assertNotIn('OPENROUTER_API_KEY', os.environ)
+            self.assertFalse(cmd[cmd.index('--env-file') + 1].exists())
+            data = (self.output / 'campaign.json').read_text()
+            self.assertNotIn('secret-test-key', data)
+            self.assertEqual(json.loads(data)['openrouter']['player'], campaign.router.PLAYER)
+            self.assertEqual(json.loads(data)['openrouter']['flash'], campaign.router.FLASH)
+            os.environ['OPENROUTER_API_KEY'] = 'secret-test-key'
+            self.args.planner_every = 6
+            with self.assertRaisesRegex(ValueError, 'configuration changed'):
+                campaign.run(self.args)
+            lab.assert_called_once()
 
     def test_timeout_stops_new_work_and_records_failure(self):
         with patch('subprocess.Popen') as lab, patch('os.killpg') as kill_group:

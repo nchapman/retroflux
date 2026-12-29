@@ -356,6 +356,10 @@ run = "cargo run --locked --release -p retroflux -- ui"
 [tasks.lab]
 run = "cargo run --locked --release -p retroflux-lab --"
 
+[tasks."lab:library"]
+description = "Split a cartridge library into a V2 playtest queue and no-input boot plan"
+run = "python3 -B tools/playtest_library.py"
+
 [tasks."lab:campaign"]
 description = "Run a private model-play pilot or resume a reviewed campaign (Unix, Python 3.11+)"
 run = [

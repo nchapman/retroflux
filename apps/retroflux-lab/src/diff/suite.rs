@@ -1,5 +1,6 @@
 //! Batch preparation and offline acceptance for local gameplay recordings.
 pub(crate) mod bench;
+pub(crate) mod boot;
 mod coverage;
 mod evaluate;
 mod fast_mode;

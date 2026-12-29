@@ -117,6 +117,11 @@ pub(super) fn commands(cli: Command) -> Command {
         library("candidate"),
         option("candidate-option"),
     ))
+    .subcommand(suite::boot::command(
+        library("reference"),
+        library("candidate"),
+        option("candidate-option"),
+    ))
     .subcommand(audio_probe::command(
         library("core"),
         option("set-option"),
