@@ -428,6 +428,47 @@ fn bundled_cores_match_raw_content_only_for_supported_systems_and_formats() {
 }
 
 #[test]
+fn apps_play_other_systems_with_the_emulators_they_ship() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let package = root.join("package");
+    fs::create_dir(&package).unwrap();
+    let install = |id: &str| {
+        let path = package.join(format!("lib{id}_libretro.so"));
+        fs::write(&path, []).unwrap();
+        path
+    };
+    let app = Resolver::package(&package, &root);
+    for (system, name, id) in [
+        ("arcade", "game.zip", "mame2003_plus"),
+        ("neogeo", "game.zip", "fbneo"),
+        ("neogeocd", "Disc.chd", "neocd"),
+        ("segacd", "Disc.chd", "genesis_plus_gx"),
+        ("sega32x", "Game.32x", "picodrive"),
+        ("pcengine", "Game.pce", "mednafen_pce"),
+        ("supergrafx", "Game.sgx", "mednafen_pce"),
+        ("ngpc", "Game.ngc", "mednafen_ngp"),
+        ("wonderswan", "Game.ws", "mednafen_wswan"),
+        ("virtualboy", "Game.vb", "mednafen_vb"),
+        ("atarilynx", "Game.lnx", "handy"),
+        ("pokemini", "Game.min", "pokemini"),
+        ("atari2600", "Game.a26", "stella"),
+        ("atari5200", "Game.a52", "a5200"),
+        ("atari7800", "Game.a78", "prosystem"),
+    ] {
+        let path = install(id);
+        assert_eq!(app.resolve(&game(system, name)).unwrap().path, path);
+    }
+    // Shipping it for Sega CD doesn't replace ours.
+    let genesis = install("retroflux_genesis");
+    let path = |name| app.resolve(&game("megadrive", name)).unwrap().path;
+    assert_eq!(path("Game.md"), genesis);
+    // A file that isn't in the list never runs, even from the package.
+    install("snes9x");
+    assert!(app.resolve(&game("snes", "Game.sfc")).is_err());
+}
+
+#[test]
 fn root_defaults_precede_bundle_but_explicit_id_wins_across_directories() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

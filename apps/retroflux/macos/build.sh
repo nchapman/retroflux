@@ -1,5 +1,6 @@
 #!/bin/sh
-# Package Retroflux.app with explicitly trusted libretro cores.
+# Package Retroflux.app with the bundled emulators. A core passed as an argument
+# replaces the bundled one with the same name.
 set -eu
 
 app=apps/retroflux/macos
@@ -14,24 +15,29 @@ trap 'rm -rf "$stage"' EXIT
 contents=$stage/Retroflux.app/Contents
 cores=$contents/Frameworks/Cores
 mkdir -p "$contents/MacOS" "$contents/Resources" "$cores"
-for core do
+add_core() {
+    core=$1
     name=${core##*/}
     case $name in
-        libretroflux_*_libretro.dylib) name=${name#lib} ;;
-        retroflux_*_libretro.dylib) ;;
+        lib*_libretro.dylib) name=${name#lib} ;;
+        *_libretro.dylib) ;;
         *) echo "Expected a macOS libretro core, got: $core" >&2; exit 1 ;;
     esac
     case $name in
         *[!a-z0-9_.]*|retroflux_pulse_libretro.dylib) echo "Invalid or reserved core: $name" >&2; exit 1 ;;
     esac
     if [ -e "$cores/$name" ]; then
+        [ "${2:-}" != bundled ] || return 0
         echo "Duplicate core: $name" >&2; exit 1
     fi
     if ! lipo "$core" -verify_arch "$arch"; then
         echo "Expected a $arch library: $core" >&2; exit 1
     fi
     cp "$core" "$cores/$name"
-done
+}
+for core do add_core "$core"; done
+sh tools/fetch-bundled-cores.sh "macos-$arch" "$stage/bundled"
+for core in "$stage"/bundled/*; do add_core "$core" bundled; done
 
 cargo build --locked --release -p retroflux -p retroflux-pulse-libretro
 built=${CARGO_TARGET_DIR:-target}/release

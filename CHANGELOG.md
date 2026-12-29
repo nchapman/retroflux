@@ -23,6 +23,9 @@
 - `retroflux-recompiler`: generate cheaper code for ARM64 and x86-64. Cores must set
   the new `Layout::burst`, to `None` if they have no bursts. `Compiler::new` now
   refuses a `Region::mask` with bits below `size`.
+- Include 14 more emulators in the Android and macOS apps, for arcade, Neo Geo,
+  Sega CD, 32X, PC Engine, Atari and several handhelds, along with all of
+  Retroflux's own.
 - Start disc games faster, especially from SD cards: naming their saves no longer
   reads the whole image.
 - Use separate libretro libraries for all emulator playback, including Pulse,

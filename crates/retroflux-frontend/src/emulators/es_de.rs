@@ -28,7 +28,7 @@ pub(crate) fn system_folders() -> impl Iterator<Item = &'static Definition> {
 }
 
 /// ES-DE's emulators for a system, in the order to try them.
-pub(super) fn emulators(system: &str) -> &'static [&'static str] {
+pub(crate) fn emulators(system: &str) -> &'static [&'static str] {
     SYSTEMS
         .iter()
         .find(|(id, _)| *id == system)

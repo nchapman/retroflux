@@ -1,5 +1,6 @@
 #!/bin/sh
-# Package the host and explicitly trusted libretro shared libraries.
+# Package the host with the bundled emulators. A core passed as an argument
+# replaces the bundled one with the same name.
 set -eu
 
 app=apps/retroflux-android
@@ -31,17 +32,19 @@ stage=$(mktemp -d "$out/apk.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 libs=$stage/lib/arm64-v8a
 mkdir -p "$libs"
-for core do
+add_core() {
+    core=$1
     name=${core##*/}
     case "$name" in
-        retroflux_*_libretro_android.so) name=lib${name%_android.so}.so ;;
-        libretroflux_*_libretro.so) ;;
+        lib*_libretro.so) ;;
+        *_libretro_android.so) name=lib${name%_android.so}.so ;;
         *) echo "Expected an Android libretro core, got: $core" >&2; exit 1 ;;
     esac
     case "$name" in
         *[!a-z0-9_.]*|libretroflux_pulse_libretro.so) echo "Invalid or reserved core: $name" >&2; exit 1 ;;
     esac
     if [ -e "$libs/$name" ]; then
+        [ "${2:-}" != bundled ] || return 0
         echo "Duplicate core: $name" >&2; exit 1
     fi
     if ! "$bin/llvm-readelf" -h "$core" | awk '
@@ -50,8 +53,14 @@ for core do
         END { exit !(shared && arm64) }'; then
         echo "Expected an ARM64 library: $core" >&2; exit 1
     fi
+    if "$bin/llvm-readelf" -lW "$core" | awk '$1 == "LOAD" && $NF == "0x1000" { small = 1 } END { exit !small }'; then
+        echo "warning: $name may not load on devices with 16 KB pages" >&2
+    fi
     cp "$core" "$libs/$name"
-done
+}
+for core do add_core "$core"; done
+sh tools/fetch-bundled-cores.sh android-arm64 "$stage/bundled"
+for core in "$stage"/bundled/*; do add_core "$core" bundled; done
 
 cargo build --locked --release --target "$target" -p retroflux-android -p retroflux-pulse-libretro
 for lib in libretroflux_android.so libretroflux_pulse_libretro.so; do
