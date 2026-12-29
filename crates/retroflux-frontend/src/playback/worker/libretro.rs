@@ -167,7 +167,7 @@ fn prepare(
     for (port, device) in session.single_player_pads(host.input.max_users()) {
         session.set_controller(&mut host, port, device)?;
     }
-    let content = saves::identify(&launch.game.path, session, &mut host)?;
+    let content = saves::identify(files, &launch.game.path, session, &mut host)?;
     if let Some(content) = content {
         *claim = files.claim(content, launch.adopt)?;
         if claim.is_none() {

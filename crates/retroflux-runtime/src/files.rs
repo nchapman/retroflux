@@ -8,78 +8,20 @@
 //! ```
 
 use std::fs;
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
 use blake3::{Hash, Hasher};
 
-use crate::{SaveFile, ShorterSaves, StateSlots, SubsystemIdentity, storage};
+use crate::{SaveFile, ShorterSaves, StateSlots, storage};
 
 /// Longest suffix added to a game's name, and the usual file name limit.
 const LONGEST_SUFFIX: usize = ".state.auto.lock".len();
 const NAME_LIMIT: usize = 255;
 
-/// Reading a whole disc from an SD card takes up to a minute. Sample anything
-/// larger than this, which no cartridge up to the GBA's exceeds.
-const WHOLE: u64 = 32 * 1024 * 1024;
-const SAMPLES: u64 = 64;
-/// Enough for the first to include a disc's volume name and dates, which start
-/// 16 sectors in.
-const SAMPLE: u64 = 64 * 1024;
-
-/// The bytes a game was loaded from, independent of its path and archive.
-/// This tells apart games that share a name. It doesn't prove that every byte
-/// of a large image is the same, unlike a recording's content ID.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ContentId(Hash);
-
-impl ContentId {
-    /// Read small content once, and samples of a disc along with its size. No
-    /// content is distinct from an empty game.
-    pub fn new(content: Option<impl Read + Seek>) -> io::Result<Self> {
-        let mut id = Hasher::new();
-        let Some(mut content) = content else {
-            return Ok(Self(id.update(&[0]).finalize()));
-        };
-        let size = content.seek(SeekFrom::End(0))?;
-        if size <= WHOLE {
-            content.rewind()?;
-            id.update(&[1]).update_reader(content)?;
-            return Ok(Self(id.finalize()));
-        }
-        id.update(&[3]).update(&size.to_le_bytes());
-        // Evenly spaced, from the header to the very end.
-        let last = size - SAMPLE;
-        let mut sample = vec![0; SAMPLE as usize];
-        for index in 0..SAMPLES {
-            let start = match index {
-                index if index == SAMPLES - 1 => last,
-                index => last / (SAMPLES - 1) * index,
-            };
-            content.seek(SeekFrom::Start(start))?;
-            content.read_exact(&mut sample)?;
-            id.update(&sample);
-        }
-        Ok(Self(id.finalize()))
-    }
-
-    /// A playlist or disc sheet. These are short texts that players edit, for
-    /// example to add a disc or fix a file name, without it being another game.
-    /// Two of them with one name are taken to be the same game.
-    pub fn sheet() -> Self {
-        Self(blake3::hash(&[2]))
-    }
-
-    pub(crate) fn as_bytes(&self) -> &[u8; blake3::OUT_LEN] {
-        self.0.as_bytes()
-    }
-}
-
-impl From<SubsystemIdentity> for ContentId {
-    fn from(identity: SubsystemIdentity) -> Self {
-        Self(identity.content_id().into())
-    }
-}
+mod identity;
+pub use identity::ContentId;
+use identity::Owner;
 
 /// The folders shared by every game in one library.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,15 +206,15 @@ impl GameFiles {
         // Lock before reading: a running game may not have saved anything yet.
         let lock = storage::lock_with(&record, &self.save)?;
         // A damaged record still shows that the files belong to some game.
-        let owner = match fs::read(&record) {
-            Ok(bytes) => Some(Hash::from_hex(bytes.trim_ascii()).ok()),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
+        let owner = self.owner()?;
+        let recorded = match owner {
+            Some(Owner::Known(saved)) if saved.current == content.current => true,
+            Some(Owner::Legacy(id)) if id == content.current => !content.disc,
+            Some(Owner::Legacy(id)) if content.previous.contains(&Some(id)) => false,
+            None => false,
+            _ if !adopt && self.exist()? => return Ok(None),
+            _ => false,
         };
-        let recorded = owner == Some(Some(content.0));
-        if owner.is_some() && !recorded && !adopt && self.exist()? {
-            return Ok(None);
-        }
         Ok(Some(Claim {
             _lock: lock,
             record,
@@ -288,11 +230,18 @@ impl GameFiles {
                 return Ok(true);
             }
         }
-        let extensions: Vec<_> = (0..=9)
+        self.states_exist(true)
+    }
+
+    fn states_exist(&self, include_clocks: bool) -> io::Result<bool> {
+        let mut extensions: Vec<_> = (0..=9)
             .chain([StateSlots::RESUME])
             .map(StateSlots::extension)
-            .chain(["state.auto.prev", "rtc", "rtc.prev"].map(String::from))
+            .chain(["state.auto.prev".to_owned()])
             .collect();
+        if include_clocks {
+            extensions.extend(["rtc", "rtc.prev"].map(String::from));
+        }
         let emulators = match fs::read_dir(&self.states) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
             other => other?,
@@ -347,7 +296,7 @@ impl Claim {
     /// before writing any. Dropping the claim instead changes nothing.
     pub fn commit(&mut self) -> io::Result<()> {
         if !self.recorded {
-            let id = self.content.0.to_hex();
+            let id = self.content.encode();
             storage::publish(&self.record, &[id.as_bytes()], || Ok(()))?;
             self.recorded = true;
         }

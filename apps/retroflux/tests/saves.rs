@@ -121,6 +121,38 @@ fn save_follows_the_name_through_zip_and_full_path_extraction() {
 }
 
 #[test]
+fn a_disc_keeps_its_battery_and_clock_after_upgrading_a_whole_image_owner() {
+    let game = Game::new();
+    let path = game.dir.0.join(game.content);
+    let mut image = [0; 512];
+    image[..8].copy_from_slice(b"MComprHD");
+    image[8..12].copy_from_slice(&124u32.to_be_bytes());
+    image[12..16].copy_from_slice(&5u32.to_be_bytes());
+    image[84..104].fill(1);
+    fs::write(&path, image).unwrap();
+    let mut old = blake3::Hasher::new();
+    old.update(&[1]).update(&image);
+    let owners = game.saves.join(".retroflux/saves");
+    fs::create_dir_all(&owners).unwrap();
+    fs::write(owners.join("game.game"), old.finalize().to_hex().as_bytes()).unwrap();
+    fs::write(game.saves.join("game.srm"), [1, 2, 3, 4]).unwrap();
+    fs::write(game.rtc(), [7, 8]).unwrap();
+    let events = game.run("save-rtc", 1, HEADLESS, 0);
+    assert!(events.contains("initial=[1, 2, 3, 4]"), "{events}");
+    assert!(events.contains("rtc=[7, 8]"), "{events}");
+    // Different physical layout, same combined digest.
+    image[200] = 1;
+    fs::write(&path, image).unwrap();
+    let events = game.run("save-rtc", 1, HEADLESS, 0);
+    assert!(events.contains("initial=[2, 3, 4, 5]"), "{events}");
+    assert!(events.contains("rtc=[8, 9]"), "{events}");
+    image[84] = 2;
+    fs::write(path, image).unwrap();
+    game.run("save-rtc", 1, HEADLESS, 1);
+    assert_eq!(fs::read(game.rtc()).unwrap(), [9, 10]);
+}
+
+#[test]
 fn another_game_with_the_same_name_neither_reads_nor_replaces_a_save() {
     let mut game = Game::new();
     let path = game.seed(HEADLESS);

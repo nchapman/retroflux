@@ -29,8 +29,10 @@
   Sega CD, 32X, PC Engine, Atari and several handhelds, along with all of
   Retroflux's own.
 - Start disc games without reading the whole image first, which helps most on SD
-  cards. Naming their saves reads only samples of the image. Cores that use
-  `PathContent::content_id` call it as a method, which reads the image then.
+  cards. Identifying a disc for saves reads just the CHD v5 header when it
+  has a digest, or samples of other large images. Checking older named saves
+  and states can require one full read. Cores that use `PathContent::content_id`
+  call it as a method, which reads the image then.
 - Play faster with OpenGL ES cores on Linux handhelds. The emulator and the
   window no longer wait for the GPU to finish each picture if the driver has
   `EGL_KHR_fence_sync`.

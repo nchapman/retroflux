@@ -62,11 +62,15 @@ pub(super) struct Saves {
 }
 
 /// Identify a game by its bytes, or a playlist or disc sheet by being one.
-pub fn content_id(session: &LibretroSession, path: Option<&Path>) -> io::Result<ContentId> {
+pub fn content_id(
+    files: &GameFiles,
+    session: &LibretroSession,
+    path: Option<&Path>,
+) -> io::Result<ContentId> {
     if path.is_some_and(is_sheet) {
         return Ok(ContentId::sheet());
     }
-    ContentId::new(session.content_reader()?)
+    files.identify(session.content_reader()?)
 }
 
 fn is_sheet(path: &Path) -> bool {
@@ -79,11 +83,12 @@ fn is_sheet(path: &Path) -> bool {
 /// Identify the content once for its saves, states and their owner. Only battery
 /// data makes a failure fatal: without it, the game can still be played.
 pub(super) fn identify(
+    files: &GameFiles,
     path: &Path,
     session: &mut LibretroSession,
     host: &mut Host<'_>,
 ) -> Result<Option<ContentId>, Box<dyn std::error::Error>> {
-    match content_id(session, Some(path)) {
+    match content_id(files, session, Some(path)) {
         Ok(content) => Ok(Some(content)),
         Err(error) if session.save_ram_size(host)? > 0 || session.rtc_size(host)? > 0 => {
             Err(error.into())

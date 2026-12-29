@@ -54,6 +54,7 @@ pub struct StateSlots {
     stem: PathBuf,
     record: PathBuf,
     compatibility: Hash,
+    previous: [Option<Hash>; 2],
 }
 
 impl StateSlots {
@@ -78,12 +79,17 @@ impl StateSlots {
             compatibility.update(&(field.len() as u64).to_le_bytes());
             compatibility.update(field.as_bytes());
         }
-        compatibility.update(content.as_bytes());
-        compatibility.update(&[usize::BITS as u8, u8::from(cfg!(target_endian = "little"))]);
+        let for_content = |id: Hash| {
+            let mut key = compatibility.clone();
+            key.update(id.as_bytes());
+            key.update(&[usize::BITS as u8, u8::from(cfg!(target_endian = "little"))]);
+            key.finalize()
+        };
         Ok(Self {
             stem,
             record,
-            compatibility: compatibility.finalize(),
+            compatibility: for_content(content.current),
+            previous: content.previous.map(|old| old.map(for_content)),
         })
     }
 
@@ -149,7 +155,9 @@ impl StateSlots {
     fn read_header(&self, slot: u8) -> io::Result<StateFile> {
         let (mut file, len) = open(&self.path(slot))?;
         let (header, state_len) = read_layout(&mut file, len)?;
-        if &header.compatibility != self.compatibility.as_bytes() {
+        if &header.compatibility != self.compatibility.as_bytes()
+            && !self.previous.contains(&Some(header.compatibility.into()))
+        {
             return Err(invalid(
                 "incompatible save state: core, content or platform differs",
             ));

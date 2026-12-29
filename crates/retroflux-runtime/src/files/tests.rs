@@ -1,4 +1,4 @@
-use std::io::{Cursor, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use super::*;
 
@@ -301,8 +301,10 @@ fn no_content_is_not_an_empty_game() {
     assert_ne!(ContentId::new(None::<fs::File>).unwrap(), id(b""));
 }
 
-/// An image of zeros, except for one byte, that counts what is read.
+/// A synthetic image with a header and one marked byte. Count bytes read.
+#[derive(Clone)]
 struct Image {
+    header: [u8; 124],
     size: u64,
     marked: u64,
     position: u64,
@@ -312,6 +314,7 @@ struct Image {
 impl Image {
     fn new(size: u64, marked: u64) -> Self {
         Self {
+            header: [0; 124],
             size,
             marked,
             position: 0,
@@ -325,6 +328,10 @@ impl Read for Image {
         let len = (self.size - self.position).min(buffer.len() as u64);
         let buffer = &mut buffer[..len as usize];
         buffer.fill(0);
+        if let Some(header) = self.header.get(self.position as usize..) {
+            let n = header.len().min(buffer.len());
+            buffer[..n].copy_from_slice(&header[..n]);
+        }
         if (self.position..self.position + len).contains(&self.marked) {
             buffer[(self.marked - self.position) as usize] = 1;
         }
@@ -358,7 +365,6 @@ fn a_disc_is_identified_without_reading_it_all() {
 fn discs_differ_by_size_header_and_end() {
     let size = 700 * MIB;
     let id = |size, marked| ContentId::new(Some(Image::new(size, marked))).unwrap();
-    // A CHD's header has a digest of the whole disc.
     let disc = id(size, 84);
     assert_eq!(disc, id(size, 84));
     for other in [id(size, 85), id(size, size - 1), id(size + 1, 84)] {
@@ -384,4 +390,144 @@ fn checking_storage_leaves_nothing_in_the_players_folders() {
     fs::remove_dir(&folders.saves).unwrap();
     fs::write(&folders.saves, []).unwrap();
     assert!(folders.check().is_err());
+}
+
+fn chd(size: u64, digest: u8) -> Image {
+    let mut image = Image::new(size, size - 1);
+    image.header[..8].copy_from_slice(b"MComprHD");
+    image.header[8..12].copy_from_slice(&124u32.to_be_bytes());
+    image.header[12..16].copy_from_slice(&5u32.to_be_bytes());
+    image.header[84..104].fill(digest);
+    image
+}
+
+#[test]
+fn chd_identity_reads_only_the_v5_header_and_follows_the_combined_digest() {
+    let mut disc = chd(700 * MIB, 1);
+    let first = ContentId::new(Some(&mut disc)).unwrap();
+    assert_eq!(disc.read, 124);
+    assert_eq!(first, ContentId::new(Some(chd(MIB, 1))).unwrap());
+    assert_ne!(first, ContentId::new(Some(chd(MIB, 2))).unwrap());
+}
+
+#[test]
+fn invalid_chd_headers_fall_back_without_rereading_the_prefix() {
+    for field in [0..8, 8..12, 12..16, 84..104] {
+        let mut image = chd(MIB, 1);
+        image.header[field].fill(0);
+        let mut original = image.clone();
+        let mut hash = Hasher::new();
+        hash.update(&[1]).update_reader(&mut original).unwrap();
+        assert_eq!(
+            ContentId::new(Some(&mut image)).unwrap().current,
+            hash.finalize()
+        );
+        assert_eq!(image.read, MIB);
+    }
+}
+
+#[test]
+fn a_disc_keeps_named_battery_clock_and_states_across_identity_changes() {
+    for (image, sampled) in [
+        (chd(33 * MIB, 1), false),
+        (chd(33 * MIB, 1), true),
+        (Image::new(33 * MIB, 0), false),
+        (Image::new(33 * MIB, 0), true),
+        (chd(MIB, 1), false),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let folders = SaveFolders::within(root.path());
+        let files = folders.game(None, Path::new("Disc"), "one").unwrap();
+        let mut hash = Hasher::new();
+        if sampled {
+            hash.update(&[3]).update(&image.size.to_le_bytes());
+            let mut reader = image.clone();
+            for i in 0..64 {
+                let end = image.size - 65536;
+                reader.position = if i == 63 { end } else { end / 63 * i };
+                hash.update_reader((&mut reader).take(65536)).unwrap();
+            }
+        } else {
+            hash.update(&[1]).update_reader(image.clone()).unwrap();
+        }
+        let old = hash.finalize();
+        let record = folders.private.join("saves/Disc.game");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, old.to_hex().as_bytes()).unwrap();
+        for mut file in [files.ram(1).unwrap(), files.rtc(1).unwrap()] {
+            file.autosave(|bytes| {
+                bytes[0] = 7;
+                io::Result::Ok(())
+            })
+            .unwrap();
+        }
+        let slots = files.states("Core", ContentId::single(old)).unwrap();
+        let battery = files.battery_id().unwrap();
+        slots.save_resume(b"resume", battery).unwrap();
+        slots.save_with_preview(1, b"manual", b"preview").unwrap();
+        let first = if sampled { 4 * MIB } else { image.size };
+        let warm = if image.header[84] != 0 { 124 } else { 4 * MIB };
+        // Abandon the first launch, commit the second, then restart.
+        for (commit, limit) in [(false, first), (true, first), (true, warm)] {
+            let mut reader = image.clone();
+            let content = files.identify(Some(&mut reader)).unwrap();
+            let mut claim = files.claim(content, false).unwrap().expect("same game");
+            assert_eq!(reader.read, limit);
+            assert!(files.ram(1).unwrap().has_snapshot());
+            assert!(files.rtc(1).unwrap().has_snapshot());
+            let states = files.states("Core", content).unwrap();
+            assert_eq!(states.preview(1).unwrap().unwrap(), b"preview");
+            assert_eq!(states.load(1).unwrap(), b"manual");
+            assert_eq!(states.resume(battery).unwrap().unwrap(), b"resume");
+            assert!(files.states("Other", content).unwrap().load(1).is_err());
+            if commit {
+                claim.commit().unwrap();
+            } else {
+                assert_eq!(fs::read(&record).unwrap(), old.to_hex().as_bytes());
+            }
+        }
+        let mut replacement = chd(image.size, 2);
+        let other = files.identify(Some(&mut replacement)).unwrap();
+        assert_eq!(replacement.read, 124);
+        assert!(files.claim(other, false).unwrap().is_none());
+        assert!(files.states("Core", other).unwrap().load(1).is_err());
+    }
+}
+
+#[test]
+fn a_stale_owner_without_progress_does_not_force_a_full_disc_read() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = SaveFolders::within(root.path());
+    let files = folders.game(None, Path::new("Disc"), "one").unwrap();
+    let record = folders.private.join("saves/Disc.game");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, id(b"another game").current.to_hex().as_bytes()).unwrap();
+    let mut reader = chd(33 * MIB, 1);
+    let content = files.identify(Some(&mut reader)).unwrap();
+    assert_eq!(reader.read, 124);
+    assert!(play(&files, content, false));
+}
+
+#[test]
+fn a_copied_state_without_its_record_still_checks_the_disc() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = SaveFolders::within(root.path());
+    let files = folders.game(None, Path::new("Disc"), "one").unwrap();
+    let mut hash = Hasher::new();
+    hash.update(&[1]).update_reader(chd(MIB, 1)).unwrap();
+    let slots = files
+        .states("Core", ContentId::single(hash.finalize()))
+        .unwrap();
+    slots.save(2, b"original").unwrap();
+    let other = files.identify(Some(chd(MIB, 2))).unwrap();
+    assert!(files.states("Core", other).unwrap().load(2).is_err());
+    let same = files.identify(Some(chd(MIB, 1))).unwrap();
+    assert!(play(&files, same, false));
+    let mut reader = chd(MIB, 1);
+    let again = files.identify(Some(&mut reader)).unwrap();
+    assert_eq!(reader.read, 124);
+    assert_eq!(
+        files.states("Core", again).unwrap().load(2).unwrap(),
+        b"original"
+    );
 }

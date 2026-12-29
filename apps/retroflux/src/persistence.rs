@@ -46,14 +46,15 @@ fn folders(args: &LaunchConfig) -> SaveFolders {
 fn claim(
     folders: &SaveFolders,
     args: &LaunchConfig,
-    content: ContentId,
-) -> AppResult<(GameFiles, Claim)> {
+    session: &LibretroSession,
+) -> AppResult<(GameFiles, ContentId, Claim)> {
     let core = core_id(&args.core);
     let name = match &args.content {
         Some(path) => content_stem(path).unwrap_or_default(),
         None => core.as_ref(),
     };
     let files = folders.game(None, Path::new(name), &core)?;
+    let content = content_id(&files, session, args.content.as_deref())?;
     let Some(claim) = files.claim(content, false)? else {
         return Err(format!(
             "saves named {} in {} belong to another game; move them or use another --save-dir",
@@ -62,7 +63,7 @@ fn claim(
         )
         .into());
     };
-    Ok((files, claim))
+    Ok((files, content, claim))
 }
 
 pub(super) struct Persistence {
@@ -97,8 +98,7 @@ impl Persistence {
         };
         let mut owner = None;
         let game = if session.subsystem().is_none() && (ram_size > 0 || rtc_size > 0 || states) {
-            let content = content_id(session, args.content.as_deref())?;
-            let (files, claim) = claim(&folders, args, content)?;
+            let (files, content, claim) = claim(&folders, args, session)?;
             owner = Some(claim);
             Some((files, content))
         } else {
