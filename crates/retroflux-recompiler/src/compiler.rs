@@ -533,9 +533,14 @@ fn return_to_code<M: Machine, const BURSTS: bool>(machine: &mut M, mut clock: Cl
     if BURSTS {
         clock.runtime.collect(machine);
     }
-    let runtime = &*clock.runtime;
-    // Generated code has these addresses in registers, and checks no lengths.
-    let parts = machine.parts();
+    let map = checked_map(machine.parts(), clock.runtime);
+    clock.stop_if_stale(map);
+}
+
+// Even a simple access can move the memory behind these pointers. Generated
+// code keeps them in registers and checks no lengths.
+#[inline(always)]
+fn checked_map<'a>(parts: Parts<'a>, runtime: &Runtime) -> &'a mut CodeMap {
     // Without a branch for each, because this follows every call.
     let differs = |memory: *const u8, size: usize, was: *const u8, had: usize| {
         (memory as usize ^ was as usize) | (size ^ had)
@@ -563,7 +568,7 @@ fn return_to_code<M: Machine, const BURSTS: bool>(machine: &mut M, mut clock: Cl
         runtime.follows,
     );
     assert!(moved == 0, "a machine replaced its memory while it ran");
-    clock.stop_if_stale(map);
+    map
 }
 
 callable! {
@@ -574,6 +579,7 @@ fn load<M, BURSTS>(runtime: *mut Runtime, address: u32, about: u32) -> u32 {
     if M::SIMPLE {
         let now = runtime.now_at(about >> 16);
         if let Some(value) = machine.simple_load(now, address, about & 0xff, (about >> 8) as u8) {
+            checked_map(machine.parts(), runtime);
             return value;
         }
     }
@@ -596,6 +602,7 @@ fn store<M, BURSTS>(runtime: *mut Runtime, address: u32, about: u32, value: u32)
     if M::SIMPLE {
         let now = runtime.now_at(about >> 16);
         if machine.simple_store(now, address, about & 0xff, value) {
+            checked_map(machine.parts(), runtime);
             return;
         }
     }
@@ -663,6 +670,7 @@ fn miss<M, BURSTS>(runtime: *mut Runtime, number: u32) -> usize {
         }
     };
     if done {
+        checked_map(machine.parts(), runtime);
         return runtime.base + miss.back as usize;
     }
     miss_apart::<M, BURSTS>(machine, runtime, misses, miss, [address, value])

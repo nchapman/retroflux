@@ -552,6 +552,9 @@ impl Machine for Simple {
             .then_some(())
     }
     fn simple_load(&mut self, now: u64, address: u32, width: u32, _: u8) -> Option<u32> {
+        if matches!(self.board.device, Device::Shrink) {
+            self.board.ram.truncate(SIZE / 2);
+        }
         self.times.push(now);
         // The bits above are not part of the value.
         let mut bytes = [0xff; 4];
@@ -562,12 +565,62 @@ impl Machine for Simple {
         let Some(place) = Self::place(address, width) else {
             return false;
         };
+        if matches!(self.board.device, Device::Shrink) {
+            self.board.ram.truncate(SIZE / 2);
+        }
         self.times.push(now);
         self.memory[place].copy_from_slice(&value.to_le_bytes()[..width as usize]);
         true
     }
     fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
         0
+    }
+}
+
+#[test]
+fn simple_accesses_cannot_shrink_memory_before_resuming_generated_code() {
+    const CHILD: &str = "RECOMPILER_SIMPLE_SHRINK";
+    let Some(mut compiler) = compilers(false).last() else {
+        return;
+    };
+    if let Ok(case) = std::env::var(CHILD) {
+        let mut machine = Simple {
+            board: Board::new(Device::Shrink),
+            memory: [0; 16],
+            asked: 0,
+            times: Vec::new(),
+        };
+        compiler.run(&mut machine, START, 0, 1, |_, b| {
+            let access = Access {
+                width: Width::Word,
+                region: None,
+                extra: None,
+                clock: 0,
+                note: 0,
+                retry: case
+                    .contains("retry")
+                    .then(|| b.retry(false, START, 0, None)),
+            };
+            if case.starts_with("load") {
+                b.set(1, b.load(Sym::Imm(DEVICE), false, access));
+            } else {
+                b.store(Sym::Imm(DEVICE), Sym::Imm(1), access);
+            }
+            b.exit(Sym::Imm(START + 4), 1, None);
+        });
+        return;
+    }
+    // With a retry the callback returns through the miss handler instead.
+    let name = "simple_accesses_cannot_shrink_memory_before_resuming_generated_code";
+    for case in ["load", "store", "load-retry", "store-retry"] {
+        let child = this_test()
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, case)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stderr);
+        assert!(!child.status.success(), "{case} went on");
+        assert!(said.contains("replaced its memory"), "{case}: {said}");
     }
 }
 
