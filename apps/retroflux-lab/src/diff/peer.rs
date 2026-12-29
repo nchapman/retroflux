@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use clap::ArgMatches;
 use retroflux_core::{Rtc, SaveRam, SaveState, Session, Step};
 use retroflux_libretro::{CoreError, Directories, LibretroSession, MemoryRegion};
+use rustix::time::{ClockId, clock_gettime};
 
 use super::super::{finish, open};
 use super::{
@@ -33,6 +34,35 @@ const RESTORE_RAM: u8 = 10;
 const CHECK_SAVES: u8 = 11;
 const REFRESH: u8 = 12;
 const GAME_TIME: u8 = 13;
+const EXPORT: u8 = 14;
+const IMPORT: u8 = 15;
+const VISIBLE: u8 = 16;
+const TIMED_STEP: u8 = 17;
+const STEP_NS: u8 = 18;
+
+// Bill CPU used by all threads in this worker, not descheduling or IPC.
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd"
+))]
+pub(super) const WORK_CLOCK: ClockId = ClockId::ProcessCPUTime;
+#[cfg(not(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd"
+)))]
+pub(super) const WORK_CLOCK: ClockId = ClockId::Monotonic;
+
+// Private, in-memory transfer between trusted workers; never a file format.
+pub(super) struct Context {
+    state: Vec<u8>,
+    ram: Vec<u8>,
+    rtc: Vec<u8>,
+    pub screen: Vec<u8>,
+}
 
 pub(super) enum SaveCheck {
     Absent,
@@ -61,6 +91,24 @@ impl Socket {
 
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.0.get_mut().write_all(bytes)
+    }
+
+    fn read_bytes(&mut self) -> AppResult<Vec<u8>> {
+        let mut len = [0; 4];
+        self.read_exact(&mut len)?;
+        let size = u32::from_le_bytes(len) as usize;
+        if size > 256 * 1024 * 1024 + 12 {
+            return Err("oversized worker observation".into());
+        }
+        let mut bytes = vec![0; size];
+        self.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) -> AppResult<()> {
+        self.write_all(&u32::try_from(bytes.len())?.to_le_bytes())?;
+        self.write_all(bytes)?;
+        Ok(())
     }
 
     fn step(&mut self, input: Frame) -> io::Result<()> {
@@ -370,7 +418,7 @@ impl Peer {
         } else {
             self.socket.write_all(&[READ_RAM, 0, 0])?;
         }
-        Ok((self.read_ns()?, self.read_bytes()?))
+        Ok((self.read_ns()?, self.socket.read_bytes()?))
     }
 
     pub fn inspect(&mut self, index: usize) -> AppResult<Vec<u8>> {
@@ -398,19 +446,38 @@ impl Peer {
 
     fn request_bytes(&mut self, request: [u8; 3]) -> AppResult<Vec<u8>> {
         self.socket.write_all(&request)?;
-        self.read_bytes()
+        self.socket.read_bytes()
     }
 
-    fn read_bytes(&mut self) -> AppResult<Vec<u8>> {
-        let mut len = [0; 4];
-        self.socket.read_exact(&mut len)?;
-        let size = u32::from_le_bytes(len) as usize;
-        if size > 256 * 1024 * 1024 + 12 {
-            return Err("oversized worker observation".into());
+    pub fn export(&mut self) -> AppResult<Context> {
+        let screen = self.request_bytes([VISIBLE, 0, 0])?;
+        self.socket.write_all(&[EXPORT, 0, 0])?;
+        Ok(Context {
+            state: self.socket.read_bytes()?,
+            ram: self.socket.read_bytes()?,
+            rtc: self.socket.read_bytes()?,
+            screen,
+        })
+    }
+
+    pub fn import(&mut self, context: &Context) -> AppResult<()> {
+        self.socket.write_all(&[IMPORT, 0, 0])?;
+        for bytes in [&context.state, &context.ram, &context.rtc] {
+            self.socket.write_bytes(bytes)?;
         }
-        let mut bytes = vec![0; size];
-        self.socket.read_exact(&mut bytes)?;
-        Ok(bytes)
+        self.socket.read_exact(&mut [0])?;
+        Ok(())
+    }
+
+    pub fn timed_step(&mut self, input: Frame, frame: u64) -> AppResult<(Summary, u64)> {
+        self.socket.write_all(&[TIMED_STEP, 0, 0])?;
+        self.socket.write_all(&input.0)?;
+        let summary = self.receive(frame)?;
+        let bytes = self.request_bytes([STEP_NS, 0, 0])?;
+        Ok((
+            summary,
+            u64::from_le_bytes(bytes.try_into().map_err(|_| "invalid worker time")?),
+        ))
     }
 
     pub fn close(mut self) -> AppResult<()> {
@@ -484,7 +551,7 @@ pub(crate) fn worker(path: &Path, args: &ArgMatches) -> AppResult<()> {
     Ok(())
 }
 
-// State bytes stay in this worker. Keep the frontend's history alongside
+// Ordinary transition checkpoints stay in this worker. Keep the frontend's history alongside
 // them: a core can skip video or repeat the previous picture after restore.
 #[derive(Default)]
 struct Checkpoint(Option<Saved>);
@@ -620,6 +687,23 @@ fn battery(
     Ok(())
 }
 
+fn import(
+    socket: &mut Socket,
+    session: &mut LibretroSession,
+    capture: &mut Capture,
+) -> AppResult<()> {
+    let state = socket.read_bytes()?;
+    let ram = socket.read_bytes()?;
+    let rtc = socket.read_bytes()?;
+    session.restore_save_ram(&mut capture.host(), &ram)?;
+    session.restore_rtc(&mut capture.host(), &rtc)?;
+    session.restore_state(&mut capture.host(), &state)?;
+    // The coordinator owns the visible image across this timeline change.
+    capture.snapshot(session, &[])?;
+    socket.write_all(&[1])?;
+    Ok(())
+}
+
 fn serve(
     socket: &mut Socket,
     session: &mut LibretroSession,
@@ -631,6 +715,7 @@ fn serve(
     let mut step = Step::Continue;
     let mut summary = Vec::with_capacity(2 + channels.len() * 32);
     let mut checkpoint = Checkpoint::default();
+    let mut step_ns = [0; 8];
     loop {
         let game_time = capture.game_seconds.to_le_bytes();
         let (snapshot, unavailable, screen) = match capture.snapshot(session, channels)? {
@@ -694,7 +779,11 @@ fn serve(
                     _,
                     0,
                 ] => break request,
-                [CHECKPOINT, 1, 1] | [CHECK_SAVES, 0, 0] => break request,
+                [CHECKPOINT, 1, 1] | [CHECK_SAVES | EXPORT | IMPORT | TIMED_STEP, 0, 0] => {
+                    break request;
+                }
+                [STEP_NS, 0, 0] => &step_ns,
+                [VISIBLE, 0, 0] => screen,
                 [SCREEN, 0, 0] => {
                     screenshot =
                         retroflux_compare::capture::screenshot(screen, session.rotation())?;
@@ -711,9 +800,22 @@ fn serve(
         };
         drop(snapshot);
         let [op, measured, full_context] = command;
-        if op != STEP {
+        let mut timed = op == TIMED_STEP;
+        if !matches!(op, STEP | TIMED_STEP) {
             // Never inspect a stale snapshot: refresh must capture new data.
             let ready = match op {
+                EXPORT => {
+                    let state = session.capture_state(&mut capture.host())?;
+                    let (ram, rtc) = persistence(session, capture)?;
+                    for bytes in [state, ram, rtc] {
+                        socket.write_bytes(&bytes)?;
+                    }
+                    true
+                }
+                IMPORT => {
+                    import(socket, session, capture)?;
+                    true
+                }
                 RESET => {
                     let start = Instant::now();
                     session.reset(&mut capture.host())?;
@@ -768,13 +870,19 @@ fn serve(
                 [CLOSE, 0, 0] => return Ok(()),
                 [REFRESH, 0, 0] if ready && op == RESTORE => continue,
                 [STEP, 0, 0] if ready => (),
+                [TIMED_STEP, 0, 0] if ready => timed = true,
                 _ => return Err("invalid command after checkpoint operation".into()),
             }
         }
         let mut input = Frame::default();
         socket.read_exact(&mut input.0)?;
         capture.begin(input);
+        let start = timed.then(|| clock_gettime(WORK_CLOCK));
         step = session.step(&mut capture.host())?;
+        if let Some(start) = start {
+            let elapsed = Duration::try_from(clock_gettime(WORK_CLOCK) - start)?;
+            step_ns = (elapsed.as_nanos() as u64).to_le_bytes();
+        }
     }
 }
 

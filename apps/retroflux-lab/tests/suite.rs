@@ -834,3 +834,105 @@ fn single_pad_is_pinned_across_preview_review_and_comparison() {
     let report = check(suite(&dir.0, "inspect", diagnostic()).arg("--json"), 2);
     assert!(report.contains("controller"), "{report}");
 }
+
+fn fast_mode(dir: &Path, core: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retroflux-lab"));
+    cmd.current_dir(dir)
+        .args(["suite", "fast-mode", "routes/lock.json", "--exact"])
+        .arg(core)
+        .arg("--candidate")
+        .arg(core)
+        .arg("--json");
+    cmd
+}
+
+#[test]
+fn fast_mode_reuses_frozen_routes_and_replays_just_one_window() {
+    let dir = frozen();
+    let run = || {
+        let mut cmd = fast_mode(&dir.0, pulse());
+        cmd.args(["--control", "pulse_stride=2", "--window", "4", "--baseline"])
+            .arg(pulse());
+        cmd
+    };
+    let report: Value = serde_json::from_str(&check(&mut run(), 0)).unwrap();
+    assert_eq!(report["outside"], 0);
+    let rows = report["windows"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[2]["frames"], 1);
+    assert_eq!(rows[2]["first"], 9);
+    assert!(rows[0]["baseline_ns"].is_number());
+    assert!(rows[0]["candidate_ns"].is_number());
+    let replay: Value = serde_json::from_str(&check(
+        run().args([
+            "--case",
+            "pulse",
+            "--from-frame",
+            "5",
+            "--candidate-option",
+            "pulse_stride=2",
+        ]),
+        0,
+    ))
+    .unwrap();
+    assert_eq!(replay["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(replay["windows"][0]["first"], 5);
+    assert_eq!(replay["windows"][0]["video"]["error"], 0.0);
+    check(run().args(["--control", "pulse_stride=2"]), 2);
+    check(run().args(["--case", "pulse", "--from-frame", "10"]), 2);
+    fs::copy(
+        dir.0.join("routes/reverse.rfr"),
+        dir.0.join("routes/pulse.rfr"),
+    )
+    .unwrap();
+    check(&mut run(), 2);
+}
+
+#[test]
+fn fast_mode_carries_battery_and_rtc_and_ranks_the_planted_fault_first() {
+    let core = diagnostic();
+    let mut plan = plan();
+    plan["cases"][0]["decisions"] = json!(2);
+    plan["cases"][0]["hold"] = json!(1);
+    let dir = fixture(plan, core, "state-context");
+    let run = || {
+        let mut cmd = fast_mode(&dir.0, core);
+        cmd.env("RETROFLUX_SCENARIO", "state-context-fast").args([
+            "--window",
+            "1",
+            "--control",
+            "diagnostic_mode=early",
+            "--control",
+            "diagnostic_mode=late",
+        ]);
+        cmd
+    };
+    for mode in ["first", "early", "late"] {
+        check(
+            run().arg(format!("--candidate-option=diagnostic_mode={mode}")),
+            0,
+        );
+    }
+    let report: Value = serde_json::from_str(&check(
+        run().args(["--candidate-option", "diagnostic_mode=fault"]),
+        1,
+    ))
+    .unwrap();
+    assert_eq!(report["outside"], 1);
+    let worst = &report["windows"][0];
+    assert_eq!(worst["frame"], 2);
+    assert!(worst["audio"]["limit"].as_f64().unwrap() > 0.0);
+    assert!(
+        worst["replay"]
+            .as_str()
+            .unwrap()
+            .contains("--case=pulse --from-frame 2")
+    );
+    let mut drift = fast_mode(&dir.0, core);
+    drift
+        .env("RETROFLUX_SCENARIO", "state-audio-drift")
+        .args(["--control", "diagnostic_mode=second"]);
+    let blocked = drift.output().unwrap();
+    assert_eq!(blocked.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("restored exact output differs"));
+}

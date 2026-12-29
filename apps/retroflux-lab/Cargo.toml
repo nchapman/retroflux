@@ -24,6 +24,7 @@ toml.workspace = true
 base64.workspace = true
 dotenvy.workspace = true
 png.workspace = true
+rustix = { version = "1", features = ["time"] }
 sha2 = "0.10"
 ureq.workspace = true
 retroflux-compare.workspace = true

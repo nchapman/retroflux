@@ -81,6 +81,7 @@ Copy this into the new port's first task. Replace the bracketed fields.
 | Check a neutral boot sequence | [Headless recording and replay](recordings.md); not a gameplay route |
 | Adopt existing `.rfr` files | Skip generation; [inspect, watch and freeze](suites.md#review-then-freeze) |
 | Recheck a port | [Lab `suite run`](suites.md#run-on-a-port) on the approved lock, never regenerate |
+| Investigate a timing-loose engine | [Lab `suite fast-mode`](suites.md#check-a-fast-mode-against-exact-replay) against the port's exact mode and timing controls |
 
 ## Pin the experiment
 

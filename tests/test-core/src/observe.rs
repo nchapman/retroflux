@@ -12,6 +12,7 @@ pub(super) struct Observation {
     pub(super) loaded: bool,
     pub(super) previous_frame: bool,
     restored: bool,
+    timing: i16,
     tray_open: bool,
     first_disc: u32,
 }
@@ -50,6 +51,7 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "state-video-drift"
             | "state-audio-drift"
             | "state-context"
+            | "state-context-fast"
             | "state-context-resize"
             | "state-context-static"
             | "state-context-early"
@@ -78,7 +80,11 @@ impl Core {
         let mut options = [
             Variable {
                 key: c"diagnostic_mode".as_ptr(),
-                value: c"Mode; first|second".as_ptr(),
+                value: if self.scenario == "state-context-fast" {
+                    c"Mode; first|early|late|fault".as_ptr()
+                } else {
+                    c"Mode; first|second".as_ptr()
+                },
             },
             Variable {
                 key: ptr::null(),
@@ -115,10 +121,19 @@ impl Core {
             match unsafe { CStr::from_ptr(option.value) }.to_bytes() {
                 b"first" => "first",
                 b"second" => "second",
+                b"early" => "early",
+                b"late" => "late",
+                b"fault" => "fault",
                 _ => "other",
             }
         } else {
             "none"
+        };
+        self.observation.timing = match value {
+            "early" => -1,
+            "late" => 1,
+            "fault" => 12_000,
+            _ => 0,
         };
         trace(&format!(
             "option key=diagnostic_mode accepted={accepted} value={value}"
@@ -259,6 +274,9 @@ impl Core {
             let drift = self.scenario == "state-memory-late" && self.observation.restored;
             super::SAVE_RAM.with(|ram| ram[0].set(u8::from(drift)));
         }
+        if self.scenario == "state-context-fast" && self.frame == 1 {
+            samples[2] += self.observation.timing;
+        }
         if self.scenario == "state-audio-drift" && self.observation.restored {
             samples[2] += 1;
         }
@@ -276,7 +294,10 @@ impl Core {
             trace(&format!(
                 "can_dupe accepted={accepted} supported={supported}"
             ));
-            duplicate = self.observation.previous_frame && accepted && supported;
+            // A new worker restoring at frame 1 has no callback history yet.
+            duplicate = (self.observation.previous_frame || self.scenario == "state-context-fast")
+                && accepted
+                && supported;
         } else if self.frame == 2 {
             let mut g = resized();
             let accepted = self.request(SET_GEOMETRY, &mut g);

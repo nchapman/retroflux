@@ -370,6 +370,128 @@ the expected lock checksum and exit 0. Reports identify the selection, selected
 count and total. Missing tags in a subset are informational. Setup errors such
 as an invalid lock can exit before a report; check the exit code and stderr.
 
+## Check a fast mode against exact replay
+
+`suite fast-mode` asks whether a faster engine produces a run consistent with
+small timing changes on the **port's exact machine**. It does not replace
+`suite run` against the pinned emulator. In particular, `suite run --fast`
+just selects cases; it never relaxes equality.
+
+Start with an existing lock. To exercise the wiring without a ROM, use the
+[Pulse lock above](#try-the-whole-loop-without-a-rom):
+
+```sh
+"$lab" suite fast-mode "$d/lock.json" --case pulse-motion \
+  --exact "$pulse" --candidate "$pulse" --control pulse_stride=2 --window 8
+```
+
+Pulse's stride is a deliberately large stand-in, not a proposed tolerance.
+For a real port, build a **test-only** exact library with independent timing
+options, and use the fast library you want to check. Use release builds and
+identical content, peripherals and rendering settings. For example, after
+adding the illustrative `test_*` options below, set `CPU` to the port's engine
+key, `TEST` to its instrumented export, `PORT` to the new build and `OLD` to a
+state-compatible previous build:
+
+```sh
+"$lab" suite fast-mode "$LOCK" \
+  --exact "$TEST" --exact-option "$CPU=interpreter" \
+  --control test_cpu_percent=99 --control test_cpu_percent=101 \
+  --control test_draw_percent=99 --control test_draw_percent=101 \
+  --candidate "$PORT" --candidate-option "$CPU=recompiler" \
+  --baseline "$OLD" --window 600 --slip 4 --json
+```
+
+Use one `--control KEY=VALUE` per run. Each overrides **one** exact option;
+controls never accumulate. Supply both directions on every relevant clock,
+not just CPU. Choose perturbations from the hardware and documented shortcuts,
+not the game's score. Keep them fixed across cases. The command checks for a
+changed advertised option, not that guest code really used it. Test that in
+the port, including whether the host actually permits generated code.
+
+The command takes a lock path, not a project alias. Add [firmware mappings](#pin-firmware)
+when pinned. Lab validates the lock, recording checksum, length, layout and
+content identity, and uses the **candidate** controller layout for every run.
+It does not apply upstream options to the port, import upstream states or check
+upstream observation hashes. First prove exact mode separately with `suite run`.
+Only use trusted paths: all library arguments execute native code.
+
+### How to read a window
+
+1. The exact worker plays from power-on with the frozen inputs. Before each
+   non-overlapping window (default 600 steps, final window may be shorter),
+   Lab transfers its state, save RAM and RTC in memory to fresh workers and
+   carries the visible picture across skipped presentations. Every run gets the
+   same inputs, not a new player decision. A restored exact replay must match
+   the uninterrupted visible picture and audio hashes step by step.
+   A refused state or inconsistent restore blocks the check, not a wider margin.
+2. For picture and sound separately, Lab aligns the complete sequences in order
+   with a maximum offset (`--slip`, default 4 frames). The path must visit every
+   frame on both sides; repeated matches retain their largest error. It measures
+   the worst eight-frame mean (whole window if shorter) against each exact run,
+   and takes the smallest. `nearest` is 0 for unmodified exact, then 1, 2, … in
+   control order. `frame` identifies the peak within that stretch, one-based.
+3. Picture distance combines the worst and mean 8×8 tile differences in RGB
+   and horizontal detail, with a nonzero floor for different pixels. Geometry
+   changes cost a full mismatch. Separately, the number of changes of visible
+   pixels or dimensions must fall between the exact runs' minimum and maximum.
+   Skips and repeats aren't updates. For a count failure, `frame` points to
+   the start of the final sustained gap. Sound compares stereo RMS and difference
+   energy at lags of 1–64 samples plus the relative sample-count difference.
+4. For each channel Lab holds out each exact run in turn and takes the **largest
+   nearest-other error** as `limit`. The candidate never sets the limit. The
+   ranking `excess` is the largest positive overshoot, including update-count
+   distance divided by window length. No per-title thresholds. Exit 0 means
+   inside controls, 1 means investigate, 2 means blocked. Replay a reported
+   command from the same directory with `retroflux-lab` on `PATH`; `--case ID
+   --from-frame N` runs one window after exact pre-roll. Reports contain local
+   paths; keep them private.
+5. Optional `--baseline` runs the previous library with **candidate options**.
+   Compare `candidate_ns` and `baseline_ns` or `candidate_over_baseline` (<1
+   means less work). `work_clock` is worker process CPU time on macOS, Linux,
+   Android and FreeBSD, monotonic elapsed time elsewhere. This sums only step
+   calls including host callbacks, not state transfer, IPC or scoring. It's a
+   single cold measurement, not instruction counts or a speed gate. Repeat and
+   confirm with [paired benchmarks](#benchmark-a-frozen-route).
+
+A high score is a lead, not proof. A timing-dependent branch can change the
+opponent; a divergent control can also hide a real bug. Inspect the first
+visible or audible change and shorten the window to isolate it. Images and
+sound are summarized: phase, fine detail and quiet voices can escape detection.
+
+### Port integration and shortcut tests
+
+- Exact defines correct behavior. A fast mode may change **when**, not **what**.
+  List each shortcut, the skipped work, maximum error in guest ticks, observed
+  speed benefit and a reproducing test. Charge fixed costs exactly (including
+  palette loads). Estimate scaling costs such as pixels or instructions only
+  within the declared bound. Ship extra accounting only to fix an observed
+  picture or sound difference; keep other precision in tests.
+- In test builds only, expose startup options via the existing SDK option table
+  and libretro export. Compile out both keys and nudge arithmetic in normal
+  builds. Preserve the chosen engine and nudge across unserialize, and rebuild
+  transient caches. Supply a compatible portable state, host-owned persistence
+  and readable software pixels. No new SDK or frontend runtime hooks are
+  required. The Lab runner uses Unix libretro workers, not a direct native host.
+- PSX (`retroflux_psx_cpu`, source at `0b4f5dd`) and Dreamcast
+  (`retroflux_dc_cpu`, `38ff2e7`) already select `interpreter` or `recompiler`
+  at startup. Their native window probes also keep cards outside machine state.
+  Add the test controls in the port, e.g. CPU and draw accounting for PSX,
+  SH-4 and relevant device clocks for Dreamcast. These are **integration
+  instructions**, not a claim that those exports already offer the options.
+  Verify exact against itself and each control as candidate before testing fast.
+- For native tests use `retroflux-test-host` as a dev-dependency. For each
+  operation call `retroflux_test_host::cost::check(trials, max_tick_error,
+  operand_from_random_u64, exact_cost, fast_cost).unwrap()` with the real
+  cost functions. It reports the first failing operand and charges from a
+  deterministic sequence. Use zero for fixed charges. Also test boundary
+  operands directly. A wrong charge can be masked by another during gameplay.
+
+Lab tests use two public fixtures, Pulse and the diagnostic core, plus planted
+signal and cost faults. No gameplay result is implied. For state transfer see
+[RetroArch 1.22.2's exact-sized state payload](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_save.c#L424-L434);
+Lab passes the loader's bytes unchanged, not a frontend save-file container.
+
 ## Benchmark a frozen route
 
 **Timing alone does not establish parity.** Run `suite run` separately or

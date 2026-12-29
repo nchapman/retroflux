@@ -2,6 +2,7 @@
 pub(crate) mod bench;
 mod coverage;
 mod evaluate;
+mod fast_mode;
 mod replay_memory;
 pub(crate) use bench::worker as bench_worker;
 pub(crate) mod manifest;
@@ -96,6 +97,7 @@ pub(super) fn command(reference: Arg, candidate: Arg, candidate_option: Arg) -> 
     Command::new("suite")
         .about("Generate, review, freeze and compare local gameplay suites")
         .subcommand_required(true)
+        .subcommand(fast_mode::command(candidate.clone(), candidate_option.clone(), single.clone()))
         .subcommand(crate::project::list_command())
         .subcommand(crate::project::saves_command())
         .subcommand(crate::project::workload::command(single.clone()))
@@ -244,6 +246,9 @@ pub(crate) fn run(args: &ArgMatches) -> ExitCode {
     let (action, args) = args.subcommand().expect("required by clap");
     if matches!(action, "list" | "saves" | "workload") || !args.contains_id("manifest") {
         return crate::project::exit(crate::project::run(action, args));
+    }
+    if action == "fast-mode" {
+        return crate::project::exit(fast_mode::run(args));
     }
     if action == "bench" {
         return crate::project::exit(bench::run(args, None, None));
