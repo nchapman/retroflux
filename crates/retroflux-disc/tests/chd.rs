@@ -136,24 +136,82 @@ fn cd_codec_integrity_and_v5_aliases() {
     assert!(disc.frame(4).is_err());
 }
 
-#[test]
-fn repeated_zlib_payloads_still_check_each_physical_hunk() {
+fn tiny_hunks(count: usize) -> Vec<u8> {
     // Python zlib.compress(bytes([42]) * HUNK)[2:-4].
     let payload = [
         237, 193, 129, 0, 0, 0, 0, 195, 32, 159, 249, 3, 30, 228, 85, 1, 0, 0, 0, 0, 0, 0, 0, 0,
         240, 104,
     ];
-    let mut bytes = legacy(4, 3);
+    let mut bytes = legacy(4, count);
     let crc = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC).checksum(&[42; HUNK]);
-    for i in 0..2 {
+    for i in 0..count {
         let base = 108 + i * 16;
         let offset = HUNK + i * payload.len();
         put(&mut bytes, offset, payload);
         put(&mut bytes, base, (offset as u64).to_be_bytes());
-        put(&mut bytes, base + 8, (crc ^ i as u32).to_be_bytes());
+        put(&mut bytes, base + 8, crc.to_be_bytes());
         put(&mut bytes, base + 12, (payload.len() as u16).to_be_bytes());
         bytes[base + 15] = 1;
     }
+    bytes.truncate(HUNK + count * payload.len());
+    bytes
+}
+
+#[test]
+fn sequential_tiny_hunks_share_reads_without_splitting_a_payload() {
+    use std::cell::Cell;
+    struct Count<'a>(Cursor<Vec<u8>>, &'a Cell<usize>);
+    impl Seek for Count<'_> {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+    impl Read for Count<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            self.1.set(self.1.get() + 1);
+            self.0.read(out)
+        }
+    }
+    let reads = Cell::new(0);
+    let mut disc = Chd::from_reader(Count(Cursor::new(tiny_hunks(100)), &reads)).unwrap();
+    reads.set(0);
+    for i in (0..100).chain([2, 99]) {
+        assert_eq!(disc.frame(i * 4).unwrap(), &[42; FRAME_BYTES]);
+    }
+    assert!(reads.get() < 10, "{} payload reads", reads.get());
+}
+
+#[test]
+fn failed_lookahead_does_not_hide_the_good_hunks_around_a_bad_sector() {
+    struct BadSector(Cursor<Vec<u8>>, u64);
+    impl Seek for BadSector {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+    impl Read for BadSector {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            let start = self.0.position();
+            if (start..start + out.len() as u64).contains(&self.1) {
+                return Err(io::Error::other("bad sector"));
+            }
+            self.0.read(out)
+        }
+    }
+    let bytes = tiny_hunks(3);
+    let second = u64::from_be_bytes(bytes[124..132].try_into().unwrap());
+    let mut disc = Chd::from_reader(BadSector(Cursor::new(bytes), second)).unwrap();
+    assert_eq!(disc.frame(0).unwrap(), &[42; FRAME_BYTES]);
+    assert!(disc.frame(4).is_err());
+    assert_eq!(disc.frame(8).unwrap(), &[42; FRAME_BYTES]);
+}
+
+#[test]
+fn repeated_zlib_payloads_still_check_each_physical_hunk() {
+    let mut bytes = tiny_hunks(3);
+    bytes[108 + 16 + 8] ^= 1;
+    put(&mut bytes, 108 + 32, 1u64.to_be_bytes());
+    bytes[108 + 32 + 15] = 4;
     let mut disc = Chd::from_reader(Cursor::new(bytes)).unwrap();
     for frame in 0..4 {
         assert_eq!(disc.frame(frame).unwrap(), &[42; FRAME_BYTES]);

@@ -2,7 +2,7 @@
 //! must not be fetched a second time from a possibly changing file.
 use crate::{FRAME_BYTES, Track, invalid, track};
 use chd::map::{CompressionTypeLegacy as Legacy, CompressionTypeV5 as V5, MapEntry};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Validated geometry, before a core applies its own acceptance limits.
@@ -20,33 +20,35 @@ pub struct Header {
 struct Snapshot {
     header: [u8; 124],
     map: Option<(u64, [u8; 16])>,
-    position: u64,
 }
 
 struct Input<R> {
-    reader: R,
+    reader: BufReader<R>,
+    position: u64,
     opening: Option<Snapshot>,
 }
 
-impl<R: Seek> Seek for Input<R> {
+impl<R: Read + Seek> Seek for Input<R> {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        let pos = self.reader.seek(to)?;
-        if let Some(snapshot) = &mut self.opening {
-            snapshot.position = pos;
+        // chd 0.4.0 seeks before every payload, even contiguous ones. Keep
+        // unread bytes on that exact seek, not across jumps or retries.
+        if to != SeekFrom::Start(self.position) || self.reader.buffer().is_empty() {
+            self.position = self.reader.seek(to)?;
         }
-        Ok(pos)
+        Ok(self.position)
     }
 }
 
-impl<R: Read> Read for Input<R> {
+impl<R: Read + Seek> Read for Input<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.reader.read(buf)?;
-        if let Some(snapshot) = &mut self.opening {
+        if let Some(snapshot) = &self.opening {
+            // No speculative reads until the header and map are validated.
+            let n = self.reader.get_mut().read(buf)?;
             let mut overlay = |start: u64, bytes: &[u8]| {
-                let first = snapshot.position.max(start);
-                let end = (snapshot.position + n as u64).min(start + bytes.len() as u64);
+                let first = self.position.max(start);
+                let end = (self.position + n as u64).min(start + bytes.len() as u64);
                 if first < end {
-                    let dst = (first - snapshot.position) as usize;
+                    let dst = (first - self.position) as usize;
                     let src = (first - start) as usize;
                     let count = (end - first) as usize;
                     buf[dst..dst + count].copy_from_slice(&bytes[src..src + count]);
@@ -56,8 +58,24 @@ impl<R: Read> Read for Input<R> {
             if let Some((at, data)) = &snapshot.map {
                 overlay(*at, data);
             }
-            snapshot.position += n as u64;
+            self.position += n as u64;
+            return Ok(n);
         }
+        // The codec requires the entire payload in one read. Refill from its
+        // start rather than returning the short tail of the previous buffer.
+        let available = self.reader.buffer().len();
+        if available != 0 && available < buf.len() {
+            self.reader.seek(SeekFrom::Start(self.position))?;
+        }
+        let n = match self.reader.read(buf) {
+            Err(_) if buf.len() < self.reader.capacity() => {
+                // An I/O error beyond this payload must not poison it.
+                self.reader.seek(SeekFrom::Start(self.position))?;
+                self.reader.get_mut().read(buf)?
+            }
+            result => result?,
+        };
+        self.position += n as u64;
         Ok(n)
     }
 }
@@ -80,7 +98,9 @@ impl<R: Read + Seek> Decoder<R> {
         guard(|| {
             let (header, tracks, snapshot) = inspect(&mut reader)?;
             let input = Input {
-                reader,
+                // Smaller than one frame, so raw hunks bypass the buffer.
+                reader: BufReader::with_capacity(2048, reader),
+                position: 0,
                 opening: Some(snapshot),
             };
             let mut image = chd::Chd::open(input, None).map_err(codec)?;
@@ -233,7 +253,6 @@ fn inspect(reader: &mut (impl Read + Seek)) -> io::Result<(Header, Vec<Track>, S
     let mut snapshot = Snapshot {
         header: prefix,
         map: None,
-        position: 0,
     };
     if version < 5 {
         if u64::from(word(24)) != hunks || header_len + (hunks + 1) * 16 > size {
