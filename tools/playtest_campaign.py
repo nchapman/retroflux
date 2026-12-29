@@ -15,7 +15,7 @@ import sys
 import threading
 
 import playtest_openrouter as router
-from playtest_controls import controls, goal, validate_guide
+from playtest_controls import SYSTEMS, controls, goal, validate_guide
 from playtest_research import get_guide, write_json
 from playtest_sheet import make_sheet
 
@@ -266,7 +266,7 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path)
-    parser.add_argument('--system', choices=['nes', 'snes', 'gba', 'genesis', 'dc'], required=True)
+    parser.add_argument('--system', choices=SYSTEMS, required=True)
     parser.add_argument('--lab', type=Path, default=Path('target/release/retroflux-lab'))
     parser.add_argument('--core', type=Path, required=True)
     parser.add_argument('--core-sha256', required=True)

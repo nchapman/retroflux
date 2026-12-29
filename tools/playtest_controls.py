@@ -7,13 +7,18 @@ import re
 # Physical label -> Lab joypad button. See the ports' input descriptors, especially
 # NES src/options.rs (532d2ac), FCEUmm src/drivers/libretro/libretro.c (fb919fb),
 # Genesis src/lib.rs (4713de3) and Flycast shell/libretro/libretro.cpp (6c979875).
+# Gambatte libgambatte/libretro/libretro.cpp (c0d68b5) maps both models directly.
+_TWO_BUTTON = {"A": "a", "B": "b", "Select": "select"}
 _BUTTONS = {
-    "nes": {"A": "a", "B": "b", "Select": "select"},
+    "nes": _TWO_BUTTON,
+    "gb": _TWO_BUTTON,
+    "gbc": _TWO_BUTTON,
     "snes": {"A": "a", "B": "b", "X": "x", "Y": "y", "L": "l", "R": "r", "Select": "select"},
     "gba": {"A": "a", "B": "b", "L": "l", "R": "r", "Select": "select"},
     "genesis": {"A": "y", "B": "b", "C": "a"},  # default three-button pad
     "dc": {"A": "b", "B": "a", "X": "y", "Y": "x", "L": "l2", "R": "r2"},
 }
+SYSTEMS = tuple(_BUTTONS)
 _DIRECTIONS = ("left", "right", "up", "down")
 _MAX_CHOICES = 8  # Lab playtest --choice includes idle and chords in this limit.
 _TEXT = ("game", "system", "start", "objective")

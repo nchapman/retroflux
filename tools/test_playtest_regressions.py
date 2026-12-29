@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class RegressionTests(unittest.TestCase):
     def test_published_inputs_match_the_reviewed_selections(self):
-        for system in ('nes', 'snes'):
+        for system in ('nes', 'snes', 'gb', 'gbc'):
             with self.subTest(system=system):
                 source = ROOT / 'regressions' / system
                 picks = regressions.read(ROOT / 'tools' / f'{system}-playtests.json')

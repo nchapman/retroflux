@@ -1,0 +1,502 @@
+[
+  {
+    "id": "super-mario-land",
+    "game": "Super Mario Land (World) (Rev 1)",
+    "genre": "platform"
+  },
+  {
+    "id": "super-mario-land-2-6-golden-coins",
+    "game": "Super Mario Land 2 - 6 Golden Coins (USA, Europe) (Rev 2)",
+    "genre": "platform"
+  },
+  {
+    "id": "kirbys-dream-land",
+    "game": "Kirby's Dream Land (USA, Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "kirbys-dream-land-2",
+    "game": "Kirby's Dream Land 2 (USA, Europe) (SGB Enhanced)",
+    "genre": "platform"
+  },
+  {
+    "id": "wario-land-super-mario-land-3",
+    "game": "Wario Land - Super Mario Land 3 (World)",
+    "genre": "platform"
+  },
+  {
+    "id": "donkey-kong",
+    "game": "Donkey Kong (Japan, USA) (En) (SGB Enhanced)",
+    "genre": "platform"
+  },
+  {
+    "id": "prehistorik-man",
+    "game": "Prehistorik Man (USA, Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "adventure-island",
+    "game": "Adventure Island (USA, Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "kid-icarus-of-myths-and-monsters",
+    "game": "Kid Icarus - Of Myths and Monsters (USA, Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "balloon-kid",
+    "game": "Balloon Kid (USA, Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "trip-world",
+    "game": "Trip World (Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "avenging-spirit",
+    "game": "Avenging Spirit (USA, Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "bonks-adventure",
+    "game": "Bonk's Adventure (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "looney-tunes",
+    "game": "Looney Tunes (USA, Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "darkwing-duck",
+    "game": "Darkwing Duck (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "ducktales",
+    "game": "DuckTales (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "donkey-kong-land",
+    "game": "Donkey Kong Land (USA, Europe) (SGB Enhanced)",
+    "genre": "platform"
+  },
+  {
+    "id": "mega-man-dr-wilys-revenge",
+    "game": "Mega Man - Dr. Wily's Revenge (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "mega-man-v",
+    "game": "Mega Man V (USA) (SGB Enhanced)",
+    "genre": "action"
+  },
+  {
+    "id": "castlevania-ii-belmonts-revenge",
+    "game": "Castlevania II - Belmont's Revenge (USA, Europe)",
+    "genre": "action"
+  },
+  {
+    "id": "castlevania-the-adventure",
+    "game": "Castlevania - The Adventure (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "batman-the-video-game",
+    "game": "Batman - The Video Game (World)",
+    "genre": "action"
+  },
+  {
+    "id": "ninja-gaiden-shadow",
+    "game": "Ninja Gaiden Shadow (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "gargoyles-quest",
+    "game": "Gargoyle's Quest (USA, Europe)",
+    "genre": "action"
+  },
+  {
+    "id": "bionic-commando",
+    "game": "Bionic Commando (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "legend-of-zelda-the-links-awakening",
+    "game": "Legend of Zelda, The - Link's Awakening (USA, Europe) (Rev 2)",
+    "genre": "adventure"
+  },
+  {
+    "id": "metroid-ii-return-of-samus",
+    "game": "Metroid II - Return of Samus (World)",
+    "genre": "adventure"
+  },
+  {
+    "id": "final-fantasy-adventure",
+    "game": "Final Fantasy Adventure (USA)",
+    "genre": "adventure"
+  },
+  {
+    "id": "mole-mania",
+    "game": "Mole Mania (USA, Europe) (SGB Enhanced)",
+    "genre": "adventure"
+  },
+  {
+    "id": "pokemon-red-version",
+    "game": "Pokemon - Red Version (USA, Europe) (SGB Enhanced)",
+    "genre": "rpg"
+  },
+  {
+    "id": "sword-of-hope-the",
+    "game": "Sword of Hope, The (USA)",
+    "genre": "rpg"
+  },
+  {
+    "id": "final-fantasy-legend-ii",
+    "game": "Final Fantasy Legend II (USA)",
+    "genre": "rpg"
+  },
+  {
+    "id": "contra-the-alien-wars",
+    "game": "Contra - The Alien Wars (USA) (SGB Enhanced)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "operation-c",
+    "game": "Operation C (USA)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "fortified-zone",
+    "game": "Fortified Zone (USA, Europe)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "battletoads",
+    "game": "Battletoads (USA, Europe)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "tetris",
+    "game": "Tetris (World) (Rev 1)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "dr-mario",
+    "game": "Dr. Mario (World) (Rev 1)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "catrap",
+    "game": "Catrap (USA)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "kirbys-star-stacker",
+    "game": "Kirby's Star Stacker (USA, Europe) (SGB Enhanced)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "yoshi",
+    "game": "Yoshi (USA)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "tetris-2",
+    "game": "Tetris 2 (USA, Europe) (Rev 1) (SGB Enhanced)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "boxxle-ii",
+    "game": "Boxxle II (USA, Europe)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "solomons-club",
+    "game": "Solomon's Club (USA)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "quarth",
+    "game": "Quarth (USA, Europe)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "kwirk-hes-a-maze-ing",
+    "game": "Kwirk - He's A-maze-ing! (USA, Europe)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "pipe-dream",
+    "game": "Pipe Dream (USA)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "bust-a-move-2-arcade-edition",
+    "game": "Bust-A-Move 2 - Arcade Edition (USA, Europe)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "gradius-the-interstellar-assault",
+    "game": "Gradius - The Interstellar Assault (USA)",
+    "genre": "shooter"
+  },
+  {
+    "id": "r-type-ii",
+    "game": "R-Type II (Europe)",
+    "genre": "shooter"
+  },
+  {
+    "id": "nemesis",
+    "game": "Nemesis (USA)",
+    "genre": "shooter"
+  },
+  {
+    "id": "parodius",
+    "game": "Parodius (Europe)",
+    "genre": "shooter"
+  },
+  {
+    "id": "solarstriker",
+    "game": "SolarStriker (World)",
+    "genre": "shooter"
+  },
+  {
+    "id": "space-invaders",
+    "game": "Space Invaders (Japan)",
+    "genre": "shooter"
+  },
+  {
+    "id": "asteroids",
+    "game": "Asteroids (USA, Europe)",
+    "genre": "shooter"
+  },
+  {
+    "id": "battle-unit-zeoth",
+    "game": "Battle Unit Zeoth (USA, Europe)",
+    "genre": "shooter"
+  },
+  {
+    "id": "f-1-race",
+    "game": "F-1 Race (World) (Rev 1)",
+    "genre": "racing"
+  },
+  {
+    "id": "wave-race",
+    "game": "Wave Race (USA, Europe)",
+    "genre": "racing"
+  },
+  {
+    "id": "micro-machines",
+    "game": "Micro Machines (USA, Europe)",
+    "genre": "racing"
+  },
+  {
+    "id": "motocross-maniacs",
+    "game": "Motocross Maniacs (USA)",
+    "genre": "racing"
+  },
+  {
+    "id": "super-r-c-pro-am",
+    "game": "Super R.C. Pro-Am (USA, Europe)",
+    "genre": "racing"
+  },
+  {
+    "id": "chase-h-q",
+    "game": "Chase H.Q. (USA, Europe)",
+    "genre": "racing"
+  },
+  {
+    "id": "out-of-gas",
+    "game": "Out of Gas (USA)",
+    "genre": "racing"
+  },
+  {
+    "id": "super-off-road",
+    "game": "Super Off Road (USA, Europe)",
+    "genre": "racing"
+  },
+  {
+    "id": "pac-man",
+    "game": "Pac-Man (USA)",
+    "genre": "arcade"
+  },
+  {
+    "id": "ms-pac-man",
+    "game": "Ms. Pac-Man (USA)",
+    "genre": "arcade"
+  },
+  {
+    "id": "bubble-bobble",
+    "game": "Bubble Bobble (USA, Europe)",
+    "genre": "arcade"
+  },
+  {
+    "id": "wario-blast-featuring-bomberman",
+    "game": "Wario Blast Featuring Bomberman! (USA, Europe) (SGB Enhanced)",
+    "genre": "arcade"
+  },
+  {
+    "id": "alleyway",
+    "game": "Alleyway (World)",
+    "genre": "arcade"
+  },
+  {
+    "id": "game-watch-gallery",
+    "game": "Game & Watch Gallery (USA) (Rev 1) (SGB Enhanced)",
+    "genre": "arcade"
+  },
+  {
+    "id": "dig-dug",
+    "game": "Dig Dug (USA)",
+    "genre": "arcade"
+  },
+  {
+    "id": "q-bert-for-game-boy",
+    "game": "Q-bert for Game Boy (USA, Europe)",
+    "genre": "arcade"
+  },
+  {
+    "id": "paperboy",
+    "game": "Paperboy (USA, Europe)",
+    "genre": "arcade"
+  },
+  {
+    "id": "elevator-action",
+    "game": "Elevator Action (USA, Europe)",
+    "genre": "arcade"
+  },
+  {
+    "id": "mr-do",
+    "game": "Mr. Do! (USA)",
+    "genre": "arcade"
+  },
+  {
+    "id": "tennis",
+    "game": "Tennis (World)",
+    "genre": "sports"
+  },
+  {
+    "id": "baseball",
+    "game": "Baseball (World)",
+    "genre": "sports"
+  },
+  {
+    "id": "double-dribble-5-on-5",
+    "game": "Double Dribble - 5 on 5 (USA)",
+    "genre": "sports"
+  },
+  {
+    "id": "blades-of-steel",
+    "game": "Blades of Steel (USA)",
+    "genre": "sports"
+  },
+  {
+    "id": "international-superstar-soccer",
+    "game": "International Superstar Soccer (USA, Europe) (SGB Enhanced)",
+    "genre": "sports"
+  },
+  {
+    "id": "nintendo-world-cup",
+    "game": "Nintendo World Cup (USA, Europe)",
+    "genre": "sports"
+  },
+  {
+    "id": "skate-or-die-bad-n-rad",
+    "game": "Skate or Die - Bad 'N Rad (USA)",
+    "genre": "sports"
+  },
+  {
+    "id": "side-pocket",
+    "game": "Side Pocket (World)",
+    "genre": "sports"
+  },
+  {
+    "id": "killer-instinct",
+    "game": "Killer Instinct (USA, Europe) (SGB Enhanced)",
+    "genre": "fighting"
+  },
+  {
+    "id": "mortal-kombat",
+    "game": "Mortal Kombat (USA, Europe)",
+    "genre": "fighting"
+  },
+  {
+    "id": "street-fighter-ii",
+    "game": "Street Fighter II (USA, Europe) (Rev 1) (SGB Enhanced)",
+    "genre": "fighting"
+  },
+  {
+    "id": "king-of-fighters-95-the",
+    "game": "King of Fighters '95, The (USA) (SGB Enhanced)",
+    "genre": "fighting"
+  },
+  {
+    "id": "double-dragon",
+    "game": "Double Dragon (USA, Europe)",
+    "genre": "fighting"
+  },
+  {
+    "id": "kirbys-pinball-land",
+    "game": "Kirby's Pinball Land (USA, Europe)",
+    "genre": "pinball"
+  },
+  {
+    "id": "pinball-dreams",
+    "game": "Pinball Dreams (USA, Europe)",
+    "genre": "pinball"
+  },
+  {
+    "id": "battle-bull",
+    "game": "Battle Bull (USA)",
+    "genre": "strategy"
+  },
+  {
+    "id": "rampart",
+    "game": "Rampart (USA, Europe)",
+    "genre": "strategy"
+  },
+  {
+    "id": "breakthru",
+    "game": "BreakThru! (USA)",
+    "genre": "paddle"
+  },
+  {
+    "id": "kirbys-block-ball",
+    "game": "Kirby's Block Ball (USA, Europe) (SGB Enhanced)",
+    "genre": "paddle"
+  },
+  {
+    "id": "felix-the-cat",
+    "game": "Felix the Cat (USA, Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "flipull",
+    "game": "Flipull (USA)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "double-dragon-ii",
+    "game": "Double Dragon II (USA, Europe)",
+    "genre": "fighting"
+  },
+  {
+    "id": "mega-man-ii",
+    "game": "Mega Man II (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "castlevania-legends",
+    "game": "Castlevania Legends (USA, Europe) (SGB Enhanced)",
+    "genre": "action"
+  },
+  {
+    "id": "adventure-island-ii-aliens-in-paradise",
+    "game": "Adventure Island II - Aliens in Paradise (USA, Europe)",
+    "genre": "platform"
+  }
+]

@@ -66,7 +66,8 @@ class LibraryTests(unittest.TestCase):
             self.split()
 
     def test_console_selections(self):
-        for system, pilot in [('nes', 'super-mario-bros'), ('snes', 'super-mario-kart')]:
+        for system, pilot in [('nes', 'super-mario-bros'), ('snes', 'super-mario-kart'),
+                              ('gb', 'super-mario-land'), ('gbc', 'tetris-dx')]:
             with self.subTest(system=system):
                 path = Path(__file__).with_name(f'{system}-playtests.json')
                 names = json.loads(path.read_text())

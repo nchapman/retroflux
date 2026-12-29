@@ -220,9 +220,9 @@ For existing games, [restore the shared regressions](regressions.md) instead
 of paying to play them again. Use the workflow below for a new library.
 
 For a flat cartridge library, pick 100 exact editions in a public JSON list
-like the [NES](../tools/nes-playtests.json) or [SNES](../tools/snes-playtests.json)
-selection. The first row is the pilot. Each list keeps the existing 50 game
-IDs and adds another 50 games. Generate both private manifests in one pass:
+like the [NES](../tools/nes-playtests.json), [SNES](../tools/snes-playtests.json),
+[Game Boy](../tools/gb-playtests.json) or [Game Boy Color](../tools/gbc-playtests.json)
+selection. The first row is the pilot. Generate both private manifests in one pass:
 
 ```sh
 trial=.retroflux/nes-trial
@@ -232,7 +232,11 @@ mise run lab:library -- "$NES_LIBRARY" --extension .nes \
 
 For SNES, use a separate output directory, `--extension .sfc`,
 `--selection tools/snes-playtests.json` and `--option snes9x_overscan=auto`
-with the pinned Snes9x reference. Pass the same option to the playtest campaign.
+with the pinned Snes9x reference. For Game Boy and Game Boy Color, split each
+library separately with `.gb` or `.gbc` and its own selection. Use the pinned
+Gambatte build and pass each `reference_options` entry from the matching
+[shared plan](regressions.md) as a separate `--option`. Pass the same options
+to the playtest campaign.
 
 `game` matches the filename without the cartridge extension and optional
 `.zst` suffix (for example, `.sfc` or `.sfc.zst`). Hidden entries are
@@ -346,7 +350,7 @@ The campaign pins a digest of the entire `--env-file` so a resumed run cannot
 silently switch decision services. Even unrelated edits to that file require a
 new trial. Prefer a dedicated file containing only the decision URL.
 
-- `--system` accepts `nes`, `snes`, `gba`, `genesis` or `dc`. Repeat `--option`
+- `--system` accepts `nes`, `snes`, `gb`, `gbc`, `gba`, `genesis` or `dc`. Repeat `--option`
   and `--controller` for core settings and controller assignments. `--mode`
   defaults to `live`; `auto` and `replay` use previews instead. Set `--hold`
   to 3–60 frames; campaigns always offer fresh button presses.

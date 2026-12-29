@@ -1,0 +1,502 @@
+[
+  {
+    "id": "tetris-dx",
+    "game": "Tetris DX (World) (SGB Enhanced) (GB Compatible)",
+    "genre": "Falling-block puzzle"
+  },
+  {
+    "id": "mario-deluxe",
+    "game": "Super Mario Bros. Deluxe (USA, Europe) (Rev 1)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "zelda-dx",
+    "game": "Legend of Zelda, The - Link's Awakening DX (USA, Europe) (Rev 2) (SGB Enhanced) (GB Compatible)",
+    "genre": "Action adventure"
+  },
+  {
+    "id": "pokemon-pinball",
+    "game": "Pokemon Pinball (USA, Australia) (Rumble Version) (SGB Enhanced) (GB Compatible)",
+    "genre": "Pinball"
+  },
+  {
+    "id": "mario-golf",
+    "game": "Mario Golf (USA)",
+    "genre": "Golf"
+  },
+  {
+    "id": "donkey-kong-country",
+    "game": "Donkey Kong Country (USA, Europe) (En,Fr,De,Es,It)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "r-type-dx",
+    "game": "R-Type DX (USA, Europe) (GB Compatible)",
+    "genre": "Horizontal shooter"
+  },
+  {
+    "id": "mario-tennis",
+    "game": "Mario Tennis (USA)",
+    "genre": "Tennis"
+  },
+  {
+    "id": "pokemon-puzzle-challenge",
+    "game": "Pokemon Puzzle Challenge (USA, Australia)",
+    "genre": "Match-three puzzle"
+  },
+  {
+    "id": "wario-land-2",
+    "game": "Wario Land II (USA, Europe) (SGB Enhanced) (GB Compatible)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "game-and-watch-gallery-2",
+    "game": "Game & Watch Gallery 2 (USA, Europe) (SGB Enhanced) (GB Compatible)",
+    "genre": "Arcade collection"
+  },
+  {
+    "id": "shantae",
+    "game": "Shantae (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "metal-gear-solid",
+    "game": "Metal Gear Solid (USA)",
+    "genre": "Stealth action"
+  },
+  {
+    "id": "wendy",
+    "game": "Wendy - Every Witch Way (USA, Europe)",
+    "genre": "Puzzle platformer"
+  },
+  {
+    "id": "oracle-of-ages",
+    "game": "Legend of Zelda, The - Oracle of Ages (USA, Australia)",
+    "genre": "Action adventure"
+  },
+  {
+    "id": "oracle-of-seasons",
+    "game": "Legend of Zelda, The - Oracle of Seasons (USA, Australia)",
+    "genre": "Action adventure"
+  },
+  {
+    "id": "bomberman-quest",
+    "game": "Bomberman Quest (USA) (SGB Enhanced) (GB Compatible)",
+    "genre": "Action RPG"
+  },
+  {
+    "id": "dragon-warrior-monsters",
+    "game": "Dragon Warrior Monsters (USA, Europe) (SGB Enhanced) (GB Compatible)",
+    "genre": "Monster RPG"
+  },
+  {
+    "id": "pokemon-card-gb-2",
+    "game": "Pokemon Card GB 2 - GR Dan Sanjou! (Japan)",
+    "genre": "Card battle"
+  },
+  {
+    "id": "river-king-2",
+    "game": "Legend of the River King 2 (USA) (SGB Enhanced) (GB Compatible)",
+    "genre": "Fishing RPG"
+  },
+  {
+    "id": "perfect-dark",
+    "game": "Perfect Dark (USA, Europe) (En,Fr,De,Es,It) (Rumble Version)",
+    "genre": "Top-down shooter"
+  },
+  {
+    "id": "alone-in-the-dark",
+    "game": "Alone in the Dark - The New Nightmare (USA) (En,Fr,Es)",
+    "genre": "Survival horror"
+  },
+  {
+    "id": "fish-files",
+    "game": "Fish Files, The (Europe) (En,Fr,De,Es,It)",
+    "genre": "Point-and-click adventure"
+  },
+  {
+    "id": "mega-man-xtreme",
+    "game": "Mega Man Xtreme (USA, Europe) (GB Compatible)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "street-fighter-alpha",
+    "game": "Street Fighter Alpha - Warriors' Dreams (USA)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "pac-man",
+    "game": "Pac-Man - Special Color Edition (USA) (SGB Enhanced) (GB Compatible)",
+    "genre": "Arcade maze"
+  },
+  {
+    "id": "frogger",
+    "game": "Frogger (USA) (Rev 2) (GB Compatible)",
+    "genre": "Arcade action"
+  },
+  {
+    "id": "1942",
+    "game": "1942 (USA, Europe)",
+    "genre": "Vertical shooter"
+  },
+  {
+    "id": "classic-bubble-bobble",
+    "game": "Classic Bubble Bobble (USA) (SGB Enhanced) (GB Compatible)",
+    "genre": "Arcade platformer"
+  },
+  {
+    "id": "ghosts-n-goblins",
+    "game": "Ghosts'n Goblins (USA, Europe) (GB Compatible)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "asteroids",
+    "game": "Asteroids (USA, Europe) (GB Compatible)",
+    "genre": "Multidirectional shooter"
+  },
+  {
+    "id": "centipede",
+    "game": "Centipede (USA) (GB Compatible)",
+    "genre": "Fixed shooter"
+  },
+  {
+    "id": "galaga-destination-earth",
+    "game": "Galaga - Destination Earth (USA)",
+    "genre": "Fixed shooter"
+  },
+  {
+    "id": "paperboy",
+    "game": "Paperboy (USA, Europe)",
+    "genre": "Arcade action"
+  },
+  {
+    "id": "marble-madness",
+    "game": "Marble Madness (USA, Europe)",
+    "genre": "Arcade racing"
+  },
+  {
+    "id": "missile-command",
+    "game": "Missile Command (USA) (Rumble Version)",
+    "genre": "Arcade defense"
+  },
+  {
+    "id": "q-bert",
+    "game": "Q-bert (USA)",
+    "genre": "Arcade platformer"
+  },
+  {
+    "id": "rampage-world-tour",
+    "game": "Rampage - World Tour (USA, Europe) (GB Compatible)",
+    "genre": "Arcade brawler"
+  },
+  {
+    "id": "space-invaders",
+    "game": "Space Invaders (USA, Europe) (GB Compatible)",
+    "genre": "Fixed shooter"
+  },
+  {
+    "id": "super-breakout",
+    "game": "Super Breakout! (USA) (GB Compatible)",
+    "genre": "Brick breaker"
+  },
+  {
+    "id": "joust-and-defender",
+    "game": "Midway Presents Arcade Hits - Joust & Defender (USA, Europe) (GB Compatible)",
+    "genre": "Arcade collection"
+  },
+  {
+    "id": "moon-patrol-and-spy-hunter",
+    "game": "Midway Presents Arcade Hits - Moon Patrol & Spy Hunter (USA, Europe) (GB Compatible)",
+    "genre": "Arcade collection"
+  },
+  {
+    "id": "mr-driller",
+    "game": "Mr. Driller (USA)",
+    "genre": "Arcade puzzle"
+  },
+  {
+    "id": "bust-a-move-4",
+    "game": "Bust-A-Move 4 (USA, Europe) (GB Compatible)",
+    "genre": "Bubble shooter"
+  },
+  {
+    "id": "ballistic",
+    "game": "Ballistic (USA) (GB Compatible)",
+    "genre": "Marble shooter"
+  },
+  {
+    "id": "denki-blocks",
+    "game": "Denki Blocks! (Europe) (En,Fr,De,Es,It)",
+    "genre": "Sliding puzzle"
+  },
+  {
+    "id": "klax",
+    "game": "Klax (USA, Europe)",
+    "genre": "Tile-matching puzzle"
+  },
+  {
+    "id": "magical-drop",
+    "game": "Magical Drop (USA)",
+    "genre": "Match-three puzzle"
+  },
+  {
+    "id": "rampart",
+    "game": "Rampart (USA)",
+    "genre": "Strategy"
+  },
+  {
+    "id": "spy-vs-spy",
+    "game": "Spy vs Spy (USA)",
+    "genre": "Competitive action"
+  },
+  {
+    "id": "bugs-bunny-crazy-castle-3",
+    "game": "Bugs Bunny - Crazy Castle 3 (USA, Europe) (GB Compatible)",
+    "genre": "Puzzle platformer"
+  },
+  {
+    "id": "bionic-commando-elite-forces",
+    "game": "Bionic Commando - Elite Forces (USA, Australia)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "blaster-master-enemy-below",
+    "game": "Blaster Master - Enemy Below (USA, Europe) (SGB Enhanced) (GB Compatible)",
+    "genre": "Action adventure"
+  },
+  {
+    "id": "rayman",
+    "game": "Rayman (USA) (En,Fr,De,Es,It,Nl)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "aladdin",
+    "game": "Aladdin (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "spider-man",
+    "game": "Spider-Man (USA, Europe)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "batman-chaos-in-gotham",
+    "game": "Batman - Chaos in Gotham (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "tomb-raider",
+    "game": "Tomb Raider (USA, Europe) (En,Fr,De,Es,It)",
+    "genre": "Cinematic platformer"
+  },
+  {
+    "id": "earthworm-jim",
+    "game": "Earthworm Jim - Menace 2 the Galaxy (USA, Europe) (GB Compatible)",
+    "genre": "Run and gun"
+  },
+  {
+    "id": "commander-keen",
+    "game": "Commander Keen (USA, Europe)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "conkers-pocket-tales",
+    "game": "Conker's Pocket Tales (USA, Europe) (En,Fr,De) (SGB Enhanced) (GB Compatible)",
+    "genre": "Action adventure"
+  },
+  {
+    "id": "grand-theft-auto",
+    "game": "Grand Theft Auto (USA) (GB Compatible)",
+    "genre": "Open-world action"
+  },
+  {
+    "id": "aliens-thanatos-encounter",
+    "game": "Aliens - Thanatos Encounter (USA, Europe)",
+    "genre": "Top-down shooter"
+  },
+  {
+    "id": "project-s-11",
+    "game": "Project S-11 (USA)",
+    "genre": "Vertical shooter"
+  },
+  {
+    "id": "swiv",
+    "game": "SWiV (Europe) (En,Fr,De,Es,It)",
+    "genre": "Vertical shooter"
+  },
+  {
+    "id": "duke-nukem",
+    "game": "Duke Nukem (USA) (En,Fr,De,Es,It)",
+    "genre": "Run and gun"
+  },
+  {
+    "id": "battletanx",
+    "game": "BattleTanx (USA)",
+    "genre": "Vehicular combat"
+  },
+  {
+    "id": "mortal-kombat-4",
+    "game": "Mortal Kombat 4 (USA, Europe) (SGB Enhanced) (GB Compatible)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "ready-2-rumble-boxing",
+    "game": "Ready 2 Rumble Boxing (USA) (Rumble Version)",
+    "genre": "Boxing"
+  },
+  {
+    "id": "star-wars-episode-i-racer",
+    "game": "Star Wars Episode I - Racer (USA, Europe) (Rumble Version)",
+    "genre": "Futuristic racing"
+  },
+  {
+    "id": "colin-mcrae-rally",
+    "game": "Colin McRae Rally (Europe)",
+    "genre": "Rally racing"
+  },
+  {
+    "id": "micro-machines-v3",
+    "game": "Micro Machines V3 (USA, Europe)",
+    "genre": "Top-down racing"
+  },
+  {
+    "id": "mickeys-speedway-usa",
+    "game": "Mickey's Speedway USA (USA, Europe) (En,Fr,De,Es)",
+    "genre": "Kart racing"
+  },
+  {
+    "id": "road-rash",
+    "game": "Road Rash (USA, Europe)",
+    "genre": "Motorcycle combat racing"
+  },
+  {
+    "id": "san-francisco-rush-2049",
+    "game": "San Francisco Rush 2049 (USA, Europe)",
+    "genre": "Arcade racing"
+  },
+  {
+    "id": "motocross-maniacs-2",
+    "game": "Motocross Maniacs 2 (USA)",
+    "genre": "Motorcycle trials"
+  },
+  {
+    "id": "tony-hawks-pro-skater-2",
+    "game": "Tony Hawk's Pro Skater 2 (USA, Europe)",
+    "genre": "Skateboarding"
+  },
+  {
+    "id": "dave-mirra-freestyle-bmx",
+    "game": "Dave Mirra Freestyle BMX (USA, Europe)",
+    "genre": "BMX"
+  },
+  {
+    "id": "boarder-zone",
+    "game": "Boarder Zone (USA)",
+    "genre": "Snowboarding"
+  },
+  {
+    "id": "nba-jam-2001",
+    "game": "NBA Jam 2001 (USA, Europe)",
+    "genre": "Basketball"
+  },
+  {
+    "id": "nhl-2000",
+    "game": "NHL 2000 (USA, Europe) (SGB Enhanced) (GB Compatible)",
+    "genre": "Ice hockey"
+  },
+  {
+    "id": "fifa-2000",
+    "game": "FIFA 2000 (USA, Europe) (SGB Enhanced) (GB Compatible)",
+    "genre": "Soccer"
+  },
+  {
+    "id": "espn-international-track-and-field",
+    "game": "ESPN International Track & Field (USA)",
+    "genre": "Athletics"
+  },
+  {
+    "id": "pro-pool",
+    "game": "Pro Pool (USA) (En,Fr,De)",
+    "genre": "Billiards"
+  },
+  {
+    "id": "dropzone",
+    "game": "Dropzone (Europe) (GB Compatible)",
+    "genre": "Horizontal shooter"
+  },
+  {
+    "id": "magical-tetris-challenge",
+    "game": "Magical Tetris Challenge (USA)",
+    "genre": "Falling-block puzzle"
+  },
+  {
+    "id": "pocket-bomberman",
+    "game": "Pocket Bomberman (USA, Europe) (SGB Enhanced) (GB Compatible)",
+    "genre": "Arcade platformer"
+  },
+  {
+    "id": "sgt-rock-on-the-frontline",
+    "game": "Sgt. Rock - On the Frontline (USA)",
+    "genre": "Run and gun"
+  },
+  {
+    "id": "wacky-races",
+    "game": "Wacky Races (USA) (En,Fr,Es)",
+    "genre": "Kart racing"
+  },
+  {
+    "id": "burgertime-in-bedrock",
+    "game": "Flintstones, The - Burgertime in Bedrock (USA)",
+    "genre": "Arcade platformer"
+  },
+  {
+    "id": "hot-wheels-stunt-track-driver",
+    "game": "Hot Wheels - Stunt Track Driver (USA, Europe) (SGB Enhanced) (GB Compatible)",
+    "genre": "Stunt racing"
+  },
+  {
+    "id": "international-karate-2000",
+    "game": "International Karate 2000 (Europe)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "puchi-carat",
+    "game": "Puchi Carat (Europe) (SGB Enhanced) (GB Compatible)",
+    "genre": "Brick breaker"
+  },
+  {
+    "id": "snoopy-tennis",
+    "game": "Snoopy Tennis (USA) (En,Fr,Es)",
+    "genre": "Tennis"
+  },
+  {
+    "id": "ms-pac-man",
+    "game": "Ms. Pac-Man - Special Color Edition (USA) (SGB Enhanced) (GB Compatible)",
+    "genre": "Maze"
+  },
+  {
+    "id": "pocket-puyo-puyo-sun",
+    "game": "Pocket Puyo Puyo Sun (Japan) (SGB Enhanced) (GB Compatible)",
+    "genre": "Puzzle"
+  },
+  {
+    "id": "return-of-the-ninja",
+    "game": "Return of the Ninja (USA)",
+    "genre": "Action"
+  },
+  {
+    "id": "daffy-duck",
+    "game": "Daffy Duck - Fowl Play (USA, Europe) (GB Compatible)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "cruisn-exotica",
+    "game": "Cruis'n Exotica (USA)",
+    "genre": "Arcade racing"
+  },
+  {
+    "id": "rainbow-islands",
+    "game": "Rainbow Islands (Europe) (En,Fr,De,Es,It)",
+    "genre": "Arcade platformer"
+  }
+]

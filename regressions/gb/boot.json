@@ -1,0 +1,3816 @@
+{
+  "version": 1,
+  "frames": 600,
+  "reference_options": [
+    "gambatte_gb_colorization=internal",
+    "gambatte_gb_internal_palette=GB - DMG",
+    "gambatte_gbc_color_correction=disabled",
+    "gambatte_audio_resampler=sinc"
+  ],
+  "cases": [
+    {
+      "id": "boot-10c558e044ffa19f8a86",
+      "content": "roms/3 Choume no Tama - Tama and Friends - 3 Choume Obake Panic!! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b03c1d02c9e3a0db1886",
+      "content": "roms/3-pun Yosou - Umaban Club (Japan).gb.zst"
+    },
+    {
+      "id": "boot-cd3db6a8ae0083291c54",
+      "content": "roms/4-in-1 Fun Pak (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-ab361f0a8711627f22e3",
+      "content": "roms/4-in-1 Funpak - Volume II (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-13c1747e3e00c7db07b8",
+      "content": "roms/A-mazing Tater (USA).gb.zst"
+    },
+    {
+      "id": "boot-153314620f8760ad7000",
+      "content": "roms/Aa Harimanada (Japan).gb.zst"
+    },
+    {
+      "id": "boot-104bb63868449a90e671",
+      "content": "roms/Addams Family, The (USA).gb.zst"
+    },
+    {
+      "id": "boot-ac45c20fff6c194798d4",
+      "content": "roms/Addams Family, The - Pugsley's Scavenger Hunt (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-6375a264914b19b8b4f9",
+      "content": "roms/Adventures of Lolo (Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-dd450cc9b7f0af4ada57",
+      "content": "roms/Adventures of Rocky and Bullwinkle and Friends, The (USA).gb.zst"
+    },
+    {
+      "id": "boot-247be62cb92171fd92d4",
+      "content": "roms/Adventures of Star Saver, The (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-7b29e587c179d2136419",
+      "content": "roms/Aerostar (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-6e664115b9a09e3362c5",
+      "content": "roms/After Burst (Japan).gb.zst"
+    },
+    {
+      "id": "boot-69119d48ffaef58252be",
+      "content": "roms/Akazukin Chacha (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-362721de51bb8e92732e",
+      "content": "roms/Aladdin (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-2e8c53cfb4b36471a9ed",
+      "content": "roms/Alfred Chicken (USA).gb.zst"
+    },
+    {
+      "id": "boot-a3565d396efc15d7cafc",
+      "content": "roms/Alien 3 (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-70e9df95778fe74a6936",
+      "content": "roms/Alien Olympics (Europe).gb.zst"
+    },
+    {
+      "id": "boot-e42e343f7fee0699aba8",
+      "content": "roms/Alien vs Predator - The Last of His Clan (USA).gb.zst"
+    },
+    {
+      "id": "boot-f81443d438963c65eadd",
+      "content": "roms/All-Star Baseball 99 (USA).gb.zst"
+    },
+    {
+      "id": "boot-35b176ea3e4037c3c60c",
+      "content": "roms/Altered Space - A 3-D Alien Adventure (USA).gb.zst"
+    },
+    {
+      "id": "boot-8d19c43981d77a8392ca",
+      "content": "roms/Amazing Penguin (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-4b093006d4ad09f332fe",
+      "content": "roms/Amazing Spider-Man, The (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-19095593720007d233e6",
+      "content": "roms/America Oudan Ultra Quiz (Japan).gb.zst"
+    },
+    {
+      "id": "boot-a364ff84cbdffc251207",
+      "content": "roms/America Oudan Ultra Quiz Part 2 (Japan) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-f82e44157999da9a8031",
+      "content": "roms/America Oudan Ultra Quiz Part 3 - Champion Taikai (Japan).gb.zst"
+    },
+    {
+      "id": "boot-f48ee013ec30538a4315",
+      "content": "roms/America Oudan Ultra Quiz Part 4 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-637c39b95a042826c5bf",
+      "content": "roms/Amida (Japan).gb.zst"
+    },
+    {
+      "id": "boot-effb18b382ee739aecd8",
+      "content": "roms/Animal Breeder (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-ee35e3e8451a5aa556bf",
+      "content": "roms/Animal Breeder 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-b435938d9d554e070619",
+      "content": "roms/Animaniacs (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-c711dcf611f07cf38b37",
+      "content": "roms/Another Bible (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-dc8c68ab4b5d578e9ecb",
+      "content": "roms/Aoki Densetsu Shoot! (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-8f28c1fb60c15fae4617",
+      "content": "roms/Arcade Classic No. 1 - Asteroids & Missile Command (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-72592b4a905f7bdea00f",
+      "content": "roms/Arcade Classic No. 2 - Centipede & Millipede (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-f036b3948670f4a452d0",
+      "content": "roms/Arcade Classic No. 3 - Galaga & Galaxian (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a40a9a55e31ba87002ad",
+      "content": "roms/Arcade Classic No. 4 - Defender & Joust (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-bbe8d36fb0d4aee3a3d4",
+      "content": "roms/Arcade Classics - Super Breakout & Battlezone (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9372305cb8f6894e09e2",
+      "content": "roms/Aretha (Japan).gb.zst"
+    },
+    {
+      "id": "boot-ce44d04ff9e13eecdc20",
+      "content": "roms/Aretha II (Japan).gb.zst"
+    },
+    {
+      "id": "boot-4fc0ee1944f6aa0d357f",
+      "content": "roms/Aretha III (Japan).gb.zst"
+    },
+    {
+      "id": "boot-75b8d351ac7de496762c",
+      "content": "roms/Asmik-kun World 2 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-7e16034e46285e084f47",
+      "content": "roms/Asterix & Obelix (Spain) (En,Es) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-44ca206e52a0d8a94070",
+      "content": "roms/Asterix (Europe) (En,Fr,De,Es,It).gb.zst"
+    },
+    {
+      "id": "boot-1f28df89266b60fc29ba",
+      "content": "roms/Astro Rabby (Japan).gb.zst"
+    },
+    {
+      "id": "boot-6b02eaafb46c0abdf0af",
+      "content": "roms/Atomic Punk (USA).gb.zst"
+    },
+    {
+      "id": "boot-2e93692b4d22e7c1cbf6",
+      "content": "roms/Attack of the Killer Tomatoes (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-362af6e3412692809c97",
+      "content": "roms/Ayakashi no Shiro (Japan).gb.zst"
+    },
+    {
+      "id": "boot-32fcfc71db5f7f66bbc4",
+      "content": "roms/Bakenou TV '94 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-c999529352f373b435f9",
+      "content": "roms/Bakenou V3 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-884a10a81f1d2b74c7e6",
+      "content": "roms/Bakuchou Retrieve Master (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-523c076ba65e19b54403",
+      "content": "roms/Bakuchou Retsuden Shou - Hyper Fishing (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-707b01ebe54ac18c9cac",
+      "content": "roms/Banishing Racer (Japan).gb.zst"
+    },
+    {
+      "id": "boot-8d083fa062e001d295bc",
+      "content": "roms/Barbie - Game Girl (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-313ad8991221491fff03",
+      "content": "roms/Bart Simpson's Escape from Camp Deadly (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-3108bb548c1d77cefb78",
+      "content": "roms/Bases Loaded (USA).gb.zst"
+    },
+    {
+      "id": "boot-fb54fea0b3efed06ca47",
+      "content": "roms/Bass Fishing Tatsujin Techou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-819d1afebfaf80dc843a",
+      "content": "roms/Batman - Return of the Joker (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-3625da6e1488847c9bb6",
+      "content": "roms/Batman - The Animated Series (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-368fe7cba0e0c3b3bbf3",
+      "content": "roms/Batman Forever (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-70d444a8443be6e97bfa",
+      "content": "roms/Battle Arena Toshinden (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-98d75fe1ddebc8984da3",
+      "content": "roms/Battle Crusher (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-05bf3c52c1e3a027fc7c",
+      "content": "roms/Battle Dodge Ball (Japan).gb.zst"
+    },
+    {
+      "id": "boot-fc9ccd04579c5d07eaac",
+      "content": "roms/Battle Pingpong (Japan).gb.zst"
+    },
+    {
+      "id": "boot-426f7221b135e74b956b",
+      "content": "roms/Battle Space (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9bf180d4ed4058d3f21d",
+      "content": "roms/Battle of Kingdom (Japan).gb.zst"
+    },
+    {
+      "id": "boot-674473c3977a98bddbb0",
+      "content": "roms/Battle of Olympus, The (Europe) (En,Fr,De,Es,It).gb.zst"
+    },
+    {
+      "id": "boot-00e3dc5f8c3c80a692e4",
+      "content": "roms/BattleCity (Japan).gb.zst"
+    },
+    {
+      "id": "boot-cd2bc820f446c3835472",
+      "content": "roms/Battleship (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-771b07d2e27fc8162a67",
+      "content": "roms/Battletoads in Ragnarok's World (USA).gb.zst"
+    },
+    {
+      "id": "boot-bde2cc0b9f4a55bb65ed",
+      "content": "roms/Battletoads-Double Dragon (USA).gb.zst"
+    },
+    {
+      "id": "boot-4075fac382de642d4cfa",
+      "content": "roms/Beavis and Butt-head (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-215d95cc65dae20301b1",
+      "content": "roms/Beethoven (Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-3c4212ff3cb4a5fc6f8d",
+      "content": "roms/Beetlejuice (USA).gb.zst"
+    },
+    {
+      "id": "boot-a4356291420747b6af51",
+      "content": "roms/Best of the Best - Championship Karate (USA).gb.zst"
+    },
+    {
+      "id": "boot-135ac675d76f4037bc8f",
+      "content": "roms/Bikkuri Nekketsu Shin Kiroku! - Dokodemo Kin Medal (Japan).gb.zst"
+    },
+    {
+      "id": "boot-1a0213423ce177f92d8d",
+      "content": "roms/Bill & Ted's Excellent Game Boy Adventure - A Bogus Journey! (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-1b5511dfe5e2d0cc3461",
+      "content": "roms/Bill Elliott's NASCAR Fast Tracks (USA).gb.zst"
+    },
+    {
+      "id": "boot-a49a772f6de8389a7286",
+      "content": "roms/Bionic Battler (USA).gb.zst"
+    },
+    {
+      "id": "boot-95d453793b474ecdcf01",
+      "content": "roms/Bishoujo Senshi Sailor Moon (Japan).gb.zst"
+    },
+    {
+      "id": "boot-53cfe6977d4234de5bc4",
+      "content": "roms/Bishoujo Senshi Sailor Moon R (Japan).gb.zst"
+    },
+    {
+      "id": "boot-475b505210d0087549db",
+      "content": "roms/Black Bass - Lure Fishing (USA).gb.zst"
+    },
+    {
+      "id": "boot-f709420e23b9c9ef484c",
+      "content": "roms/Blaster Master Boy (USA).gb.zst"
+    },
+    {
+      "id": "boot-6420be5693ac5310fb93",
+      "content": "roms/Block Kuzushi GB (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-cedcc437ecbbb29b48df",
+      "content": "roms/Blodia (Japan).gb.zst"
+    },
+    {
+      "id": "boot-3215f77ba91df0fa386c",
+      "content": "roms/Blues Brothers, The (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-9aeafda488c524fb4989",
+      "content": "roms/Blues Brothers, The - Jukebox Adventure (Europe).gb.zst"
+    },
+    {
+      "id": "boot-002d0b77084abfe14b2a",
+      "content": "roms/Bo Jackson - Two Games in One (USA).gb.zst"
+    },
+    {
+      "id": "boot-3c8baa43708659994723",
+      "content": "roms/Boggle Plus (USA).gb.zst"
+    },
+    {
+      "id": "boot-646ae64b7cb2435e4ba6",
+      "content": "roms/Bomb Jack (Europe).gb.zst"
+    },
+    {
+      "id": "boot-5ada7fe4555e0c7ad86b",
+      "content": "roms/Bomberman GB (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-237b8b166c58e315b257",
+      "content": "roms/Bomberman GB 3 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-55f3161d5492b1437636",
+      "content": "roms/Bonk's Revenge (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-c5e681323287ea7ca7d1",
+      "content": "roms/Booby Boys (Japan).gb.zst"
+    },
+    {
+      "id": "boot-7ec89536ef191fa2f227",
+      "content": "roms/Boomer's Adventure in ASMIK World (USA).gb.zst"
+    },
+    {
+      "id": "boot-812e3a1c5f654e08f9b5",
+      "content": "roms/Boulder Dash (Europe).gb.zst"
+    },
+    {
+      "id": "boot-3efd985553ff3f97be26",
+      "content": "roms/Boxxle (USA, Europe) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-d06a6e54904fe354ad26",
+      "content": "roms/Brain Bender (USA).gb.zst"
+    },
+    {
+      "id": "boot-f8a886e01b66b65962b9",
+      "content": "roms/Brain Drain (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9040bd15b47efe5ad2ab",
+      "content": "roms/Bram Stoker's Dracula (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-0bcd8b3f57112b9e937b",
+      "content": "roms/Bubble Bobble Part 2 (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-3e692773789a7643620a",
+      "content": "roms/Bubble Ghost (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-6aee1042be10e23c741b",
+      "content": "roms/Bubsy II (USA).gb.zst"
+    },
+    {
+      "id": "boot-4fa37ecabc272f53384b",
+      "content": "roms/Bugs Bunny Crazy Castle 2, The (USA).gb.zst"
+    },
+    {
+      "id": "boot-c51d1ad37249db7dd5b4",
+      "content": "roms/Bugs Bunny Crazy Castle, The (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-68cbde67e1cacf529bc7",
+      "content": "roms/Burai Fighter Deluxe (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-f867708842e126575096",
+      "content": "roms/BurgerTime Deluxe (World).gb.zst"
+    },
+    {
+      "id": "boot-14713c8ad08a49bf386c",
+      "content": "roms/Burning Paper (Japan).gb.zst"
+    },
+    {
+      "id": "boot-cc7291bd48325a48fc2f",
+      "content": "roms/Bust-A-Move 3 DX (Europe).gb.zst"
+    },
+    {
+      "id": "boot-70b5a516a1529454cc61",
+      "content": "roms/Buster Bros. (USA).gb.zst"
+    },
+    {
+      "id": "boot-6b58c6d1d4d440d277d0",
+      "content": "roms/Caesars Palace (USA) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-4d1267d3e36ea5c30e8e",
+      "content": "roms/Capcom Quiz - Hatena no Daibouken (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c49859441ea9a82d2c2e",
+      "content": "roms/Captain America and the Avengers (USA).gb.zst"
+    },
+    {
+      "id": "boot-75c6e4816b8abf0bddbc",
+      "content": "roms/Captain Tsubasa J - Zenkoku Seiha e no Chousen (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-35ea9784d48762e58059",
+      "content": "roms/Captain Tsubasa VS (Japan).gb.zst"
+    },
+    {
+      "id": "boot-bfedb78bfe47569204e7",
+      "content": "roms/Card Game (Japan).gb.zst"
+    },
+    {
+      "id": "boot-e7a67449a26074844d82",
+      "content": "roms/Casino FunPak (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-01ea9257dee1cb4067d3",
+      "content": "roms/Casper (USA).gb.zst"
+    },
+    {
+      "id": "boot-c57fe2d6f6f16c671cc4",
+      "content": "roms/Castelian (USA).gb.zst"
+    },
+    {
+      "id": "boot-732eb3a9c989abf8e548",
+      "content": "roms/Castle Quest (Europe).gb.zst"
+    },
+    {
+      "id": "boot-35e3ab9c7f51226323bf",
+      "content": "roms/Cave Noire (Japan).gb.zst"
+    },
+    {
+      "id": "boot-ea34ead582d98279b739",
+      "content": "roms/Chachamaru Boukenki 3 - Abyss no Tou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-f76a87bd804b9104d4ef",
+      "content": "roms/Chachamaru Panic (Japan).gb.zst"
+    },
+    {
+      "id": "boot-3868bb5cb26c0015ca37",
+      "content": "roms/Chalvo 55 - Super Puzzle Action (Japan).gb.zst"
+    },
+    {
+      "id": "boot-dd7ec02eebbebc884617",
+      "content": "roms/Championship Pool (USA).gb.zst"
+    },
+    {
+      "id": "boot-3e0f16df766f840eab92",
+      "content": "roms/Chessmaster, The (USA) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-dd260c077b1492d578fe",
+      "content": "roms/Chibi Maruko-chan - Maruko Deluxe Theater (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-f79a572128ec59ac9853",
+      "content": "roms/Chibi Maruko-chan - Okozukai Daisakusen! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c6efb89394fc409019f0",
+      "content": "roms/Chibi Maruko-chan 2 - Deluxe Maruko World (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b80df9a79f56ccd4eb44",
+      "content": "roms/Chibi Maruko-chan 3 - Mezase! Game Taishou no Maki (Japan).gb.zst"
+    },
+    {
+      "id": "boot-adc8b063f8fe2211fc6b",
+      "content": "roms/Chibi Maruko-chan 4 - Kore ga Nihon Da yo! Ouji-sama (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c2ccbafbcc760a02cc17",
+      "content": "roms/Chiki Chiki Machine Mou Race (Japan).gb.zst"
+    },
+    {
+      "id": "boot-f700fb5ca95906c9e3f3",
+      "content": "roms/Chiki Chiki Tengoku (Japan).gb.zst"
+    },
+    {
+      "id": "boot-a6fa8c26f7b24b624d63",
+      "content": "roms/Chikyuu Kaihou Gun ZAS (Japan) (En).gb.zst"
+    },
+    {
+      "id": "boot-56f1fcd80b55ca749ebb",
+      "content": "roms/Choplifter II - Rescue & Survive (USA).gb.zst"
+    },
+    {
+      "id": "boot-5859fb09f5462034176b",
+      "content": "roms/Choplifter III (Europe).gb.zst"
+    },
+    {
+      "id": "boot-3e61c467612ae1d66286",
+      "content": "roms/Chou Mashin Eiyuu Den Wataru - Mazekko Monster (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-18cbae5840d23772807c",
+      "content": "roms/Chou Mashin Eiyuu Den Wataru - Mazekko Monster 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-abc2724d7f766a33a2ca",
+      "content": "roms/Chousoku Spinner (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-05da604597bc8c021158",
+      "content": "roms/Chuck Rock (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-0fd22145a9d89cf70ee4",
+      "content": "roms/Cliffhanger (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-f4bc0d15ca0a5356a709",
+      "content": "roms/Collection Pocket (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-25082d4c0b54967e4644",
+      "content": "roms/College Slam (USA).gb.zst"
+    },
+    {
+      "id": "boot-17eaf1eb44a876861379",
+      "content": "roms/Cool Ball (USA).gb.zst"
+    },
+    {
+      "id": "boot-1f68a14ad0862b166d84",
+      "content": "roms/Cool Hand (Europe).gb.zst"
+    },
+    {
+      "id": "boot-127cbbb8d18f80e08abd",
+      "content": "roms/Cool Spot (USA).gb.zst"
+    },
+    {
+      "id": "boot-e2d0557a1bc5036db52a",
+      "content": "roms/Cool World (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-096fc6bb55530321be18",
+      "content": "roms/Cosmo Tank (USA).gb.zst"
+    },
+    {
+      "id": "boot-33378a47207966e4896b",
+      "content": "roms/Crayon Shin-chan - Ora no Gokigen Collection (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-103bbe943ef321f48545",
+      "content": "roms/Crayon Shin-chan - Ora to Shiro wa Otomodachi Da yo (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d2692d95613ec1210f04",
+      "content": "roms/Crayon Shin-chan 2 - Ora to Wanpaku Gokko Dazo (Japan).gb.zst"
+    },
+    {
+      "id": "boot-5100195875eb8a7f87e2",
+      "content": "roms/Crayon Shin-chan 3 - Ora no Gokigen Athletic (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b5a93083196f49c0a58c",
+      "content": "roms/Crayon Shin-chan 4 - Ora no Itazura Daihenshin (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-35d1959fc7b3ac5233d5",
+      "content": "roms/Crystal Quest (USA).gb.zst"
+    },
+    {
+      "id": "boot-7d09203d35f0668957e8",
+      "content": "roms/Cult Jump (Japan).gb.zst"
+    },
+    {
+      "id": "boot-a44e4403a0c9b6495713",
+      "content": "roms/Cult Master - Ultraman ni Miserarete (Japan).gb.zst"
+    },
+    {
+      "id": "boot-353ee9f730b2fbdff7ed",
+      "content": "roms/CutThroat Island (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-41c579f65e5a2fa9f91d",
+      "content": "roms/Cyraid (USA).gb.zst"
+    },
+    {
+      "id": "boot-ede98fb07869cc4cae8c",
+      "content": "roms/DX Bakenou Z (Japan) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-615aad60528397fab676",
+      "content": "roms/Daedalian Opus (USA).gb.zst"
+    },
+    {
+      "id": "boot-35b501bb6add8b7ef952",
+      "content": "roms/Daffy Duck (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-611aea2715a9e5d2ba3d",
+      "content": "roms/Dai-2-ji Super Robot Taisen G (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-77549c02b0d201807b71",
+      "content": "roms/Daikaijuu Monogatari - The Miracle of the Zone (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-59e339f82de41efca8df",
+      "content": "roms/Daiku no Gen-san - Robot Teikoku no Yabou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-a903989f7c01305df0ad",
+      "content": "roms/Daisenryaku (Japan).gb.zst"
+    },
+    {
+      "id": "boot-3b4d4173d8f47deb13d5",
+      "content": "roms/Darkman (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-c4d18f5a338c6264b7bd",
+      "content": "roms/David Crane's The Rescue of Princess Blobette (USA).gb.zst"
+    },
+    {
+      "id": "boot-4bdaf1869b027eea4555",
+      "content": "roms/Days of Thunder (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-fbb8f16d72623c6ee68f",
+      "content": "roms/Dead Heat Scramble (USA).gb.zst"
+    },
+    {
+      "id": "boot-9d20c21029ad808289ce",
+      "content": "roms/Dennis the Menace (USA).gb.zst"
+    },
+    {
+      "id": "boot-f2dd27807f562904d406",
+      "content": "roms/Desert Strike - Return to the Gulf (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-89d673bd3e9fddfbd660",
+      "content": "roms/Dexterity (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-82736b49b4177b85b533",
+      "content": "roms/Dick Tracy (USA).gb.zst"
+    },
+    {
+      "id": "boot-6052b6623eb0b10cf4e8",
+      "content": "roms/Dino Breeder (Japan) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-3fcdb025e652fb8d9a41",
+      "content": "roms/Dino Breeder 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-454c23debf50bfcb386c",
+      "content": "roms/Dirty Racing (Japan).gb.zst"
+    },
+    {
+      "id": "boot-f623bc52b91a666a107d",
+      "content": "roms/Dodge Boy (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9f79afc790ebdddab263",
+      "content": "roms/Donkey Kong Land 2 (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-4ce3daac02e8d344b77c",
+      "content": "roms/Donkey Kong Land III (USA, Europe) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-c22300847f6eeb5c304d",
+      "content": "roms/Doraemon - Taiketsu HimitsuDougu!! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b44bccd347ac7390a784",
+      "content": "roms/Doraemon 2 - Animal Planet Densetsu (Japan).gb.zst"
+    },
+    {
+      "id": "boot-f54c85063c9962afd21c",
+      "content": "roms/Doraemon Kart (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-bc30a82b7f49b9531530",
+      "content": "roms/Doraemon no Game Boy de Asobouyo Deluxe 10 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-adf2d46a20da582c5542",
+      "content": "roms/Doraemon no Study Boy 1 - Shou 1 Kokugo Kanji (Japan).gb.zst"
+    },
+    {
+      "id": "boot-ae181879f5e18316bad9",
+      "content": "roms/Doraemon no Study Boy 2 - Shou 1 Sansuu Keisan (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c6ad011bc3eb77f64da1",
+      "content": "roms/Doraemon no Study Boy 3 - Ku Ku Master (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9b1c13590185dbfe7bf1",
+      "content": "roms/Doraemon no Study Boy 4 - Shou ni Kokugo Kanji (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b0b17b6f01a810ec6a96",
+      "content": "roms/Doraemon no Study Boy 5 - Shou 2 Sansuu Keisan (Japan).gb.zst"
+    },
+    {
+      "id": "boot-24068077c9750e841d14",
+      "content": "roms/Doraemon no Study Boy 6 - Gakushuu Kanji Master 1006 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-0650b7f85361444b97a3",
+      "content": "roms/Double Dragon 3 - The Arcade Game (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-8ce2fe5c04146f5c0927",
+      "content": "roms/Double Yakuman (Japan).gb.zst"
+    },
+    {
+      "id": "boot-258350f98397c2bd0dcf",
+      "content": "roms/Double Yakuman II (Japan).gb.zst"
+    },
+    {
+      "id": "boot-80c8b815aa7142aaefd2",
+      "content": "roms/Double Yakuman Jr. (Japan).gb.zst"
+    },
+    {
+      "id": "boot-2e818b9fc1c19e236013",
+      "content": "roms/Downtown - Nekketsu Koushinkyoku - Dokodemo Daiundoukai (Japan).gb.zst"
+    },
+    {
+      "id": "boot-2b9fdec1ab4da94934cf",
+      "content": "roms/Downtown Special - Kunio-kun no Jidaigeki Da yo Zenin Shuugou! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-f0b5e0d011f00db6e445",
+      "content": "roms/Dr. Franken (USA).gb.zst"
+    },
+    {
+      "id": "boot-0a8c3e5ae7fb6dfaafe6",
+      "content": "roms/Dr. Franken II (USA, Europe) (En,Fr,De,Es,It,Nl,Sv).gb.zst"
+    },
+    {
+      "id": "boot-45d9efa63ce74b83cdb7",
+      "content": "roms/Dragon Ball Z - Gokuu Gekitouden (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-8ee2ea0c874d0a99763e",
+      "content": "roms/Dragon Ball Z - Gokuu Hishouden (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a103f2fff5f29b4a659d",
+      "content": "roms/Dragon Slayer Gaiden - Nemuri no Oukan (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9121037436d0c64edb68",
+      "content": "roms/Dragon Slayer I (Japan).gb.zst"
+    },
+    {
+      "id": "boot-2087b3f75b28549d8360",
+      "content": "roms/Dragon's Lair - The Legend (USA).gb.zst"
+    },
+    {
+      "id": "boot-ecfe8aeb0d26bbb46a1f",
+      "content": "roms/DragonHeart (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-d21d579dc3845495c91d",
+      "content": "roms/Dropzone (Europe).gb.zst"
+    },
+    {
+      "id": "boot-f740f470405d51b0ba16",
+      "content": "roms/Druaga no Tou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-62e1f27b292f0359ac2d",
+      "content": "roms/DuckTales 2 (USA).gb.zst"
+    },
+    {
+      "id": "boot-34fdb495a89478156827",
+      "content": "roms/Dungeon Land (Japan).gb.zst"
+    },
+    {
+      "id": "boot-a0a41b356ffa59edb9da",
+      "content": "roms/Earthworm Jim (USA).gb.zst"
+    },
+    {
+      "id": "boot-c484fe43b1b8141c0caf",
+      "content": "roms/Elite Soccer (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-7d7c86553cb47cafe936",
+      "content": "roms/Extra Bases (USA).gb.zst"
+    },
+    {
+      "id": "boot-ea57c5d838e7ff69a621",
+      "content": "roms/F-15 Strike Eagle (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-68921b7ce78558c48d34",
+      "content": "roms/F1 Pole Position (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-8c142dbdce175b928c4d",
+      "content": "roms/FIFA - Road to World Cup 98 (Europe) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-0e16303b2c3186306f7a",
+      "content": "roms/FIFA International Soccer (USA, Europe) (En,Fr,De,Es) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-057898fbbffdc9e7f1d2",
+      "content": "roms/FIFA Soccer 96 (USA, Europe) (En,Fr,De,Es) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-eca5159c69b70b716599",
+      "content": "roms/FIFA Soccer 97 (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-32bb758483efb6f0e383",
+      "content": "roms/Faceball 2000 (USA).gb.zst"
+    },
+    {
+      "id": "boot-9981e654a9e9173daf5d",
+      "content": "roms/Family Jockey (Japan).gb.zst"
+    },
+    {
+      "id": "boot-1926b05af4fbb410257f",
+      "content": "roms/Family Jockey 2 - Meiba no Kettou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d255e1d9794ce4ea40ed",
+      "content": "roms/Famista 2 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9b3cfe76ec295d26b750",
+      "content": "roms/Famista 3 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-accb199fb5b79846df8b",
+      "content": "roms/Fastest Lap (USA).gb.zst"
+    },
+    {
+      "id": "boot-c75b61505f6ab4c235f4",
+      "content": "roms/Ferrari Grand Prix Challenge (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-9c562e4cbd7fac46559f",
+      "content": "roms/Fidgetts, The (USA, Europe) (En,Fr,De,Es,It,Nl,Sv).gb.zst"
+    },
+    {
+      "id": "boot-8fa1b7d2a5b337067c03",
+      "content": "roms/Fighting Simulator 2 in 1 - Flying Warriors (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-63af75a13be937dbd2f7",
+      "content": "roms/Final Fantasy Legend III (USA).gb.zst"
+    },
+    {
+      "id": "boot-596c23eba319b926666f",
+      "content": "roms/Final Fantasy Legend, The (USA).gb.zst"
+    },
+    {
+      "id": "boot-ea37b848d222633a8e11",
+      "content": "roms/Final Reverse (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b66677f6fb9f0d14043b",
+      "content": "roms/Fire Fighter (Europe).gb.zst"
+    },
+    {
+      "id": "boot-d8f2241c31ea1e34ca4b",
+      "content": "roms/Fish Dude (USA).gb.zst"
+    },
+    {
+      "id": "boot-0f2a7656f5ff975ff573",
+      "content": "roms/Fist of the North Star (USA).gb.zst"
+    },
+    {
+      "id": "boot-497950e779b569228fe1",
+      "content": "roms/Flappy Special (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d3a7f34d76747646fe6f",
+      "content": "roms/Flash, The (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-15ba26b2ba5703899286",
+      "content": "roms/Fleet Commander VS. (Japan).gb.zst"
+    },
+    {
+      "id": "boot-45ed3d407bb89c5b8a84",
+      "content": "roms/Flintstones, The (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-99e2d6461b57669efdc7",
+      "content": "roms/Flintstones, The - King Rock Treasure Island (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-20a10ab77f39a5b3361d",
+      "content": "roms/Football International (Europe).gb.zst"
+    },
+    {
+      "id": "boot-27e5c5038e32cf5ec4a6",
+      "content": "roms/Foreman for Real (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-ebfe1b2c9c2e2761b5f2",
+      "content": "roms/Frank Thomas Big Hurt Baseball (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-9e83367e6bc401e9a244",
+      "content": "roms/Franky, Joe & Dirk - On the Tiles (Europe) (En,Fr,De,Es,It,Nl).gb.zst"
+    },
+    {
+      "id": "boot-67ed9855196e11e22016",
+      "content": "roms/Frisky Tom (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-b587e9539ef9ee14edc9",
+      "content": "roms/Frogger (USA).gb.zst"
+    },
+    {
+      "id": "boot-19b9059641cc0d6a031a",
+      "content": "roms/From TV Animation Slam Dunk - Gakeppuchi no Kesshou League (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-6b406c7b7d392b0aa7c5",
+      "content": "roms/From TV Animation Slam Dunk 2 - Zenkoku e no Tip Off (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-15301270ceaf74b4674e",
+      "content": "roms/Fushigi no Dungeon - Fuurai no Shiren GB - Tsukikage Mura no Kaibutsu (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-d2d5a0dedeee39b36a8a",
+      "content": "roms/G Arms - Operation Gundam (Japan).gb.zst"
+    },
+    {
+      "id": "boot-4b666786eaba2fbfa9ae",
+      "content": "roms/GB Genjin Land - Viva! Chikkun Oukoku (Japan).gb.zst"
+    },
+    {
+      "id": "boot-5641df7deeee3cdd6182",
+      "content": "roms/GB Pachi-Slot Hisshouhou! Jr. (Japan).gb.zst"
+    },
+    {
+      "id": "boot-a9f2d51b53b3306c176f",
+      "content": "roms/GBKiss Mini Games (Japan).gb.zst"
+    },
+    {
+      "id": "boot-73fb0ebd35360d029a4e",
+      "content": "roms/GI King! - Sanbiki no Yosouya (Japan).gb.zst"
+    },
+    {
+      "id": "boot-1a1521b3723fb2084c3c",
+      "content": "roms/Game Boy Gallery - 5 Games in 1 (Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-8adab609cf04849681e3",
+      "content": "roms/Game Boy Gallery 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-f3c6447841b8126dae88",
+      "content": "roms/Game Boy Wars (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d1dc292047761fac5b7e",
+      "content": "roms/Game Boy Wars Turbo (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-0893690727c28808c0d7",
+      "content": "roms/Game Boy Wars Turbo - Famitsu Version (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-ffbe43e2722faf63d79e",
+      "content": "roms/Game de Hakken!! Tamagotchi - Osutchi to Mesutchi (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-76e722bda0f05430c0a4",
+      "content": "roms/Game de Hakken!! Tamagotchi 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-896b04b5dbd205d86e0c",
+      "content": "roms/Game of Harmony, The (USA).gb.zst"
+    },
+    {
+      "id": "boot-8255443d0b7245c43c37",
+      "content": "roms/Gamera - Daikaijuu Kuuchuu Kessen (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-3ab177f3a6755bedfc9e",
+      "content": "roms/Ganbare Goemon - Sarawareta Ebisumaru (Japan).gb.zst"
+    },
+    {
+      "id": "boot-5111b894073f50339407",
+      "content": "roms/Ganso!! Yancha Maru (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c240d325132abb520ed6",
+      "content": "roms/Gauntlet II (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-09f8002cdb3b849e96c7",
+      "content": "roms/Gear Works (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-3c4d31d3c8c243290847",
+      "content": "roms/Gegege no Kitarou - Youkai Souzoushu Arawaru! (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-f7e9fd3185f539f3bd79",
+      "content": "roms/Gekitou Power Modeller (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a611a523acc86ccef48b",
+      "content": "roms/Gem Gem (Japan).gb.zst"
+    },
+    {
+      "id": "boot-5a14f2a29e6d098628d1",
+      "content": "roms/Genjin Cottsu (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-57208504c944c8813294",
+      "content": "roms/Genki Bakuhatsu Gambaruger (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c7ee6e66293b331ce400",
+      "content": "roms/George Foreman's KO Boxing (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-7e8b040cd04cb7121fd8",
+      "content": "roms/Gerry Anderson's Thunderbirds (Japan).gb.zst"
+    },
+    {
+      "id": "boot-7189f0c408675fb58196",
+      "content": "roms/Getaway, The - High Speed II (USA).gb.zst"
+    },
+    {
+      "id": "boot-3310311273ffb5fe5ee3",
+      "content": "roms/Ghostbusters II (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-8d937b1b9f08e9e0bae1",
+      "content": "roms/Ginga - Card & Puzzle Collection (Japan) (En,Ja).gb.zst"
+    },
+    {
+      "id": "boot-cc6fc077f551683784e3",
+      "content": "roms/Go Go Ackman (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-cb4c77e5fd33ce46da8c",
+      "content": "roms/Go! Go! Hitchhike (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a4827adcea3f34f043a1",
+      "content": "roms/Go! Go! Tank (USA).gb.zst"
+    },
+    {
+      "id": "boot-88b489a24fabbf77a05b",
+      "content": "roms/Goal! (USA).gb.zst"
+    },
+    {
+      "id": "boot-db3888a3f2e60ce75c65",
+      "content": "roms/God Medicine - Fantasy Sekai no Tanjou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-28e90c03ddd79b235295",
+      "content": "roms/God Medicine - Fukkokuban (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-fa8fe5bed9d6a7be096c",
+      "content": "roms/Godzilla (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-82b54a1b2dd8a7ad6274",
+      "content": "roms/Golf (World).gb.zst"
+    },
+    {
+      "id": "boot-803ebe7dda11010db0cf",
+      "content": "roms/Goukaku Boy GOLD - Shikakui Atama o Maruku Suru - Joushiki no Sho (Japan) (IE Institute).gb.zst"
+    },
+    {
+      "id": "boot-8968137f32c7087bdce9",
+      "content": "roms/Goukaku Boy GOLD - Shikakui Atama o Maruku Suru - Kanji no Tatsujin (Japan) (IE Institute).gb.zst"
+    },
+    {
+      "id": "boot-c898024eb2cc5e783ad0",
+      "content": "roms/Goukaku Boy GOLD - Shikakui Atama o Maruku Suru - Keisan no Tatsujin (Japan) (IE Institute).gb.zst"
+    },
+    {
+      "id": "boot-e557c2586c8e3da2d1e4",
+      "content": "roms/Goukaku Boy GOLD - Shikakui Atama o Maruku Suru - Nanmon no Sho (Japan) (Imagineer).gb.zst"
+    },
+    {
+      "id": "boot-e23136e63d91a4eb0e4d",
+      "content": "roms/Goukaku Boy GOLD - Shikakui Atama o Maruku Suru - Zukei no Tatsujin (Japan).gb.zst"
+    },
+    {
+      "id": "boot-26cedec4ad884ebf9f63",
+      "content": "roms/Goukaku Boy Series - 99 Nendo Ban Eitango Center 1500 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-5629cc65cb090685b393",
+      "content": "roms/Goukaku Boy Series - Eijukugo Target 1000 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-e1917e427dd44a7d8356",
+      "content": "roms/Goukaku Boy Series - Eiken 2kyuu Level no Kaiwa Hyougen 333 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-188bd44eab9db1b72dfd",
+      "content": "roms/Goukaku Boy Series - Eitango Target 1900 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d2d5f81c0eac9c82ae39",
+      "content": "roms/Goukaku Boy Series - Gakken - Kanyouku Kotowaza 210 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-5dee45d724a7d5415483",
+      "content": "roms/Goukaku Boy Series - Gakken - Rekishi 512 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-e90d709bf71341857cf5",
+      "content": "roms/Goukaku Boy Series - Gakken - Yojijukugo 288 (Japan) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-0eb6c042491fed5a292e",
+      "content": "roms/Goukaku Boy Series - Kirihara Shoten Hinshutsu Eibunpou Gohou Mondai 1000 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-6dafd92cdabd172dc17b",
+      "content": "roms/Goukaku Boy Series - Koukou Nyuushi Derujun - Chuugaku Eijukugo 350 (Japan) (Imagineer).gb.zst"
+    },
+    {
+      "id": "boot-69215e1921cfa1139e04",
+      "content": "roms/Goukaku Boy Series - Koukou Nyuushi Derujun - Chuugaku Eitango 1700 (Japan) (Imagineer).gb.zst"
+    },
+    {
+      "id": "boot-bbb736ed0d84fcb45a7a",
+      "content": "roms/Goukaku Boy Series - Koukou Nyuushi Derujun - Kanji Mondai no Seifuku (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9a86e1781b4389e0d633",
+      "content": "roms/Goukaku Boy Series - Koukou Nyuushi Derujun - Rekishi Nendai Anki Point 240 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-68f4fa725571ae104e66",
+      "content": "roms/Goukaku Boy Series - Koukou Nyuushi Derujun - Rika Anki Point 250 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-5ebbb5b2fa23e2fbdf69",
+      "content": "roms/Goukaku Boy Series - Nihonshi Target 201 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-186b3eeb3ea16f7bcb96",
+      "content": "roms/Goukaku Boy Series - Shikakui Atama o Maruku Suru - Kokugo Battle Hen (Japan) (IE Institute).gb.zst"
+    },
+    {
+      "id": "boot-ec9e5a657f46d77f6d97",
+      "content": "roms/Goukaku Boy Series - Shikakui Atama o Maruku Suru - Rika Battle Hen (Japan) (IE Institute).gb.zst"
+    },
+    {
+      "id": "boot-fe370089ad54bf95e99f",
+      "content": "roms/Goukaku Boy Series - Shikakui Atama o Maruku Suru - Sansuu Battle Hen (Japan) (IE Institute).gb.zst"
+    },
+    {
+      "id": "boot-76535c49e91c652de8d7",
+      "content": "roms/Goukaku Boy Series - Shikakui Atama o Maruku Suru - Shakai Battle Hen (Japan) (IE Institute).gb.zst"
+    },
+    {
+      "id": "boot-a7c0e66101e019e22aec",
+      "content": "roms/Goukaku Boy Series - Shikakui Atama o Maruku Suru - Suuji de Asobou Sansuu Hen (Japan) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-8858fef09ea521b1bf89",
+      "content": "roms/Goukaku Boy Series - Yamakawa Ichimonittou - Nihonshi B Yougo Mondaishuu (Japan).gb.zst"
+    },
+    {
+      "id": "boot-ddb747fcf2d0c7e384b7",
+      "content": "roms/Goukaku Boy Series - Yamakawa Ichimonittou - Sekaishi B Yougo Mondaishuu (Japan).gb.zst"
+    },
+    {
+      "id": "boot-dcffde15e5a45652ffa8",
+      "content": "roms/Goukaku Boy Series - Z-Kai Kyuukyoku no Eigo Koubun 285 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9291721dc525dfbdac75",
+      "content": "roms/Goukaku Boy Series - Z-Kai Kyuukyoku no Eijukugo 1017 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-1b7604882cf5d9ed4ae8",
+      "content": "roms/Goukaku Boy Series - Z-Kai Kyuukyoku no Eitango 1500 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-536842f3ee03904c4c98",
+      "content": "roms/Goukaku Boy Series - Z-Kai Reibun de Oboeru - Chuugaku Eitango 1132 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-3b1c58ca244fe4b69564",
+      "content": "roms/Goukaku Boy Series - Z-Kai Reibun de Oboeru - Kyuukyoku no Kobun Tango (Japan).gb.zst"
+    },
+    {
+      "id": "boot-71ef8a2468fc6fc9c030",
+      "content": "roms/Grander Musashi RV (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-e5e1206686e158626f0e",
+      "content": "roms/Great Greed (USA).gb.zst"
+    },
+    {
+      "id": "boot-d3f47d58c5fc02fe7282",
+      "content": "roms/Gremlins 2 - The New Batch (World).gb.zst"
+    },
+    {
+      "id": "boot-1b898d3a0083b89e7726",
+      "content": "roms/HAL Wrestling (USA).gb.zst"
+    },
+    {
+      "id": "boot-3b878f3c025cb00d1623",
+      "content": "roms/Hammerin' Harry (Europe).gb.zst"
+    },
+    {
+      "id": "boot-8dcae6a8a472f286e100",
+      "content": "roms/Harvest Moon GB (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a0f8a3cbcb413d365f2a",
+      "content": "roms/Hatris (Japan, USA) (En).gb.zst"
+    },
+    {
+      "id": "boot-cc2eac86dd270857eb57",
+      "content": "roms/Hayaoshi Quiz - Ouza Ketteisen (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-f0c2f38a33595467904e",
+      "content": "roms/Heavyweight Championship Boxing (USA).gb.zst"
+    },
+    {
+      "id": "boot-67bf8a3de523a11bece5",
+      "content": "roms/Heiankyo Alien (USA).gb.zst"
+    },
+    {
+      "id": "boot-d481349f2c77de9d4ae4",
+      "content": "roms/Heisei Tensai Bakabon (Japan).gb.zst"
+    },
+    {
+      "id": "boot-a2d0282defc9cfc0932a",
+      "content": "roms/Heracles no Eikou - Ugokidashita Kamigami (Japan).gb.zst"
+    },
+    {
+      "id": "boot-0ed2da589125eb18038e",
+      "content": "roms/Hercules (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a61862fb194f2ef7a56f",
+      "content": "roms/Hero Shuugou!! Pinball Party (Japan).gb.zst"
+    },
+    {
+      "id": "boot-bb72a398a1d9cb17a04f",
+      "content": "roms/Hiden Inyou Kikouhou - Ca Da (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b5c2ba834701f9cae523",
+      "content": "roms/Higashio Osamu Kanshuu Pro Yakyuu Stadium '91 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-e3f832c32cff1983a2fd",
+      "content": "roms/Higashio Osamu Kanshuu Pro Yakyuu Stadium '92 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-3e080ca4a2715f9646ab",
+      "content": "roms/High Stakes Gambling (USA).gb.zst"
+    },
+    {
+      "id": "boot-d697499a9c5353f89bb3",
+      "content": "roms/Hit the Ice - VHL - The Official Video Hockey League (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-0552da75c70b9f665155",
+      "content": "roms/Hitori de Dekirumon! - Cooking Densetsu (Japan).gb.zst"
+    },
+    {
+      "id": "boot-122610d0f4981da6cabe",
+      "content": "roms/Home Alone (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-0db961cab031d57c4134",
+      "content": "roms/Home Alone 2 - Lost in New York (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-60f753611e088c582ce4",
+      "content": "roms/Hon Shougi (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-595be45f7f478b1b5352",
+      "content": "roms/Hong Kong (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d743009203553682280e",
+      "content": "roms/Honmei Boy (Japan).gb.zst"
+    },
+    {
+      "id": "boot-4a1ffb881daa74e042d5",
+      "content": "roms/Honoo no Toukyuuji - Dodge Danpei (Japan).gb.zst"
+    },
+    {
+      "id": "boot-a70544310fc0718ebab3",
+      "content": "roms/Hook (USA).gb.zst"
+    },
+    {
+      "id": "boot-d708299a41e6650654f6",
+      "content": "roms/Hudson Hawk (USA).gb.zst"
+    },
+    {
+      "id": "boot-f36d35ccf39233daf7a2",
+      "content": "roms/Hugo 2 (Germany).gb.zst"
+    },
+    {
+      "id": "boot-112f6dc09f9c34444c44",
+      "content": "roms/Humans, The (USA).gb.zst"
+    },
+    {
+      "id": "boot-a02bf76ba7589ee6b4e2",
+      "content": "roms/Hunchback of Notre Dame, The - 5 Foolishly Fun Topsy Turvy Games (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-b61e216aa92551e2abd3",
+      "content": "roms/Hunt for Red October, The (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-e02bfec3e7d8e397e7cc",
+      "content": "roms/Hyper Black Bass '95 (Japan) (En,Ja).gb.zst"
+    },
+    {
+      "id": "boot-7229e561334154d06f93",
+      "content": "roms/Hyper Lode Runner (World) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-70e6eed5b819ea8ff61d",
+      "content": "roms/Ikari no Yousai 2 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b1c9d5bf961c91d3d5d0",
+      "content": "roms/In Your Face (USA).gb.zst"
+    },
+    {
+      "id": "boot-d906ed75b2de5aa79b49",
+      "content": "roms/Incredible Crash Dummies, The (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-d5ec2fc56db7c7480212",
+      "content": "roms/Indiana Jones and the Last Crusade (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-9b17018fc0632e299a27",
+      "content": "roms/Indien dans la Ville, Un (Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-824e43138d1b2ab51f60",
+      "content": "roms/Initial D Gaiden (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-2de8a2fcfb089921a8cb",
+      "content": "roms/Ippatsu Gyakuten! DX Bakenou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-58c30bb92a9907d76b9e",
+      "content": "roms/Iron Man X-O Manowar in Heavy Metal (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-dcf55d5b9099ae844971",
+      "content": "roms/Ishida Yoshio Tsumego Paradise (Japan).gb.zst"
+    },
+    {
+      "id": "boot-e687a90f5721895e9e89",
+      "content": "roms/Ishido - The Way of Stones (USA).gb.zst"
+    },
+    {
+      "id": "boot-76f5baecbe2938911522",
+      "content": "roms/Itsudemo! Nyan to Wonderful (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-56022efaf1008edfa66a",
+      "content": "roms/J.League Big Wave Soccer (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-6059727d8a71f458c71c",
+      "content": "roms/J.League Fighting Soccer - The King of Ace Strikers (Japan).gb.zst"
+    },
+    {
+      "id": "boot-28e204dbb6012450f8a0",
+      "content": "roms/J.League Live 95 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-34f8a7ea8e8ba310be14",
+      "content": "roms/J.League Winning Goal (Japan).gb.zst"
+    },
+    {
+      "id": "boot-6a57738cbff366eff1ce",
+      "content": "roms/Jack Nicklaus Golf (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-88aa23633fe4dc866a0d",
+      "content": "roms/James Bond 007 (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-ce0c3fac197eed0ad8b3",
+      "content": "roms/Jankenman (Japan).gb.zst"
+    },
+    {
+      "id": "boot-f0094e87914cdfd1362e",
+      "content": "roms/Janshirou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-1561ecc39b99bd6ac147",
+      "content": "roms/Janshirou II - Sekai Saikyou no Janshi (Japan).gb.zst"
+    },
+    {
+      "id": "boot-f60f27131af91fb6ce43",
+      "content": "roms/Jantaku Boy (Japan).gb.zst"
+    },
+    {
+      "id": "boot-bb7050fcecc78f847f2b",
+      "content": "roms/Jeep Jamboree - Off-Road Adventure (USA).gb.zst"
+    },
+    {
+      "id": "boot-8e18bd33a00e7ecd22a3",
+      "content": "roms/Jelly Boy (Europe).gb.zst"
+    },
+    {
+      "id": "boot-776c8ebcd677bde4ee7b",
+      "content": "roms/Jeopardy! (USA).gb.zst"
+    },
+    {
+      "id": "boot-f24703e8aac63f15a99b",
+      "content": "roms/Jeopardy! - Platinum Edition (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-efadea0aff401d3d034e",
+      "content": "roms/Jeopardy! - Sports Edition (USA).gb.zst"
+    },
+    {
+      "id": "boot-aa9d323357ef27d75c08",
+      "content": "roms/Jeopardy! - Teen Tournament (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-b09fa1f77f6414eb87e7",
+      "content": "roms/Jetsons, The - Robot Panic (USA, Europe) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-2193226ebc7f59f1ed03",
+      "content": "roms/Jikuu Senki Mu (Japan).gb.zst"
+    },
+    {
+      "id": "boot-306019055d0f6752b6cc",
+      "content": "roms/Jimmy Connors Tennis (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-364860684173434acd04",
+      "content": "roms/Jinsei Game (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-6a9b02efb75d4c6cbfa0",
+      "content": "roms/Jinsei Game Densetsu (Japan).gb.zst"
+    },
+    {
+      "id": "boot-283053a9bc4923d93ed5",
+      "content": "roms/Joe & Mac (USA).gb.zst"
+    },
+    {
+      "id": "boot-d77d6a94afc6df4d7070",
+      "content": "roms/Jordan vs Bird - One on One (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-e026c3ed673350f4589e",
+      "content": "roms/Judge Dredd (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-8c03a0dd5334e401608f",
+      "content": "roms/Jungle Book, The (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-2f96d4a48958cf84415b",
+      "content": "roms/Jungle Strike (USA).gb.zst"
+    },
+    {
+      "id": "boot-22fa012913e599d31d46",
+      "content": "roms/Jungle Wars (Japan).gb.zst"
+    },
+    {
+      "id": "boot-4729711e6c38bab4830e",
+      "content": "roms/Jungle no Ouja Tar-chan (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-63c02468d9c3576e9168",
+      "content": "roms/Jurassic Park (USA).gb.zst"
+    },
+    {
+      "id": "boot-8df597138dcea6726253",
+      "content": "roms/Jurassic Park Part 2 - The Chaos Continues (USA, Europe) (En,Fr,De,It).gb.zst"
+    },
+    {
+      "id": "boot-36bcff339c4e728e1047",
+      "content": "roms/Kachiuma Yosou Keiba Kizoku (Japan).gb.zst"
+    },
+    {
+      "id": "boot-f9c595ad7b924a702f63",
+      "content": "roms/Kachiuma Yosou Keiba Kizoku EX '94 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-a4a5e64b969459017994",
+      "content": "roms/Kachiuma Yosou Keiba Kizoku EX '95 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-0728e1208acdff6d6471",
+      "content": "roms/Kaeru no Tame ni Kane wa Naru (Japan).gb.zst"
+    },
+    {
+      "id": "boot-8c0e072912823ecb25aa",
+      "content": "roms/Kaijuu Ou Gojira (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9d4156a62c2b8f2ba3cf",
+      "content": "roms/Kaisen Game - Navyblue 90 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-84f07c947277de3bcae6",
+      "content": "roms/Kamen Rider SD - Hashire! Mighty Riders (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c7f9c43326fbab136223",
+      "content": "roms/Kandume Monsters (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-ea66f95083c68a47ecf4",
+      "content": "roms/Karakuri Kengou Den Musashi Lord (Japan).gb.zst"
+    },
+    {
+      "id": "boot-a1288ca3a8683d33df77",
+      "content": "roms/Karamuchou no Daijiken (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-503ddcfd278c7a0505cf",
+      "content": "roms/Kaseki Sousei Reborn (Japan) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a0f4399c3472a43ed979",
+      "content": "roms/Kattobi Road (Japan).gb.zst"
+    },
+    {
+      "id": "boot-8372b7316dc0eb2fcf77",
+      "content": "roms/Keitai Keiba Eight Special (Japan).gb.zst"
+    },
+    {
+      "id": "boot-a30e4d7c0548461cf9dd",
+      "content": "roms/Ken Griffey Jr. Presents Major League Baseball (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a3a1d94d896e9adbcb51",
+      "content": "roms/Kenyuu Densetsu Yaiba (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b8fb3b01f3063f2098cf",
+      "content": "roms/Kid Dracula (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-fd1e6ea1798c64d9f15a",
+      "content": "roms/Kidou Keisatsu Patlabor - Nerawareta Machi 1990 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-552bfa5f5c256629aa88",
+      "content": "roms/Kikou Keisatsu Metal Jack (Japan).gb.zst"
+    },
+    {
+      "id": "boot-23b10b83e165fadcee50",
+      "content": "roms/King of Fighters, The - Heat of Battle (Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-afbcc764d189f615f9bb",
+      "content": "roms/Kingdom Crusade (USA).gb.zst"
+    },
+    {
+      "id": "boot-e82af292c2836f3cce4d",
+      "content": "roms/Kingyo Chuuihou! - Wapiko no Wakuwaku Stamp Rally! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-4131283b36f30163f3c3",
+      "content": "roms/Kingyo Chuuihou! 2 - Gyopi-chan o Sagase! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-55ac450f4332786ba95d",
+      "content": "roms/Kinin Koumaroku Oni (Japan) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-22f6bea6a3937418efc2",
+      "content": "roms/Kinnikuman - The Dream Match (Japan).gb.zst"
+    },
+    {
+      "id": "boot-f3f5b673d9153876325f",
+      "content": "roms/Kitchen Panic (Japan).gb.zst"
+    },
+    {
+      "id": "boot-95a000922e2a8d33cb28",
+      "content": "roms/Kiteretsu Daihyakka - Bouken Ooedo Juraki (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d3a733d58cf5237ecd2d",
+      "content": "roms/Kizuchi da Quiz da Gen-san da! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-26b201841885902f3ef0",
+      "content": "roms/Klax (Japan) (Hudson Soft).gb.zst"
+    },
+    {
+      "id": "boot-5d0132f398e081f66c2d",
+      "content": "roms/Klax (USA) (Mindscape).gb.zst"
+    },
+    {
+      "id": "boot-04c5d60e60f9653ad192",
+      "content": "roms/Knight Quest (USA).gb.zst"
+    },
+    {
+      "id": "boot-2da3a9312d7bcfed48c5",
+      "content": "roms/Koi wa Kakehiki (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b49dcffcdef8958a7315",
+      "content": "roms/Konami GB Collection Vol.1 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-b540f3816749e2a09974",
+      "content": "roms/Konami GB Collection Vol.2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9dc94beea4300c80608b",
+      "content": "roms/Konami GB Collection Vol.3 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-495493ae429140303940",
+      "content": "roms/Konami GB Collection Vol.4 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-e84d5c77143eed2d7772",
+      "content": "roms/Konchuu Hakase (Japan) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9da6ada928784baa20c3",
+      "content": "roms/Koro Dice (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c4aef25a159be02816e6",
+      "content": "roms/Koukiatsu Boy (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-752ee926842740c07088",
+      "content": "roms/Krusty's Fun House (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-e03413b9928e07e6bcce",
+      "content": "roms/Kuma no Puutarou - Takara Sagashi da Ooiri Game Battle! (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-5b78807f70d045727fd4",
+      "content": "roms/Kung-Fu Master (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-14d67ba52f321e3c3474",
+      "content": "roms/Kuusou Kagaku Sekai Gulliver Boy - Kuusou Kagaku Puzzle Purittopon!! (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-f1aedd42782fc5b39aec",
+      "content": "roms/Lamborghini American Challenge (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-0ffb60f4a001f52ad9ee",
+      "content": "roms/Last Action Hero (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-d390c5bb12aef482f372",
+      "content": "roms/Lawnmower Man, The (Europe).gb.zst"
+    },
+    {
+      "id": "boot-cac1dd5116bbd243dbb0",
+      "content": "roms/Lazlos' Leap (USA).gb.zst"
+    },
+    {
+      "id": "boot-ab3a10f6e8d88fc81ce2",
+      "content": "roms/Legend - Ashita e no Tsubasa (Japan).gb.zst"
+    },
+    {
+      "id": "boot-3b41577eb86aa2b65735",
+      "content": "roms/Legend of the River King GB (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-0d99078e5aff954a2bca",
+      "content": "roms/Lemmings (USA).gb.zst"
+    },
+    {
+      "id": "boot-7fc9c7550c725dbc6bee",
+      "content": "roms/Lemmings 2 - The Tribes (Europe).gb.zst"
+    },
+    {
+      "id": "boot-3cdaa7084cf620d00c8d",
+      "content": "roms/Lethal Weapon (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-dbad9e21f993faa7647f",
+      "content": "roms/Lingo (Europe) (En,Fr,De,Nl).gb.zst"
+    },
+    {
+      "id": "boot-f2a4e8a436e2479db638",
+      "content": "roms/Lion King, The (USA).gb.zst"
+    },
+    {
+      "id": "boot-225b3d1a037511d5acb7",
+      "content": "roms/Little Master - Raikuban no Densetsu (Japan).gb.zst"
+    },
+    {
+      "id": "boot-aab57d83c48986248373",
+      "content": "roms/Little Master 2 - Raikou no Kishi (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b4f9555e3b80d66d04e9",
+      "content": "roms/Little Mermaid, The (USA).gb.zst"
+    },
+    {
+      "id": "boot-9f03559540e02f092062",
+      "content": "roms/Lock n' Chase (World).gb.zst"
+    },
+    {
+      "id": "boot-362d0b8cf26e1b0faa42",
+      "content": "roms/Looney Tunes 2 - Tasmanian Devil in Island Chase (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-cada58505ee819e12970",
+      "content": "roms/Loopz (World).gb.zst"
+    },
+    {
+      "id": "boot-170b4efd3a8b42a5e165",
+      "content": "roms/Lost World, The - Jurassic Park (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-527581ea6f03170f2467",
+      "content": "roms/Lucky Luke (Europe) (En,Fr,De,Es).gb.zst"
+    },
+    {
+      "id": "boot-5906b21dcf528b102577",
+      "content": "roms/Lucle (Japan, Europe) (En).gb.zst"
+    },
+    {
+      "id": "boot-61d9c99eedaf55fc5188",
+      "content": "roms/Lunar Lander (Japan).gb.zst"
+    },
+    {
+      "id": "boot-489b3a658f8f12ea694c",
+      "content": "roms/Mach Go Go Go (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-8c051817380f6cb6faea",
+      "content": "roms/Madden 95 (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-45523bd004c3c7849fd2",
+      "content": "roms/Madden 96 (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-b2e7c4c3abf3503722e9",
+      "content": "roms/Madden 97 (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-244f41f7f802e798c3a5",
+      "content": "roms/Maerchen Club (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d595789c155ff65a4a9f",
+      "content": "roms/Magic Knight Rayearth (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-8fc455a78dca4e287ba2",
+      "content": "roms/Magic Knight Rayearth 2nd. - The Missing Colors (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-becf85f9d2c25d7e59a6",
+      "content": "roms/Magical Taruruuto-kun (Japan).gb.zst"
+    },
+    {
+      "id": "boot-4d18001679b5743ce6da",
+      "content": "roms/Magical Taruruuto-kun 2 - Raibaa Zone Panic!! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-8357760056f08385cc68",
+      "content": "roms/Magnetic Soccer (Europe).gb.zst"
+    },
+    {
+      "id": "boot-e3e17fa893037d02ba07",
+      "content": "roms/Mahoujin GuruGuru - Yuusha to Kukuri no Daibouken (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9c7fdd5f979e3dd63fea",
+      "content": "roms/Makaimura Gaiden - The Demon Darkness (Japan).gb.zst"
+    },
+    {
+      "id": "boot-6d7f29b7a0d81bcfba88",
+      "content": "roms/Malibu Beach Volleyball (USA).gb.zst"
+    },
+    {
+      "id": "boot-c598b442a722c98e6f2b",
+      "content": "roms/Mani 4 in 1 - Bubble Bobble + Elevator Action + Chase H.Q. + Sagaia (China) (En).gb.zst"
+    },
+    {
+      "id": "boot-ab1046ada8d035502a81",
+      "content": "roms/Marble Madness (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-b05ef7b68caa66295138",
+      "content": "roms/Mario's Picross (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-0f1544b1b7f8f7dfd548",
+      "content": "roms/Marmalade Boy (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-c3a5bceb7fef918f2f63",
+      "content": "roms/Maru's Mission (USA).gb.zst"
+    },
+    {
+      "id": "boot-694bf384448ec751e51f",
+      "content": "roms/Masakari Densetsu - Kintarou Action Hen (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c1e951d5507a891b04b9",
+      "content": "roms/Masakari Densetsu - Kintarou RPG Hen (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-81e047bf3ec7e1ae69fe",
+      "content": "roms/Master Karateka (Japan).gb.zst"
+    },
+    {
+      "id": "boot-51f7540eec34650831f2",
+      "content": "roms/Maui Mallard in Cold Shadow (USA).gb.zst"
+    },
+    {
+      "id": "boot-52f1d2467933849c6f01",
+      "content": "roms/Maus, Die (Europe) (En,Fr,De,Es).gb.zst"
+    },
+    {
+      "id": "boot-d4e2bb78f33cd37382db",
+      "content": "roms/Max (Europe).gb.zst"
+    },
+    {
+      "id": "boot-a9c7a9b62dc217e2f7f3",
+      "content": "roms/Medarot - Kabuto Version (Japan) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-cc59bd33dd8c073e991e",
+      "content": "roms/Medarot - Kuwagata Version (Japan) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-20383b86d69e6dd3a6f1",
+      "content": "roms/Medarot - Parts Collection (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-75c4034df88b745e429e",
+      "content": "roms/Medarot - Parts Collection 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-44720b9911e738cbacb5",
+      "content": "roms/Mega Man III (USA).gb.zst"
+    },
+    {
+      "id": "boot-e7e3e59c59ae38b5d252",
+      "content": "roms/Mega Man IV (USA).gb.zst"
+    },
+    {
+      "id": "boot-9efc8fb55c92628687b9",
+      "content": "roms/Megalit (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-f433e48bfbff6ac79f36",
+      "content": "roms/Megami Tensei Gaiden - Last Bible (Japan).gb.zst"
+    },
+    {
+      "id": "boot-691c4f2cc0b101e336fb",
+      "content": "roms/Megami Tensei Gaiden - Last Bible II (Japan).gb.zst"
+    },
+    {
+      "id": "boot-ae3c964c473098be18fa",
+      "content": "roms/Meitantei Conan - Chika Yuuenchi Satsujin Jiken (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-f328a7d7aa9acc274728",
+      "content": "roms/Meitantei Conan - Giwaku no Gouka Ressha (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-394d43a2b3c220a8e489",
+      "content": "roms/Mercenary Force (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-6b7e65c16a5220eaf243",
+      "content": "roms/Metal Masters (USA).gb.zst"
+    },
+    {
+      "id": "boot-0eabb8c7f09a9870aa72",
+      "content": "roms/Mickey Mouse - Magic Wands! (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-d90c7daf2c3cf25a20b8",
+      "content": "roms/Mickey's Dangerous Chase (USA).gb.zst"
+    },
+    {
+      "id": "boot-683a3dd5d2d5d48ae9d9",
+      "content": "roms/Mickey's Ultimate Challenge (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-709f3d45d7754c56e80b",
+      "content": "roms/Micro Machines 2 - Turbo Tournament (Europe).gb.zst"
+    },
+    {
+      "id": "boot-4b920cf9a4f435c4a803",
+      "content": "roms/Midori no Makibaou (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-faf7f603a9604ad0e93b",
+      "content": "roms/Mighty Morphin Power Rangers (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-ef62725a7b3542152ca3",
+      "content": "roms/Mighty Morphin Power Rangers - The Movie (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-7c67f0ffddbc4901fd86",
+      "content": "roms/Mikeneko Holmes no Kishidou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-49d91485e71aaec96ede",
+      "content": "roms/Milon's Secret Castle (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-ed23b0c12402afe9ec1c",
+      "content": "roms/Miner 2049er Starring Bounty Bob (USA).gb.zst"
+    },
+    {
+      "id": "boot-003152e1e8c24bd221f6",
+      "content": "roms/Minesweeper - Soukaitei (Japan).gb.zst"
+    },
+    {
+      "id": "boot-40693b80317d658046be",
+      "content": "roms/Mini 4 Boy (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-f57e0b6d83986dcfbd95",
+      "content": "roms/Mini 4 Boy II (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-cb65b44d7a22daba6e64",
+      "content": "roms/Mini Yonku GB Let's & Go!! (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-ac7f9740b7aaa832d88d",
+      "content": "roms/Mini Yonku GB Let's & Go!! - All-Star Battle Max (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a3bfc9ad0a266a5c04f4",
+      "content": "roms/Mini-Putt (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c862f0c47807086842c1",
+      "content": "roms/Miracle Adventure of Esparks - Ushinawareta Seiseki Perivron (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9232a89aae6660d52e22",
+      "content": "roms/Missile Command (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-2dfefea56cbd2e16fc2b",
+      "content": "roms/Mogu Mogu Gombo - Harukanaru Chou Ryouri Densetsu (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-c0e1011ce5a1b4b5bfc3",
+      "content": "roms/Mogura de Pon! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-ec4c55b6c8871a98f339",
+      "content": "roms/Momotarou Collection (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-84ffd6da5413922ce755",
+      "content": "roms/Momotarou Collection 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-90c796fa03945e55a116",
+      "content": "roms/Momotarou Dengeki (Japan).gb.zst"
+    },
+    {
+      "id": "boot-e405f5395aaf8392b878",
+      "content": "roms/Momotarou Dengeki 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-778c82ca8bb68a237531",
+      "content": "roms/Momotarou Densetsu Gaiden (Japan).gb.zst"
+    },
+    {
+      "id": "boot-64c0104c4e89e52536fa",
+      "content": "roms/Momotarou Dentetsu jr. - Zenkoku Ramen Meguri no Maki (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a5b4f5e895bde5e86c5d",
+      "content": "roms/Money Idol Exchanger (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-648a5ffabaa9cdf7f1fe",
+      "content": "roms/Monopoly (USA).gb.zst"
+    },
+    {
+      "id": "boot-209c4b9ac789ae072260",
+      "content": "roms/Monster Maker (Japan).gb.zst"
+    },
+    {
+      "id": "boot-18630115e58e4b6709b7",
+      "content": "roms/Monster Maker - Barcode Saga (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c6e480a215e57b25e3b7",
+      "content": "roms/Monster Maker 2 - Uru no Hiken (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c811cf994ad94f5834af",
+      "content": "roms/Monster Max (Europe) (En,Fr,De,Es,It,Nl).gb.zst"
+    },
+    {
+      "id": "boot-473558e413b7f9619775",
+      "content": "roms/Monster Race (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-babd7c4c7d21712f0a05",
+      "content": "roms/Monster Race Okawari (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-b9fda640e2b4fc9d1c0e",
+      "content": "roms/Monster Truck (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d8b91234d0a794a05d97",
+      "content": "roms/Monster Truck Wars (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-7f4de3c8fa587878ab5a",
+      "content": "roms/Montezuma's Return! (Europe) (En,Fr,De,Es,It).gb.zst"
+    },
+    {
+      "id": "boot-0bf968882abe0e5faa3a",
+      "content": "roms/Mortal Kombat 3 (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-dea66bec613a27752ae9",
+      "content": "roms/Mortal Kombat II (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-f246c97334d58abfc587",
+      "content": "roms/Mouse Trap Hotel (USA).gb.zst"
+    },
+    {
+      "id": "boot-f39dcd54fea41e9861b5",
+      "content": "roms/Mr. Chin's Gourmet Paradise (USA).gb.zst"
+    },
+    {
+      "id": "boot-3fd6a5158d47c485a427",
+      "content": "roms/Mr. Go no Baken Tekichuu Jutsu (Japan).gb.zst"
+    },
+    {
+      "id": "boot-025701b0da717fa33056",
+      "content": "roms/Mr. Nutz (Europe).gb.zst"
+    },
+    {
+      "id": "boot-7f903acbe96f3c20be9f",
+      "content": "roms/Muhammad Ali Heavyweight Boxing (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-24d6e3a0af1e6cfd93fa",
+      "content": "roms/Mulan (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-b7714f3700ed3f398084",
+      "content": "roms/Mysterium (USA).gb.zst"
+    },
+    {
+      "id": "boot-34f814ab09e5f5620c73",
+      "content": "roms/Mystical Ninja Starring Goemon (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-c976765cab1f2f952e7f",
+      "content": "roms/NBA All-Star Challenge (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-a6272f2e9b86a5b4ad3e",
+      "content": "roms/NBA All-Star Challenge 2 (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-0c563cacbb181db8f5f1",
+      "content": "roms/NBA Jam (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-4f6e2298f9b005ba538e",
+      "content": "roms/NBA Jam - Tournament Edition (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-1a0a7c7ffa979857f0bb",
+      "content": "roms/NBA Live 96 (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-6ccc98d44cf34049abc8",
+      "content": "roms/NFL Football (USA).gb.zst"
+    },
+    {
+      "id": "boot-54a6c99f19320aff3733",
+      "content": "roms/NFL Quarterback Club (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-c662b3d2bc36d4547a62",
+      "content": "roms/NFL Quarterback Club 96 (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-4af688bfe8c104050a5e",
+      "content": "roms/NFL Quarterback Club II (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-14db36d58d120bc3105d",
+      "content": "roms/NHL 96 (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-fbe23e2dbbd9091611f0",
+      "content": "roms/NHL Hockey 95 (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a55f9635dd89ecd96809",
+      "content": "roms/Nada Asatarou & Kojima Takeo no Jissen Mahjong Kyoushitsu (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-228a7cf4b0b4d511690b",
+      "content": "roms/Nada Asatarou no Powerful Mahjong - Tsugi no Itte 100 Dai (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9898d43b8e2401c7674d",
+      "content": "roms/Nail 'n Scale (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-875fefd12ce93945a379",
+      "content": "roms/Nakajima Satoru - F-1 Hero GB - World Championship '91 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-e4f12d9dc6590f46f2c0",
+      "content": "roms/Namco Classic (Japan).gb.zst"
+    },
+    {
+      "id": "boot-ab058f0e0db748db3d85",
+      "content": "roms/Namco Gallery Vol.1 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9c3e45d8f765c26c1b66",
+      "content": "roms/Namco Gallery Vol.2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-42efc2c27ea894ac79b9",
+      "content": "roms/Namco Gallery Vol.3 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-57419c3658285bd9d841",
+      "content": "roms/Nangoku Shounen Papuwa-kun - Ganmadan no Yabou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-de1c4e1ff9edcc41fbf5",
+      "content": "roms/Nanonote (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c48b86f8897c8e778173",
+      "content": "roms/Navy SEALs (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-39710bd6dc3640f2f8c6",
+      "content": "roms/Navyblue 98 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-488a62f4dbdf76aa7f36",
+      "content": "roms/Nectaris GB (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-54ecf12959205162da9e",
+      "content": "roms/Nekketsu Koukou Dodgeball-bu - Kyouteki! Dodge Soldier no Maki (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d81f01fd384830c1d699",
+      "content": "roms/Nekketsu! Beach Volley Da yo Kunio-kun (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-c17990e1e05b71a01ed1",
+      "content": "roms/Nekojara Monogatari (Japan).gb.zst"
+    },
+    {
+      "id": "boot-947641b379cf9f2fbfd3",
+      "content": "roms/Nettou Garou Densetsu 2 - Aratanaru Tatakai (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-7528138ac9aa6bb45964",
+      "content": "roms/Nettou Real Bout Garou Densetsu Special (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-4ecab22222087417c4f3",
+      "content": "roms/Nettou Samurai Spirits - Zankurou Musouken (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-8264d4c685965e1dce98",
+      "content": "roms/New Chessmaster, The (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-c4dce3a191adfea4d147",
+      "content": "roms/Nichibutsu Mahjong - Yoshimoto Gekijou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-bc13417338d0c3fb24ba",
+      "content": "roms/Nigel Mansell's World Championship Racing (USA).gb.zst"
+    },
+    {
+      "id": "boot-8b2c2cfbae5a13264af8",
+      "content": "roms/Nihon Daihyou Team - Eikou no Eleven (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-18be0d8f2ef6107e0be5",
+      "content": "roms/Nihon Daihyou Team France de Ganbare! - J.League Supporter Soccer (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-42ecf591fa22cf86ffdc",
+      "content": "roms/Nikkan Berutomo Club (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-6862f8f4e79deca4bb9f",
+      "content": "roms/Ninja Boy (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-ad93ac42b1d2018041c3",
+      "content": "roms/Ninja Boy 2 (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-d57565abb87d5b7d2890",
+      "content": "roms/Ninja Taro (USA).gb.zst"
+    },
+    {
+      "id": "boot-d9f6b4a5019ebcacb405",
+      "content": "roms/Ninku (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-6a0d3d671720e942b68d",
+      "content": "roms/Ninku Dai-2-dan - Ninku Sensou Hen (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-eb049db05732ed0a4b2b",
+      "content": "roms/Nintama Rantarou GB (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-d74d511f1f01086be43c",
+      "content": "roms/Nintama Rantarou GB - Eawase Challenge Puzzle (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-5b5afbb39b1bacfcb5e1",
+      "content": "roms/Nobunaga's Ambition (USA).gb.zst"
+    },
+    {
+      "id": "boot-88b4a7a592f53e64196e",
+      "content": "roms/Nontan to Issho - Kurukuru Puzzle (Japan).gb.zst"
+    },
+    {
+      "id": "boot-827dd60df294b58b5051",
+      "content": "roms/Noobow (Japan).gb.zst"
+    },
+    {
+      "id": "boot-243f304452da526fc3ac",
+      "content": "roms/Oddworld Adventures (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-2bbeaf240a44281c8615",
+      "content": "roms/Olympic Summer Games (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-38ddffbee5de5a3d9349",
+      "content": "roms/Oni II - Oni Densetsu (Japan).gb.zst"
+    },
+    {
+      "id": "boot-2591e8a3ed18477b1daa",
+      "content": "roms/Oni III - Kuro no Hakaishin (Japan).gb.zst"
+    },
+    {
+      "id": "boot-85ecf8dd495aafcbf072",
+      "content": "roms/Oni IV - Kijin no Ketsuzoku (Japan).gb.zst"
+    },
+    {
+      "id": "boot-15f9bcfcd2ebe13bc02c",
+      "content": "roms/Oni V - Oni wo Tsugumono (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-acdaf2036ecbc96692ad",
+      "content": "roms/Onigashima Pachinkoten (Japan).gb.zst"
+    },
+    {
+      "id": "boot-f16420a9e62d37f6fbd5",
+      "content": "roms/Othello (Europe).gb.zst"
+    },
+    {
+      "id": "boot-8d9327d716830661b287",
+      "content": "roms/Othello World (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-f6995e717b1a0809bf64",
+      "content": "roms/Otogibanashi Taisen (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-19bd683627eca463dcd3",
+      "content": "roms/Otto's Ottifanten - Baby Bruno's Alptraum (Europe) (En,Fr,De,Es).gb.zst"
+    },
+    {
+      "id": "boot-51ed17c48006ec001754",
+      "content": "roms/Oyatsu Quiz Mogu Mogu Q (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9c7098fe9ffcc9ac9ae4",
+      "content": "roms/PGA European Tour (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-d5d2a5105f7aecca5077",
+      "content": "roms/PGA Tour 96 (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-4e2008b85fa4edbdc932",
+      "content": "roms/Pac-Attack (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-73427eb8004d605b6c6b",
+      "content": "roms/Pac-In-Time (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-3163974ed295b463e9e7",
+      "content": "roms/Pachi-Slot Hisshou Guide GB (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-c129405363eecd1783f6",
+      "content": "roms/Pachi-Slot Kids (Japan).gb.zst"
+    },
+    {
+      "id": "boot-dcb190aa40c1dc01fe98",
+      "content": "roms/Pachi-Slot Kids 2 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-2b4db1ddbb738dfda2ba",
+      "content": "roms/Pachi-Slot Kids 3 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-7220cca22fd73ea17485",
+      "content": "roms/Pachi-Slot World Cup '94 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-3ce8f0eb5e4995538cff",
+      "content": "roms/Pachinko CR Daiku no Gen-san GB (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-f66ff98d4cb6a3da4c59",
+      "content": "roms/Pachinko Data Card - Chou Ataru-kun (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-bc4f8ae728bad734f3f9",
+      "content": "roms/Pachinko Kaguya Hime (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c7dbf603a07eb9af9c7a",
+      "content": "roms/Pachinko Monogatari Gaiden (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-c3702e8d45b65970467e",
+      "content": "roms/Pachinko Saiyuuki (Japan).gb.zst"
+    },
+    {
+      "id": "boot-142d2cbd21c50ac3587c",
+      "content": "roms/Pachinko Time (Japan).gb.zst"
+    },
+    {
+      "id": "boot-1ec4d1f1151021096516",
+      "content": "roms/Pachio-kun (Japan).gb.zst"
+    },
+    {
+      "id": "boot-425d47c25aae79ddd518",
+      "content": "roms/Pachio-kun - Puzzle Castle (Japan).gb.zst"
+    },
+    {
+      "id": "boot-57011119fce53d66610c",
+      "content": "roms/Pachio-kun 2 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-cd556d0bc7ff1d0e51df",
+      "content": "roms/Pachio-kun 3 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-6ca99b2431401a937941",
+      "content": "roms/Pachio-kun Game Gallery (Japan).gb.zst"
+    },
+    {
+      "id": "boot-91454f2d99e842f6c545",
+      "content": "roms/Pagemaster, The (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-de11a1bed4655839dbfa",
+      "content": "roms/Painter Momopie (Japan).gb.zst"
+    },
+    {
+      "id": "boot-68b9edc77182e9b39a36",
+      "content": "roms/Palamedes (Europe).gb.zst"
+    },
+    {
+      "id": "boot-2d8093e1da364402abaa",
+      "content": "roms/Panel Action Bingo (USA).gb.zst"
+    },
+    {
+      "id": "boot-b1be1a540f4a99ad85e0",
+      "content": "roms/Panel no Ninja Kesamaru (Japan).gb.zst"
+    },
+    {
+      "id": "boot-7b5939a4e86a9a27854b",
+      "content": "roms/Paperboy 2 (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-23daf25910197a2672fb",
+      "content": "roms/Parasol Henbee (Japan).gb.zst"
+    },
+    {
+      "id": "boot-995dcd504cb6578f11a5",
+      "content": "roms/Parasol Stars - Rainbow Islands II (Europe).gb.zst"
+    },
+    {
+      "id": "boot-69741b8fb06bd760e541",
+      "content": "roms/Peetan (Japan).gb.zst"
+    },
+    {
+      "id": "boot-babb1bf86c470fb0f932",
+      "content": "roms/Peke to Poko no Daruman Busters (Japan).gb.zst"
+    },
+    {
+      "id": "boot-15f8841415d59f3aae22",
+      "content": "roms/Penguin Land (Japan).gb.zst"
+    },
+    {
+      "id": "boot-a68ff5e8c53c8122c96c",
+      "content": "roms/Penguin Wars (USA).gb.zst"
+    },
+    {
+      "id": "boot-790965417dee329f1d6e",
+      "content": "roms/Penta Dragon (Japan).gb.zst"
+    },
+    {
+      "id": "boot-fce33cc6fa7f8757feff",
+      "content": "roms/Picross 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-76264574df05d8d3491c",
+      "content": "roms/Pierre le Chef is... Out to Lunch (Europe).gb.zst"
+    },
+    {
+      "id": "boot-467da7f60545dd99f3e2",
+      "content": "roms/Pinball - Revenge of the 'Gator (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-fffe785075fad67c2bf7",
+      "content": "roms/Pinball Deluxe (Europe).gb.zst"
+    },
+    {
+      "id": "boot-9a506b0827de79a20d82",
+      "content": "roms/Pinball Fantasies (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-9ffefa1bcdcef82c152a",
+      "content": "roms/Pinball Mania (Europe).gb.zst"
+    },
+    {
+      "id": "boot-858360ac50d407351130",
+      "content": "roms/Pingu - Sekai de 1ban Genki na Penguin (Japan).gb.zst"
+    },
+    {
+      "id": "boot-6225e73a09eafa9e7698",
+      "content": "roms/Pinocchio (USA).gb.zst"
+    },
+    {
+      "id": "boot-07ff9e33e8bfb72fb4c0",
+      "content": "roms/Pit-Fighter (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-8816406aa3c038d8d498",
+      "content": "roms/Play Action Football (USA).gb.zst"
+    },
+    {
+      "id": "boot-5e58b63177f328bd8075",
+      "content": "roms/Pocahontas (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-666f4417324753c3b072",
+      "content": "roms/Pocket Bass Fishing (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c8ba1c94d0853488f06d",
+      "content": "roms/Pocket Battle (Japan).gb.zst"
+    },
+    {
+      "id": "boot-5e806db9cd9074f32f26",
+      "content": "roms/Pocket Bomberman (Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-626c087d81e1f0dffc25",
+      "content": "roms/Pocket Camera (Japan) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-7f52aa642f39acfc6f91",
+      "content": "roms/Pocket Densha (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-ac6ce8f98dfd326c672f",
+      "content": "roms/Pocket Family GB (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-04a6fabe524f45f50985",
+      "content": "roms/Pocket Golf (Japan).gb.zst"
+    },
+    {
+      "id": "boot-815ac0bef7df6dbab4e8",
+      "content": "roms/Pocket Kanjirou (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-4f6b5c16726b5fd46f44",
+      "content": "roms/Pocket Kyoro-chan (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-182f8e2114e126e7a77f",
+      "content": "roms/Pocket Love (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-d921ae8890b337aef905",
+      "content": "roms/Pocket Love 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-585111c085f4d07368ca",
+      "content": "roms/Pocket Mahjong (Japan).gb.zst"
+    },
+    {
+      "id": "boot-36306e7783d01ee244d8",
+      "content": "roms/Pocket Monsters - Midori (Japan) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-7ff32657db5ee6404471",
+      "content": "roms/Pocket Puyo Puyo Tsuu (Japan) (Rev 1) (SGB Enhanced) (NP).gb.zst"
+    },
+    {
+      "id": "boot-5fdc4ac79b2fb5c932eb",
+      "content": "roms/Pocket Shougi (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-e63ebf996ecd433a5135",
+      "content": "roms/Pocket Stadium (Japan).gb.zst"
+    },
+    {
+      "id": "boot-a5147181d79977cf9c7a",
+      "content": "roms/Pokemon - Blue Version (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-ceef597306a8631874de",
+      "content": "roms/Pokemon - Yellow Version - Special Pikachu Edition (USA, Europe) (CGB+SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-31a7f9f89251c3e6bc66",
+      "content": "roms/Pokonyan! - Yume no Daibouken (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-e07777dc8b4bc062a48b",
+      "content": "roms/Ponta to Hinako no Chindouchuu - Yuujou Hen (Japan).gb.zst"
+    },
+    {
+      "id": "boot-1b56eccf60ac3af556bd",
+      "content": "roms/Pop'n TwinBee (Europe).gb.zst"
+    },
+    {
+      "id": "boot-10dcb295013e49b6b9a0",
+      "content": "roms/Popeye (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d607c7a2b72ca6e0b162",
+      "content": "roms/Popeye 2 (USA).gb.zst"
+    },
+    {
+      "id": "boot-0b1d1bdf587cecb245f1",
+      "content": "roms/Populous (Europe).gb.zst"
+    },
+    {
+      "id": "boot-a99a90cf05ecdae425b3",
+      "content": "roms/Power Mission (USA).gb.zst"
+    },
+    {
+      "id": "boot-7545346f9042eb06f087",
+      "content": "roms/Power Pro GB (Japan) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-6594a8dbbceacab71426",
+      "content": "roms/Power Racer (USA).gb.zst"
+    },
+    {
+      "id": "boot-2fbbe240ad22b7bff6dc",
+      "content": "roms/Pri Pri - Primitive Princess! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-51ce260e83bf0d20fea2",
+      "content": "roms/Primal Rage (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-188e97926d745c685d18",
+      "content": "roms/Prince of Persia (USA).gb.zst"
+    },
+    {
+      "id": "boot-8f5079e51f07224a9e86",
+      "content": "roms/Pro Mahjong Kiwame GB (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9054bc0de825c4e4fe50",
+      "content": "roms/Prophecy - The Viking Child (USA).gb.zst"
+    },
+    {
+      "id": "boot-0471e432d6175f03165a",
+      "content": "roms/Punisher, The - The Ultimate Payback (USA).gb.zst"
+    },
+    {
+      "id": "boot-c2ee8b8e6bef31b6f46b",
+      "content": "roms/Purikura Pocket - Fukanzen Joshikousei Manual (Japan) (Rev 1) (NP).gb.zst"
+    },
+    {
+      "id": "boot-99f14ca7fb819876fe04",
+      "content": "roms/Purikura Pocket 2 - Kareshi Kaizou Daisakusen (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-eba8fce9652bc06e67a9",
+      "content": "roms/Purikura Pocket 3 - Talent Debut Daisakusen (Japan) (Rev 1) (SGB Enhanced) (NP).gb.zst"
+    },
+    {
+      "id": "boot-6df4833dfae6479b3b1b",
+      "content": "roms/Puyo Puyo (Japan) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-7fa5de197a52f899a891",
+      "content": "roms/Puzzle Nintama Rantarou GB (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-d7d58eb521f0268570a1",
+      "content": "roms/Puzznic (Japan).gb.zst"
+    },
+    {
+      "id": "boot-bb190b5cd00fcb9ec6af",
+      "content": "roms/Pyramids of Ra (USA).gb.zst"
+    },
+    {
+      "id": "boot-f31d7ba3a57e02ec8d38",
+      "content": "roms/Q Billion (USA).gb.zst"
+    },
+    {
+      "id": "boot-853e87274825688c0b45",
+      "content": "roms/QIX (World).gb.zst"
+    },
+    {
+      "id": "boot-48ad9e9b834ccce65f3d",
+      "content": "roms/Quiz Nihon Mukashibanashi - Athena no Hatena (Japan).gb.zst"
+    },
+    {
+      "id": "boot-3812c86f1ee3a0c67d18",
+      "content": "roms/Quiz Sekai wa Show by Shoubai!! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-e068efae86308cc79f5f",
+      "content": "roms/R-Type (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-25f1261304ad23e8a8af",
+      "content": "roms/Race Days (USA).gb.zst"
+    },
+    {
+      "id": "boot-61b28f1ef024dc683b9a",
+      "content": "roms/Race Drivin' (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-37d4acb2a63dd1c16426",
+      "content": "roms/Racing Damashii (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c8b8a3d003a1c179e215",
+      "content": "roms/Radar Mission (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-12391d59034cdb8447cf",
+      "content": "roms/Raging Fighter (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-5648a42bde5e6b176fcf",
+      "content": "roms/Ranma 1-2 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-0a4f346cc9618a61cab2",
+      "content": "roms/Ranma 1-2 - Kakugeki Mondou!! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-466309d6a312ee2efc16",
+      "content": "roms/Ranma 1-2 - Netsuretsu Kakutou Hen (Japan).gb.zst"
+    },
+    {
+      "id": "boot-3fd8f8ab58c1c5fe637f",
+      "content": "roms/Ray-Thunder (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d8a3acc9cdeb55e65f7e",
+      "content": "roms/Real Ghostbusters, The (USA).gb.zst"
+    },
+    {
+      "id": "boot-de4058e5de9fc35771be",
+      "content": "roms/Ren & Stimpy Show, The - Space Cadet Adventures (USA).gb.zst"
+    },
+    {
+      "id": "boot-a9be37446be9f0082c2e",
+      "content": "roms/Ren & Stimpy Show, The - Veediots! (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-faad23121c667bbdd563",
+      "content": "roms/Renju Club - Gomoku Narabe (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-1e5531d71884ea148906",
+      "content": "roms/Rentaiou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-50c41ddfc559900c3709",
+      "content": "roms/Reservoir Rat (Europe) (En,Fr,De,Es,It).gb.zst"
+    },
+    {
+      "id": "boot-9a3b460ee35e8c6fa2e3",
+      "content": "roms/Riddick Bowe Boxing (USA).gb.zst"
+    },
+    {
+      "id": "boot-9038f1150ac48ff7ed40",
+      "content": "roms/Ring Rage (USA).gb.zst"
+    },
+    {
+      "id": "boot-e518fd9f76071373773e",
+      "content": "roms/Road Rash (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-b491a4c44633934964e7",
+      "content": "roms/Roadster (Japan).gb.zst"
+    },
+    {
+      "id": "boot-63dcdb03626c06c5ed25",
+      "content": "roms/Robin Hood - Prince of Thieves (USA).gb.zst"
+    },
+    {
+      "id": "boot-f752b982454c0bec19c4",
+      "content": "roms/RoboCop (USA, Europe) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-3eac8377003b1566156c",
+      "content": "roms/RoboCop 2 (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-9d818d2551e0939fc4f1",
+      "content": "roms/RoboCop versus The Terminator (USA).gb.zst"
+    },
+    {
+      "id": "boot-fe7768a15e1e615ad2e9",
+      "content": "roms/Robot Ponkots - Sun Version - Comic Bom Bom Special Version (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-27a09f4a8d91118cf53c",
+      "content": "roms/Rock'n! Monster!! (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-b18aa7786faf2e13a23c",
+      "content": "roms/Rodland (Europe).gb.zst"
+    },
+    {
+      "id": "boot-2d9ddc9ceb7b93496294",
+      "content": "roms/Roger Clemens' MVP Baseball (USA) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-53427fa869d746484a21",
+      "content": "roms/Rolan's Curse (USA).gb.zst"
+    },
+    {
+      "id": "boot-4ec1d2676fd6bebbed0b",
+      "content": "roms/Rolan's Curse II (USA).gb.zst"
+    },
+    {
+      "id": "boot-29e27a146f1b886c17c8",
+      "content": "roms/Rugrats Movie, The (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-cdc02f999a06c37ce98f",
+      "content": "roms/SD Gundam - SD Sengokuden - Kunitori Monogatari (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d746be73b1299f3fc1c1",
+      "content": "roms/SD Gundam Gaiden - Lacroan' Heroes (Japan).gb.zst"
+    },
+    {
+      "id": "boot-3c5f259cba08cc58ca54",
+      "content": "roms/SD Hiryuu no Ken Gaiden (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-090c8df9ba45de0ed442",
+      "content": "roms/SD Hiryuu no Ken Gaiden 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9f027d50bda9201fb37e",
+      "content": "roms/SD Lupin Sansei - Kinko Yaburi Daisakusen (Japan).gb.zst"
+    },
+    {
+      "id": "boot-4b773079ad215e0410dc",
+      "content": "roms/SD Sengokuden 2 - Tenka Touitsu Hen (Japan).gb.zst"
+    },
+    {
+      "id": "boot-fefaf9eeb277474fbcea",
+      "content": "roms/SD Sengokuden 3 - Chijou Saikyou Hen (Japan).gb.zst"
+    },
+    {
+      "id": "boot-7a1e4c9796e4c1cc7ffb",
+      "content": "roms/Saigo no Nindou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9ef79d705a0d5308ee44",
+      "content": "roms/Saint Paradise - Saikyou no Senshi-tachi (Japan).gb.zst"
+    },
+    {
+      "id": "boot-e5310f8ad3448fefd7ad",
+      "content": "roms/Sakigake!! Otoko Juku - Meioutou Kessen (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9c4bbd636da24aea9271",
+      "content": "roms/Same Game (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9f11e76476f10354e1bd",
+      "content": "roms/Samurai Shodown (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-4834ccd86ff3131b9423",
+      "content": "roms/Sangokushi - Game Boy Ban (Japan).gb.zst"
+    },
+    {
+      "id": "boot-3a72a4260d1e25c9bef1",
+      "content": "roms/Sanrio Carnival (Japan).gb.zst"
+    },
+    {
+      "id": "boot-1cf069b1bf657a435aea",
+      "content": "roms/Sanrio Carnival 2 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c3ecb87588ed47db4bcd",
+      "content": "roms/Sanrio Uranai Party (Japan) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-860a6ee229c15f99500b",
+      "content": "roms/Scotland Yard (Japan).gb.zst"
+    },
+    {
+      "id": "boot-25ea693ffbfdf550cda2",
+      "content": "roms/Sea Battle (Europe) (En,Fr,De,Es).gb.zst"
+    },
+    {
+      "id": "boot-2d422d628a18033886a3",
+      "content": "roms/Selection I & II - Erabareshi Mono & Ankoku no Fuuin (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-1279984818e5f50fbd69",
+      "content": "roms/Sensible Soccer - European Champions (Europe).gb.zst"
+    },
+    {
+      "id": "boot-4f78dede06baa0035dc9",
+      "content": "roms/Serpent (USA).gb.zst"
+    },
+    {
+      "id": "boot-799897ce43019605f3c1",
+      "content": "roms/Shanghai (USA).gb.zst"
+    },
+    {
+      "id": "boot-629e499de8d745e68889",
+      "content": "roms/Shanghai Pocket (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-482a33cd60001c82d75b",
+      "content": "roms/Shaq Fu (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-b498fc28fa18d6408884",
+      "content": "roms/Shikinjou (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c4b0cb06006785d691f5",
+      "content": "roms/Shin Keiba Kizoku Pocket Jockey (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-c4cb0386703ad0290785",
+      "content": "roms/Shin Nihon Pro Wrestling - Toukon Sanjuushi (Japan).gb.zst"
+    },
+    {
+      "id": "boot-4efd958034c2d6c1547c",
+      "content": "roms/Shin SD Gundam Gaiden - Knight Gundam Monogatari (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a0bb83dff1e3b4f76a29",
+      "content": "roms/Shinri Game 2, The - Oosaka Hen (Japan).gb.zst"
+    },
+    {
+      "id": "boot-0b54d3b17c9c18d4d24b",
+      "content": "roms/Shinri Game, The (Japan).gb.zst"
+    },
+    {
+      "id": "boot-f35a7ac82ee6d27480ad",
+      "content": "roms/Shinseiki GPX - Cyber Formula (Japan).gb.zst"
+    },
+    {
+      "id": "boot-0f7d154dc5b7c0e7e6b5",
+      "content": "roms/Shippuu! Iron Leaguer (Japan).gb.zst"
+    },
+    {
+      "id": "boot-023de16952a898794b84",
+      "content": "roms/Shisenshou - Match-Mania (Japan).gb.zst"
+    },
+    {
+      "id": "boot-faeeec7d3edf21210a47",
+      "content": "roms/Shougi (Japan).gb.zst"
+    },
+    {
+      "id": "boot-996feece2acd9d3a72b3",
+      "content": "roms/Shougi Saikyou (Japan) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-381b06987219287d2398",
+      "content": "roms/Shounen Ashibe - Yuuenchi Panic (Japan).gb.zst"
+    },
+    {
+      "id": "boot-5573d6c64a06ae7d7257",
+      "content": "roms/Shuyaku Sentai Irem Fighter (Japan).gb.zst"
+    },
+    {
+      "id": "boot-f6d623dc4f1db0e3247b",
+      "content": "roms/Simpsons, The - Bart & the Beanstalk (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-8b1b78a677465ce500a6",
+      "content": "roms/Simpsons, The - Bart vs. the Juggernauts (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-67a91369e2e9ce0fa584",
+      "content": "roms/Simpsons, The - Itchy & Scratchy - Miniature Golf Madness (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-c7150e5ce26dcc119345",
+      "content": "roms/Skate or Die - Tour de Thrash (USA).gb.zst"
+    },
+    {
+      "id": "boot-90f6959ea55f4978d9d5",
+      "content": "roms/Small Soldiers (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-398e8fae400e166017ea",
+      "content": "roms/Smurfs Nightmare, The (Europe) (En,Fr,De,Es).gb.zst"
+    },
+    {
+      "id": "boot-a708f2622e5f3f38dcd7",
+      "content": "roms/Smurfs Travel the World, The (Europe) (En,Fr,De,Es).gb.zst"
+    },
+    {
+      "id": "boot-73edad6d0452bdcfac9e",
+      "content": "roms/Smurfs, The (USA, Europe) (En,Fr,De) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-6d71d72330653358b53d",
+      "content": "roms/Sneaky Snakes (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-58e02a503a9c913e2594",
+      "content": "roms/Snoopy no Hajimete no Otsukai (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a5e67fd6befe52d56424",
+      "content": "roms/Snoopy's Magic Show (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-42788e50ec9fc8641ea1",
+      "content": "roms/Snow Brothers (USA).gb.zst"
+    },
+    {
+      "id": "boot-ef22ed76164a83fb3b58",
+      "content": "roms/Soccer Mania (USA).gb.zst"
+    },
+    {
+      "id": "boot-09441bf967ab5ad8b553",
+      "content": "roms/Soldam (Japan).gb.zst"
+    },
+    {
+      "id": "boot-020d662c44ec807bbe56",
+      "content": "roms/Solitaire FunPak (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-3e4f50667db4da19ea87",
+      "content": "roms/Soreyuke!! Kid (Japan).gb.zst"
+    },
+    {
+      "id": "boot-7a3638f1b1b209598b71",
+      "content": "roms/Space Invaders (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-7bd36efced8596eb4b73",
+      "content": "roms/Spanky's Quest (USA).gb.zst"
+    },
+    {
+      "id": "boot-4713edc2a36377f7d5f4",
+      "content": "roms/Speedball 2 - Brutal Deluxe (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-16756f4bc5d7d9baae43",
+      "content": "roms/Speedy Gonzales (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-ed78765932347ad5e71e",
+      "content": "roms/Spider-Man - X-Men - Arcade's Revenge (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-d229b12a26c1bdbfc659",
+      "content": "roms/Spider-Man 2 (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-3b13461d53ead819337c",
+      "content": "roms/Spider-Man 3 - Invasion of the Spider-Slayers (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-aff196030004cfcfb808",
+      "content": "roms/Spirou (Europe) (En,Fr,De,Es) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-ab290ebbf4ebad4b21fb",
+      "content": "roms/Splitz (Europe).gb.zst"
+    },
+    {
+      "id": "boot-7cf03b6356cc7df5257d",
+      "content": "roms/Sports Collection (Japan).gb.zst"
+    },
+    {
+      "id": "boot-17c526a5767e9f95e214",
+      "content": "roms/Sports Illustrated - Championship Football & Baseball (USA).gb.zst"
+    },
+    {
+      "id": "boot-f533909d416734663099",
+      "content": "roms/Sports Illustrated - Golf Classic (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9d7848ac10de1d7ddd7e",
+      "content": "roms/Sports Illustrated for Kids - The Ultimate Triple Dare! (USA).gb.zst"
+    },
+    {
+      "id": "boot-2d5b584f364a8b1d27c1",
+      "content": "roms/Spot - The Cool Adventure (USA).gb.zst"
+    },
+    {
+      "id": "boot-292fc716965aa9471fe7",
+      "content": "roms/Spot - The Video Game (USA).gb.zst"
+    },
+    {
+      "id": "boot-bf79fef90d1f278e23c6",
+      "content": "roms/Spud's Adventure (USA).gb.zst"
+    },
+    {
+      "id": "boot-6b210db88fd0200a7288",
+      "content": "roms/Spy vs Spy - Operation Boobytrap (USA).gb.zst"
+    },
+    {
+      "id": "boot-54ef14ff4df5984d17f1",
+      "content": "roms/Square Deal - The Game of Two-Dimensional Poker (USA).gb.zst"
+    },
+    {
+      "id": "boot-980dde66f39089fe4529",
+      "content": "roms/Star Sweep (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-972db3f3b9b4129e59b5",
+      "content": "roms/Star Trek - 25th Anniversary (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-9155ad5bb87cbe770de0",
+      "content": "roms/Star Trek - The Next Generation (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-f275007cbce181389364",
+      "content": "roms/Star Trek Generations - Beyond the Nexus (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-efe73b04db979b9eac4b",
+      "content": "roms/Star Wars (USA, Europe) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-01b24deb932bece92a9f",
+      "content": "roms/Star Wars - The Empire Strikes Back (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-4a0fc95d25aeeb6d27f0",
+      "content": "roms/StarHawk (Europe).gb.zst"
+    },
+    {
+      "id": "boot-2981d31321d98c69fab6",
+      "content": "roms/Stargate (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-d8fa3c0f0da3f3838c1a",
+      "content": "roms/Stop That Roach! (USA).gb.zst"
+    },
+    {
+      "id": "boot-b484273ddaf66e2d2ef6",
+      "content": "roms/Street Racer (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-47e2fa76db5bb144dd15",
+      "content": "roms/Sumo Fighter (USA).gb.zst"
+    },
+    {
+      "id": "boot-391550d790e7740d1ee7",
+      "content": "roms/Sunsoft Grand Prix (Europe).gb.zst"
+    },
+    {
+      "id": "boot-2a915c72ca8375cdaee2",
+      "content": "roms/Super B-Daman - Fighting Phoenix (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-f2228b77dde142702441",
+      "content": "roms/Super Battletank (USA).gb.zst"
+    },
+    {
+      "id": "boot-3b5673b609ec5ed46e8e",
+      "content": "roms/Super Bikkuriman - Densetsu no Sekiban (Japan).gb.zst"
+    },
+    {
+      "id": "boot-3654410b646e88d465e8",
+      "content": "roms/Super Black Bass (USA).gb.zst"
+    },
+    {
+      "id": "boot-0bd0ffd95fb95332b2d2",
+      "content": "roms/Super Black Bass Pocket 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-10a769a8437770e55891",
+      "content": "roms/Super Breakout (USA).gb.zst"
+    },
+    {
+      "id": "boot-d48147b1b129a06ce047",
+      "content": "roms/Super Chase H.Q. (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-7947106a95d272ded278",
+      "content": "roms/Super Chinese Fighter GB (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-157c7f07f86b9f034e88",
+      "content": "roms/Super Chinese Land 1-2-3' (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-d5c0ac77be6205885a05",
+      "content": "roms/Super Chinese Land 3 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-56da22970e9018a14c79",
+      "content": "roms/Super Hunchback (USA).gb.zst"
+    },
+    {
+      "id": "boot-f1034de3f8d6a08197d4",
+      "content": "roms/Super James Pond (Europe).gb.zst"
+    },
+    {
+      "id": "boot-a33a1320d5d5b33cb6d8",
+      "content": "roms/Super Kick Off (Europe) (En,Fr,De,It,Nl).gb.zst"
+    },
+    {
+      "id": "boot-d7622f206db176e65ad2",
+      "content": "roms/Super Momotarou Dentetsu (Japan).gb.zst"
+    },
+    {
+      "id": "boot-4fe683e5fc916b667607",
+      "content": "roms/Super Momotarou Dentetsu II (Japan).gb.zst"
+    },
+    {
+      "id": "boot-88bb5511b845287a9dcc",
+      "content": "roms/Super Pachinko Taisen (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-6b5ba7a8ee4d11da1fda",
+      "content": "roms/Super Robot Taisen (Japan).gb.zst"
+    },
+    {
+      "id": "boot-13b49933101b5f234705",
+      "content": "roms/Super Scrabble (USA).gb.zst"
+    },
+    {
+      "id": "boot-8b89616bdfe1cbac8b61",
+      "content": "roms/Super Star Wars - Return of the Jedi (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-bbfb746253c9340e95d1",
+      "content": "roms/Super Street Basketball (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9e411ce242c084c2487d",
+      "content": "roms/Super Street Basketball 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-bdefe927ea9ee9f7351e",
+      "content": "roms/Superman (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-0dbc8485ec15ad9c3e55",
+      "content": "roms/Suzuki Aguri no F-1 Super Driving (Japan).gb.zst"
+    },
+    {
+      "id": "boot-91473eff50a5156913bd",
+      "content": "roms/Swamp Thing (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-a58ca3572bf0f8cd0148",
+      "content": "roms/Sword of Hope II, The (USA).gb.zst"
+    },
+    {
+      "id": "boot-a48244e1707253b02c8c",
+      "content": "roms/T2 - The Arcade Game (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-ccfa213da496f1f9c299",
+      "content": "roms/TV Champion (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-deb340a7a301554129dc",
+      "content": "roms/Taikyoku Renju (Japan) (En,Ja).gb.zst"
+    },
+    {
+      "id": "boot-198ad7d4e06b750e7675",
+      "content": "roms/Tail 'Gator (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-bc2320fc91348789fb14",
+      "content": "roms/Taiyou no Tenshi Marlowe - Ohanabatake wa Dai-panic (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9b28e3e94e23ad0ee27c",
+      "content": "roms/Taiyou no Yuusha - Fighbird GB (Japan).gb.zst"
+    },
+    {
+      "id": "boot-30b224adf83722198dd9",
+      "content": "roms/TaleSpin (USA).gb.zst"
+    },
+    {
+      "id": "boot-cc7be5889fbcb892a583",
+      "content": "roms/Tamagotchi (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-bd5c74052fedfb6c04cd",
+      "content": "roms/Tarzan - Lord of the Jungle (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-ae38e948b460557405b1",
+      "content": "roms/Tasmania Story (USA).gb.zst"
+    },
+    {
+      "id": "boot-c047111ce47bc51f54e7",
+      "content": "roms/Taz-Mania 2 (USA).gb.zst"
+    },
+    {
+      "id": "boot-5a0e5a5b424abceb704d",
+      "content": "roms/Tecmo Bowl (USA).gb.zst"
+    },
+    {
+      "id": "boot-7cd3ce2caafcfbd12158",
+      "content": "roms/Teenage Mutant Ninja Turtles - Fall of the Foot Clan (USA).gb.zst"
+    },
+    {
+      "id": "boot-ec62af894a9d822fd00a",
+      "content": "roms/Teenage Mutant Ninja Turtles II - Back from the Sewers (USA).gb.zst"
+    },
+    {
+      "id": "boot-2fa15c89643539aa9802",
+      "content": "roms/Teenage Mutant Ninja Turtles III - Radical Rescue (USA).gb.zst"
+    },
+    {
+      "id": "boot-ed8777746618caec51bf",
+      "content": "roms/Tekichuu Rush (Japan).gb.zst"
+    },
+    {
+      "id": "boot-4665ba394cafb8a79ed3",
+      "content": "roms/Tekkyu Fight! - The Great Battle Gaiden (Japan).gb.zst"
+    },
+    {
+      "id": "boot-13ffcfe0c03027689d45",
+      "content": "roms/Tenchi o Kurau (Japan).gb.zst"
+    },
+    {
+      "id": "boot-4bef79b087720552b497",
+      "content": "roms/Terminator 2 - Judgment Day (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-b529018743c5678db6a3",
+      "content": "roms/Tesserae (USA).gb.zst"
+    },
+    {
+      "id": "boot-c262d6f1cb5b57efb79d",
+      "content": "roms/Tetris Attack (USA, Europe) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-b8e13f1da17bd5b266dc",
+      "content": "roms/Tetris Blast (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-fb83f085dfafda5e2997",
+      "content": "roms/Tetris Plus (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-4075bdb72a789c9d37ff",
+      "content": "roms/Tintin - Prisoners of the Sun (Europe) (En,Fr,De).gb.zst"
+    },
+    {
+      "id": "boot-2bb51ce82ba8e2d2decb",
+      "content": "roms/Tintin in Tibet (Europe) (En,Es,It,Sv) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-33c9020eed6f122ad438",
+      "content": "roms/Tiny Toon Adventures - Babs' Big Break (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-cc2d4291b8a38dba5cb5",
+      "content": "roms/Tiny Toon Adventures - Wacky Sports (USA).gb.zst"
+    },
+    {
+      "id": "boot-1d4ace6d359d9adf1380",
+      "content": "roms/Tiny Toon Adventures 2 - Montana's Movie Madness (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-18bfdd6af788be162c83",
+      "content": "roms/Tip Off (Europe).gb.zst"
+    },
+    {
+      "id": "boot-dfc76514c0823b08d228",
+      "content": "roms/Titus the Fox (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-58aebd7053fd2d562ca2",
+      "content": "roms/Tokio Senki - Eiyuu Retsuden (Japan).gb.zst"
+    },
+    {
+      "id": "boot-52c665d4c327c14416af",
+      "content": "roms/Tokoro's Mahjong Jr. (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-f5e032f1c9e6840b5c19",
+      "content": "roms/Tokyo Disneyland - Fantasy Tour (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-fc2c82d4e903ff8ab613",
+      "content": "roms/Tokyo Disneyland - Mickey no Cinderella-jou Mystery Tour (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9e7a9895a614045eb6a2",
+      "content": "roms/Tom & Jerry (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-18794f7cff6182e194b1",
+      "content": "roms/Tom and Jerry - Frantic Antics! (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-75cae7f649ce82a6df08",
+      "content": "roms/Top Gun - Guts & Glory (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-f48d6427b02e63a19282",
+      "content": "roms/Top Rank Tennis (USA).gb.zst"
+    },
+    {
+      "id": "boot-49f88a21366c84e3010f",
+      "content": "roms/Torpedo Range (USA).gb.zst"
+    },
+    {
+      "id": "boot-14b29f7f73b00045fea2",
+      "content": "roms/Total Carnage (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-d67255d88db3c924b801",
+      "content": "roms/Tottemo! Lucky Man - Lucky Cookie Minna Daisuki!! (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-5ceb47cc3521ad29f5a7",
+      "content": "roms/Toxic Crusaders (USA).gb.zst"
+    },
+    {
+      "id": "boot-9b4744faf6409bfda4d9",
+      "content": "roms/Toy Story (USA) (Rev 1) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-80e74a5fe6aa27bd38ba",
+      "content": "roms/Track & Field (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-4083713d3ec3c3cfa171",
+      "content": "roms/Track Meet (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-c2abce7f3e3ddc1dba73",
+      "content": "roms/Trax (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-e416d020b018e1adb806",
+      "content": "roms/True Lies (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-19e82b01437845f43f11",
+      "content": "roms/Trump Boy (Japan).gb.zst"
+    },
+    {
+      "id": "boot-fe5977062e9fd9d4be57",
+      "content": "roms/Trump Boy II (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d042c9a70b644cf9527f",
+      "content": "roms/Trump Collection GB (Japan).gb.zst"
+    },
+    {
+      "id": "boot-46c0f59d01c13f4b3a13",
+      "content": "roms/Tsumego Series 1 - Fujisawa Hideyuki Meiyo Kisei (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-a4fdf6817f39d387a7dc",
+      "content": "roms/Tsumeshougi - Hyakuban Shoubu (Japan).gb.zst"
+    },
+    {
+      "id": "boot-6fc8f01ba4be206d12fa",
+      "content": "roms/Tsumeshougi - Kanki Godan (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9a63bf16bf00bf4c0d85",
+      "content": "roms/Tsumeshougi - Mondai Teikyou Shougi Sekai (Japan).gb.zst"
+    },
+    {
+      "id": "boot-7b3f7d2e95f02896b0d8",
+      "content": "roms/Tsuri Sensei (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-fbec91ccff32c67631e7",
+      "content": "roms/Tumble Pop (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-36e6bed5bdabfd3b9fde",
+      "content": "roms/Turn and Burn - The F-14 Dogfight Simulator (USA).gb.zst"
+    },
+    {
+      "id": "boot-f736ea8425507f35f662",
+      "content": "roms/Turok - Battle of the Bionosaurs (USA, Europe) (En,Fr,De,Es).gb.zst"
+    },
+    {
+      "id": "boot-31da0194654be75a4aed",
+      "content": "roms/Turrican (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-001ea2d64c226ed25773",
+      "content": "roms/Twin (Japan).gb.zst"
+    },
+    {
+      "id": "boot-588d2f197cbea5fe8e0d",
+      "content": "roms/Uchuu Senkan Yamato (Japan).gb.zst"
+    },
+    {
+      "id": "boot-d635a46a79141783952f",
+      "content": "roms/Uchuu no Kishi Tekkaman Blade (Japan).gb.zst"
+    },
+    {
+      "id": "boot-272e051bc6fa810fe4ff",
+      "content": "roms/Ultima - Runes of Virtue (USA).gb.zst"
+    },
+    {
+      "id": "boot-aaef3c33f83dbd06318b",
+      "content": "roms/Ultima - Runes of Virtue II (USA).gb.zst"
+    },
+    {
+      "id": "boot-bc290a4e09951704a2cb",
+      "content": "roms/Ultra Golf (USA).gb.zst"
+    },
+    {
+      "id": "boot-d3d233784039b2380d82",
+      "content": "roms/Ultraman (Japan).gb.zst"
+    },
+    {
+      "id": "boot-cd96e6ea41234fe83462",
+      "content": "roms/Ultraman Ball (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-ce9e6b816e1359a48f5a",
+      "content": "roms/Ultraman Chou Toushi Gekiden (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-1acd565a9e609b4b6bda",
+      "content": "roms/Ultraman Club - Tekikaijuu o Hakken seyo! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-ddbcb57d4bcad9e57421",
+      "content": "roms/Umi no Nushi Tsuri 2 (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-095828ea1e7b3dc528a6",
+      "content": "roms/Undercover Cops Gaiden - Hakaishin Garumaa (Japan).gb.zst"
+    },
+    {
+      "id": "boot-96064a3eaa031061d1d4",
+      "content": "roms/Universal Soldier (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-c1136b4f08a0f385585d",
+      "content": "roms/Uno - Small World (Japan).gb.zst"
+    },
+    {
+      "id": "boot-8fd8a10a1ce36aba5b2d",
+      "content": "roms/Uno 2 - Small World (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-ed5ee4e8ac170bd0bddb",
+      "content": "roms/Urban Strike (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-eb3503e8a181151bd0f9",
+      "content": "roms/Urusei Yatsura - Miss Tomobiki o Sagase! (Japan).gb.zst"
+    },
+    {
+      "id": "boot-1391090bd39a4ed0d1dd",
+      "content": "roms/V-Rally - Championship Edition (Europe) (En,Fr,De).gb.zst"
+    },
+    {
+      "id": "boot-5e51630ad7f105d09598",
+      "content": "roms/Vattle Giuce (Japan).gb.zst"
+    },
+    {
+      "id": "boot-215b8cef847a2fc16949",
+      "content": "roms/Vegas Stakes (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-481a186170410566e76f",
+      "content": "roms/Versus Hero - Kakutou Ou e no Michi (Japan).gb.zst"
+    },
+    {
+      "id": "boot-126bcc97378f450285fa",
+      "content": "roms/Volley Fire (Japan).gb.zst"
+    },
+    {
+      "id": "boot-80f1ae15343765a059c9",
+      "content": "roms/WCW - The Main Event (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-db1b9dc2bf1d57dc946c",
+      "content": "roms/WWF King of the Ring (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-f38d34994ba69c36ad7b",
+      "content": "roms/WWF Raw (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-2ea2708a389d4739f0fd",
+      "content": "roms/WWF Superstars (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-7d704fab73f58b9ca208",
+      "content": "roms/WWF Superstars 2 (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-8ec4793dbc0957fe5624",
+      "content": "roms/WWF War Zone (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-0fc75cb16eba25c7c6d3",
+      "content": "roms/Wario Land II (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-9f72d97a2c59cf12eadc",
+      "content": "roms/Waterworld (Europe).gb.zst"
+    },
+    {
+      "id": "boot-3c348bb6b516c9723577",
+      "content": "roms/Wayne's World (USA).gb.zst"
+    },
+    {
+      "id": "boot-c2ec3bc25e663f4a1fdf",
+      "content": "roms/We're Back! - A Dinosaur's Story (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-1d711e6050866f235d15",
+      "content": "roms/Wedding Peach - Jamapii Panic (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-c8a09f46892abc433c5a",
+      "content": "roms/Welcome Nakayoshi Park (Japan).gb.zst"
+    },
+    {
+      "id": "boot-106b95cbb36da6b613e8",
+      "content": "roms/Wheel of Fortune (USA).gb.zst"
+    },
+    {
+      "id": "boot-c71777cd22204926811a",
+      "content": "roms/Who Framed Roger Rabbit (USA).gb.zst"
+    },
+    {
+      "id": "boot-18def2c477689fb5e10b",
+      "content": "roms/Wild Snake (USA) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-8e5a9e2ae131eecce0ea",
+      "content": "roms/Winner's Horse (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b732f35f5ddf25d438b6",
+      "content": "roms/Winter Olympic Games (USA).gb.zst"
+    },
+    {
+      "id": "boot-57555b8c86f5931fee89",
+      "content": "roms/Wizardry Gaiden I - Joou no Junan (Japan).gb.zst"
+    },
+    {
+      "id": "boot-c18216478698ad98156e",
+      "content": "roms/Wizardry Gaiden II - Kodai Koutei no Noroi (Japan).gb.zst"
+    },
+    {
+      "id": "boot-445851690f51dfb31f44",
+      "content": "roms/Wizardry Gaiden III - Yami no Seiten (Japan).gb.zst"
+    },
+    {
+      "id": "boot-16526475f4993c353e56",
+      "content": "roms/Wizards & Warriors X - The Fortress of Fear (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-43d4fe24aaeb9bbf0690",
+      "content": "roms/WordZap (USA).gb.zst"
+    },
+    {
+      "id": "boot-605fc8ed61838602004d",
+      "content": "roms/Wordtris (USA).gb.zst"
+    },
+    {
+      "id": "boot-d42308879c0e49fc3b4f",
+      "content": "roms/World Beach Volley - 1992 GB Cup (Europe).gb.zst"
+    },
+    {
+      "id": "boot-cae8b85047349f76d6cc",
+      "content": "roms/World Bowling (USA).gb.zst"
+    },
+    {
+      "id": "boot-e5a16cf622ce2d1426fb",
+      "content": "roms/World Circuit Series (USA).gb.zst"
+    },
+    {
+      "id": "boot-c8bc4dfb64896501b46b",
+      "content": "roms/World Cup 98 (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-2e59204aa662938ac733",
+      "content": "roms/World Cup USA 94 (Europe) (En,Fr,De,Es,It,Nl,Pt,Sv).gb.zst"
+    },
+    {
+      "id": "boot-9f1208e66977d330e741",
+      "content": "roms/World Heroes 2 Jet (USA, Europe) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-cb945f50d8b81e612cf1",
+      "content": "roms/World Ice Hockey (Japan).gb.zst"
+    },
+    {
+      "id": "boot-2e6901d9525c844089c9",
+      "content": "roms/Worms (Europe).gb.zst"
+    },
+    {
+      "id": "boot-c6a733dd7c08450799a4",
+      "content": "roms/X (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b5f6db3a9e65cef02f08",
+      "content": "roms/Xenon 2 (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-388e0fd9ad2669f2822f",
+      "content": "roms/Yakuman (Japan) (Rev 1).gb.zst"
+    },
+    {
+      "id": "boot-d1019fed33e6e607e3d6",
+      "content": "roms/Yogi Bear's Gold Rush (USA).gb.zst"
+    },
+    {
+      "id": "boot-869aef7d660aef65e547",
+      "content": "roms/Yomihon Yumegoyomi - Tenjin Kaisen 2 (Japan).gb.zst"
+    },
+    {
+      "id": "boot-424049a0c2fc939e1401",
+      "content": "roms/Yoshi's Cookie (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-fcf4739c691ba204506c",
+      "content": "roms/Yu Yu Hakusho (Japan).gb.zst"
+    },
+    {
+      "id": "boot-9d1d07363a7e8391ed76",
+      "content": "roms/Yu Yu Hakusho Dai-2-dan - Ankoku Bujutsukai Hen (Japan).gb.zst"
+    },
+    {
+      "id": "boot-6cd167fe616c711a8c70",
+      "content": "roms/Yu Yu Hakusho Dai-3-dan - Makai no Tobira Hen (Japan).gb.zst"
+    },
+    {
+      "id": "boot-456b931700f00a0403eb",
+      "content": "roms/Yu Yu Hakusho Dai-4-dan - Makai Touitsu Hen (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-abbc09595e66c502c21a",
+      "content": "roms/Yu-Gi-Oh! Duel Monsters (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-3fedf168d5efa59ed6e1",
+      "content": "roms/Zen - Intergalactic Ninja (USA).gb.zst"
+    },
+    {
+      "id": "boot-d7b7b607b62490f557ff",
+      "content": "roms/Zen-Nihon Pro Wrestling Jet (Japan) (SGB Enhanced).gb.zst"
+    },
+    {
+      "id": "boot-2190e5c06de8aad12efe",
+      "content": "roms/Zerd no Densetsu (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b508bc8f20e6657131e3",
+      "content": "roms/Zerd no Densetsu 2 - Xerd!! Gishin no Ryouiki (Japan).gb.zst"
+    },
+    {
+      "id": "boot-16fabdf1176775cffaea",
+      "content": "roms/Zettai Muteki Raijin-Oh (Japan).gb.zst"
+    },
+    {
+      "id": "boot-b5d321e2c1028c0ddebc",
+      "content": "roms/Zoids Densetsu (Japan).gb.zst"
+    },
+    {
+      "id": "boot-02a78e25a31814eef9ce",
+      "content": "roms/Zool - Ninja of the 'Nth' Dimension (USA).gb.zst"
+    },
+    {
+      "id": "boot-71c5a67c5204c448653e",
+      "content": "roms/Zoop (USA, Europe).gb.zst"
+    },
+    {
+      "id": "boot-ef7786c97b4555e068b4",
+      "content": "roms/seaQuest DSV (USA, Europe) (SGB Enhanced).gb.zst"
+    }
+  ]
+}

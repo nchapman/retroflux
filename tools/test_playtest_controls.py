@@ -36,6 +36,8 @@ class GuideTests(unittest.TestCase):
     def test_prompt_mappings_and_choices(self):
         for system, mapping, confirm, chord in (
             ("nes", "A=a", "a!", "right+a!+b"),
+            ("gb", "A=a, B=b, Select=select", "a!", "right+b+a!"),
+            ("gbc", "A=a, B=b, Select=select", "a!", "left+select!"),
             ("gba", "R=r", "a!", "up+r~"),
             ("snes", "X=x", "a!", "left+x+y!"),
             ("genesis", "A=y, B=b, C=a", "a!", "down+y!"),
@@ -67,7 +69,7 @@ class GuideTests(unittest.TestCase):
         validate_guide(guide("dc", ["ly=-32768+lx=32767+l2", "y~"]))
         for system, bad in (("dc", "lx=-32769"), ("dc", "ly=32768"), ("dc", "rx=1"),
                             ("dc", "lx=0"), ("dc", "lx=1+lx=2"), ("dc", "l"),
-                            ("gba", "x"), ("genesis", "c"), ("snes", "l2")):
+                            ("gb", "r"), ("gbc", "x"), ("gba", "x"), ("genesis", "c"), ("snes", "l2")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_guide(guide(system, ["right", bad]))
 
