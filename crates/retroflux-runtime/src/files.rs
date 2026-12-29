@@ -8,7 +8,7 @@
 //! ```
 
 use std::fs;
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use blake3::{Hash, Hasher};
@@ -19,17 +19,46 @@ use crate::{SaveFile, ShorterSaves, StateSlots, SubsystemIdentity, storage};
 const LONGEST_SUFFIX: usize = ".state.auto.lock".len();
 const NAME_LIMIT: usize = 255;
 
+/// Reading a whole disc from an SD card takes up to a minute. Sample anything
+/// larger than this, which no cartridge up to the GBA's exceeds.
+const WHOLE: u64 = 32 * 1024 * 1024;
+const SAMPLES: u64 = 64;
+/// Enough for the first to include a disc's volume name and dates, which start
+/// 16 sectors in.
+const SAMPLE: u64 = 64 * 1024;
+
 /// The bytes a game was loaded from, independent of its path and archive.
+/// This tells apart games that share a name. It doesn't prove that every byte
+/// of a large image is the same, unlike a recording's content ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContentId(Hash);
 
 impl ContentId {
-    /// Stream the content once. No content is distinct from an empty game.
-    pub fn new(content: Option<impl Read>) -> io::Result<Self> {
+    /// Read small content once, and samples of a disc along with its size. No
+    /// content is distinct from an empty game.
+    pub fn new(content: Option<impl Read + Seek>) -> io::Result<Self> {
         let mut id = Hasher::new();
-        id.update(&[u8::from(content.is_some())]);
-        if let Some(reader) = content {
-            id.update_reader(reader)?;
+        let Some(mut content) = content else {
+            return Ok(Self(id.update(&[0]).finalize()));
+        };
+        let size = content.seek(SeekFrom::End(0))?;
+        if size <= WHOLE {
+            content.rewind()?;
+            id.update(&[1]).update_reader(content)?;
+            return Ok(Self(id.finalize()));
+        }
+        id.update(&[3]).update(&size.to_le_bytes());
+        // Evenly spaced, from the header to the very end.
+        let last = size - SAMPLE;
+        let mut sample = vec![0; SAMPLE as usize];
+        for index in 0..SAMPLES {
+            let start = match index {
+                index if index == SAMPLES - 1 => last,
+                index => last / (SAMPLES - 1) * index,
+            };
+            content.seek(SeekFrom::Start(start))?;
+            content.read_exact(&mut sample)?;
+            id.update(&sample);
         }
         Ok(Self(id.finalize()))
     }

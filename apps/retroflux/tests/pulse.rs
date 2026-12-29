@@ -37,7 +37,7 @@ fn exported_pulse_keeps_machine_state_battery_and_preferences_independent() {
     run(&["--frames", "1", "--load-state", "0", "--save-state", "1"]);
     let directory = dir.join("saves");
     let emulator = retroflux_frontend::emulators::core_id(&library);
-    let content = retroflux_runtime::ContentId::new(Some(&[7][..])).unwrap();
+    let content = retroflux_runtime::ContentId::new(Some(std::io::Cursor::new(&[7][..]))).unwrap();
     let slots = retroflux_runtime::SaveFolders::within(&directory)
         .game(None, "column".as_ref(), &emulator)
         .unwrap()

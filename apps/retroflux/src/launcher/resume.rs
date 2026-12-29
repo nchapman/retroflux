@@ -98,7 +98,7 @@ fn launcher_only_resume() {
     let files = SaveFolders::within(root)
         .game(Some("diag"), Path::new("game"), "guest")
         .unwrap();
-    let content = ContentId::new(Some(&b"test"[..])).unwrap();
+    let content = ContentId::new(Some(std::io::Cursor::new(&b"test"[..]))).unwrap();
     let slots = files.states("Save guest", content).unwrap();
     slots.save(0, &[99]).unwrap();
     let resumed = run("resume", seed);

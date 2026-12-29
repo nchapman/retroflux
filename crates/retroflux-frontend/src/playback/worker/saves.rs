@@ -76,7 +76,7 @@ fn is_sheet(path: &Path) -> bool {
         .is_some_and(|ext| SHEETS.iter().any(|sheet| sheet.eq_ignore_ascii_case(ext)))
 }
 
-/// Hash the content once for its saves, states and their owner. Only battery
+/// Identify the content once for its saves, states and their owner. Only battery
 /// data makes a failure fatal: without it, the game can still be played.
 pub(super) fn identify(
     path: &Path,

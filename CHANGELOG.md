@@ -23,6 +23,8 @@
 - `retroflux-recompiler`: generate cheaper code for ARM64 and x86-64. Cores must set
   the new `Layout::burst`, to `None` if they have no bursts. `Compiler::new` now
   refuses a `Region::mask` with bits below `size`.
+- Start disc games faster, especially from SD cards: naming their saves no longer
+  reads the whole image.
 - Use separate libretro libraries for all emulator playback, including Pulse,
   on desktop, Android and Linux handhelds. Remove the `--native` mode and
   built-in emulator features. See [launching games](docs/library.md#launch-games).
