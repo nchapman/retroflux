@@ -216,6 +216,9 @@ no embedded failure marker; keep it separate from verified routes.
 
 ### Split a library into 100 playtests and boot tests
 
+For existing games, [restore the shared regressions](regressions.md) instead
+of paying to play them again. Use the workflow below for a new library.
+
 For a flat cartridge library, pick 100 exact editions in a public JSON list
 like the [NES](../tools/nes-playtests.json) or [SNES](../tools/snes-playtests.json)
 selection. The first row is the pilot. Each list keeps the existing 50 game

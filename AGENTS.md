@@ -92,5 +92,7 @@ files before `mise run docs:check`; the checker uses Git’s file list.
 
 - Cores execute native code. Only use trusted builds and explicitly authorized
   local configuration. Model play sends screenshots to the decision service.
-- Keep ROMs, firmware, saves, recordings, private paths, endpoints and credentials
-  out of Git. Never print `.env` contents.
+- Only commit reviewed, shareable controller inputs and portable pins under
+  [regressions/](docs/regressions.md). Keep private trials, locks, reports, ROMs,
+  firmware, saves, private paths, endpoints and credentials out of Git.
+  Never print `.env` contents.

@@ -2,7 +2,7 @@
 *.rft
 *.rfm
 *.rfr
-!/recordings/**/*.rfr
+!/regressions/*/recordings/*.rfr
 .retroflux/
 /.pi/
 .DS_Store
