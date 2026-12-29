@@ -39,21 +39,26 @@ impl PathContent {
     /// The Retroflux recording identity: BLAKE3 of the content marker `0x01`
     /// followed by the entire image. This reads all of it, which takes a slow
     /// disk half a minute for a large disc, so ask only if a snapshot or save
-    /// needs it. The handle is rewound.
+    /// needs it. The handle is rewound even on a read error, if seeking succeeds.
     ///
     /// # Errors
     /// If the image cannot be read, or its length changes meanwhile.
     pub fn content_id(&mut self) -> Result<[u8; 32], CoreError> {
+        self.file.rewind()?;
+        let result = self.hash_image();
+        self.file.rewind()?;
+        result
+    }
+
+    fn hash_image(&mut self) -> Result<[u8; 32], CoreError> {
         // Match retroflux_recording::content_id(Some(reader)) without linking
         // recording codecs into a core or hashing unbounded concurrent appends.
         let mut hash = blake3::Hasher::new();
-        self.file.rewind()?;
         hash.update(&[1])
             .update_reader(self.file.by_ref().take(self.size))?;
         if hash.count() - 1 != self.size || self.file.read(&mut [0])? != 0 {
             return Err("content length changed while hashing".into());
         }
-        self.file.rewind()?;
         Ok(*hash.finalize().as_bytes())
     }
 }
