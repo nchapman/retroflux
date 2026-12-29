@@ -60,9 +60,7 @@ cartridge loader; add [validated workloads](native-workloads.md) with it.
 The quality guide also shows how to produce a synthetic [frame profile](profiling.md)
 with separate timing and instrumentation builds. The starter's `profile`
 feature is opt-in and is not enabled for release exports. Both `bench:compare` and
-`profile` use Lab’s embedded drivers. If the published pin predates them,
-set `RETROFLUX_LAB` to the absolute path of the trusted generating binary
-until updating the SDK and Lab pin. Use a Git checkout with `Cargo.lock`
+`profile` use the pinned Lab’s embedded drivers. Use a Git checkout with `Cargo.lock`
 committed; `new` doesn’t create a Git repository.
 
 The starter tests an exact one-byte [snapshot](state-codecs.md) and rejects
@@ -73,9 +71,8 @@ When adding a CPU, follow [Write a CPU](authoring-patterns.md#write-a-cpu).
 The synthetic starter has no CPU. Add `retroflux-cpu` alongside
 `retroflux-core` in the workspace dependencies, using the same Git source
 and revision, then `retroflux-cpu.workspace = true` in the machine crate.
-If the public starter pin predates the toolkit, first move the SDK and Lab
-together to a trusted revision that includes it. Refresh the lockfile and
-run the checks again. Keep recording support out of normal dependencies.
+Update the SDK and Lab pins together. Refresh the lockfile and run the
+checks again. Keep recording support out of normal dependencies.
 
 A [recompiler](recompiler.md) comes after a working interpreter, if one is
 needed at all. Add `retroflux-recompiler` from the same source and revision as

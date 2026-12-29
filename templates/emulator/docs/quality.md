@@ -36,9 +36,7 @@ mise run bench:compare -- HEAD --pairs 4 --json
 
 This executes both revisions. Use Unix, Python 3.9+, Git and tar on an idle
 machine. Check `mise run lab -- bench-compare --help` and `mise run lab --
-profile capture --help` first. If the starter’s published pin predates these
-commands, set `RETROFLUX_LAB` to the trusted Lab binary that generated this
-project until you can update the pin. Lab builds the same current
+profile capture --help` first. Lab builds the same current
 [probe](../examples/bench.rs) against the selected commit and worktree
 in separate release directories. It alternates order and reports the median
 paired change (negative is faster). Each process warms up for 30 steps and

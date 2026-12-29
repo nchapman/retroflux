@@ -76,7 +76,7 @@ fn creates_an_independent_project_without_running_tools() {
     assert!(manifest.contains("name = \"test-port2\""));
     assert!(read("libretro/Cargo.toml").contains("name = \"test-port2-libretro\""));
     let cargo: toml::Table = toml::from_str(&manifest).unwrap();
-    let rev = "7d383fc776eb5abe062d821a24795e223d746c02";
+    let rev = "9685e26ec49bc7ca65b957d2e7d945cc77246497";
     for name in [
         "retroflux-core",
         "retroflux-state",
@@ -401,6 +401,8 @@ fn check_generated_workspace(use_checkout: bool) {
     if !use_checkout {
         check_published_lab(&root);
         for args in [
+            vec!["bench-compare", "--help"],
+            vec!["profile", "capture", "--help"],
             vec!["conformance", "--core", path],
             vec![
                 "profile",
