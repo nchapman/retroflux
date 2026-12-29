@@ -222,6 +222,13 @@ impl<M: Machine> Direct<'_, M> {
         if self.is_refused(access, arg, address, true) {
             return None;
         }
+        if M::SIMPLE {
+            let now = self.runtime.now_at(access.clock);
+            let value = (self.machine).simple_load(now, address, width, access.note);
+            if value.is_some() {
+                return value;
+            }
+        }
         let value = self.ask(access.clock, |machine, clock| {
             machine.load(clock, address, width, access.note)
         });
@@ -245,6 +252,12 @@ impl<M: Machine> Direct<'_, M> {
         self.missed[i] = true;
         if self.is_refused(access, arg, address, false) {
             return None;
+        }
+        if M::SIMPLE {
+            let now = self.runtime.now_at(access.clock);
+            if self.machine.simple_store(now, address, width, value) {
+                return Some(());
+            }
         }
         let block = &self.block;
         let is_ours =

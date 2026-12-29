@@ -10,7 +10,7 @@ use crate::direct;
 use crate::float::{FloatMode, FloatOp};
 use crate::ir::{At, Block, Builder, Next, Op};
 use crate::memory::{Code, Refused};
-use crate::miss::{Kept, Kind, Misses};
+use crate::miss::{Kept, Kind, Miss, Misses};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 
@@ -196,6 +196,27 @@ pub trait Machine {
     /// starts, an access with a retry is repeated by the interpreter. So start
     /// such transfers later, as an event, or let them be harmless twice.
     fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()>;
+    /// Whether to ask [`Self::simple_load`] and [`Self::simple_store`]. That makes
+    /// accesses that they decline a little slower.
+    const SIMPLE: bool = false;
+    /// What [`Self::load`] would return at the cycle `now`, if nothing else
+    /// comes of it. `None` asks that instead.
+    ///
+    /// This is for memory that cannot be a region, and for registers that only
+    /// show something. It is asked first and costs much less, because generated
+    /// code goes straight on. Bursts may still wait, and floating point may round
+    /// as the guest's does, so depend on neither. Change nothing that
+    /// [`Self::parts`] or [`Self::receives`] returns.
+    #[inline]
+    fn simple_load(&mut self, _now: u64, _address: u32, _width: u32, _note: u8) -> Option<u32> {
+        None
+    }
+    /// The same for [`Self::store`]. Returns whether it is done. The memory
+    /// must not hold code.
+    #[inline]
+    fn simple_store(&mut self, _now: u64, _address: u32, _width: u32, _value: u32) -> bool {
+        false
+    }
     /// Whatever the core chose to leave to Rust with [`Builder::call`].
     fn call(&mut self, clock: &mut Clock<'_>, id: u32, arg: u32) -> u32;
     /// What to do with each [`Layout::burst`] now. Asked at the start and after
@@ -235,8 +256,7 @@ impl<'a> Clock<'a> {
     #[inline]
     #[must_use]
     pub fn now(&self) -> u64 {
-        // An earlier refund can put the start of the block before cycle zero.
-        self.runtime.now().wrapping_add(self.offset.into())
+        self.runtime.now_at(self.offset)
     }
 
     /// Spend more cycles than the block accounts for, or fewer.
@@ -393,6 +413,12 @@ impl Runtime {
     pub(crate) fn now(&self) -> u64 {
         self.deadline.wrapping_sub_signed(i64::from(self.budget))
     }
+
+    #[inline(always)]
+    pub(crate) fn now_at(&self, offset: u32) -> u64 {
+        // An earlier refund can put the start of the block before cycle zero.
+        self.now().wrapping_add(offset.into())
+    }
 }
 
 /// More than this do not wait at once.
@@ -507,9 +533,14 @@ fn return_to_code<M: Machine, const BURSTS: bool>(machine: &mut M, mut clock: Cl
     if BURSTS {
         clock.runtime.collect(machine);
     }
-    let runtime = &*clock.runtime;
-    // Generated code has these addresses in registers, and checks no lengths.
-    let parts = machine.parts();
+    let map = checked_map(machine.parts(), clock.runtime);
+    clock.stop_if_stale(map);
+}
+
+// Even a simple access can move the memory behind these pointers. Generated
+// code keeps them in registers and checks no lengths.
+#[inline(always)]
+fn checked_map<'a>(parts: Parts<'a>, runtime: &Runtime) -> &'a mut CodeMap {
     // Without a branch for each, because this follows every call.
     let differs = |memory: *const u8, size: usize, was: *const u8, had: usize| {
         (memory as usize ^ was as usize) | (size ^ had)
@@ -537,7 +568,7 @@ fn return_to_code<M: Machine, const BURSTS: bool>(machine: &mut M, mut clock: Cl
         runtime.follows,
     );
     assert!(moved == 0, "a machine replaced its memory while it ran");
-    clock.stop_if_stale(map);
+    map
 }
 
 callable! {
@@ -545,6 +576,13 @@ fn load<M, BURSTS>(runtime: *mut Runtime, address: u32, about: u32) -> u32 {
     // SAFETY: `run` made the runtime and its machine pointer from exclusive
     // borrows of these types, which last until generated code returns.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
+    if M::SIMPLE {
+        let now = runtime.now_at(about >> 16);
+        if let Some(value) = machine.simple_load(now, address, about & 0xff, (about >> 8) as u8) {
+            checked_map(machine.parts(), runtime);
+            return value;
+        }
+    }
     let [address] = runtime.compute_as_usual([address]);
     if BURSTS {
         runtime.deliver(machine);
@@ -561,6 +599,13 @@ fn load<M, BURSTS>(runtime: *mut Runtime, address: u32, about: u32) -> u32 {
 fn store<M, BURSTS>(runtime: *mut Runtime, address: u32, about: u32, value: u32) {
     // SAFETY: as for `load`.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
+    if M::SIMPLE {
+        let now = runtime.now_at(about >> 16);
+        if machine.simple_store(now, address, about & 0xff, value) {
+            checked_map(machine.parts(), runtime);
+            return;
+        }
+    }
     let [address, value] = runtime.compute_as_usual([address, value]);
     if BURSTS {
         runtime.deliver(machine);
@@ -588,8 +633,7 @@ fn call<M, BURSTS>(runtime: *mut Runtime, id: u32, offset: u32, arg: u32) -> u32
 }
 
 // An access that generated code could not do, with the registers that matter on
-// the stack.
-// Returns where to go on.
+// the stack. Returns where to go on.
 fn miss<M, BURSTS>(runtime: *mut Runtime, number: u32) -> usize {
     // SAFETY: as for `load`.
     let (machine, runtime) = unsafe { (&mut *(*runtime).machine.cast::<M>(), &mut *runtime) };
@@ -597,72 +641,39 @@ fn miss<M, BURSTS>(runtime: *mut Runtime, number: u32) -> usize {
     // changes before generated code returns.
     let misses = unsafe { &*runtime.misses };
     let miss = misses.get(number);
-    let stack = runtime.stack;
-    let read = |kept| match kept {
-        Kept::Known(n) => n,
-        // SAFETY: the generator chose a word on the stack of generated code,
-        // which waits for us.
-        Kept::Word(n) => unsafe { stack.add(n as usize).read() },
-    };
+    // SAFETY: that is where generated code left them, which waits for us.
+    let address = unsafe { read(miss.address, runtime.stack) };
     let value = match miss.kind {
         Kind::Load { .. } => 0,
-        Kind::Store { value } => read(value),
+        // SAFETY: as above.
+        Kind::Store { value } => unsafe { read(value, runtime.stack) },
     };
-    let [address, value] = runtime.compute_as_usual([read(miss.address), value]);
-    if BURSTS {
-        runtime.deliver(machine);
+    if !M::SIMPLE {
+        return miss_fully::<M, BURSTS>(machine, runtime, misses, miss, [address, value]);
     }
     let again = miss.again.as_ref();
-    let mut refused = again.is_some_and(|again| {
-        let computed = matches!(miss.address, Kept::Word(_));
-        let load = matches!(miss.kind, Kind::Load { .. });
-        let itself = || {
-            let offset = runtime.code.code_at(address);
-            offset.is_some_and(|offset| misses.in_block(again, offset))
-        };
-        load && again.loads || computed && address & again.low != 0 || !load && itself()
-    });
-    if !refused {
-        let (width, note) = (miss.about & 0xff, (miss.about >> 8) as u8);
-        let mut clock = Clock {
-            runtime,
-            offset: miss.about >> 16,
-        };
-        match miss.kind {
-            Kind::Load { to, signed, width: size } => {
-                let value = machine.load(&mut clock, address, width, note);
-                refused = value.is_none();
-                if let (Some(to), Some(value)) = (to, value) {
-                    // SAFETY: as for `read`.
-                    unsafe { stack.add(to as usize).write(size.extend(value, signed)) };
-                }
-            }
-            Kind::Store { .. } => {
-                // Only an access with a retry can do anything about it.
-                if again.is_some() {
-                    machine.parts().code_map.listen();
-                }
-                refused = machine.store(&mut clock, address, width, value).is_none();
-                if let Some(again) = again {
-                    let written = machine.parts().code_map.heard();
-                    refused |= written.iter().any(|&at| misses.in_block(again, at));
-                }
-            }
-        }
-        assert!(!refused || again.is_some(), "{REFUSED}");
-        return_to_code::<M, BURSTS>(machine, clock);
+    if again.is_some_and(|again| address & again.low != 0) {
+        return miss_apart::<M, BURSTS>(machine, runtime, misses, miss, [address, value]);
     }
-    if let (true, Some(again)) = (refused, again) {
-        let registers = machine.parts().registers;
-        for &(slot, kept) in misses.writes(again) {
-            registers[usize::from(slot)] = read(kept);
+    let now = runtime.now_at(miss.about >> 16);
+    let (width, note) = (miss.about & 0xff, (miss.about >> 8) as u8);
+    let done = match miss.kind {
+        Kind::Store { .. } => machine.simple_store(now, address, width, value),
+        Kind::Load { .. } if again.is_some_and(|again| again.loads) => false,
+        Kind::Load { to, signed, width: size } => {
+            let value = machine.simple_load(now, address, width, note);
+            if let (Some(to), Some(value)) = (to, value) {
+                // SAFETY: the generator chose a word on its stack for this.
+                unsafe { runtime.stack.add(to as usize).write(size.extend(value, signed)) };
+            }
+            value.is_some()
         }
-        runtime.budget = runtime.budget.wrapping_sub(again.cost as i32);
-        (runtime.pc, runtime.context) = (again.at.pc, again.at.context);
-        (runtime.site, runtime.next) = (Out::ELSEWHERE, Next::Interpret);
-        return runtime.left;
+    };
+    if done {
+        checked_map(machine.parts(), runtime);
+        return runtime.base + miss.back as usize;
     }
-    runtime.base + miss.back as usize
+    miss_apart::<M, BURSTS>(machine, runtime, misses, miss, [address, value])
 }
 
 }
@@ -700,6 +711,102 @@ fn divide_unsigned(_runtime: *mut Runtime, a: u32, b: u32) -> u32 {
 fn divide_signed(_runtime: *mut Runtime, a: u32, b: u32) -> u32 {
     if b == 0 { 0 } else { (a as i32).wrapping_div(b as i32) as u32 }
 }
+}
+
+/// # Safety
+/// `stack` has to be that of the generated code that left the value there, and
+/// that has to wait.
+#[inline(always)]
+unsafe fn read(kept: Kept, stack: *const u32) -> u32 {
+    match kept {
+        Kept::Known(n) => n,
+        // SAFETY: the generator chose a word on it.
+        Kept::Word(n) => unsafe { stack.add(n as usize).read() },
+    }
+}
+
+// Even to save the registers that the rest needs takes longer than a simple
+// access.
+#[inline(never)]
+fn miss_apart<M: Machine, const BURSTS: bool>(
+    machine: &mut M,
+    runtime: &mut Runtime,
+    misses: &Misses,
+    miss: &Miss,
+    values: [u32; 2],
+) -> usize {
+    miss_fully::<M, BURSTS>(machine, runtime, misses, miss, values)
+}
+
+#[inline(always)]
+fn miss_fully<M: Machine, const BURSTS: bool>(
+    machine: &mut M,
+    runtime: &mut Runtime,
+    misses: &Misses,
+    miss: &Miss,
+    values: [u32; 2],
+) -> usize {
+    let stack = runtime.stack;
+    let again = miss.again.as_ref();
+    let (width, note) = (miss.about & 0xff, (miss.about >> 8) as u8);
+    let [address, value] = runtime.compute_as_usual(values);
+    if BURSTS {
+        runtime.deliver(machine);
+    }
+    let mut refused = again.is_some_and(|again| {
+        let computed = matches!(miss.address, Kept::Word(_));
+        let load = matches!(miss.kind, Kind::Load { .. });
+        let itself = || {
+            let offset = runtime.code.code_at(address);
+            offset.is_some_and(|offset| misses.in_block(again, offset))
+        };
+        load && again.loads || computed && address & again.low != 0 || !load && itself()
+    });
+    if !refused {
+        let mut clock = Clock {
+            runtime,
+            offset: miss.about >> 16,
+        };
+        match miss.kind {
+            Kind::Load {
+                to,
+                signed,
+                width: size,
+            } => {
+                let value = machine.load(&mut clock, address, width, note);
+                refused = value.is_none();
+                if let (Some(to), Some(value)) = (to, value) {
+                    // SAFETY: as in `miss`.
+                    unsafe { stack.add(to as usize).write(size.extend(value, signed)) };
+                }
+            }
+            Kind::Store { .. } => {
+                // Only an access with a retry can do anything about it.
+                if again.is_some() {
+                    machine.parts().code_map.listen();
+                }
+                refused = machine.store(&mut clock, address, width, value).is_none();
+                if let Some(again) = again {
+                    let written = machine.parts().code_map.heard();
+                    refused |= written.iter().any(|&at| misses.in_block(again, at));
+                }
+            }
+        }
+        assert!(!refused || again.is_some(), "{REFUSED}");
+        return_to_code::<M, BURSTS>(machine, clock);
+    }
+    if let (true, Some(again)) = (refused, again) {
+        let registers = machine.parts().registers;
+        for &(slot, kept) in misses.writes(again) {
+            // SAFETY: as in `miss`.
+            registers[usize::from(slot)] = unsafe { read(kept, stack) };
+        }
+        runtime.budget = runtime.budget.wrapping_sub(again.cost as i32);
+        (runtime.pc, runtime.context) = (again.at.pc, again.at.context);
+        (runtime.site, runtime.next) = (Out::ELSEWHERE, Next::Interpret);
+        return runtime.left;
+    }
+    runtime.base + miss.back as usize
 }
 
 /// Where a block stopped.
