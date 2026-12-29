@@ -142,6 +142,7 @@ impl Sound {
 pub(super) struct Run {
     pictures: Vec<Arc<Picture>>,
     sounds: Vec<Sound>,
+    hashes: Vec<[[u8; 32]; 2]>,
     previous: Arc<Picture>,
     updates: usize,
     update_counts: Vec<usize>,
@@ -156,7 +157,13 @@ impl Run {
         })
     }
 
-    pub fn push(&mut self, video: &[u8], audio: &[u8], ns: u64) -> Result<(), &'static str> {
+    pub fn push(
+        &mut self,
+        video: &[u8],
+        audio: &[u8],
+        hashes: [[u8; 32]; 2],
+        ns: u64,
+    ) -> Result<(), &'static str> {
         if !video.is_empty() {
             let next = Picture::new(video)?;
             if self.previous.id != next.id || self.previous.size != next.size {
@@ -167,6 +174,7 @@ impl Run {
         self.update_counts.push(self.updates);
         self.pictures.push(self.previous.clone());
         self.sounds.push(Sound::new(audio));
+        self.hashes.push(hashes);
         self.ns += ns;
         Ok(())
     }
@@ -249,6 +257,7 @@ struct Metric {
 pub(super) struct Score {
     video: Metric,
     audio: Metric,
+    pub hash_matches: Vec<usize>,
     updates: usize,
     update_range: [usize; 2],
     pub frame: u64,
@@ -319,7 +328,14 @@ pub(super) fn score(candidate: &Run, exact: &[Run], slip: usize, first: u64) -> 
             frame = channel.peak.frame;
         }
     }
+    // Alignment can hide a shift or select different controls for each channel.
+    let hash_matches = exact
+        .iter()
+        .enumerate()
+        .filter_map(|(index, run)| (run.hashes == candidate.hashes).then_some(index))
+        .collect();
     Score {
+        hash_matches,
         video,
         audio,
         updates,
@@ -340,7 +356,10 @@ mod tests {
         for dimensions in [[0u32, 0], [1, 2], [u32::MAX, u32::MAX]] {
             let [width, height] = dimensions;
             let frame = [width, height, 1, 0].map(u32::to_le_bytes);
-            assert!(run.push(frame.as_flattened(), &[], 0).is_err());
+            assert!(
+                run.push(frame.as_flattened(), &[], [[0; 32]; 2], 0)
+                    .is_err()
+            );
         }
         assert!(run.pictures.is_empty());
     }
@@ -354,6 +373,10 @@ mod tests {
     }
 
     fn replay(onset: usize, fault: Fault) -> Run {
+        replay_channels(onset, onset, fault)
+    }
+
+    fn replay_channels(onset: usize, audio_onset: usize, fault: Fault) -> Run {
         let mut run = Run::default();
         for frame in 0..24 {
             let active = (onset..onset + 10).contains(&frame);
@@ -383,7 +406,9 @@ mod tests {
             let mut audio = Vec::new();
             for sample in 0..256 {
                 let music: i16 = if sample % 32 < 16 { 6000 } else { -6000 };
-                let voice = if active && fault != Fault::MissingVoice {
+                let voice = if (audio_onset..audio_onset + 10).contains(&frame)
+                    && fault != Fault::MissingVoice
+                {
                     if sample % 4 < 2 { 2000 } else { -2000 }
                 } else {
                     0
@@ -394,9 +419,25 @@ mod tests {
             if fault == Fault::Drops && active && frame % 2 == 0 {
                 screen.clear();
             }
-            run.push(&screen, &audio, 1).unwrap();
+            let hashes = [&screen, &audio].map(|bytes| *blake3::hash(bytes).as_bytes());
+            run.push(&screen, &audio, hashes, 1).unwrap();
         }
         run
+    }
+
+    #[test]
+    fn hash_matches_require_both_channels_from_one_run_without_alignment() {
+        let exact = [5, 6, 7, 6].map(|start| replay(start, Fault::None));
+        let matches = |candidate: Run, slip| {
+            let result = score(&candidate, &exact, slip, 101);
+            assert_eq!(result.video.peak.error, 0.0);
+            assert_eq!(result.audio.peak.error, 0.0);
+            assert_eq!(result.excess, 0.0);
+            result.hash_matches
+        };
+        assert_eq!(matches(replay(6, Fault::None), 2), [1, 3]);
+        assert!(matches(replay(8, Fault::None), 2).is_empty());
+        assert!(matches(replay_channels(5, 7, Fault::None), 0).is_empty());
     }
 
     #[test]
@@ -436,12 +477,12 @@ mod tests {
             .as_flattened()
             .to_vec();
         let mut run = Run::start(&screen).unwrap();
-        run.push(&[], &[], 0).unwrap();
+        run.push(&[], &[], [[0; 32]; 2], 0).unwrap();
         screen[8] = 2;
-        run.push(&screen, &[], 0).unwrap();
+        run.push(&screen, &[], [[0; 32]; 2], 0).unwrap();
         assert_eq!(run.updates, 0);
         screen[12] = 1;
-        run.push(&screen, &[], 0).unwrap();
+        run.push(&screen, &[], [[0; 32]; 2], 0).unwrap();
         assert_eq!(run.updates, 1);
     }
 }

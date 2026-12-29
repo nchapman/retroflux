@@ -404,10 +404,8 @@ fn try_program(lockstep: &mut Lockstep, program: &[u16], seed: u64) -> Result<()
 }
 
 // The same thousand programs each time, whatever else runs.
-fn compare_programs(part: u64, exact: bool) {
-    let Some(mut lockstep) = Lockstep::new(layout(exact)) else {
-        return;
-    };
+fn compare_programs(part: u64, exact: bool) -> Option<Stats> {
+    let mut lockstep = Lockstep::new(layout(exact))?;
     for seed in part * 1000 + 1..=(part + 1) * 1000 {
         let program = random_program(&mut Random::new(seed));
         if try_program(&mut lockstep, &program, seed).is_err() {
@@ -422,9 +420,52 @@ fn compare_programs(part: u64, exact: bool) {
             panic!("seed {seed}, exact {exact}: {listing:?}\n{mismatch}");
         }
     }
-    let stats = lockstep.compiler().stats();
+    Some(lockstep.compiler().stats())
+}
+
+fn check_coverage(stats: Option<Stats>, require_jit: bool) {
+    let Some(stats) = stats else {
+        assert!(
+            !require_jit,
+            "JIT unavailable: this host does not support or permit generated code"
+        );
+        return;
+    };
+    assert!(stats.runs > 0, "never entered generated code: {stats:?}");
     assert!(stats.blocks > 10_000, "{stats:?}");
     assert!(stats.discarded > 1000, "{stats:?}");
+}
+
+#[test]
+#[ignore = "requires a host that supports and permits generated code"]
+fn jit_preflight() {
+    for exact in [false, true] {
+        let stats = compare_programs(0, exact);
+        println!("processor seeds 1..=1000, exact={exact}: {stats:?}");
+        check_coverage(stats, true);
+    }
+}
+
+#[test]
+fn portable_tests_allow_an_unavailable_compiler() {
+    check_coverage(None, false);
+}
+
+#[test]
+#[should_panic(expected = "JIT unavailable")]
+fn preflight_rejects_an_unavailable_compiler() {
+    check_coverage(None, true);
+}
+
+#[test]
+#[should_panic(expected = "never entered generated code")]
+fn preflight_rejects_generated_but_unused_blocks() {
+    let stats = Stats {
+        blocks: 10_001,
+        discarded: 1001,
+        ..Stats::default()
+    };
+    check_coverage(Some(stats), true);
 }
 
 // Apart, so that they run at the same time. It matters under emulation.
@@ -432,7 +473,7 @@ macro_rules! random_programs {
     ($($name:ident: $part:literal, $exact:literal;)*) => {$(
         #[test]
         fn $name() {
-            compare_programs($part, $exact);
+            check_coverage(compare_programs($part, $exact), false);
         }
     )*};
 }

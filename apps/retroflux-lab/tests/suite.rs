@@ -841,8 +841,7 @@ fn fast_mode(dir: &Path, core: &Path) -> Command {
         .args(["suite", "fast-mode", "routes/lock.json", "--exact"])
         .arg(core)
         .arg("--candidate")
-        .arg(core)
-        .arg("--json");
+        .arg(core);
     cmd
 }
 
@@ -855,29 +854,33 @@ fn fast_mode_reuses_frozen_routes_and_replays_just_one_window() {
             .arg(pulse());
         cmd
     };
-    let report: Value = serde_json::from_str(&check(&mut run(), 0)).unwrap();
+    let report: Value = serde_json::from_str(&check(run().arg("--json"), 0)).unwrap();
     assert_eq!(report["outside"], 0);
     let rows = report["windows"].as_array().unwrap();
     assert_eq!(rows.len(), 6);
     assert_eq!(rows[2]["frames"], 1);
     assert_eq!(rows[2]["first"], 9);
+    assert_eq!(rows[0]["hash_matches"], json!([0]));
+    // Stride changes only the next frame, so both runs match the short tail.
+    assert_eq!(rows[2]["hash_matches"], json!([0, 1]));
     assert!(rows[0]["baseline_ns"].is_number());
     assert!(rows[0]["candidate_ns"].is_number());
-    let replay: Value = serde_json::from_str(&check(
-        run().args([
-            "--case",
-            "pulse",
-            "--from-frame",
-            "5",
-            "--candidate-option",
-            "pulse_stride=2",
-        ]),
-        0,
-    ))
-    .unwrap();
+    let calibration = [
+        "--case",
+        "pulse",
+        "--from-frame",
+        "5",
+        "--candidate-option",
+        "pulse_stride=2",
+    ];
+    let replay: Value =
+        serde_json::from_str(&check(run().args(calibration).arg("--json"), 0)).unwrap();
     assert_eq!(replay["windows"].as_array().unwrap().len(), 1);
     assert_eq!(replay["windows"][0]["first"], 5);
     assert_eq!(replay["windows"][0]["video"]["error"], 0.0);
+    assert_eq!(replay["windows"][0]["hash_matches"], json!([1]));
+    let text = check(run().args(calibration), 0);
+    assert!(text.contains("hash matches [1]"), "{text}");
     check(run().args(["--control", "pulse_stride=2"]), 2);
     check(run().args(["--case", "pulse", "--from-frame", "10"]), 2);
     fs::copy(
@@ -888,16 +891,21 @@ fn fast_mode_reuses_frozen_routes_and_replays_just_one_window() {
     check(&mut run(), 2);
 }
 
-#[test]
-fn fast_mode_carries_battery_and_rtc_and_ranks_the_planted_fault_first() {
-    let core = diagnostic();
+fn two_step_fixture() -> TestDir {
     let mut plan = plan();
     plan["cases"][0]["decisions"] = json!(2);
     plan["cases"][0]["hold"] = json!(1);
-    let dir = fixture(plan, core, "state-context");
+    fixture(plan, diagnostic(), "state-context")
+}
+
+#[test]
+fn fast_mode_carries_battery_and_rtc_and_ranks_the_planted_fault_first() {
+    let core = diagnostic();
+    let dir = two_step_fixture();
     let run = || {
         let mut cmd = fast_mode(&dir.0, core);
         cmd.env("RETROFLUX_SCENARIO", "state-context-fast").args([
+            "--json",
             "--window",
             "1",
             "--control",
@@ -907,11 +915,15 @@ fn fast_mode_carries_battery_and_rtc_and_ranks_the_planted_fault_first() {
         ]);
         cmd
     };
-    for mode in ["first", "early", "late"] {
-        check(
+    for (index, mode) in ["first", "early", "late"].into_iter().enumerate() {
+        let report: Value = serde_json::from_str(&check(
             run().arg(format!("--candidate-option=diagnostic_mode={mode}")),
             0,
-        );
+        ))
+        .unwrap();
+        // On the second step the picture is carried forward and only audio differs.
+        assert_eq!(report["windows"][0]["hash_matches"], json!([0, 1, 2]));
+        assert_eq!(report["windows"][1]["hash_matches"], json!([index]));
     }
     let report: Value = serde_json::from_str(&check(
         run().args(["--candidate-option", "diagnostic_mode=fault"]),
@@ -921,6 +933,7 @@ fn fast_mode_carries_battery_and_rtc_and_ranks_the_planted_fault_first() {
     assert_eq!(report["outside"], 1);
     let worst = &report["windows"][0];
     assert_eq!(worst["frame"], 2);
+    assert_eq!(worst["hash_matches"], json!([]));
     assert!(worst["audio"]["limit"].as_f64().unwrap() > 0.0);
     assert!(
         worst["replay"]
@@ -928,11 +941,80 @@ fn fast_mode_carries_battery_and_rtc_and_ranks_the_planted_fault_first() {
             .unwrap()
             .contains("--case=pulse --from-frame 2")
     );
-    let mut drift = fast_mode(&dir.0, core);
-    drift
-        .env("RETROFLUX_SCENARIO", "state-audio-drift")
-        .args(["--control", "diagnostic_mode=second"]);
-    let blocked = drift.output().unwrap();
-    assert_eq!(blocked.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&blocked.stderr).contains("restored exact output differs"));
+}
+
+#[test]
+fn fast_mode_blocked_runs_identify_role_and_window_without_a_full_command() {
+    let core = diagnostic();
+    let dir = two_step_fixture();
+    for (scenario, role, cause) in [
+        (
+            "state-reject-restore",
+            "restored exact",
+            "cannot restore exact context",
+        ),
+        (
+            "state-audio-drift",
+            "restored exact",
+            "restored exact output differs from uninterrupted replay at frame 2",
+        ),
+        (
+            "state-reject",
+            "uninterrupted exact",
+            "cannot capture exact state",
+        ),
+    ] {
+        let blocked = fast_mode(&dir.0, core)
+            .env("RETROFLUX_SCENARIO", scenario)
+            .args([
+                "--control",
+                "diagnostic_mode=second",
+                "--case",
+                "pulse",
+                "--from-frame",
+                "2",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(blocked.status.code(), Some(2));
+        assert!(blocked.stdout.is_empty());
+        let error = String::from_utf8(blocked.stderr).unwrap();
+        for part in [
+            "pulse: window starting at frame 2",
+            role,
+            cause,
+            "--case=pulse --from-frame 2",
+        ] {
+            assert!(error.contains(part), "{error}");
+        }
+        // A worker may print its own loader error. The coordinator adds only the selector.
+        let (_, context) = error.split_once("pulse: window").unwrap();
+        assert!(!context.contains(core.to_str().unwrap()), "{error}");
+    }
+}
+
+#[test]
+fn fast_mode_distinguishes_a_bad_control_candidate_or_baseline() {
+    let dir = frozen();
+    let invalid = std::ffi::OsStr::new("pulse_stride=3");
+    for (flag, value, role) in [
+        ("--control", invalid, "control 2 (pulse_stride)"),
+        ("--candidate-option", invalid, "candidate"),
+        ("--baseline", diagnostic().as_os_str(), "baseline"),
+    ] {
+        let blocked = fast_mode(&dir.0, pulse())
+            .env("RETROFLUX_SCENARIO", "state-reject-restore")
+            .args(["--control", "pulse_stride=2", flag])
+            .arg(value)
+            .output()
+            .unwrap();
+        assert_eq!(blocked.status.code(), Some(2));
+        let error = String::from_utf8(blocked.stderr).unwrap();
+        assert!(
+            error.contains(&format!("pulse: window starting at frame 1: {role}:")),
+            "{error}"
+        );
+        assert!(error.contains("--case=pulse --from-frame 1"), "{error}");
+    }
 }

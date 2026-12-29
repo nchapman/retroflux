@@ -407,7 +407,9 @@ controls never accumulate. Supply both directions on every relevant clock,
 not just CPU. Choose perturbations from the hardware and documented shortcuts,
 not the game's score. Keep them fixed across cases. The command checks for a
 changed advertised option, not that guest code really used it. Test that in
-the port, including whether the host actually permits generated code.
+the port, including whether the host actually permits generated code. The
+[JIT preflight](recompiler.md#jit-preflight) shows how to check for actual
+entries into generated code, not just a selected option.
 
 The command takes a lock path, not a project alias. Add [firmware mappings](#pin-firmware)
 when pinned. Lab validates the lock, recording checksum, length, layout and
@@ -444,8 +446,11 @@ Only use trusted paths: all library arguments execute native code.
    distance divided by window length. No per-title thresholds. Exit 0 means
    inside controls, 1 means investigate, 2 means blocked. Replay a reported
    command from the same directory with `retroflux-lab` on `PATH`; `--case ID
-   --from-frame N` runs one window after exact pre-roll. Reports contain local
-   paths; keep them private.
+   --from-frame N` runs one window after exact pre-roll. If a worker blocks the
+   run, stderr identifies the case, window start and role (including the index
+   and option key for a control). Use the printed selector on the original
+   command, keeping the same `--window` and controls. Reports and worker errors
+   can contain local paths; keep them private.
 5. Optional `--baseline` runs the previous library with **candidate options**.
    Compare `candidate_ns` and `baseline_ns` or `candidate_over_baseline` (<1
    means less work). `work_clock` is worker process CPU time on macOS, Linux,
@@ -453,6 +458,15 @@ Only use trusted paths: all library arguments execute native code.
    calls including host callbacks, not state transfer, IPC or scoring. It's a
    single cold measurement, not instruction counts or a speed gate. Repeat and
    confirm with [paired benchmarks](#benchmark-a-frozen-route).
+
+Each window also lists `hash_matches` (`hash matches` in text): **all** exact
+indices whose visible video **and** audio hashes match the candidate at every
+step, in order, without alignment. A skipped picture carries forward the last
+visible one, including the picture at the window boundary. `[0, 2]` means both
+unmodified exact and the second control matched. `[]` means none did, even if
+both aligned errors are zero: the outputs could be shifted, the channel scores
+could pick different controls, or the sound summaries could hide differences.
+This diagnostic does not change the scores, limits or exit status.
 
 A high score is a lead, not proof. A timing-dependent branch can change the
 opponent; a divergent control can also hide a real bug. Inspect the first
@@ -476,17 +490,20 @@ sound are summarized: phase, fine detail and quiet voices can escape detection.
 - Build the normal and `timing-controls` exports from the same revision.
   See the [PSX build and controls](https://github.com/nchapman/retroflux-psx/blob/f462bf5f9a6df4cfd8c247a7cdf291edce0fde26/docs/quality.md#checking-fast-mode-against-the-interpreter)
   and [Dreamcast build and controls](https://github.com/nchapman/retroflux-dc/blob/664e681efe19de7c12a6b08b2f0b98d8b4c4f6b6/docs/recompiler.md#lab-fast-mode-replay).
-  For a calibration window, keep the full control list. First use the normal
-  interpreter as candidate, then the test interpreter with one nudge at a
-  time as candidate. Each should reproduce a member of the exact set with
-  zero picture and sound error. This checks repeatability, not whether the
-  controls cover every legitimate timing difference.
+  For calibration, keep the same window and full control list in the same
+  order. First use the normal interpreter as candidate: require `0` in
+  `hash_matches`. Then use the test interpreter as candidate with one nudge at
+  a time: for the nth `--control`, require `n` in `hash_matches`, not just a
+  pass or a match to some other index. Multiple matches are possible when a
+  nudge has no observable effect in that window. This checks repeatability,
+  not whether the controls cover every legitimate timing difference.
 - For native tests use `retroflux-test-host` as a dev-dependency. For each
-  operation call `retroflux_test_host::cost::check(trials, max_tick_error,
-  operand_from_random_u64, exact_cost, fast_cost).unwrap()` with the real
-  cost functions. It reports the first failing operand and charges from a
-  deterministic sequence. Use zero for fixed charges. Also test boundary
-  operands directly. A wrong charge can be masked by another during gameplay.
+  operation use [`cost::check`](../crates/retroflux-test-host/src/cost.rs)
+  to compare the real exact and fast charges on a deterministic sequence of
+  operands. Use zero tolerance for fixed charges. Stateful callbacks can keep independent
+  fixtures; rerun from the same initial state through the first failing trial
+  to reproduce its charges. Also test boundary operands directly. A wrong
+  charge can be masked by another during gameplay.
 
 Lab tests use two public fixtures, Pulse and the diagnostic core, plus planted
 signal and cost faults. For state transfer see
@@ -497,13 +514,15 @@ Lab passes the loader's bytes unchanged, not a frontend save-file container.
 
 On Apple Silicon with Lab `1f07827` and the two port revisions above, both
 experiments used 600-frame windows, a four-frame slip and the ports' documented
-controls. Neither used title-specific settings or new inputs.
+controls. Neither used title-specific settings or new inputs. These runs
+predate `hash_matches`: their zero aligned errors do **not** establish
+frame-by-frame hash equality with the intended exact runs.
 
 **PlayStation (frozen).** The interpreter matched pinned Beetle PSX on the
 `ntsc` and `ntsc-wipeout` locks: 20 cases, 114,720 frames, video, audio, AV
 metadata, system RAM and save RAM. The normal interpreter and all four nudges
-reproduced zero-error matches on `crash-bandicoot` from 3,601, `rtype` from
-5,401 and `wipeout` from 5,401.
+had zero aligned picture and sound errors on `crash-bandicoot` from 3,601,
+`rtype` from 5,401 and `wipeout` from 5,401.
 
 The recompiler fell outside controls in 24 of 200 windows across 13 cases.
 All 24 reproduced individually. Eight exceeded the picture limit, 13 the
@@ -520,9 +539,9 @@ lock for `wipeout`:
 
 **Dreamcast (diagnostic only).** A separate local probe used the same scorer
 and state transfer on existing Crazy Taxi 2 inputs, not a frozen lock. From
-4,321 through 4,920 the interpreter and eight nudges reproduced zero-error
-matches. The recompiler had 600 updates, zero picture error and sound error
-0.00033 against 0.11201. This says nothing about Flycast parity: a separate
+4,321 through 4,920 the interpreter and eight nudges had zero aligned picture
+and sound errors. The recompiler had 600 updates, zero picture error and sound
+error 0.00033 against 0.11201. This says nothing about Flycast parity: a separate
 power-on comparison first differed on video at 432, despite matching audio
 and AV metadata for all 4,920 frames. The [unstable reference replay](https://github.com/nchapman/retroflux-dc/blob/664e681efe19de7c12a6b08b2f0b98d8b4c4f6b6/suites/gameplay/README.md#macos-handoff)
 blocks frozen-suite verification. Do not use a trial plan as a lock.

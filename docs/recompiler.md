@@ -68,8 +68,10 @@ interpreter on random programs. What it needed, for the real one:
 
 ## Hosts
 
-ARM64, x86-64 and 32-bit ARM (ARMv7 with NEON) generate code. Everything else,
-iOS included, gets `None` from `Compiler::new`.
+The [build script](../crates/retroflux-recompiler/build.rs) selects a generator
+for supported ARM64, x86-64 and 32-bit ARM (ARMv7 with NEON) targets.
+`Compiler::new` returns `None` on other targets, including iOS, or when the
+host won't allow executable memory. The core can still interpret.
 
 32-bit ARM exists for PSX on small handhelds. Other cores target 64-bit hosts.
 These rules keep it from holding the rest back:
@@ -96,6 +98,32 @@ Each needs a guest to test it, or a measurement that asks for it.
 | Keeping blocks for code that is swapped in and out | When `Compiler::stats` shows the same blocks generated again. Until then, a core can leave out `CodeMap::wrote` if a write changes nothing |
 | Catching memory faults instead of checking addresses | Not planned. It needs signal handlers in a library that other frontends load |
 
+## JIT preflight
+
+The portable [processor tests](../crates/retroflux-recompiler/tests/processor.rs)
+skip lockstep comparisons when no compiler is available. On a host where you
+expect generated code, run this from the workspace instead of inferring JIT
+coverage from a passing test suite:
+
+```sh
+cargo test --locked --release -p retroflux-recompiler --test processor -- --ignored --exact jit_preflight --nocapture
+```
+
+The preflight fails if it cannot create a compiler. It compares the first
+1,000 seeded programs with the interpreter and prints `Compiler::stats` for
+each deadline mode. Each must have `runs > 0`: entries from Rust into
+generated code. `blocks` counts blocks generated, even if never entered. A
+single entry can run several linked blocks, so `runs` isn't an instruction
+count or a percentage of the program.
+
+This proves execution only for the test processor in this process. Selecting a
+recompiler option in a core or [Lab suite](suites.md#port-integration-and-shortcut-tests)
+requests an engine. It does not show that the core entered generated code.
+For that, check the increase in `runs` on the core's own compiler over the
+workload in the host you are testing. Counters are cumulative, even across
+`Compiler::clear`. Without that observation, report the request and leave
+coverage unknown.
+
 ## Checking a change
 
 `mise run recompiler:check` tests the crate on this host. The
@@ -106,6 +134,13 @@ rounding whether to flush a result, and processors after it.
 
 Tests compare random operations and random programs with a plain
 interpreter. Before trusting a new test, plant a mistake and see that it fails.
+
+For a timing shortcut, compare each charge using
+[`retroflux_test_host::cost::check`](../crates/retroflux-test-host/src/cost.rs).
+Keep independent, identically initialized state for the exact and fast paths.
+To reproduce a failure, reset both and the input generator, then rerun the
+first `difference.trial + 1` operations. A previous access may have changed
+the cost of the failing operand.
 
 `mise run recompiler:bench -- --base <known-good>` shows what a change costs. It
 builds both versions with today's [cases](../crates/retroflux-recompiler/examples/recompiler_bench.rs),

@@ -144,7 +144,7 @@ fn layout() -> Layout {
     }
 }
 
-// Tests run any program both ways. There is no code for some hosts.
+// Portable tests skip this comparison if the host cannot generate code.
 if let Some(mut lockstep) = Lockstep::new(layout()) {
     let mut random = Random::new(1);
     for seed in 0..50 {
@@ -154,7 +154,8 @@ if let Some(mut lockstep) = Lockstep::new(layout()) {
             panic!("{program:x?}\n{mismatch}");
         }
     }
-    assert!(lockstep.compiler().stats().blocks > 0);
+    let stats = lockstep.compiler().stats();
+    assert!(stats.runs > 0, "never entered generated code: {stats:?}");
 }
 
 // A core runs until its next event.
@@ -229,6 +230,18 @@ generated code comes back, after a random number of cycles. When one fails,
 `testing::shrink` removes what does not matter. `tests/processor.rs` does this
 for a processor with branch slots, exceptions, random interrupts, modes,
 refusing devices and programs that overwrite themselves. Copy it to start with.
+
+On a host where you expect a JIT, run this strict check from the workspace:
+
+```sh
+cargo test --locked --release -p retroflux-recompiler --test processor -- --ignored --exact jit_preflight --nocapture
+```
+
+Unlike the portable test above, it fails if `Lockstep::new` returns `None`.
+It checks the test processor, not your core. In your own strict test, use
+`Lockstep::new(layout()).expect("JIT unavailable")` and check that `stats.runs`
+increases during the workload. `blocks` counts code generated, not code entered.
+See [JIT preflight](../../docs/recompiler.md#jit-preflight) for what this proves.
 
 To test interrupts, implement `Subject::events(at, now, deadline)`. Before each
 run both machines get the same cycle and proposed deadline. Deliver anything

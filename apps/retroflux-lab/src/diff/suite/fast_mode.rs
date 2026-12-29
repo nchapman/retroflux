@@ -2,6 +2,7 @@
 //! port's exact engine supplies those, even when an upstream core froze it.
 mod score;
 
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
@@ -134,6 +135,42 @@ impl Route<'_> {
         Ok(peer)
     }
 
+    fn pre_roll(&mut self, source: &mut Peer, first: u64) -> AppResult<()> {
+        for frame in 1..first {
+            source.step(Frame(self.recording.read_frame()?))?;
+            if source.receive(frame)?.shutdown {
+                return Err(format!("shutdown before selected window at frame {frame}").into());
+            }
+        }
+        Ok(())
+    }
+
+    fn capture(&mut self, source: &mut Peer, first: u64, frames: u64) -> AppResult<Window<'_>> {
+        let inputs = self.inputs(frames)?;
+        let context = source
+            .export()
+            .map_err(|e| format!("cannot capture exact state before frame {first}: {e}"))?;
+        let mut uninterrupted = Vec::new();
+        let mut previous = *blake3::hash(&context.screen).as_bytes();
+        for (i, &input) in inputs.iter().enumerate() {
+            let frame = first + i as u64;
+            source.step(input)?;
+            let mut summary = source.receive(frame)?;
+            visible(&mut summary, &mut previous);
+            if summary.shutdown && frame != self.pin.frames {
+                return Err(format!("early shutdown at frame {frame}").into());
+            }
+            uninterrupted.push(summary);
+        }
+        Ok(Window {
+            first,
+            context,
+            inputs,
+            uninterrupted,
+            route: self,
+        })
+    }
+
     fn inputs(&mut self, n: u64) -> AppResult<Vec<Frame>> {
         (0..n)
             .map(|_| Ok(Frame(self.recording.read_frame()?)))
@@ -186,7 +223,9 @@ impl Window<'_> {
             } else {
                 Vec::new()
             };
-            run.push(&video, &peer.inspect(1)?, ns)?;
+            // Use the worker hashes after carry-forward, even when no pixels were fetched.
+            let hashes = [summary.hashes[0], summary.hashes[1]];
+            run.push(&video, &peer.inspect(1)?, hashes, ns)?;
         }
         peer.close()?;
         Ok(run)
@@ -205,6 +244,17 @@ struct Row {
     baseline_ns: Option<u64>,
     candidate_over_baseline: Option<f64>,
     replay: String,
+}
+
+fn selector(case: &str, first: u64) -> String {
+    format!("--case={case} --from-frame {first}")
+}
+
+fn blocked(case: &str, first: u64, role: &str, cause: impl Display) -> String {
+    format!(
+        "{case}: window starting at frame {first}: {role}: {cause}\n  replay: {}",
+        selector(case, first)
+    )
 }
 
 // Build a POSIX command from the parsed arguments. Never execute it here.
@@ -233,7 +283,7 @@ fn replay(args: &ArgMatches, case: &str, first: u64) -> AppResult<String> {
             text.push_str(&format!(" '{escaped}'"));
         }
     }
-    Ok(format!("{text} --case={case} --from-frame {first}"))
+    Ok(format!("{text} {}", selector(case, first)))
 }
 
 struct Experiment<'a> {
@@ -250,19 +300,30 @@ impl Experiment<'_> {
         let window = *self.args.get_one::<u64>("window").unwrap();
         let selected = self.args.get_one::<u64>("from-frame").copied();
         let mut first = selected.unwrap_or(1);
+        let id = route.case.id.as_str();
         if first > route.pin.frames {
-            return Err("window starts beyond recording".into());
+            return Err(blocked(id, first, "recording", "window starts beyond recording").into());
         }
-        let mut source = route.launch(&self.exact, &self.exact.options)?;
-        let defaults = source.options()?;
+        let source_error = |e| blocked(id, first, "uninterrupted exact", e);
+        let mut source = route
+            .launch(&self.exact, &self.exact.options)
+            .map_err(source_error)?;
+        let defaults = source.options().map_err(source_error)?;
         let mut controls = Vec::new();
-        for control in &self.controls {
-            let (key, value) = control
-                .split_once('=')
-                .ok_or("expected --control KEY=VALUE")?;
+        for (i, control) in self.controls.iter().enumerate() {
+            let index = i + 1;
+            let (key, value) = control.split_once('=').ok_or_else(|| {
+                blocked(
+                    id,
+                    first,
+                    &format!("control {index}"),
+                    "expected --control KEY=VALUE",
+                )
+            })?;
+            let role = format!("control {index} ({key})");
             if defaults.get(key).is_none_or(|current| current == value) {
                 return Err(
-                    format!("control {control} must change an advertised exact option").into(),
+                    blocked(id, first, &role, "must change an advertised exact option").into(),
                 );
             }
             let mut options =
@@ -272,54 +333,40 @@ impl Experiment<'_> {
                 .into_iter()
                 .map(|(k, v)| format!("{k}={v}"))
                 .collect::<Vec<_>>();
-            if controls.contains(&settings) {
-                return Err("duplicate control".into());
+            if controls.iter().any(|(_, other)| other == &settings) {
+                return Err(blocked(id, first, &role, "duplicate control").into());
             }
-            controls.push(settings);
+            controls.push((role, settings));
         }
-        for frame in 1..first {
-            source.step(Frame(route.recording.read_frame()?))?;
-            if source.receive(frame)?.shutdown {
-                return Err("shutdown before selected window".into());
-            }
-        }
-        while first <= route.pin.frames {
-            let frames = window.min(route.pin.frames - first + 1);
-            let inputs = route.inputs(frames)?;
-            let context = source
-                .export()
-                .map_err(|e| format!("cannot capture exact state before frame {first}: {e}"))?;
-            let mut uninterrupted = Vec::new();
-            let mut previous = *blake3::hash(&context.screen).as_bytes();
-            for (i, &input) in inputs.iter().enumerate() {
-                let frame = first + i as u64;
-                source.step(input)?;
-                let mut summary = source.receive(frame)?;
-                visible(&mut summary, &mut previous);
-                if summary.shutdown && frame != route.pin.frames {
-                    return Err(format!("early shutdown at frame {frame}").into());
-                }
-                uninterrupted.push(summary);
-            }
-            let probe = Window {
-                first,
-                context,
-                inputs,
-                uninterrupted,
-                route: &route,
+        route.pre_roll(&mut source, first).map_err(source_error)?;
+        loop {
+            let remaining = route.pin.frames - first + 1;
+            let frames = window.min(remaining);
+            let probe = route
+                .capture(&mut source, first, frames)
+                .map_err(|e| blocked(id, first, "uninterrupted exact", e))?;
+            let measure = |role: &str, build: &Build<'_>, options: &[String], verify| {
+                probe
+                    .measure(build, options, verify)
+                    .map_err(|e| blocked(id, first, role, e))
             };
-            let mut exact = vec![probe.measure(&self.exact, &self.exact.options, true)?];
-            for settings in &controls {
-                exact.push(probe.measure(&self.exact, settings, false)?);
+            let mut exact = vec![measure(
+                "restored exact",
+                &self.exact,
+                &self.exact.options,
+                true,
+            )?];
+            for (role, settings) in &controls {
+                exact.push(measure(role, &self.exact, settings, false)?);
             }
-            let candidate = probe.measure(&self.candidate, &self.candidate.options, false)?;
+            let candidate = measure("candidate", &self.candidate, &self.candidate.options, false)?;
             let baseline_ns = if let Some(build) = &self.baseline {
-                Some(probe.measure(build, &build.options, false)?.ns)
+                Some(measure("baseline", build, &build.options, false)?.ns)
             } else {
                 None
             };
             rows.push(Row {
-                case: route.case.id.clone(),
+                case: id.to_owned(),
                 first,
                 frames,
                 result: score(&candidate, &exact, self.slip, first),
@@ -329,14 +376,17 @@ impl Experiment<'_> {
                 candidate_over_baseline: baseline_ns
                     .filter(|&ns| ns != 0)
                     .map(|ns| candidate.ns as f64 / ns as f64),
-                replay: replay(self.args, &route.case.id, first)?,
+                replay: replay(self.args, id, first)
+                    .map_err(|e| blocked(id, first, "replay command", e))?,
             });
-            if selected.is_some() {
+            if selected.is_some() || frames == remaining {
                 break;
             }
             first += frames;
         }
-        source.close()
+        source
+            .close()
+            .map_err(|e| blocked(id, first, "uninterrupted exact", e).into())
     }
 }
 
@@ -363,6 +413,7 @@ pub(super) fn run(args: &ArgMatches) -> AppResult<u8> {
         controls: options("control"),
         slip: *args.get_one::<u64>("slip").unwrap() as usize,
     };
+    let first = args.get_one::<u64>("from-frame").copied().unwrap_or(1);
     let mut rows = Vec::new();
     for case in &frozen.plan.cases {
         if args
@@ -378,11 +429,10 @@ pub(super) fn run(args: &ArgMatches) -> AppResult<u8> {
             pin,
             firmware: &firmware,
             content: case.content.as_ref().map(|p| root.join(p)),
-            recording: open_recording(&root.join(&case.recording), case, Some(pin))?,
+            recording: open_recording(&root.join(&case.recording), case, Some(pin))
+                .map_err(|e| blocked(&case.id, first, "recording", e))?,
         };
-        experiment
-            .case(route, &mut rows)
-            .map_err(|e| format!("{}: {e}", case.id))?;
+        experiment.case(route, &mut rows)?;
     }
     if rows.is_empty() {
         return Err("no matching frozen windows".into());
@@ -410,7 +460,7 @@ pub(super) fn run(args: &ArgMatches) -> AppResult<u8> {
         println!("Worker clock: {WORK_CLOCK:?}");
         for row in &rows {
             println!(
-                "{} {} {}+{} frame {} excess {:.6}; exact {} ns, candidate {} ns{}",
+                "{} {} {}+{} frame {} excess {:.6}; hash matches {:?}; exact {} ns, candidate {} ns{}",
                 if row.result.excess > 0.0 {
                     "OUTSIDE"
                 } else {
@@ -421,6 +471,7 @@ pub(super) fn run(args: &ArgMatches) -> AppResult<u8> {
                 row.frames,
                 row.result.frame,
                 row.result.excess,
+                row.result.hash_matches,
                 row.exact_ns,
                 row.candidate_ns,
                 row.baseline_ns
