@@ -54,6 +54,28 @@ fn paragraph_wraps_without_displacing_the_next_row() {
 }
 
 #[test]
+fn wrapped_lines_start_at_the_same_edge_at_every_width() {
+    let mut ui = ui();
+    // Somewhere in this range the space at the wrap no longer fits its line.
+    for width in 40..120 {
+        let frame = ui.layout(
+            viewport(1.0),
+            column([paragraph::<()>("Test Test Test Test", 20.0, 2).width(width as f32)]),
+        );
+        let mut starts = std::collections::BTreeMap::new();
+        for primitive in frame.paint {
+            if let Primitive::Glyph { key, x, y, .. } = primitive {
+                starts.entry(y).or_insert((x, key.glyph_id));
+            }
+        }
+        // Both lines start with the T, not the space before it.
+        let starts: Vec<_> = starts.into_values().collect();
+        assert_eq!(starts.len(), 2, "width {width}");
+        assert_eq!(starts[0], starts[1], "width {width}");
+    }
+}
+
+#[test]
 fn density_and_aspect_do_not_distort_the_design() {
     assert_eq!(viewport(1.25).logical_size(), (512.0, 384.0));
     for (w, h) in [(320, 240), (640, 480), (1280, 960)] {

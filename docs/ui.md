@@ -63,7 +63,8 @@ enabled or change settings. Each hint is a separate tap target. Start and X also
 
 Click or tap a row or footer hint to activate it. Use `-`, `+` or `0` to
 change or reset zoom. With a library, the launcher remembers this setting
-locally in `.retroflux/zoom-*.txt` per library. F1–F8 request physical window sizes from 320×240 to
+locally in `.retroflux/zoom-*.txt` per library. The window opens at
+1280×720 points, or smaller to fit the screen. F1–F8 request physical window sizes from 320×240 to
 3840×2160, including square and widescreen layouts. The window manager may
 constrain the size. During playback the same window shows the game.
 **F1** on desktop, **Back** on Android, **Menu** on Linux handhelds, **L3 + R3**, or a tap on the

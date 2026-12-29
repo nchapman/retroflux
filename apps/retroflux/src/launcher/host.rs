@@ -12,7 +12,7 @@ use retroflux_frontend::{Activity, Application, Event, Launch, Request, WakeSour
 use retroflux_input::Gamepads;
 use retroflux_video::{Presenter, Scale};
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -219,6 +219,19 @@ fn code(key: KeyCode) -> Option<Code> {
     )
 }
 
+/// A comfortable window in points, so high-density screens don't shrink it.
+/// Smaller screens keep room for title bars and docks. The floor fills 640×480
+/// handheld screens.
+fn opening_size(screen: Option<LogicalSize<f64>>) -> LogicalSize<f64> {
+    let (width, height) = (1280.0, 720.0);
+    let fit = screen.map_or(1.0, |screen| {
+        (screen.width * 0.9 / width)
+            .min(screen.height * 0.85 / height)
+            .min(1.0)
+    });
+    LogicalSize::new((width * fit).max(640.0), (height * fit).max(480.0))
+}
+
 impl Launcher {
     fn new(
         events: &ActiveEventLoop,
@@ -227,12 +240,16 @@ impl Launcher {
         fullscreen: bool,
         shader: Option<PathBuf>,
     ) -> Result<Self, Box<dyn Error>> {
+        let screen = events
+            .primary_monitor()
+            .or_else(|| events.available_monitors().next())
+            .map(|screen| screen.size().to_logical(screen.scale_factor()));
         let window = Arc::new(
             events.create_window(
                 Window::default_attributes()
                     .with_title(TITLE)
                     .with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)))
-                    .with_inner_size(PhysicalSize::new(640, 480)),
+                    .with_inner_size(opening_size(screen)),
             )?,
         );
         let mut video =
@@ -696,6 +713,19 @@ impl ApplicationHandler<()> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_opens_at_a_comfortable_size_on_any_screen() {
+        let size = |w, h| opening_size(Some(LogicalSize::new(w, h)));
+        assert_eq!(size(3840.0, 1620.0), LogicalSize::new(1280.0, 720.0));
+        assert_eq!(opening_size(None), LogicalSize::new(1280.0, 720.0));
+        // A small laptop keeps the window on screen.
+        let laptop = size(1280.0, 800.0);
+        assert!(laptop.width < 1280.0 && laptop.height < 720.0);
+        assert!(laptop.width > 1000.0);
+        // A handheld screen is filled.
+        assert_eq!(size(640.0, 480.0), LogicalSize::new(640.0, 480.0));
+    }
 
     #[test]
     fn event_loop_failure_preserves_the_handler_diagnostic() {

@@ -306,12 +306,24 @@ impl<M> Frame<M> {
             .map(|run| run.line_height)
             .sum();
         for run in buffer.layout_runs().take(lines) {
+            // cosmic-text 0.19 can start the last line with the space it wrapped at.
+            let wrapped = !run.rtl && run.glyphs.first().is_some_and(|glyph| glyph.start > 0);
+            let spaces = run
+                .glyphs
+                .iter()
+                .take_while(|glyph| wrapped && run.text[glyph.start..glyph.end].trim().is_empty())
+                .count();
+            let (spaces, glyphs) = run.glyphs.split_at(spaces);
+            let mut indent: f32 = spaces.iter().map(|glyph| glyph.w).sum();
+            if buffer.lines[run.line_i].align() == Some(Align::Center) {
+                indent /= 2.0;
+            }
             let baseline = content.y + (content.height - height) / 2.0 + run.line_y;
             let origin = (
-                content.x * viewport.scale,
+                (content.x - indent) * viewport.scale,
                 (baseline * viewport.scale).round(),
             );
-            for glyph in run.glyphs {
+            for glyph in glyphs {
                 let physical = glyph.physical(origin, viewport.scale);
                 self.paint.push(Primitive::Glyph {
                     key: physical.cache_key,
