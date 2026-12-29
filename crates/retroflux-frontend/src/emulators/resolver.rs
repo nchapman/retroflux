@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use retroflux_library::Game;
 use retroflux_runtime::SaveFolders;
 
-use super::{Mapping, bundled_core, is_bundled_id, metadata};
+use super::{Mapping, bundled_core, es_de, is_bundled_id, metadata};
 use crate::AppResult;
 use crate::environment::{Root, directory_exists};
 
@@ -220,29 +220,6 @@ impl Source {
     }
 }
 
-// Retroflux policy. Unlike ES-DE 0b2897d (FileData.cpp::launchGame), we
-// never resolve metadata labels to commands. Probe only these IDs in order.
-fn defaults(system: &str) -> &'static [&'static str] {
-    match system {
-        "gb" | "gbc" => &["gambatte", "sameboy", "mgba"],
-        "gba" => &["mgba", "gpsp", "vba_next"],
-        "nes" | "famicom" | "fds" => &["nestopia", "fceumm", "mesen"],
-        "snes" | "sfc" | "snesna" => &["snes9x", "bsnes", "snes9x2010"],
-        "genesis" | "megadrive" | "megadrivejp" | "mastersystem" | "mark3" | "gamegear"
-        | "segacd" | "megacd" | "megacdjp" => &["genesis_plus_gx", "picodrive"],
-        "sega32x" | "sega32xjp" | "sega32xna" => &["picodrive"],
-        "psx" => &["pcsx_rearmed", "mednafen_psx_sw", "swanstation"],
-        "dreamcast" | "naomi" | "atomiswave" => &["flycast"],
-        "pcengine" | "pcenginecd" | "tg16" | "tg-cd" => &["mednafen_pce_fast", "mednafen_pce"],
-        "arcade" | "neogeo" | "fbneo" | "cps1" | "cps2" | "cps3" => &["fbneo"],
-        "atari2600" => &["stella", "stella2014"],
-        "n64" => &["mupen64plus_next", "parallel_n64"],
-        "nds" => &["melonds", "desmume"],
-        "psp" => &["ppsspp"],
-        _ => &[],
-    }
-}
-
 fn extension(game: &Game) -> String {
     retroflux_library::content_extension(&game.path)
         .unwrap_or_default()
@@ -308,13 +285,6 @@ impl Resolver {
             preferences: Preferences::default(),
             extra: None,
         })
-    }
-
-    /// Whether any source has a usable core with this ID. Never opens it.
-    pub(crate) fn has(&self, id: &str) -> bool {
-        self.sources
-            .iter()
-            .any(|source| matches!(source.find(id, None), Ok(Some(_))))
     }
 
     pub fn package(directory: &Path, saves: &Path) -> Self {
@@ -422,10 +392,11 @@ impl Resolver {
         let builtin = bundled_core(system, &extension);
         // Keep the old ID selectable only for the same PICO-8 PNGs.
         let legacy = (builtin == Some("retroflux_p8")).then_some("retroflux_pico");
+        // Our own emulators first, then ES-DE's order.
         let automatic = builtin
             .into_iter()
             .chain(legacy)
-            .chain(defaults(system).iter().copied());
+            .chain(es_de::emulators(system).iter().copied());
         // A writable save can narrow the chooser's trusted IDs, never add one.
         let mut menu = automatic
             .clone()

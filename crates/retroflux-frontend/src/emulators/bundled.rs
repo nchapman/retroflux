@@ -71,25 +71,6 @@ const CORES: &[(&str, &[&str], &[&str])] = &[
     ),
 ];
 
-/// One folder per system that the installed cores can play, for a new library.
-/// Regional and alternate names of the same system are recognized, not created.
-pub(crate) fn starter_systems(installed: impl Fn(&str) -> bool) -> Vec<&'static str> {
-    const ALIASES: [&str; 6] = [
-        "famicom",
-        "sfc",
-        "snesna",
-        "megadrive",
-        "megadrivejp",
-        "mark3",
-    ];
-    CORES
-        .iter()
-        .filter(|(id, _, _)| installed(id))
-        .flat_map(|(_, systems, _)| systems.iter().copied())
-        .filter(|system| !ALIASES.contains(system))
-        .collect()
-}
-
 /// Whether Retroflux has its own emulator for a system's folder name.
 pub(crate) fn plays(folder: &str) -> bool {
     CORES

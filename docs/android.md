@@ -92,7 +92,8 @@ in `ES-DE/` and trusted [themes](emulationstation-themes.md#using-a-theme) in
 `Theme/` or `Themes/<name>/`, beside `ROMs/`.
 
 Use `.gb` or `.gbc` files for Game Boy, optionally [compressed](architecture.md#content)
-as ZIP, 7z or `.gb.zst`. No Game Boy game is included. Cores use the library's `BIOS/`, and
+as ZIP, 7z or `.gb.zst`. No Game Boy game is included. To check an app
+with only the default Pulse core, copy any one-byte file to `ROMs/pulse/Demo.pulse`. Cores use the library's `BIOS/`, and
 [saves](library.md#find-and-move-saves) go in `Saves/` and `States/`. Where
 supported, the frontend checkpoints battery RAM and RTC on pause and saves
 them at clean exit. The pause menu has ten manual state slots. **Play** can
@@ -110,8 +111,7 @@ while a game is running.
   up/down and A, or tap its row. Y opens Game Actions. Start opens App Settings
   for UI size and theme selection. B goes back in the library. [Navigation sounds](emulationstation-themes.md#motion-and-sound)
   stop when the app loses focus or starts a game.
-- Use the D-pad, A, B, Start and Select in Game Boy games. In Pulse, hold B
-  to reverse the moving bar. To pause, tap the screen, press
+- Use the D-pad, A, B, Start and Select in Game Boy games. To pause, tap the screen, press
   Android Back or click both sticks together. The [game menu](ui.md#in-game-options)
   overlays the frozen frame. Use **Reset**, **Resume** or **Quit Game**. Android Back
   goes up one level. Touch controls are for menus, not a virtual gamepad.
@@ -131,7 +131,7 @@ launch intent different from the one the home screen sends:
 adb -d shell am start -S -W -n org.retroflux.handheld/.MainActivity
 ```
 
-Start Pulse, open its pause menu, press Home, then tap the Retroflux icon
+Start a game, open its pause menu, press Home, then tap the Retroflux icon
 (not Recents). With the process still alive, expect the same pause menu,
 not a second library. Check that only one Retroflux activity is in the stack:
 
@@ -150,8 +150,7 @@ adb -d logcat -d --pid="$(adb -d shell pidof org.retroflux.handheld)" -s RustStd
 adb -d shell dumpsys meminfo org.retroflux.handheld
 ```
 
-Compare the logged rate with the core's target (59.728 Hz for Game Boy,
-60 Hz for Pulse). Check stalls and
+Compare the logged rate with the core's target (59.728 Hz for Game Boy). Check stalls and
 48 kHz audio underruns. Core steps are not display presents. To check actual
 presentation timing, use `dumpsys SurfaceFlinger --list` on the device and
 `dumpsys SurfaceFlinger --latency` with the current activity layer name while

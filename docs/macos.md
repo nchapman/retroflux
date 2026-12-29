@@ -13,7 +13,8 @@ open target/macos/Retroflux.app
 ```
 
 The [build script](../apps/retroflux/macos/build.sh) includes only
-[Pulse](../cores/pulse/src/lib.rs), a diagnostic machine that needs no game. Pass
+[Pulse](../cores/pulse/src/lib.rs), a diagnostic machine. To start it,
+copy any one-byte file to `ROMs/pulse/Demo.pulse` in your Retroflux folder. Pass
 each additional trusted core for this Mac's architecture on **every** build:
 
 ```sh
