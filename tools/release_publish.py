@@ -9,13 +9,14 @@ import subprocess
 import tempfile
 import zipfile
 
+import release_notices
 from package_core import NUMBER, TARGETS, digest, regular, sums
 
 
 def verify(folder, product, tag, revision):
     if (not re.fullmatch(rf"v{NUMBER}\.{NUMBER}\.{NUMBER}", tag)
             or not re.fullmatch(r"[0-9a-f]{40}", revision)
-            or not re.fullmatch(r"retroflux(?:-(?:gb|gba|nes|snes|genesis|psx|p8|pico))?", product)):
+            or not re.fullmatch(r"retroflux(?:-(?:gb|gba|nes|snes|genesis|psx|p8|pico|dc|ng))?", product)):
         raise ValueError("invalid release identity")
     stem = f"{product}-{tag[1:]}"
     source = f"{stem}-source-vendored.tar.gz"
@@ -69,6 +70,8 @@ def release_notes(product, body):
                     "Download the ZIP for your platform. It includes a libretro core and its `.info` file. "
                     "Linux ARM 32-bit (linux-armv7) targets ARMv7 hard-float devices such as the Miyoo Mini, not x86. "
                     "Android ARM64 packages are libraries, not APKs. Both ARM builds receive static checks only.")
+    if product == "retroflux-ng":
+        instructions += "\n\n" + release_notices.NG_TERMS
     if product == "retroflux-genesis":
         instructions += ("\n\n**Non-commercial use only.** No sale or commercial use. Redistribute with "
                          "complete corresponding source and notices. See `LICENSE-Genesis-Plus-GX.txt`.")

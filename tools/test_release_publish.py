@@ -59,6 +59,20 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(source, 'retroflux-p8-0.1.0-source-vendored.tar.gz')
         self.assertEqual(len(hashes), 7)
 
+    def test_independent_dc_and_ng_assets_and_terms(self):
+        for product in ("retroflux-dc", "retroflux-ng"):
+            folder = self.folder / product
+            folder.mkdir()
+            for path in self.folder.glob("retroflux-nes-*"):
+                (folder / path.name.replace("retroflux-nes-0.2.0", product + "-0.1.0")).write_bytes(path.read_bytes())
+            source, hashes = verify(folder, product, "v0.1.0", self.sha)
+            self.assertEqual(source, product + "-0.1.0-source-vendored.tar.gz")
+            self.assertEqual(len(hashes), 7)
+        notes = release_notes("retroflux-ng", "Preview")
+        for term in ("Non-commercial use only", "LICENSE-FBNeo", "LICENSE-Genesis-Plus-GX.txt",
+                     "complete corresponding source", "donation"):
+            self.assertIn(term, notes)
+
     def test_complete_set_binds_each_build_to_one_commit(self):
         with self.assertRaisesRegex(ValueError, 'wrong commit'):
             verify(*self.args[:-1], 'b' * 40)

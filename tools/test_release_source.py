@@ -72,6 +72,14 @@ class SourceTests(unittest.TestCase):
             recipe.build(self.src, self.out, "retroflux-psx", "1.2.3")
         self.assertFalse(list(self.out.glob("*.tar.gz")))
 
+    def test_dc_and_ng_reject_tracked_guest_media_before_vendoring(self):
+        for product, name in (("retroflux-dc", "card.vmu"), ("retroflux-ng", "backup.nvram")):
+            self.src = self.out / product
+            self.write(name, "private")
+            self.tag()
+            with self.subTest(product=product), self.assertRaisesRegex(ValueError, "private"):
+                recipe.build(self.src, self.out, product, "1.2.3")
+
     def test_tracked_compressed_games_fail(self):
         self.write("Game.nes.zst", "private")
         self.tag()
@@ -129,6 +137,24 @@ class SourceTests(unittest.TestCase):
         self.write("vendor/test/src/lib.rs", "changed")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             recipe.verify_crate(self.src / "vendor/test")
+
+    def test_bzip2_public_wasmtime_command_is_not_a_local_path_on_hosted_runners(self):
+        runner = Path("/home") / "runner"
+        workflow = "vendor/bzip2/.github/workflows/main.yml"
+        command = f"{runner}/.wasmtime/bin/wasmtime --version\n"
+        self.write(workflow, command)
+        archive = self.out / "source.tar.gz"
+        with patch.object(Path, "home", return_value=runner):
+            recipe.pack(self.src, archive, self.out / "checkout")
+            with tarfile.open(archive) as tar:
+                self.assertEqual(tar.extractfile("source/" + workflow).read(), command.encode())
+            self.write(workflow, command + f"{runner}/work/private\n")
+            with self.assertRaisesRegex(ValueError, "private path"):
+                recipe.pack(self.src, self.out / "bad.tar.gz", self.out / "checkout")
+            self.write(workflow, command)
+            self.write("vendor/other/script", command)
+            with self.assertRaisesRegex(ValueError, "private path"):
+                recipe.pack(self.src, self.out / "other.tar.gz", self.out / "checkout")
 
     def test_sdk_pgo_tests_pass_source_privacy_check(self):
         self.write("tools/test_pgo.py", Path(__file__).with_name("test_pgo.py").read_text(encoding="utf-8"))

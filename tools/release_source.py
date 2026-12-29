@@ -18,8 +18,10 @@ import release_notices
 from package_core import ANDROID_RUSTFLAGS
 
 
-PRODUCTS = ("retroflux", "retroflux-nes", "retroflux-snes", "retroflux-gb",
-            "retroflux-gba", "retroflux-psx", "retroflux-genesis", "retroflux-p8", "retroflux-pico")
+# Releasing a standalone core does not authorize it as a frontend dependency.
+GIT_PRODUCTS = ("retroflux", "retroflux-nes", "retroflux-snes", "retroflux-gb", "retroflux-gba",
+                "retroflux-psx", "retroflux-genesis", "retroflux-p8", "retroflux-pico")
+PRODUCTS = (*GIT_PRODUCTS, "retroflux-dc", "retroflux-ng")
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 GIT = re.compile(r"git\+https://github\.com/nchapman/(retroflux(?:-[a-z][a-z0-9]*)?)\.git\?rev=([a-f0-9]{40})#\2")
 PRIVATE_SUFFIXES = {".sav", ".srm", ".rtc", ".prev", ".auto", ".rfr", ".rfm", ".rft", ".gb", ".gbc", ".gba", ".nes", ".sfc",
@@ -42,7 +44,7 @@ def git(repo, *args):
                                    env=dict(env, GIT_NO_REPLACE_OBJECTS="1"))
 
 
-def export(source, root, version):
+def export(source, root, version, product):
     revision = git(source, "rev-parse", "HEAD").decode().strip()
     if (git(source, "rev-parse", "--show-prefix").strip()
             or git(source, "rev-parse", f"refs/tags/v{version}^{{commit}}").decode().strip() != revision
@@ -53,6 +55,10 @@ def export(source, root, version):
     with tarfile.open(archive) as tar:
         for item in tar:
             path = Path(item.name.lower())
+            if product in ("retroflux-dc", "retroflux-ng") and (
+                    path.parts[0] in {"private", "cores", ".pi"} or path.name in {"lock.json", "review.json"}
+                    or path.suffix in {".dylib", ".dll", ".so", ".gdi", ".cdi", ".vmu", ".vms", ".raw", ".nv", ".nvram", ".fs"}):
+                raise ValueError("unexpected private or generated release input")
             if (not (item.isfile() or item.isdir()) or path.parts[0] in {"vendor", "target", "notices", "revision", "rebuild.txt", "pgo"}
                     or set(path.parts) & {".cargo", ".gitmodules", ".retroflux", "firmware", "roms", "saves", "states", "recordings"}
                     or path.name.startswith(".env") and path.name != ".env.example"
@@ -86,7 +92,7 @@ def locked(root, product, version):
         if source and source != REGISTRY:
             pin = GIT.fullmatch(source)
             expected = name if product == "retroflux" else "retroflux"
-            if not pin or pin[1] != expected or expected not in PRODUCTS:
+            if not pin or pin[1] != expected or expected not in GIT_PRODUCTS:
                 raise ValueError(f"unexpected or unpinned dependency: {name}")
     if product != "retroflux":
         pins = {source for _, _, source in ids if source and source != REGISTRY}
@@ -265,7 +271,13 @@ def pack(root, archive, source):
                 if path.stat().st_size > 100 * 1024 * 1024:
                     raise ValueError("unexpectedly large source file")
                 data = path.read_bytes()
-                if (any(key in data for key in forbidden)
+                scan = data
+                if path == root / "vendor/bzip2/.github/workflows/main.yml":
+                    # bzip2 0.6.1 names the hosted runner's public Wasmtime binary.
+                    # Exclude only that command from the scan, never change the vendored bytes.
+                    wasmtime = b"/home/" + b"runner/.wasmtime/bin/wasmtime"
+                    scan = re.sub(re.escape(wasmtime) + rb'(?=[\s"]|$)', b"", data)
+                if (any(key in scan for key in forbidden)
                         or not path.is_relative_to(root / "vendor") and re.search(rb"/(Users|home)/[^/\s]+/", data)):
                     raise ValueError("private path in source archive")
                 info = tarfile.TarInfo(path.relative_to(root.parent).as_posix())
@@ -286,7 +298,7 @@ def build(source, output, product, version, use_pgo=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve() / name
         root.mkdir()
-        revision = export(source, root, version)
+        revision = export(source, root, version, product)
         required = release_notices.required(root, product)
         if not all((root / file).read_bytes().strip() for file in required):
             raise ValueError("missing product notice")

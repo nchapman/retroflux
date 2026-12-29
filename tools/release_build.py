@@ -21,6 +21,8 @@ from package_core import NUMBER, regular
 
 
 FRONTEND = "retroflux"
+DC = "retroflux-dc"
+NG = "retroflux-ng"
 GENESIS = "retroflux-genesis"
 ARMV7 = "armv7-unknown-linux-gnueabihf"
 PICO = "retroflux-pico"  # Original release tags
@@ -28,6 +30,8 @@ P8 = "retroflux-p8"
 PSX = "retroflux-psx"
 LICENSES = {
     **{f"retroflux-{port}": "GPL-2.0-only" for port in ("gb", "gba", "nes", "snes")},
+    DC: "GPL-2.0-only",
+    NG: "FBNeo and Genesis Plus GX (non-commercial; see notices)",
     GENESIS: "Genesis Plus GX (non-commercial; see LICENSE-Genesis-Plus-GX.txt)",
     PICO: "MIT",
     P8: "MIT",
@@ -109,7 +113,7 @@ def inspect_core(path, product, rom):
 
 def probe(core, product, src, work, env):
     rom = ""
-    if product not in (FRONTEND, GENESIS, PSX):
+    if product not in (FRONTEND, GENESIS, PSX, DC, NG):
         port = product.removeprefix("retroflux-")
         rom = work / ("conformance.p8.png" if product in (P8, PICO) else desktop.probe_name(port))
         if port == "gba":
@@ -125,15 +129,22 @@ def probe(core, product, src, work, env):
 
 def render_info(meta, product, version, target, abi):
     name, actual, extensions, fullpath = abi
+    # These ports' initial core-info files omit the optional license field.
+    if product in (DC, NG):
+        meta = {"license": LICENSES[product], **meta}
     legacy = product == PICO and release_notices.legacy_pico(version, meta["license"])
     if (meta["id"] != product.replace("-", "_") or name != meta["expected_name"]
             or name.lower().replace(" ", "-") != product or actual != version
             or (not legacy and meta["license"] != LICENSES[product])):
         raise ValueError("unexpected core identity, version or license")
+    # Pre-CD Genesis tags take cartridge bytes and have no firmware entries.
+    sega_cd = product == GENESIS and "chd" in extensions.split("|")
     if (not re.fullmatch(r"[a-z0-9]+(?:\|[a-z0-9]+)*", extensions)
-            or fullpath != (product == PSX) or meta["savestate"] is not True
-            or meta["supports_no_game"] is not (product in (GENESIS, "retroflux-gba"))):
+            or fullpath != (product in (PSX, DC) or sega_cd) or meta["savestate"] is not True
+            or meta["supports_no_game"] is not (product in (GENESIS, "retroflux-gba", DC, NG))):
         raise ValueError("unexpected core capabilities")
+    if product in (DC, NG) and extensions != ("chd" if product == DC else "zip"):
+        raise ValueError("unexpected core extensions")
     if product in (P8, PICO) and extensions != "png":
         raise ValueError("unexpected PICO-8 extensions")
     firmware = meta.get("firmware", [])
@@ -150,6 +161,18 @@ def render_info(meta, product, version, target, abi):
                 extensions = "chd|bin"
         elif extensions != "chd|bin":
             raise ValueError("unexpected PSX extensions")
+    elif product == NG:
+        # The board self-test needs no BIOS. Cartridge ZIPs require neogeo.zip.
+        firmware = meta.get("firmware", [dict(name="neogeo.zip", required=False,
+                                               description="Neo Geo MVS BIOS (required for games)")])
+        if len(firmware) != 1 or firmware[0]["name"] != "neogeo.zip" or firmware[0]["required"] is not False:
+            raise ValueError("expected optional NG firmware neogeo.zip")
+    elif sega_cd:
+        expected = {"bios_CD_U.bin", "bios_CD_J.bin", "bios_CD_E.bin", "ggenie.bin",
+                    "areplay_32k.bin", "areplay_64k.bin", "sk.bin", "sk2chip.bin"}
+        if (len(firmware) != len(expected) or {f["name"] for f in firmware} != expected
+                or any(f["required"] is not False for f in firmware)):
+            raise ValueError("expected optional Sega CD BIOS and lock-on ROMs")
     elif firmware:
         raise ValueError("unexpected firmware")
 
@@ -161,9 +184,10 @@ def render_info(meta, product, version, target, abi):
     fields.update(supported_extensions=extensions.split("|"), needs_fullpath=str(fullpath).lower(),
                   supports_no_game=str(meta["supports_no_game"]).lower(), savestate="true",
                   firmware_count=len(firmware))
-    if firmware:
-        fields.update(firmware0_path=firmware[0]["name"], firmware0_desc=firmware[0]["description"],
-                      firmware0_opt="false")
+    for i, item in enumerate(firmware):
+        fields[f"firmware{i}_path"] = item["name"]
+        fields[f"firmware{i}_desc"] = item["description"]
+        fields[f"firmware{i}_opt"] = str(not item["required"]).lower()
     lines = []
     for key, value in fields.items():
         if key == "firmware_count":
@@ -183,9 +207,13 @@ NOTICE = re.compile(r"(?:^|[-_.])(?:UNLICENSE|LICENSE|COPYING|NOTICE|COPYRIGHT|O
 
 def notices(src, product):
     required = release_notices.required(src, product)
+    if product == NG:
+        required += ("notices/NOTICE-Z80", "notices/NOTICE-YM2610")
     for name in (*required, "notices/retroflux/LICENSE", "notices/DEPENDENCIES.txt"):
         regular(src / name)
     files = {"REVISION": src / "REVISION"}
+    for name in release_notices.PROVENANCE.get(product, ()):
+        files["notices/" + name] = src / name
     for path in src.rglob("*"):
         rel = path.relative_to(src)
         if rel.parts[0] in (".git", "target") or not path.is_file():
@@ -231,6 +259,14 @@ def install(product, version, target, core):
             text += "Use an arm64-v8a host (API 24+). Static checks only; not an APK.\n"
         if product == PSX:
             text += "Provide your own US PlayStation BIOS scph5501.bin (512 KiB) in the system directory. See COPYING.\n"
+        if product == DC:
+            text += ("Use a Dreamcast CHD and a compatible graphics driver. No BIOS is needed. "
+                     "Port of Flycast by flyinghead and contributors, derived from Reicast. "
+                     "GPL-2.0-only, without warranty. See LICENSE and notices/ for attribution.\n")
+        if product == NG:
+            text += ("Leave the non-merged game ZIP intact. Provide your own neogeo.zip BIOS next to "
+                     "the game or in the system directory. The built-in self-test needs neither.\n"
+                     + release_notices.NG_TERMS + "\n")
         if product == GENESIS:
             text += ("Non-commercial only. No sale or commercial use. Redistribute with complete "
                      "corresponding source including components, subject to the system exception. "
@@ -351,6 +387,8 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
                     *packages, env=build_env, cwd=src)
         release = work / "target" / triple / "release"
         core = desktop.library(release, stem, folder, target)
+        if product == NG and (src / "src/m68k/NOTICE").read_bytes() not in core.read_bytes():
+            raise ValueError("missing embedded Musashi notice")
         files[core.name] = core
         if triple in (desktop.ANDROID, ARMV7):
             nm = tools / "llvm-nm" if triple == desktop.ANDROID else "llvm-nm"

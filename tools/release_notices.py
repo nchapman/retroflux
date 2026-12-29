@@ -1,7 +1,22 @@
 """Preserve port-specific notices outside Cargo's dependency license inventory."""
 
+import hashlib
 import shutil
 import tomllib
+
+
+# Preserve the port's file-specific credits alongside the root licenses.
+PROVENANCE = {
+    "retroflux-dc": ("PLAN.md", "docs/aica.md", "docs/arm7.md", "docs/board-probe.md", "docs/gdrom.md",
+                     "docs/maple.md", "docs/pvr.md", "docs/recompiler.md", "docs/reios.md", "docs/sh4-probe.md",
+                     "docs/sh4-timing.md"),
+    "retroflux-ng": ("docs/reference.md", "docs/cpu-traces.md"),
+}
+FBNEO_SHA256 = "96fca694dfe45cd8cc5cb68ab2c6e10efa1ec3d6d1660205a8be30d5dbce81ab"
+NG_TERMS = ("**Non-commercial use only.** No sale, lease, rental, monetary profit or donation requests. "
+            "Make source changes public. Redistribute with complete corresponding source including "
+            "components (subject to the system exception), all notices and the verbatim licenses. "
+            "See LICENSE-FBNeo and LICENSE-Genesis-Plus-GX.txt.")
 
 
 def legacy_pico(version, license_name):
@@ -10,7 +25,17 @@ def legacy_pico(version, license_name):
 
 
 def required(root, product):
-    """Root files required in both vendored source and binary distributions."""
+    """Source inputs required for the product's notices."""
+    if product == "retroflux-dc":
+        manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+        workspace = manifest.get("workspace")
+        package = workspace.get("package") if isinstance(workspace, dict) else None
+        if not isinstance(package, dict) or package.get("license") != "GPL-2.0-only":
+            raise ValueError("expected GPL-2.0-only for DC workspace")
+        return "LICENSE", "NOTICE-Retroflux", *PROVENANCE[product]
+    if product == "retroflux-ng":
+        return ("LICENSE-FBNeo", "LICENSE-Genesis-Plus-GX.txt", "NOTICE-Genesis-source.md",
+                "NOTICE-Retroflux", "src/m68k/NOTICE", *PROVENANCE[product])
     if product == "retroflux-genesis":
         return "LICENSE-Genesis-Plus-GX.txt", "NOTICE-Genesis-Plus-GX.md"
     if product == "retroflux-psx":
@@ -41,7 +66,19 @@ def header(path, marker, end="*/"):
 def collect(root, product):
     # The binary packager includes root LICENSE/COPYING/NOTICE files and notices/.
     dest = root / "notices"
-    if product == "retroflux-genesis":
+    if product == "retroflux-ng":
+        # Mixed encoding: preserve the exact upstream bytes pinned by tools/build-reference.sh.
+        digest = hashlib.sha256((root / "LICENSE-FBNeo").read_bytes()).hexdigest()
+        if digest != FBNEO_SHA256:
+            raise ValueError("unreviewed LICENSE-FBNeo")
+        z80 = header(root / "src/z80.rs", "Copyright Juergen Buchmueller")
+        (dest / "NOTICE-Z80").write_text(z80, encoding="utf-8")
+        credits = []
+        for module in ("ym", "ym/adpcm", "ym/psg", "ym/fm", "ym/fm/operator"):
+            path = root / f"src/mvs/{module}.rs"
+            credits.append(header(path, "Copyright (C)", "\n\n"))
+        (dest / "NOTICE-YM2610").write_text("".join(credits), encoding="utf-8")
+    elif product == "retroflux-genesis":
         license_file = root / "LICENSE-Genesis-Plus-GX.txt"
         shutil.copyfile(license_file, root / "LICENSE")
         shutil.copyfile(root / "src/m68k/NOTICE", dest / "NOTICE-Musashi")

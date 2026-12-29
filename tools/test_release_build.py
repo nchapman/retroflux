@@ -1,6 +1,7 @@
 """Offline checks for vendored release builds and their distribution ZIPs."""
 
 from contextlib import ExitStack, redirect_stdout
+import hashlib
 from io import StringIO
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from unittest.mock import patch
 import zipfile
 
 import release_build as release
+import release_notices
 import release_source
 
 
@@ -127,6 +129,80 @@ class ReleaseTests(unittest.TestCase):
             bad[offset] = value
             with self.assertRaises(ValueError):
                 release.desktop.check_library(bad, "linux-armv7")
+
+    def test_dc_and_ng_use_no_content_and_check_the_export(self):
+        for port, extension, fullpath in (("dc", "chd", True), ("ng", "zip", False)):
+            product = "retroflux-" + port
+            meta = dict(id="retroflux_" + port, expected_name=product, display_name=product,
+                        systemname=port, supports_no_game=True, savestate=True)
+            abi = [product, "0.1.0", extension, fullpath]
+            with self.subTest(product=product), patch("subprocess.run") as run:
+                run.return_value = subprocess.CompletedProcess([], 0, stdout=b"[]")
+                release.probe("library", product, self.src, self.work, {})
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0][-2:], [product, ""])
+            args = product, "0.1.0", "linux-armv7"
+            info = tomllib.loads(release.render_info(meta, *args, abi).decode())
+            self.assertEqual(info["supported_extensions"], extension)
+            self.assertEqual(info["supports_no_game"], "true")
+            self.assertEqual(info["needs_fullpath"], str(fullpath).lower())
+            if port == "ng":
+                self.assertIn("non-commercial", info["license"])
+                self.assertEqual(info["firmware0_path"], "neogeo.zip")
+                self.assertEqual(info["firmware0_opt"], "true")
+                install = release.install(*args, "library")
+                for term in (b"neogeo.zip", b"LICENSE-FBNeo", b"complete corresponding source"):
+                    self.assertIn(term, install)
+            else:
+                self.assertEqual(info["license"], "GPL-2.0-only")
+                self.assertEqual(info["firmware_count"], 0)
+            for change, bad_abi in (({}, [*abi[:2], "bin", fullpath]), ({}, [*abi[:3], not fullpath]),
+                                    ({"license": "MIT"}, abi), ({"supports_no_game": False}, abi),
+                                    ({"firmware": [dict(name="bios.bin", required=True)]}, abi)):
+                with self.assertRaises(ValueError):
+                    release.render_info(meta | change, *args, bad_abi)
+
+    def test_dc_rejects_missing_or_invalid_workspace_license(self):
+        for manifest in ("", "[workspace]\npackage=false", '[workspace.package]\nlicense="MIT"'):
+            self.write("Cargo.toml", manifest)
+            with self.subTest(manifest=manifest), self.assertRaisesRegex(ValueError, "GPL-2.0-only"):
+                release.release_notices.required(self.src, release.DC)
+
+    def test_dc_needs_gpl_and_flycast_notices(self):
+        for name in ("LICENSE", "NOTICE-Retroflux", *release_notices.PROVENANCE["retroflux-dc"]):
+            self.write(name, name)
+        with self.assertRaisesRegex(ValueError, "GPL-2.0-only"):
+            release.notices(self.src, "retroflux-dc")
+        self.write("Cargo.toml", '[workspace.package]\nlicense="GPL-2.0-only"')
+        files = release.notices(self.src, "retroflux-dc")
+        for name in ("LICENSE", "NOTICE-Retroflux", "notices/PLAN.md", "notices/docs/arm7.md"):
+            self.assertIn(name, files)
+        (self.src / "NOTICE-Retroflux").unlink()
+        with self.assertRaises(FileNotFoundError):
+            release.notices(self.src, "retroflux-dc")
+
+    def test_ng_preserves_verbatim_terms_and_component_notices(self):
+        for name in ("LICENSE-Genesis-Plus-GX.txt", "NOTICE-Genesis-source.md", "NOTICE-Retroflux",
+                     "docs/reference.md", "docs/cpu-traces.md", "src/m68k/NOTICE"):
+            self.write(name, name)
+        self.write("src/z80.rs", "/* Copyright Juergen Buchmueller */")
+        for path in ("ym", "ym/adpcm", "ym/psg", "ym/fm", "ym/fm/operator"):
+            self.write(f"src/mvs/{path}.rs", f"//! Copyright (C) credits for {path}\n\nmod code;")
+        original = b"Copyright \xa9 Team FB Neo\r\n"
+        (self.src / "LICENSE-FBNeo").write_bytes(original)
+        with self.assertRaisesRegex(ValueError, "LICENSE-FBNeo"):
+            release_notices.collect(self.src, "retroflux-ng")
+        with patch.object(release_notices, "FBNEO_SHA256", hashlib.sha256(original).hexdigest()):
+            release_notices.collect(self.src, "retroflux-ng")
+        files = release.notices(self.src, "retroflux-ng")
+        self.assertEqual(files["LICENSE-FBNeo"].read_bytes(), original)
+        self.assertIn("notices/src/m68k/NOTICE", files)
+        self.assertIn("Juergen Buchmueller", files["notices/NOTICE-Z80"].read_text())
+        self.assertIn("credits for ym/adpcm", files["notices/NOTICE-YM2610"].read_text())
+        self.assertIn("docs/reference.md", files["notices/docs/reference.md"].read_text())
+        (self.src / "src/m68k/NOTICE").unlink()
+        with self.assertRaises(FileNotFoundError):
+            release.notices(self.src, "retroflux-ng")
 
     def test_pico_requires_png_and_both_port_notices(self):
         meta = dict(id="retroflux_pico", expected_name="retroflux-pico",
@@ -360,6 +436,29 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 release.render_info(tomllib.loads(PSX.replace(old, new)), release.PSX, VERSION,
                                     "windows-x86_64", [release.PSX, VERSION, "chd|bin", True])
+
+    def test_genesis_cd_export_lists_all_optional_firmware_and_keeps_old_tags_rebuildable(self):
+        names = ("bios_CD_U.bin", "bios_CD_J.bin", "bios_CD_E.bin", "ggenie.bin",
+                 "areplay_32k.bin", "areplay_64k.bin", "sk.bin", "sk2chip.bin")
+        meta = dict(id="retroflux_genesis", expected_name=release.GENESIS, display_name="Genesis",
+                    systemname="Genesis", license=release.LICENSES[release.GENESIS],
+                    supports_no_game=True, savestate=True)
+        args = release.GENESIS, "0.3.0", "android-arm64"
+        abi = [release.GENESIS, "0.3.0", "md|chd|cue|m3u", True]
+        files = [dict(name=n, description=f"ROM {i}", required=False) for i, n in enumerate(names)]
+        info = tomllib.loads(release.render_info(meta | dict(firmware=files), *args, abi).decode())
+        self.assertEqual(info["needs_fullpath"], "true")
+        self.assertEqual(info["firmware_count"], len(files))
+        for i, name in enumerate(names):
+            self.assertEqual(info[f"firmware{i}_path"], name)
+            self.assertEqual(info[f"firmware{i}_desc"], f"ROM {i}")
+            self.assertEqual(info[f"firmware{i}_opt"], "true")
+        for bad in ([], files[:-1], files[:-1] + [files[0]], files[:-1] + [files[-1] | dict(required=True)]):
+            with self.assertRaises(ValueError):
+                release.render_info(meta | dict(firmware=bad), *args, abi)
+        prior = release.render_info(meta, release.GENESIS, "0.2.1", "macos-arm64",
+                                    [release.GENESIS, "0.2.1", "md|gg|sms", False])
+        self.assertEqual(tomllib.loads(prior.decode())["firmware_count"], 0)
 
     def test_genesis_requires_license_and_discloses_redistribution_terms(self):
         self.write("LICENSE-Genesis-Plus-GX.txt", "license")
