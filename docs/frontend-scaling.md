@@ -64,9 +64,9 @@ without reporting a geometry change on the display above:
   changes base dimensions or aspect, refresh the aspect choices and layout.
   Don't reset the player's preferences.
 
-Resolve the shape in source coordinates. On [rotation](frontend-rotation.md),
-swap the submitted dimensions and invert the aspect once for 90° or 270°.
-Use the turned dimensions below.
+On a 90° or 270° [rotation](frontend-rotation.md), swap the submitted and base
+dimensions. Don't invert an aspect the core reported: like RetroArch, treat it
+as the shape on screen, after the turn. Use the turned dimensions below.
 
 ## How large?
 
