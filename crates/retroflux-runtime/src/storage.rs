@@ -89,12 +89,10 @@ pub(super) fn lock_with(record: &Path, path: &Path) -> io::Result<Lock> {
     };
     let process = match lock.try_lock() {
         Ok(()) => None,
-        // Android's shared storage has no file locks. The app is a single
-        // process there, so excluding its other sessions is enough. Elsewhere
-        // another process could be writing, so a missing lock is an error.
-        Err(TryLockError::Error(err))
-            if cfg!(target_os = "android") && err.kind() == ErrorKind::Unsupported =>
-        {
+        // Android's shared storage and some network folders have no file
+        // locks. Exclude this process's other sessions. Rechecking a save just
+        // before replacing it still catches another program's changes.
+        Err(TryLockError::Error(err)) if err.kind() == ErrorKind::Unsupported => {
             Some(ProcessLock::new(&file).map_err(failed)?)
         }
         Err(TryLockError::Error(err)) => return Err(failed(err)),
@@ -107,38 +105,90 @@ pub(super) fn lock_with(record: &Path, path: &Path) -> io::Result<Lock> {
 }
 
 /// While holding the lock, stage the bytes and recheck for outside edits just
-/// before rename. A failure syncing the directory can occur after publication.
+/// before rename. Once renamed the file is published: callers compare against
+/// it from then on, so failing to sync the directory is only a warning.
 pub(super) fn publish(
     path: &Path,
     parts: &[&[u8]],
     recheck: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let directory = path.parent().expect("save path has a directory");
-    let mut temp = NamedTempFile::new_in(directory)?;
-    for part in parts {
-        temp.write_all(part)?;
-    }
-    temp.as_file().sync_all()?;
+    let temp = stage(directory, parts)?;
     #[cfg(all(debug_assertions, feature = "storage-simulation"))]
     PUBLISH_PROBE.get()(path, PublishStage::Staged)?;
     recheck()?;
     temp.persist(path).map_err(|e| e.error)?;
     #[cfg(any(unix, all(debug_assertions, feature = "storage-simulation")))]
     {
-        let replaced = |err: io::Error| {
-            io::Error::new(
-                err.kind(),
-                format!("file replaced but directory sync failed: {err}"),
-            )
-        };
         #[cfg(all(debug_assertions, feature = "storage-simulation"))]
-        PUBLISH_PROBE.get()(path, PublishStage::Replaced).map_err(replaced)?;
+        let synced = PUBLISH_PROBE.get()(path, PublishStage::Replaced);
+        #[cfg(not(all(debug_assertions, feature = "storage-simulation")))]
+        let synced = io::Result::Ok(());
         #[cfg(unix)]
-        File::open(directory)
-            .and_then(|dir| dir.sync_all())
-            .map_err(replaced)?;
+        let synced = synced.and_then(|()| sync(&File::open(directory)?));
+        if let Err(err) = synced {
+            let folder = directory.display();
+            retroflux_core::log!(
+                "warning: a power cut could undo the last save in {folder}: {err}"
+            );
+        }
     }
     Ok(())
+}
+
+/// Write bytes that couldn't be saved normally to a new file, never replacing
+/// one. Returns its path.
+pub(super) fn rescue(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let directory = path.parent().expect("rescue path has a directory");
+    let temp = stage(directory, &[bytes])?;
+    for attempt in 1..100 {
+        let mut target = path.to_owned();
+        target.add_extension(match attempt {
+            1 => "recovered".into(),
+            _ => format!("recovered{attempt}"),
+        });
+        // An exclusive rename isn't available on Android's shared storage.
+        // The save's lock already keeps other sessions away from this name.
+        if let Err(err) = target.symlink_metadata()
+            && err.kind() == ErrorKind::NotFound
+        {
+            temp.persist(&target).map_err(|e| e.error)?;
+            return Ok(target);
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
+/// Write a synced temporary file. Give it ordinary permissions: `tempfile`
+/// keeps files private, which can hide saves from other accounts and programs.
+fn stage(directory: &Path, parts: &[&[u8]]) -> io::Result<NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    let permissions = std::os::unix::fs::PermissionsExt::from_mode(0o666);
+    #[cfg(unix)]
+    builder.permissions(permissions);
+    let mut temp = builder.tempfile_in(directory)?;
+    for part in parts {
+        temp.write_all(part)?;
+    }
+    sync(temp.as_file())?;
+    Ok(temp)
+}
+
+/// Some storage, such as network folders, can't sync. That must not stop a
+/// save which was otherwise written.
+fn sync(file: &File) -> io::Result<()> {
+    let unsupported =
+        |err: &io::Error| matches!(err.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput);
+    let result = file.sync_all();
+    // Apple's sync_all asks the drive to flush its cache, which few network
+    // drives can do. Fall back to handing the data to the drive.
+    #[cfg(target_vendor = "apple")]
+    let result = result.or_else(|_| rustix::fs::fsync(file).map_err(io::Error::from));
+    match result {
+        Err(err) if unsupported(&err) => Ok(()),
+        other => other,
+    }
 }
 
 #[cfg(test)]

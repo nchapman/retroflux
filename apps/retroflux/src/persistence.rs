@@ -5,7 +5,7 @@ use std::path::Path;
 use clap::{Arg, Command, value_parser};
 use retroflux_core::{Host, Rtc, SaveRam, SaveState};
 use retroflux_frontend::emulators::core_id;
-use retroflux_frontend::playback::restore_ram;
+use retroflux_frontend::playback::{content_id, restore_ram};
 use retroflux_library::content_stem;
 use retroflux_libretro::LibretroSession;
 use retroflux_runtime::{
@@ -97,7 +97,7 @@ impl Persistence {
         };
         let mut owner = None;
         let game = if session.subsystem().is_none() && (ram_size > 0 || rtc_size > 0 || states) {
-            let content = ContentId::new(session.content_reader()?)?;
+            let content = content_id(session, args.content.as_deref())?;
             let (files, claim) = claim(&folders, args, content)?;
             owner = Some(claim);
             Some((files, content))
@@ -106,10 +106,8 @@ impl Persistence {
         };
         let files = game.as_ref().map(|(files, _)| files);
         let ram = if let Some(files) = files.filter(|_| ram_size > 0) {
-            let file = files
-                .ram(ram_size)
+            let ram = restore_ram(files, ram_size, session, host)
                 .map_err(|e| format!("loading save RAM: {e}"))?;
-            let ram = restore_ram(file, ram_size, session, host)?;
             let file = ram.file();
             println!("Save RAM: {ram_size} bytes at {}", file.path().display());
             if let Some(warning) = file.warning() {
@@ -175,10 +173,10 @@ impl Persistence {
             }
         }
         let target = if states {
-            let (core, version) = (session.core_name(), session.core_version());
+            let core = session.core_name();
             let slots = match (identity, &game) {
-                (Some(key), _) => key.states(&folders, core, version)?,
-                (None, Some((files, content))) => files.states(core, version, *content)?,
+                (Some(key), _) => key.states(&folders, core)?,
+                (None, Some((files, content))) => files.states(core, *content)?,
                 (None, None) => unreachable!("states identify their game"),
             };
             if let Some(slot) = load {
@@ -226,7 +224,7 @@ impl Persistence {
                 if let Some(file) = self.rtc {
                     pending
                         .battery
-                        .push(file.capture_rtc(session, host).map_err(|e| ("RTC", e))?);
+                        .extend(file.capture_rtc(session, host).map_err(|e| ("RTC", e))?);
                 }
                 for (id, file) in self.components {
                     let save = file

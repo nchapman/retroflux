@@ -154,7 +154,8 @@ least one step ran. [Recording sessions](recordings.md), `--frames 0` and
 `--no-save-ram` skip both loading and saving battery data.
 
 Battery files use the game's name and go directly in `--save-dir`: `Game.gb`
-uses `Game.srm`. There is no system folder, because a headless run has no
+uses `Game.srm`. Its clock is `States/<core>/Game.rtc`, because every emulator has
+its own clock format. There is no system folder, because a headless run has no
 library. Without content, state files use the core's name. If the name
 already belongs to a different game, the run stops without changing its files.
 Move them away or choose another `--save-dir`.

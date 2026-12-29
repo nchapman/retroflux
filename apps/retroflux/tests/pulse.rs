@@ -41,7 +41,7 @@ fn exported_pulse_keeps_machine_state_battery_and_preferences_independent() {
     let slots = retroflux_runtime::SaveFolders::within(&directory)
         .game(None, "column".as_ref(), &emulator)
         .unwrap()
-        .states("Pulse", env!("CARGO_PKG_VERSION"), content)
+        .states("Pulse", content)
         .unwrap();
     assert_eq!(slots.load(0).unwrap(), [11]);
     assert_eq!(slots.load(1).unwrap(), [13]);

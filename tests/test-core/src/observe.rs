@@ -13,6 +13,7 @@ pub(super) struct Observation {
     pub(super) previous_frame: bool,
     restored: bool,
     tray_open: bool,
+    first_disc: u32,
 }
 
 impl AvInfo {
@@ -40,6 +41,7 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "observe-path"
             | "observe-reject"
             | "state-disc"
+            | "state-playlist"
             | "state-skip-video"
             | "state-memory"
             | "state-memory-transient"
@@ -152,6 +154,12 @@ impl Core {
         }
     }
 
+    pub(super) fn register_playlist(&mut self) {
+        self.observation.first_disc = 0;
+        let mut drive = drive::PLAYLIST;
+        assert!(self.request(SET_DISK_CONTROL_EXT_INTERFACE, &mut drive));
+    }
+
     pub(super) fn observe_load(&mut self, game: Option<&GameInfo>) -> bool {
         let accepted = self.request(SET_PERFORMANCE_LEVEL, &mut 2u32);
         trace(&format!("performance level=2 accepted={accepted}"));
@@ -181,7 +189,7 @@ impl Core {
             || matches!(
                 (self.scenario.as_str(), mode),
                 ("observe" | "observe-unnegotiated", "none")
-                    | ("observe-memory" | "state-disc", "memory")
+                    | ("observe-memory" | "state-disc" | "state-playlist", "memory")
                     | ("observe-path", "path")
             );
         if loaded {
@@ -191,7 +199,8 @@ impl Core {
                 self.observation.rgb565
             ));
         }
-        self.frame = 0;
+        // Only a playlist core has a first disc other than zero.
+        self.frame = self.observation.first_disc;
         self.observation.previous_frame = false;
         self.observation.loaded = loaded;
         self.observation.restored = false;
@@ -332,6 +341,11 @@ extern "C" fn retro_set_controller_port_device(port: u32, device: u32) {
 // capabilities are not portable state, and restoring invalidates frame reuse.
 type State = [u8; 4];
 
+/// Battery scenarios that also have states.
+fn saves_states(scenario: &str) -> bool {
+    matches!(scenario, "save-subsystem" | "save-resize")
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn retro_serialize_size() -> usize {
     with_core(|core| {
@@ -341,17 +355,17 @@ extern "C" fn retro_serialize_size() -> usize {
         ) {
             return 4;
         }
-        if !core.observing() && core.scenario != "save-subsystem" {
+        if !core.observing() && !saves_states(&core.scenario) {
             return 0;
         }
         let size = if core.scenario == "state-large" {
-            64 * 1024 * 1024 + 1
+            256 * 1024 * 1024 + 1
         } else if core.scenario == "state-wide"
             || (core.scenario == "state-variable" && core.frame != 0)
             || (core.scenario == "state-shrink" && core.frame == 0 && core.observation.loaded)
         {
             8
-        } else if core.observation.loaded {
+        } else if core.observation.loaded || core.scenario == "save-resize" {
             size_of::<State>()
         } else {
             0
@@ -368,11 +382,11 @@ extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
             core.shutdown();
             return false;
         }
-        if !core.observing() && core.scenario != "save-subsystem" {
+        if !core.observing() && !saves_states(&core.scenario) {
             return false;
         }
         let accepted = core.scenario != "state-reject"
-            && core.observation.loaded
+            && (core.observation.loaded || core.scenario == "save-resize")
             && !data.is_null()
             && size >= size_of::<State>();
         if accepted {
@@ -394,7 +408,7 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
             core.shutdown();
             return false;
         }
-        if !core.observing() && core.scenario != "save-subsystem" {
+        if !core.observing() && !saves_states(&core.scenario) {
             return false;
         }
         let mut accepted = false;
@@ -443,6 +457,8 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
 
 // Legacy retro_disk_control_callback from libretro.h.
 mod drive {
+    use std::ffi::{CStr, c_char};
+
     use super::with_core;
 
     #[repr(C)]
@@ -484,5 +500,44 @@ mod drive {
         count,
         replace: None,
         add: None,
+    };
+
+    // The same drive through retro_disk_control_ext_callback.
+    #[repr(C)]
+    pub(super) struct Playlist {
+        legacy: Callbacks,
+        set_initial: extern "C" fn(u32, *const c_char) -> bool,
+        path: extern "C" fn(u32, *mut c_char, usize) -> bool,
+        label: extern "C" fn(u32, *mut c_char, usize) -> bool,
+    }
+
+    const PATHS: [&CStr; 2] = [c"/games/one.bin", c"/games/two.bin"];
+
+    extern "C" fn set_initial(index: u32, path: *const c_char) -> bool {
+        // SAFETY: The frontend passes a terminated string for this call.
+        let path = unsafe { CStr::from_ptr(path) };
+        let known = PATHS.get(index as usize) == Some(&path);
+        if known {
+            with_core(|core| core.observation.first_disc = index);
+        }
+        known
+    }
+    extern "C" fn text(index: u32, out: *mut c_char, len: usize) -> bool {
+        let Some(path) = PATHS.get(index as usize) else {
+            return false;
+        };
+        let bytes = path.to_bytes_with_nul();
+        if bytes.len() > len {
+            return false;
+        }
+        // SAFETY: The frontend's buffer holds len bytes, which are enough.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.cast(), bytes.len()) };
+        true
+    }
+    pub(super) const PLAYLIST: Playlist = Playlist {
+        legacy: CALLBACKS,
+        set_initial,
+        path: text,
+        label: text,
     };
 }

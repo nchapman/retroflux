@@ -287,7 +287,7 @@ impl Environment {
                 let window = self.native.take()?;
                 window.handheld_surface()?;
                 super::vulkan::Vulkan::preflight(&window)
-                    .inspect_err(|error| eprintln!("Native Vulkan unavailable: {error}"))
+                    .inspect_err(|error| retroflux_core::log!("Native Vulkan unavailable: {error}"))
                     .ok()?;
                 self.native = Some(window);
                 Some(HardwareApi::Vulkan)
@@ -297,7 +297,7 @@ impl Environment {
             | RETRO_HW_CONTEXT_OPENGLES3
             | RETRO_HW_CONTEXT_OPENGLES_VERSION => {
                 let output = self.request_gles.as_mut()?()
-                    .inspect_err(|error| eprintln!("GLES driver unavailable: {error}"))
+                    .inspect_err(|error| retroflux_core::log!("GLES driver unavailable: {error}"))
                     .ok()?;
                 Some(output.map_or(HardwareApi::OffscreenGles, HardwareApi::SharedGles))
             }

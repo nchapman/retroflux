@@ -623,7 +623,7 @@ impl Renderer {
             // wgpu 31 reports shader generation and linkage failures as
             // Internal. Device loss is delivered separately via callback.
             Err(error @ (wgpu::Error::Validation { .. } | wgpu::Error::Internal { .. })) => {
-                eprintln!("Area coverage rejected; using nearest scaling: {error}");
+                retroflux_core::log!("Area coverage rejected; using nearest scaling: {error}");
                 None
             }
             Err(error) => return Err(error.into()),
@@ -797,7 +797,7 @@ impl Renderer {
                 Ok(()) => return Ok(()),
                 Err(error) => {
                     self.slang.as_mut().unwrap().disable();
-                    eprintln!("Disabling shader until the next game: {error}");
+                    retroflux_core::log!("Disabling shader until the next game: {error}");
                     return slang::checked(&device, || {
                         self.render_once(target, size, geometry, scale)
                     });

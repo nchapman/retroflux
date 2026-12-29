@@ -482,7 +482,7 @@ fn check_preview(root: &Path, frames: usize) {
     let slots = retroflux_runtime::SaveFolders::within(root)
         .game(Some(&system), "Demo".as_ref(), "GL benchmark")
         .unwrap()
-        .states("GL benchmark", "1", content)
+        .states("GL benchmark", content)
         .unwrap();
     let saved = slots.load(1).unwrap();
     assert_eq!(slots.load(2).unwrap(), saved);

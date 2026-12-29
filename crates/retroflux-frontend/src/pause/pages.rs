@@ -1,5 +1,5 @@
 //! Construct the menu from capabilities of this session, not emulator names.
-use crate::Capabilities;
+use crate::{Capabilities, Undo};
 use retroflux_input::Button;
 use retroflux_video::Scale;
 
@@ -295,6 +295,7 @@ pub(super) fn rows(
     settings: Option<&Snapshot>,
     player: usize,
     capabilities: Capabilities,
+    undo: Option<Undo>,
 ) -> Vec<Row> {
     use Page::*;
     if *page == Pause {
@@ -303,6 +304,14 @@ pub(super) fn rows(
             Row::run("Save State", "", Action::Save),
             Row::run("Load State", "", Action::Load),
         ];
+        // Undoing can itself be undone, so this row stays under the cursor.
+        if let Some(undo) = undo {
+            let label = match undo {
+                Undo::Save => "Undo Save State",
+                Undo::Load => "Undo Load State",
+            };
+            rows.push(Row::run(label, "", Action::Undo));
+        }
         if settings.is_some() {
             rows.push(Row::open("Game Settings", "", Frontend));
         }

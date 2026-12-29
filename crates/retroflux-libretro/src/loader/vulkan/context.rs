@@ -63,7 +63,7 @@ pub(super) fn retire(mut idle: impl FnMut() -> Result<(), vk::Result>) -> Result
         match idle() {
             Ok(()) => return Ok(()),
             Err(vk::Result::ERROR_DEVICE_LOST) => return Err(DEVICE_LOST),
-            Err(error) => eprintln!("waiting for Vulkan retirement: {error}"),
+            Err(error) => retroflux_core::log!("waiting for Vulkan retirement: {error}"),
         }
     }
     std::process::abort();

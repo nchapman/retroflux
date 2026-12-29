@@ -98,6 +98,8 @@ supported, the frontend checkpoints battery RAM and RTC on pause and saves
 them at clean exit. The pause menu has ten manual state slots. **Play** can
 [resume the last clean exit](library.md#launch-games); **Start Fresh** skips
 the resume state but keeps battery saves.
+A folder that Retroflux creates contains `.nomedia`, so its box art stays out of
+the gallery.
 Uninstalling deletes the app's settings, but not your library folder. Shared
 storage has no file locks, so don't let another app write the same saves
 while a game is running.
@@ -115,7 +117,8 @@ while a game is running.
   goes up one level. Touch controls are for menus, not a virtual gamepad.
 - Press Home and reopen the app. The player pauses on focus loss, closes
   audio and releases the GPU surface when Android removes the window. It
-  resumes the same session if the activity survived. Android can kill the process
+  resumes the same session if the activity survived. Folding, docking, resizing or
+  changing the system language doesn't restart it. Android can kill the process
   without a clean exit. A pause checkpoint isn't a new resume state, and
   progress since the last successful save may be lost.
 

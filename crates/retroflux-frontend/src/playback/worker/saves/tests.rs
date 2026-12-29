@@ -45,15 +45,6 @@ impl Rtc for Battery {
     }
 }
 
-impl SaveState for Battery {
-    fn capture_state(&mut self, _: &mut Host<'_>) -> Result<Vec<u8>, Self::Error> {
-        unreachable!()
-    }
-    fn restore_state(&mut self, _: &mut Host<'_>, _: &[u8]) -> Result<(), Self::Error> {
-        unreachable!()
-    }
-}
-
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 fn poll_completion(
@@ -92,7 +83,7 @@ fn with_battery(test: impl FnOnce(Saves, &mut Battery, &mut Host<'_>, &Path, &Pa
         writer: None,
         warning: String::new(),
         next_checkpoint: None,
-        states: None,
+        reported: String::new(),
         resume: None,
     };
     let mut core = Battery {
@@ -174,6 +165,31 @@ fn conflict_does_not_block_clock_pause_retries_and_resume_rearms() {
 }
 
 #[test]
+fn a_lasting_failure_is_announced_once_until_it_changes_or_the_player_pauses() {
+    with_battery(|mut saves, core, host, ram, _| {
+        let start = Instant::now();
+        let mut now = start;
+        saves.schedule(start);
+        let mut checkpoint = |saves: &mut Saves, host: &mut Host<'_>| {
+            now += CHECKPOINT_INTERVAL;
+            core.ram = core.ram.map(|byte| byte + 1); // Only changes are written.
+            assert!(!saves.after_step(|| now, core, host).unwrap());
+            let announced = poll_completion(saves, now, core, host);
+            assert_eq!(!std::mem::take(&mut saves.warning).is_empty(), announced);
+            announced
+        };
+        fs::write(ram, [99]).unwrap();
+        assert!(checkpoint(&mut saves, host));
+        assert!(!checkpoint(&mut saves, host));
+        fs::remove_file(ram).unwrap();
+        assert!(!checkpoint(&mut saves, host));
+        fs::write(ram, [99]).unwrap();
+        // It was saved in between, so this is a new problem.
+        assert!(checkpoint(&mut saves, host));
+    });
+}
+
+#[test]
 fn blocked_writer_never_stalls_steps_or_queues_another_image() {
     with_battery(|mut saves, core, host, ram, rtc| {
         let (entered, started) = mpsc::channel();
@@ -206,7 +222,7 @@ fn blocked_writer_never_stalls_steps_or_queues_another_image() {
         assert_eq!(core.reads, [1, 1]);
         assert!(!ram.exists() && !rtc.exists());
         assert!(files(ram.ancestors().nth(3).unwrap()).ram(1).is_err());
-        assert!(files(rtc.ancestors().nth(3).unwrap()).rtc(1).is_err());
+        assert!(files(rtc.ancestors().nth(4).unwrap()).rtc(1).is_err());
         release.send(()).unwrap();
         saves.checkpoint(core, host).unwrap();
         assert_eq!(core.reads, [2, 2]);
@@ -254,7 +270,7 @@ fn failed_spawn_keeps_locks_and_retries_without_synchronous_fallback() {
         );
         assert!(std::mem::take(&mut saves.warning).contains("will retry"));
         assert!(files(ram.ancestors().nth(3).unwrap()).ram(1).is_err());
-        assert!(files(rtc.ancestors().nth(3).unwrap()).rtc(1).is_err());
+        assert!(files(rtc.ancestors().nth(4).unwrap()).rtc(1).is_err());
         saves.after_step(|| due, core, host).unwrap();
         assert_eq!(core.reads, [0, 0]);
         assert!(!ram.exists() && !rtc.exists());
@@ -285,4 +301,14 @@ fn writer_failure_prevents_final_capture_and_commit() {
         assert_eq!(core.reads, [1, 1]);
         assert!(!ram.exists() && !rtc.exists());
     });
+}
+
+#[test]
+fn playlists_and_disc_sheets_are_not_identified_by_their_text() {
+    for name in ["Game.m3u", "Game.CUE", "Game.gdi"] {
+        assert!(is_sheet(Path::new(name)), "{name}");
+    }
+    for name in ["Game.chd", "Game.gb", "cue"] {
+        assert!(!is_sheet(Path::new(name)), "{name}");
+    }
 }

@@ -125,7 +125,7 @@ pub(super) unsafe fn negotiate(
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             let gl = match native {
                 Some(window) => native::create(request, window).or_else(|error| {
-                    eprintln!("Wayland GL unavailable: {error}; using offscreen GL");
+                    retroflux_core::log!("Wayland GL unavailable: {error}; using offscreen GL");
                     *native = None;
                     Gl::create(request)
                 }),
@@ -162,7 +162,7 @@ pub(super) unsafe fn negotiate(
             true
         }
         Err(error) => {
-            eprintln!("Hardware context unavailable: {error}");
+            retroflux_core::log!("Hardware context unavailable: {error}");
             false
         }
     }
@@ -203,7 +203,7 @@ impl Drop for Gl {
                         unsafe { target.destroy() };
                     }
                 }
-                Err(error) => eprintln!(
+                Err(error) => retroflux_core::log!(
                     "GL teardown: {error}; shared attachments retained until display shutdown"
                 ),
             }

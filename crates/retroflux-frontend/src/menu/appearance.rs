@@ -321,7 +321,7 @@ impl Options {
                     .filter_map(|row| Some((row.setting.title(), row.saved?))),
             )
         {
-            eprintln!("Could not save theme settings: {}", error.kind());
+            retroflux_core::log!("Could not save theme settings: {}", error.kind());
         }
     }
 }
@@ -814,7 +814,7 @@ impl Menu {
                     },
                 };
                 if let Err(error) = theme.choose(index, value) {
-                    eprintln!("Could not apply theme setting: {error}");
+                    retroflux_core::log!("Could not apply theme setting: {error}");
                 }
             }
             // A folder has no next or default value.

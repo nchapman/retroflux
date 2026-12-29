@@ -125,7 +125,7 @@ impl Vulkan {
                 .is_some_and(|window| window.handheld_surface().is_none())
             && hooks.base.version == 0
         {
-            eprintln!("Wayland Vulkan unavailable: {error}; using offscreen Vulkan");
+            retroflux_core::log!("Wayland Vulkan unavailable: {error}; using offscreen Vulkan");
             self.window = None;
             return self.create_session(hooks);
         }

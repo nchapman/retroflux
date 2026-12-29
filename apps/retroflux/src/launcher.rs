@@ -11,6 +11,8 @@ use retroflux_frontend::{Application, Platform, playback::Game};
 mod host;
 #[cfg(target_os = "macos")]
 mod installation;
+#[cfg(unix)]
+mod signals;
 #[cfg(target_os = "macos")]
 pub use installation::in_app_bundle;
 #[cfg(target_os = "linux")]
@@ -78,7 +80,10 @@ pub fn command() -> Command {
 }
 
 pub fn run(args: &ArgMatches) -> crate::AppResult<()> {
+    // Before the library starts its workers.
+    let quit = host::Quit::new()?;
     host::run(
+        quit,
         application(args)?,
         args.get_flag("fullscreen"),
         args.get_one::<PathBuf>("shader").cloned(),
@@ -88,7 +93,9 @@ pub fn run(args: &ArgMatches) -> crate::AppResult<()> {
 /// Open the installed app without arguments, as Finder does.
 #[cfg(target_os = "macos")]
 pub fn run_app() -> crate::AppResult<()> {
+    let quit = host::Quit::new()?;
     host::run(
+        quit,
         Application::installed(Platform::Desktop, installation::find()?),
         false,
         None,

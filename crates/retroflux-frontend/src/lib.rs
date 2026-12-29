@@ -73,6 +73,8 @@ pub enum Command {
     Reset,
     Save,
     Load,
+    /// Take back the last save or load, or repeat it.
+    Undo,
     Slot(bool),
     Preview,
     ToggleFast,
@@ -80,10 +82,18 @@ pub enum Command {
     Mute,
 }
 
+/// Which state command can be undone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undo {
+    Save,
+    Load,
+}
+
 #[derive(Clone, Default)]
 pub struct Status {
     pub settings: Option<std::sync::Arc<settings::Snapshot>>,
     pub slot: preview::Slot,
+    pub undo: Option<Undo>,
     pub loaded: bool,
     pub indicator: Option<&'static str>,
     pub message: String,

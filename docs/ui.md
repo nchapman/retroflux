@@ -84,7 +84,7 @@ to choose a slot. The preview shows the selected number.
 An empty slot and a save without a preview have different labels.
 With a pointer, tap a state row to select it, then use the arrows or tap a
 dot on the preview card to change slots. Tap the selected row or **Select**
-to save or load. Swipe
+to save or load. The [undo row](library.md#launch-games) appears after either one. Swipe
 vertically on a long settings list to page through it.
 
 ## In-game options

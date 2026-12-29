@@ -173,7 +173,7 @@ impl Settings {
             }
             Edit::Save { game } => {
                 if let Err(error) = self.save(game) {
-                    eprintln!("Saving preferences: {error}");
+                    retroflux_core::log!("Saving preferences: {error}");
                     return Ok("Could not apply changes".into());
                 }
                 return Ok(if game {

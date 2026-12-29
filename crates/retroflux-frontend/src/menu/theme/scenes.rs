@@ -168,7 +168,7 @@ impl Scenes {
                                 let summary = request
                                     .run(media, needs_counts)
                                     .inspect_err(|error| {
-                                        eprintln!(
+                                        retroflux_core::log!(
                                             "{}",
                                             diagnostic(
                                                 &key.name,
@@ -185,7 +185,10 @@ impl Scenes {
                             let scene = match compile(&mut theme, &key, &settings, aspect) {
                                 Ok(scene) => scene.map(Arc::new),
                                 Err(error) => {
-                                    eprintln!("{}", diagnostic(&key.name, &error.to_string()));
+                                    retroflux_core::log!(
+                                        "{}",
+                                        diagnostic(&key.name, &error.to_string())
+                                    );
                                     None
                                 }
                             };

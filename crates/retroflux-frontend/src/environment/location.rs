@@ -68,6 +68,15 @@ pub(crate) fn inspect(folder: &Path) -> AppResult<Contents> {
     })
 }
 
+/// Whether a folder has nothing in it, or doesn't exist yet.
+fn empty(folder: &Path) -> io::Result<bool> {
+    match fs::read_dir(folder) {
+        Ok(mut entries) => Ok(entries.next().is_none()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 impl Location {
     pub fn load(data: &Path) -> AppResult<Option<Self>> {
         let path = data.join(FILE);
@@ -99,6 +108,13 @@ impl Location {
     /// Add whatever is missing and prove that saves can be written. Existing
     /// files are never replaced, and only a new ROMs folder gets system folders.
     pub fn create(&self, cores: &InstalledCores) -> AppResult<()> {
+        // Android's gallery would otherwise fill up with box art. Mark only a
+        // folder that's ours: in one that already holds a player's files, this
+        // would also hide their photos.
+        if cfg!(target_os = "android") && empty(&self.files)? {
+            fs::create_dir_all(&self.files)?;
+            fs::write(self.files.join(".nomedia"), [])?;
+        }
         fs::create_dir_all(&self.files)?;
         let root = Root::open(&self.files)?;
         for name in ["BIOS", "Saves", "States"] {
@@ -107,7 +123,8 @@ impl Location {
                 fs::create_dir(path)?;
             }
         }
-        tempfile::NamedTempFile::new_in(root.child("Saves")?)
+        root.save_folders()?
+            .check()
             .map_err(|error| format!("Can't write to {}: {error}", root.path().display()))?;
         let roms = root.child("ROMs")?;
         if self.games.is_none() && !directory_exists(&roms)? {
@@ -159,7 +176,7 @@ impl Opened {
             .theme_dirs()
             .and_then(|(theme, themes)| menu.load_themes(&theme, &themes, None, None))
         {
-            eprintln!("Could not load themes: {error}");
+            retroflux_core::log!("Could not load themes: {error}");
         }
         menu
     }
@@ -221,7 +238,10 @@ mod tests {
             games: None,
         };
         location.create(&cores).unwrap();
-        assert_eq!(names(&location.files), ["BIOS", "ROMs", "Saves", "States"]);
+        assert_eq!(
+            names(&location.files),
+            [".retroflux", "BIOS", "ROMs", "Saves", "States"]
+        );
         assert_eq!(names(&location.files.join("ROMs")), ["gb", "gbc", "snes"]);
         assert!(names(&location.files.join("Saves")).is_empty());
         location.open(&cores).unwrap();
@@ -237,7 +257,10 @@ mod tests {
         fs::write(files.join("bios/scph.bin"), [1]).unwrap();
         let location = Location { files, games: None };
         location.create(&cores).unwrap();
-        assert_eq!(names(&location.files), ["Saves", "States", "bios", "roms"]);
+        assert_eq!(
+            names(&location.files),
+            [".retroflux", "Saves", "States", "bios", "roms"]
+        );
         assert_eq!(names(&location.files.join("roms")), ["nes"]);
         assert_eq!(fs::read(location.files.join("bios/scph.bin")).unwrap(), [1]);
     }
@@ -278,7 +301,10 @@ mod tests {
         };
         location.create(&cores).unwrap();
         location.open(&cores).unwrap();
-        assert_eq!(names(&location.files), ["BIOS", "Saves", "States"]);
+        assert_eq!(
+            names(&location.files),
+            [".retroflux", "BIOS", "Saves", "States"]
+        );
         assert_eq!(names(&games), ["gb"]);
     }
 

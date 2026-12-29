@@ -19,6 +19,9 @@ retroflux-recording.workspace = true
 retroflux-video = { workspace = true, features = ["gpu", "slang"] }
 retroflux-window.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["signal"] }
+
 # The system folder panel. Other systems open a library named on the command line.
 [target.'cfg(target_os = "macos")'.dependencies]
 pollster = "0.4"

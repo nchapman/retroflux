@@ -2814,6 +2814,7 @@ version = "0.2.0"
 dependencies = [
  "blake3",
  "clap",
+ "nix",
  "pollster",
  "retroflux-audio",
  "retroflux-compare",
@@ -3161,6 +3162,7 @@ version = "0.2.0"
 dependencies = [
  "blake3",
  "retroflux-core",
+ "rustix 1.1.6",
  "tempfile",
  "toml",
 ]

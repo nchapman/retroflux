@@ -599,8 +599,9 @@ The optional [`SaveRam`](../crates/retroflux-core/src/lib.rs) contract copies
 bytes synchronously. The [libretro adapter](../crates/retroflux-libretro/src/loader/session.rs)
 queries `RETRO_MEMORY_SAVE_RAM` and the independent `RETRO_MEMORY_RTC`
 (via `Rtc`) after loading and reacquires the region for
-each copy. Zero size means unsupported. Reject null nonempty regions, sizes
-above 16 MiB and mismatched transfer lengths. A clean shutdown step still permits a final
+each copy. Zero size means unsupported, and so does a nonzero size with a null
+pointer when queried. Reject null pointers in transfers, sizes above 16 MiB and
+mismatched lengths. A clean shutdown step still permits a final
 read before unload; an operation failure does not. The core must provide
 initialized, exclusively accessible bytes until the next call.
 
@@ -610,12 +611,17 @@ that core starts with 128 KiB of RAM, the frontend keeps a copy after restoring
 the battery file. At each checkpoint and exit it updates only the currently
 exposed prefix (512 bytes or 8, 32, 64 or 128 KiB), preserving the rest of
 the image for the next startup. Each core transfer still matches the live
-region exactly. If detection finds no RAM, skip that battery write.
+region exactly.
 
 Genesis Plus GX reports 64 KiB at startup but can omit trailing erased
 bytes after boot. Restore the omitted suffix as `0xff` for the next startup.
 An entirely erased image replaces an existing save but doesn't create a new
-one. Neither exception applies to RTC or other cores.
+one. Both cores also accept [shorter files](autosaves.md#recovery-at-launch) from
+RetroArch, padded with `0xff`. These exceptions don't apply to RTC or other cores.
+
+Any core can report no RAM later, as PicoDrive does until a game uses it. Skip
+that write and keep the file. Another size change is an error, but it doesn't end
+the game or prevent the clock and state from being saved.
 
 [Runtime storage](../crates/retroflux-runtime/src/save.rs) uses raw, exact-size
 `.srm` and `.rtc` files. [SaveFolders](../crates/retroflux-runtime/src/files.rs)
@@ -626,10 +632,11 @@ suffixes, are rejected.
 
 Names aren't unique, so `.retroflux/saves/<system>/<name>.game` records a
 BLAKE3 ID of the selected content bytes, or their absence. This excludes paths
-and any ZIP wrapper decoded by the frontend. A different game can't open
+and any ZIP wrapper decoded by the frontend. Playlists and disc sheets all share
+one ID, because players edit them without changing the game. A different game can't open
 existing files until the player agrees; the headless CLI refuses. Files without a
 record go to the first game that opens them. The new owner is recorded only
-after its battery files and resume state load. A lock covers the name from
+after its battery files load. A lock covers the name from
 that check until the last save, so two sessions can't use one name at once.
 Full-path games require a streaming read for this ID at startup. Headless runs
 skip it without a battery region or state slot.
@@ -661,7 +668,7 @@ Its [RAM and RTC paths](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aa
 are separate. These are source observations, not libretro requirements.
 [Retroflux](../crates/retroflux-runtime/src/save/tests.rs) leaves missing
 regions to the core and recovers only confirmed zero-byte regular files.
-A nonempty mismatch stops startup. During publication, empty, missing and
+Except for the shorter files above, a nonempty mismatch stops startup. During publication, empty, missing and
 full images remain distinct conflict baselines, including during recovery.
 Each file is atomic, not the pair. Cores own RTC format
 and clock behavior. [Checkpoints](autosaves.md) update the conflict baseline
@@ -675,8 +682,12 @@ The [CLI](../apps/retroflux/src/persistence.rs) restores a trusted slot **after*
 save RAM and RTC and **before** the first step, playback deadline or audio
 submission. This starts a fresh timeline: no previous upload, samples or drift
 correction survive. The adapter refreshes AV configuration after a successful
-restore. A failed restore ends the run without stepping or saving. Windowed [slot commands](cli.md#windowed-shortcuts) use the same files.
-The owner thread handles them between steps, even during pause. A successful
+restore. A failed restore ends a headless run without stepping or saving. Windowed [slot commands](cli.md#windowed-shortcuts) use the same files.
+The owner thread handles them between steps, even during pause. It captures the
+running game before a load. If the core refuses the new state, it restores that
+capture and play continues. The same capture, or the slot's previous contents,
+serves one level of undo. A failed capture leaves the slot and the game alone.
+A successful
 load flushes audio and resets pacing. Reset and successful load invalidate
 the retained game image for both redraw and save previews. Until the next
 fresh picture, the display can still draw controls and notifications over
@@ -694,30 +705,30 @@ save; use `--no-save-ram` to keep the two timelines separate.
 
 [StateSlots](../crates/retroflux-runtime/src/state.rs) names slot 0 `.state`, slots
 1–9 `.state1` to `.state9` and the resume point `.state.auto`. Each file has a versioned header and a BLAKE3 checksum over the header
-fields and payload. Reject mismatched core name or version, content, OS,
-architecture, endianness or pointer width. Neither a checksum nor matching
-metadata guarantees safety or that different builds with the same version are
-compatible. Only use trusted cores and files.
+fields and payload. Reject mismatched core name, content, OS,
+architecture, endianness or pointer width. Like RetroArch, leave other versions
+of the core for the core to accept or refuse. Neither a checksum nor matching
+metadata guarantees safety or that different builds are compatible. Only use trusted cores and files.
 
 Interactive saves can include a thumbnail of the last unfiltered game
-frame, without effects or menu overlays. These use v2: after the magic, compatibility digest
-and state checksum come a little-endian u32 preview length, BLAKE3 preview
-checksum, up to 256 KiB of preview bytes, then the state payload. The preview
-checksum binds both digests and lengths to the image so browsing doesn't
-read the state payload. The frontend stores little-endian u32 width and
-height followed by RGBA8 pixels, at most 256×224. Saves without a preview
-still use v1. [Automatic resume](library.md#launch-games) is a launcher policy,
+frame, without effects or menu overlays. After the magic come the compatibility
+digest, a battery digest (zero except for the resume state), a little-endian u32
+preview length (zero for none), the BLAKE3 preview and state checksums, up to
+256 KiB of preview bytes, then the state payload. Each checksum covers the fields
+before it, so browsing doesn't read the state payload. The frontend stores little-endian u32 width and
+height followed by RGBA8 pixels, at most 256×224. [Automatic resume](library.md#launch-games) is a launcher policy,
 not part of the container or the core API.
 
 The [adapter](../crates/retroflux-libretro/src/loader/session.rs) queries size
-for each operation and accepts 1 byte through 64 MiB. It supports ordinary
+for each operation and accepts 1 byte through 256 MiB. It supports ordinary
 incomplete states and negotiated variable lengths, but rejects single-session
 or unknown restrictions for disk persistence. A fresh core's capture size is
 not an exact restore length. The [public header](../crates/retroflux-libretro-sys/libretro.h#L10017)
 permits the size to decrease after load. Pass the bounded state at its actual
 length without padding or truncation, even if a new session reports a smaller
 capture size. The core must honor the length and validate the format. Cores needing initialization
-can decline an early restore; the host doesn't run hidden warm-up steps.
+can decline an early restore. Automatic resume runs one hidden step first, as
+[RetroArch does](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L4364) by queuing its load; the headless CLI doesn't.
 States are not a promise of deterministic replay.
 
 ## Windowed playback

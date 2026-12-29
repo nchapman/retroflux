@@ -104,7 +104,8 @@ fn live_state_boundaries() {
                 session.restore_state(&mut host, &old).unwrap_err()
             };
             assert!(matches!(failure, CoreError::SaveState(_)));
-            assert!(matches!(session.step(&mut host), Err(CoreError::Ended)));
+            // A refusal leaves the session running.
+            assert_eq!(session.step(&mut host).unwrap(), Step::Continue);
         }
         "state-skip-video" => bounded_history(&mut session, &mut host),
         _ => check_battery(&scenario, &mut session, &mut host, dir.path()),
