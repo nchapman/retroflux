@@ -39,6 +39,29 @@ impl CodeMap {
         }
     }
 
+    /// Record a write of `len` bytes starting at `offset`, for example by DMA.
+    /// Split a transfer that wraps around memory at the end of the region.
+    ///
+    /// # Panics
+    /// If a nonempty write extends outside the region.
+    pub fn wrote_range(&mut self, offset: u32, len: u32) {
+        if len == 0 {
+            return;
+        }
+        let last = offset.checked_add(len - 1).expect("write past memory");
+        assert!((last as usize) < self.size(), "write past memory");
+        let mask = (1 << PAGE) - 1;
+        for page in Self::page(offset)..=Self::page(last) {
+            let start = page << PAGE;
+            if self.has_code(start) {
+                let first = start.max(offset & !3);
+                for word in (first..=(start | mask).min(last)).step_by(4) {
+                    self.wrote_page(word);
+                }
+            }
+        }
+    }
+
     #[cold]
     fn wrote_page(&mut self, offset: u32) {
         if self.listens {
@@ -127,6 +150,29 @@ impl CodeMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dma_touches_partial_words_and_watched_pages() {
+        let mut map = CodeMap::new(1024);
+        map.mark(0xf8, 0x100);
+        map.watch(0x200);
+        map.mark(0x300, 0x308);
+        map.listen();
+        map.wrote_range(0xf9, 0);
+        map.wrote_range(0xff, 0x202);
+        let mut words = vec![0xfc];
+        words.extend((0x200..=0x300).step_by(4));
+        assert_eq!(map.heard(), words);
+        assert_eq!(map.take_hits(), [0xfc, 0x300]);
+        map.wrote_range(0, 1024);
+        assert_eq!(map.take_hits(), [0xf8, 0x304]);
+    }
+
+    #[test]
+    #[should_panic(expected = "write past memory")]
+    fn dma_cannot_wrap_without_the_guest_saying_where() {
+        CodeMap::new(1024).wrote_range(1023, 2);
+    }
 
     #[test]
     fn only_writes_to_marked_words_are_hits() {

@@ -312,8 +312,30 @@ impl Machine for Late {
         clock.charge(10);
         Some(())
     }
-    fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
-        0
+    fn call(&mut self, clock: &mut Clock<'_>, _: u32, charge: u32) -> u32 {
+        if charge == u32::MAX {
+            clock.stop();
+        } else {
+            clock.charge(charge as i32);
+        }
+        clock.remaining()
+    }
+}
+
+#[test]
+fn remaining_counts_from_the_call_and_stops_at_zero() {
+    for mut compiler in compilers(false) {
+        let mut late = Late(Board::new(Device::Nothing));
+        let left = compiler.run(&mut late, START, 100, 110, |_, b| {
+            b.set(0, b.call(0, Sym::Imm(0), 2));
+            b.set(1, b.call(0, Sym::Imm(3), 2));
+            b.set(2, b.call(0, Sym::Imm(0), 8));
+            b.set(3, b.call(0, Sym::Imm((-2i32) as u32), 8));
+            b.set(4, b.call(0, Sym::Imm(u32::MAX), 8));
+            b.exit(Sym::Imm(START), 9, None);
+        });
+        assert_eq!(late.0.regs[..5], [8, 5, 0, 1, 0]);
+        assert_eq!(left.now, 110);
     }
 }
 
@@ -724,6 +746,7 @@ enum How {
     Register,
     Address,
     Time,
+    Interrupt,
 }
 
 impl Machine for Wrong {
@@ -743,6 +766,13 @@ impl Machine for Wrong {
 
 impl Subject for Wrong {
     type State = u32;
+    fn events(&mut self, mut at: At, _: u64, deadline: u64) -> (At, u64) {
+        // A pending interrupt is visible only when choosing the next PC.
+        if self.board.regs[2] != 0 {
+            at.pc = 0x400;
+        }
+        (at, deadline)
+    }
     fn interpret(&mut self, at: At, now: u64) -> (At, u64) {
         self.board.regs[1] = 5;
         (At::from(at.pc ^ 4), now + 1)
@@ -750,6 +780,9 @@ impl Subject for Wrong {
     fn record(&mut self, at: At, builder: &Builder) {
         let is = |how| self.how == how;
         builder.set(1, Sym::Imm(if is(How::Register) { 6 } else { 5 }));
+        if is(How::Interrupt) {
+            builder.set(2, Sym::Imm(1));
+        }
         let next = at.pc ^ if is(How::Address) { 8 } else { 4 };
         builder.exit(Sym::Imm(next), if is(How::Time) { 2 } else { 1 }, None);
     }
@@ -763,7 +796,13 @@ fn lockstep_notices_whatever_is_wrong() {
     let Some(mut lockstep) = Lockstep::new(layout(false)) else {
         return;
     };
-    for how in [How::Right, How::Register, How::Address, How::Time] {
+    for how in [
+        How::Right,
+        How::Register,
+        How::Address,
+        How::Time,
+        How::Interrupt,
+    ] {
         let make = || Wrong {
             board: Board::new(Device::Nothing),
             how,

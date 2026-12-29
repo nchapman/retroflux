@@ -1,6 +1,6 @@
 //! A whole small processor on the public interface, with what makes real ones
-//! hard: short instructions, branch slots, exceptions, a mode, devices, and
-//! programs that overwrite themselves.
+//! hard: short instructions, branch slots, exceptions, interrupts, a mode,
+//! devices, and programs that overwrite themselves.
 
 use retroflux_recompiler::testing::{Lockstep, Mismatch, Random, Subject, shrink};
 use retroflux_recompiler::*;
@@ -74,6 +74,10 @@ struct Toy {
     regs: [u32; 8],
     ram: Vec<u8>,
     map: CodeMap,
+    timer: Random,
+    interrupt: u64,
+    interrupts: Vec<(u64, At)>,
+    wrong_skip: bool,
     reads: u32,
     written: Vec<(u64, u32, u32)>,
 }
@@ -96,6 +100,10 @@ impl Toy {
             }),
             ram,
             map: CodeMap::new(RAM as usize),
+            timer: Random::new(!seed),
+            interrupt: u64::from(r.below(128)) + 1,
+            interrupts: Vec::new(),
+            wrong_skip: false,
             reads: 0,
             written: Vec::new(),
         }
@@ -184,8 +192,14 @@ impl Machine for Toy {
     fn store(&mut self, clock: &mut Clock<'_>, address: u32, _: u32, value: u32) -> Option<()> {
         self.write(clock.now(), address, value)
     }
-    fn call(&mut self, _: &mut Clock<'_>, _: u32, _: u32) -> u32 {
-        unreachable!("nothing asks for it")
+    fn call(&mut self, clock: &mut Clock<'_>, _: u32, taken: u32) -> u32 {
+        if taken != 0 {
+            // A taken branch to itself costs two. Leave this turn to the block.
+            let skip = clock.remaining().saturating_sub(2) & !1;
+            let mistake = self.wrong_skip && !self.interrupts.is_empty();
+            clock.charge(skip as i32 + i32::from(mistake));
+        }
+        0
     }
 }
 
@@ -239,6 +253,9 @@ impl Guest for Toy {
                 b.set(op.d, sum);
             }
             11 | 12 => {
+                if op.code == 12 && op.target(here.pc) == here.pc && !here.in_slot {
+                    b.call(0, d, here.clock);
+                }
                 return step(Flow::Branch {
                     taken: !d.is_zero(),
                     target: op.target(here.pc),
@@ -274,7 +291,18 @@ impl std::fmt::Debug for Memory {
 }
 
 impl Subject for Toy {
-    type State = ([u32; 8], Memory, u32, Vec<(u64, u32, u32)>);
+    type State = ([u32; 8], Memory, u32, Vec<(u64, u32, u32)>, Vec<(u64, At)>);
+
+    fn events(&mut self, mut at: At, now: u64, deadline: u64) -> (At, u64) {
+        if now >= self.interrupt {
+            self.interrupts.push((now, at));
+            self.regs[LINK] = at.pc;
+            at.pc = self.timer.below(PROGRAM as u32) * 2;
+            at.context ^= 1;
+            self.interrupt = now + 1 + u64::from(self.timer.below(128));
+        }
+        (at, deadline.min(self.interrupt))
+    }
 
     fn interpret(&mut self, at: At, now: u64) -> (At, u64) {
         let At { pc, context } = at;
@@ -330,7 +358,13 @@ impl Subject for Toy {
 
     fn state(&mut self) -> Self::State {
         let ram = Memory(self.ram.clone());
-        (self.regs, ram, self.reads, self.written.clone())
+        (
+            self.regs,
+            ram,
+            self.reads,
+            self.written.clone(),
+            self.interrupts.clone(),
+        )
     }
 }
 
@@ -412,4 +446,31 @@ random_programs! {
     random_programs_agree_with_exact_deadlines_1: 1, true;
     random_programs_agree_with_exact_deadlines_2: 2, true;
     random_programs_agree_with_exact_deadlines_3: 3, true;
+}
+
+#[test]
+fn skipping_an_extra_cycle_after_an_interrupt_is_caught() {
+    for exact in [false, true] {
+        let Some(mut lockstep) = Lockstep::new(layout(exact)) else {
+            return;
+        };
+        // Every interrupt lands on another branch to itself (r1 is nonzero).
+        let run = |lockstep: &mut Lockstep, wrong_skip| {
+            lockstep.run(
+                || {
+                    let mut toy = Toy::new(&[0xc220; PROGRAM], 1);
+                    toy.interrupt = 2;
+                    toy.wrong_skip = wrong_skip;
+                    toy
+                },
+                0,
+                500,
+                4,
+            )
+        };
+        run(&mut lockstep, false).unwrap();
+        let mismatch = run(&mut lockstep, true).unwrap_err();
+        assert_eq!(mismatch.from.1, 2, "{mismatch}");
+        assert_eq!(mismatch.from.0.context, 1);
+    }
 }

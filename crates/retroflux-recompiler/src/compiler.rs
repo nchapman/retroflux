@@ -259,6 +259,15 @@ impl<'a> Clock<'a> {
         self.runtime.now_at(self.offset)
     }
 
+    /// Cycles from [`Self::now`] to the end of this run's budget, zero once
+    /// it is spent or after [`Self::stop`]. Includes changes by [`Self::charge`].
+    /// When skipping an idle loop, leave time for the rest of this block.
+    #[inline]
+    #[must_use]
+    pub fn remaining(&self) -> u32 {
+        (self.runtime.budget.max(0) as u32).saturating_sub(self.offset)
+    }
+
     /// Spend more cycles than the block accounts for, or fewer.
     #[inline]
     pub fn charge(&mut self, cycles: i32) {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `retroflux-recompiler`: test interrupts with `Subject::events`, skip idle loops
+  with `Clock::remaining` and mark DMA writes with `CodeMap::wrote_range`.
 - Play single-file games compressed with Zstandard, such as `Game.nes.zst`.
   Keep the original extension. See [content handling](docs/architecture.md#content).
 - Keep a game's original filename when extracting it from an archive for cores

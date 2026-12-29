@@ -39,7 +39,7 @@ These are sketches from the instruction sets, not tested ports, except PSX and D
 | Guest | Context | Notes |
 |---|---|---|
 | PSX (R3000A) | GTE enabled | Uses the `Builder` directly, for load delays and instruction cache timing. Accepts late events |
-| Dreamcast (SH-4) | FPSCR `PR`, `SZ`, `FR`, `DN`, `RM`; SR `FD` and its privilege and register bank bits; what the last instruction can pair with | 16-bit instructions, branch slots. RAM and its mirrors fit one masked region, and the store queues the other. The second of a pair costs 0 cycles. Double precision needs `call` at first |
+| Dreamcast (SH-4) | FPSCR `PR`, `SZ`, `FR`, `DN`, `RM`; SR `FD` and its privilege and register bank bits | 16-bit instructions, branch slots. RAM and its mirrors fit one masked region, and the store queues the other. Pairing starts afresh in each block. Double precision needs `call` at first |
 | N64 CPU (VR4300) | Address width, FPU mode | Needs 64-bit values, and all four rounding modes in `FloatMode`. Branch-likely is an `exit_if` past the slot, then a `Jump` with it. A TLB would need a page table |
 | N64 RSP | None | 32-bit scalar part fits. Vector part needs 128-bit values. Instruction memory is small and often replaced, where reuse by content would help |
 
@@ -53,9 +53,18 @@ interpreter on random programs. What it needed, for the real one:
 - An instruction that sets FPSCR can guess the next context and interpret if the
   guess is wrong. One that can let an interrupt in has to stop the clock with
   `Clock::stop` and end the block.
-- The test kit does not raise interrupts, so a core tests their timing itself.
-- Results that are not a number are always `7fc00000`. Check what the real
-  processor gives.
+- `Subject::events` lets the core raise interrupts between runs and shorten the
+  deadline to the next event. A block that skips an idle loop can read
+  `Clock::remaining()`; the interpreter should still take one turn at a time.
+- SH-4 DMA can wrap to the start of RAM. Call `CodeMap::wrote_range` once for
+  each side of the wrap, using offsets in RAM, not bus addresses.
+- The [SH-4 Software Manual](https://www.renesas.com/en/document/mas/sh-4-software-manual)
+  (rev. 6.00, §6.2.2) specifies `7fbfffff` for a single-precision NaN result,
+  also what [Flycast in strict mode](https://github.com/flyinghead/flycast/blob/fbe185a064750d94dea8d6a81657a1a89b49d1a9/core/hw/sh4/sh4_core.h)
+  produces. The [Dreamcast interpreter](https://github.com/nchapman/retroflux-dc/blob/38ff2e778cbc7281ff65fb2f6d57a0b8f334f431/src/sh4/fpu.rs)
+  and the recompiler agree on `7fc00000`, not the hardware value. Change them
+  together if the port adopts the hardware convention. SH-4 only needs nearest
+  and toward zero; leave the other rounding modes for N64.
 
 ## Hosts
 

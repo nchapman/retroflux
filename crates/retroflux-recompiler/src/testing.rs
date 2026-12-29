@@ -16,6 +16,14 @@ pub trait Subject: Machine {
     /// [`exact`](Layout::exact) layout end past the deadline.
     const CHARGES: bool = false;
 
+    /// Deliver events due at `now`, returning where to run and the deadline
+    /// for this run. Shorten it to the next event, but not to `now` or earlier.
+    /// Both machines get the same arguments before each run, including the
+    /// first. An instruction or an inexact block may have passed an event.
+    fn events(&mut self, at: At, _now: u64, deadline: u64) -> (At, u64) {
+        (at, deadline)
+    }
+
     /// Interpret one instruction, or a branch together with its slot. Returns
     /// where to go on, and when. Some may take no time, but a program must not
     /// come back to the same place in no time: place and time are how both ways
@@ -88,7 +96,8 @@ impl Lockstep {
     /// If they disagree.
     ///
     /// # Panics
-    /// If the program goes on and on without taking time.
+    /// If the program goes on and on without taking time, or [`Subject::events`]
+    /// gives a deadline outside the proposed interval.
     pub fn run<S: Subject>(
         &mut self,
         make: impl Fn() -> S,
@@ -127,13 +136,28 @@ impl Lockstep {
         random: &mut Random,
     ) -> Result<(), Box<Mismatch>> {
         let mut here = (at, 0);
-        let mut reference = here;
         let mut idle = 0;
         while here.1 < cycles {
-            let from = here;
             // Mostly a block or a few, and sometimes many.
             let most = [1, 8, 64, 1024][random.below(4) as usize];
-            let deadline = here.1 + 1 + u64::from(random.below(most));
+            let until = here.1.saturating_add(1 + u64::from(random.below(most)));
+            let plan = expected.events(here.0, here.1, until);
+            let (at, deadline) = actual.events(here.0, here.1, until);
+            if plan != (at, deadline) {
+                return Err(Box::new(Mismatch {
+                    from: here,
+                    expected: format!("after events {:?} until cycle {}", plan.0, plan.1),
+                    actual: format!("after events {at:?} until cycle {deadline}"),
+                    only_generated: false,
+                    block: String::new(),
+                }));
+            }
+            assert!(
+                here.1 < deadline && deadline <= until,
+                "invalid deadline {deadline}"
+            );
+            let from = (at, here.1);
+            let mut reference = from;
             let run = &mut |machine: &mut S, builder: &Builder| machine.record(from.0, builder);
             let left = self
                 .compiler

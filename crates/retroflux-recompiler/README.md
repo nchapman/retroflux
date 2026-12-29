@@ -197,7 +197,8 @@ while now < event {
 | Variables beside the code | `constant`, not `source` and the value. If one keeps changing, blocks read it instead of being discarded each time |
 | Prefetches, and queues that send 32 bytes at once | `prefetch`, with `Layout::burst` if generated code may keep the bytes for `Machine::receive`. ARM64 and x86-64 do; 32-bit ARM calls the machine for each |
 | Memory that is no region but does nothing else, and registers that only show something | `Machine::SIMPLE`, `simple_load` and `simple_store`. They skip most of what a call to `load` or `store` costs |
-| Devices that write much memory | `CodeMap::has_code`, to skip telling the map where there is no code |
+| DMA | `CodeMap::wrote_range(offset, len)` for each contiguous piece in the code region. Split a transfer at a mirror boundary |
+| Idle loops | In `Machine::call`, use `Clock::remaining()` and `charge` to skip whole turns. Leave time for the turn the block already counts |
 | A pipeline to look ahead in, such as load delays | The `Builder` itself, in place of `Guest` and `record` |
 
 ## What to watch for
@@ -226,8 +227,18 @@ while now < event {
 the usual patience, then with everything generated. It compares each time that
 generated code comes back, after a random number of cycles. When one fails,
 `testing::shrink` removes what does not matter. `tests/processor.rs` does this
-for a processor with branch slots, exceptions, modes, refusing devices and
-programs that overwrite themselves. Copy it to start with.
+for a processor with branch slots, exceptions, random interrupts, modes,
+refusing devices and programs that overwrite themselves. Copy it to start with.
+
+To test interrupts, implement `Subject::events(at, now, deadline)`. Before each
+run both machines get the same cycle and proposed deadline. Deliver anything
+due, save the interrupted PC and return the new `At` and the earlier of the
+next timer and `deadline`. The returned deadline must be after `now`. Seed the
+timer the same way in each machine, separately from the choice of run lengths.
+`Lockstep` checks that both choose the same place and deadline. Include when
+and where the interrupt arrived in `State` too. With `exact`, an interpreted
+instruction can still straddle the timer. Without it, expect delivery at the
+next run boundary, not necessarily at the scheduled cycle.
 
 - Make sure that the random programs reach what they should. Assert on
   `Compiler::stats`: too few `discarded` means that none overwrites itself.
