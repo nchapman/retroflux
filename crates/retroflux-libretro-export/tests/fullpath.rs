@@ -52,7 +52,8 @@ impl Emulator for Disc {
         if content.size != OFFSET + 3 {
             return Err("invalid image size".into());
         }
-        let mut ram = content.content_id.to_vec();
+        let mut ram = content.content_id()?.to_vec();
+        assert_eq!(content.file.stream_position()?, 0);
         ram.extend_from_slice(firmware.get("boot.bin").unwrap());
         content.file.seek(SeekFrom::Start(OFFSET - 1))?;
         let mut boundary = [0; 4];
