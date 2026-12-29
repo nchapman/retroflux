@@ -28,6 +28,9 @@
 - Play faster with OpenGL ES cores on Linux handhelds. The emulator and the
   window no longer wait for the GPU to finish each picture if the driver has
   `EGL_KHR_fence_sync`.
+- Give Vulkan cores a Vulkan 1.1 instance on every host whose loader has it, as
+  RetroArch does. Linux builds without the `gpu` feature gave them 1.0, which
+  does not allow the storage buffers that compute shaders use.
 - Use separate libretro libraries for all emulator playback, including Pulse,
   on desktop, Android and Linux handhelds. Remove the `--native` mode and
   built-in emulator features. See [launching games](docs/library.md#launch-games).
