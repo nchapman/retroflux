@@ -141,3 +141,10 @@ one codegen unit). Generating a block takes longer, and accesses that were
 checked together but miss take a longer way. Compare such builds with one
 codegen unit: otherwise the compiler divides the core differently, which alone
 moved these games by about 1%.
+
+Simple loads and stores skip burst delivery and clock handling, but still check
+the addresses and lengths that generated code relies on. Omitting those checks
+lets a safe `Machine` implementation invalidate live pointers. Compared with
+that unchecked version (`a0f9300`), checking costs 34% more instructions in
+`misses-simple` and 48% in `foreseen-simple` on macOS ARM64. Both still cost
+less than the corresponding full callbacks (`misses-near`, `foreseen-near`).
