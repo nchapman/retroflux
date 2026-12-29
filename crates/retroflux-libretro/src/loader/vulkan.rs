@@ -33,8 +33,32 @@ use context::Context;
 use frame::Shared;
 use readback::Readback;
 
+#[cfg(target_os = "macos")]
+fn bundled_moltenvk(executable: &std::path::Path) -> Option<std::path::PathBuf> {
+    let macos = executable.parent()?;
+    let contents = macos.parent()?;
+    (macos.ends_with("Contents/MacOS") && contents.parent()?.extension()? == "app")
+        .then(|| contents.join("Frameworks/libMoltenVK.dylib"))
+}
+
 // Keep the loader mapped alongside native cores, including between sessions.
 static ENTRY: LazyLock<Result<Entry, String>> = LazyLock::new(|| {
+    #[cfg(target_os = "macos")]
+    {
+        let executable = std::env::current_exe()
+            .and_then(|path| path.canonicalize())
+            .map_err(|e| format!("locating Vulkan host: {e}"))?;
+        if let Some(path) = bundled_moltenvk(&executable)
+            && path
+                .try_exists()
+                .map_err(|e| format!("checking {}: {e}", path.display()))?
+        {
+            // SAFETY: The host distributes this Vulkan ABI library alongside its
+            // executable. Do not hide a broken bundle behind an installed driver.
+            return unsafe { Entry::load_from(&path) }
+                .map_err(|e| format!("loading bundled Vulkan {}: {e}", path.display()));
+        }
+    }
     // SAFETY: Load the platform Vulkan ABI and retain it for the process.
     let entry = unsafe { Entry::load() };
     #[cfg(target_os = "macos")]

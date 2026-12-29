@@ -90,6 +90,8 @@ pub fn isolated(test: &str, case: &str, run: impl FnOnce()) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
+    #[cfg(target_os = "macos")]
+    Auto,
     Cpu,
     Gpu,
     #[cfg(target_os = "linux")]
@@ -448,10 +450,11 @@ pub fn play(
                     video.set_shader_preset(&path).unwrap();
                 }
             };
-            let resources = if mode == Mode::Gpu {
-                resources.require_gpu(video.gpu_context())
-            } else {
-                resources
+            let resources = match mode {
+                #[cfg(target_os = "macos")]
+                Mode::Auto => resources.with_gpu(video.gpu_context()),
+                Mode::Gpu => resources.require_gpu(video.gpu_context()),
+                _ => resources,
             };
             let mut game = start(resources);
             presenter = WgpuDisplay::new(video);

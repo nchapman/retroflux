@@ -49,7 +49,10 @@ physical input. The automated 30-frame check doesn't drive the menu.
 On macOS with MoltenVK, `mise run sdk:graphics:macos-vulkan` loads a
 Vulkan-only Pulse export in a fresh desktop session with a shader and the
 game menu enabled. Automatic negotiation must deliver the Vulkan interface,
-at least 30 GPU frames, zero readbacks and a live window. `mise run sdk:graphics`
+at least 30 GPU frames, zero readbacks and a live window. Without a shared
+GPU context, a separate session must still use Vulkan and read back every
+frame. [Test the packaged runtime](macos.md#vulkan-in-the-app) with
+`mise run macos:check`. `mise run sdk:graphics`
 checks OpenGL Core on macOS with the same transfer requirement. These
 tests do not exercise menu interactions.
 

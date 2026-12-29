@@ -291,6 +291,17 @@ run = [
     "adb -d shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n org.retroflux.handheld/.MainActivity",
 ]
 
+[tasks."macos:check"]
+description = "Exercise bundled MoltenVK with Pulse on an Apple silicon desktop"
+run = '''
+set -eu
+test "$(uname -sm)" = "Darwin arm64" || { echo 'Requires Apple silicon' >&2; exit 1; }
+cargo build --release --locked -p retroflux-pulse-libretro --features vulkan
+cargo test --release --locked -p retroflux --test hardware_macos \
+    --config 'target.aarch64-apple-darwin.runner = ["sh", "macos/test-moltenvk.sh"]' \
+    compiled_pulse_macos_vulkan -- --ignored --exact --nocapture
+'''
+
 [tasks."macos:build"]
 description = "Build an ad hoc signed Retroflux.app with the bundled emulators"
 run = "sh apps/retroflux/macos/build.sh"

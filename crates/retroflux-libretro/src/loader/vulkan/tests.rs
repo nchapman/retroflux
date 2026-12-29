@@ -974,3 +974,22 @@ fn handheld_negotiates_host_extensions_skips_software_and_never_retries_offscree
     assert!(error.contains("no display plane"), "{error}");
     assert!(backend.presents_natively());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn bundled_runtime_follows_the_host_not_a_loose_executable() {
+    use std::path::Path;
+
+    let app = Path::new("/Applications/My Host.app/Contents");
+    assert_eq!(
+        super::bundled_moltenvk(&app.join("MacOS/host")),
+        Some(app.join("Frameworks/libMoltenVK.dylib"))
+    );
+    for loose in [
+        "/opt/bin/host",
+        "/tmp/Contents/MacOS/host",
+        "/tmp/Test.app/bin/host",
+    ] {
+        assert_eq!(super::bundled_moltenvk(Path::new(loose)), None);
+    }
+}

@@ -5,6 +5,21 @@ mod window;
 
 #[cfg(target_os = "macos")]
 fn compiled_pulse(test: &str, api: retroflux_libretro::HardwareApi) {
+    let mode = if api == retroflux_libretro::HardwareApi::Auto {
+        window::isolated(test, "Pulse Vulkan without a shared GPU", || {
+            window::play(
+                window::pulse(),
+                api,
+                window::Mode::Cpu,
+                window::Effects::Wgsl(vec![window::SCANLINES.into()]),
+                30,
+                false,
+            );
+        });
+        window::Mode::Auto
+    } else {
+        window::Mode::Gpu
+    };
     let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/shaders/scanlines.slangp");
     for (case, effects) in [
@@ -22,7 +37,7 @@ fn compiled_pulse(test: &str, api: retroflux_libretro::HardwareApi) {
         ),
     ] {
         window::isolated(test, case, || {
-            window::play(window::pulse(), api, window::Mode::Gpu, effects, 30, false);
+            window::play(window::pulse(), api, mode, effects, 30, false);
         });
     }
 }

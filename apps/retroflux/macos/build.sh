@@ -35,6 +35,7 @@ add_core() {
     fi
     cp "$core" "$cores/$name"
 }
+sh "$app/moltenvk.sh" "$stage"
 for core do add_core "$core"; done
 sh tools/fetch-bundled-cores.sh "macos-$arch" "$stage/bundled"
 for core in "$stage"/bundled/*; do add_core "$core" bundled; done
@@ -51,8 +52,8 @@ sed -e "s/@VERSION@/$version/" -e "s/@MINIMUM@/$minimum/" "$app/Info.plist" > "$
 plutil -lint -s "$contents/Info.plist"
 
 # Ad hoc signatures run only where Gatekeeper is told to allow them. Sign inside out.
-for core in "$cores"/*.dylib; do
-    codesign --force --sign - "$core"
+for library in "$contents/Frameworks/libMoltenVK.dylib" "$cores"/*.dylib; do
+    codesign --force --sign - "$library"
 done
 codesign --force --sign - "$stage/Retroflux.app"
 codesign --verify --deep --strict "$stage/Retroflux.app"
