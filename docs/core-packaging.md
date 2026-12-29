@@ -34,6 +34,9 @@ mise run package:core -- \
 - Supply the distribution filename or Cargo's `lib`-prefixed Unix output
   (`libretroflux_nes_libretro.so` on Android). The script checks the shared
   library header and CPU, not exports, OS compatibility or identity.
+- Link Android cores for devices with 16 KB memory pages. The script refuses
+  smaller alignments. The release tools do this for you; for your own build, set
+  `CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Clink-arg=-Wl,-z,max-page-size=16384"`.
 - Use `<id>_libretro.info` on **all** targets. This supports Lab's emulator
   format with a license, content extensions and no firmware. `corename`
   lowercased with spaces and hyphens changed to underscores must match the ID.

@@ -159,6 +159,7 @@ class SourceTests(unittest.TestCase):
             text = recipe.rebuild(product)
             self.assertIn(f"--lib -p {product}-libretro --target aarch64-linux-android", text)
             self.assertIn("aarch64-linux-android24-clang", text)
+            self.assertIn("max-page-size=16384", text)
             profiled = recipe.rebuild(product, profiled=True)
             self.assertIn("python3 pgo/pgo.py build --target aarch64-linux-android", profiled)
             self.assertNotIn("cargo build", profiled)
