@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Cursor;
 
 use super::*;
 
@@ -7,7 +8,7 @@ fn slots(directory: &Path) -> StateSlots {
 }
 
 fn named(directory: &Path, core: &str, content: Option<&[u8]>) -> StateSlots {
-    let content = ContentId::new(content).unwrap();
+    let content = ContentId::new(content.map(Cursor::new)).unwrap();
     let (stem, record) = (directory.join("game"), directory.join("records/game"));
     StateSlots::open(stem, record, core, content).unwrap()
 }
@@ -220,7 +221,7 @@ fn resume_requires_the_battery_files_it_was_saved_with() {
         .game(None, Path::new("game"), "core")
         .unwrap();
     let state = files
-        .states("core", ContentId::new(None::<&[u8]>).unwrap())
+        .states("core", ContentId::new(None::<File>).unwrap())
         .unwrap();
     let resume = || state.resume(files.battery_id().unwrap());
     assert_eq!(resume().unwrap(), None);

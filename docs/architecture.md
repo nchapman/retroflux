@@ -631,15 +631,17 @@ the system folder and names over 239 bytes, which leave no room for the
 suffixes, are rejected.
 
 Names aren't unique, so `.retroflux/saves/<system>/<name>.game` records a
-BLAKE3 ID of the selected content bytes, or their absence. This excludes paths
+BLAKE3 ID of the selected content bytes, or their absence. Over 32 MiB, the ID
+covers the size and 64 evenly spaced samples of 64 KiB, so a disc doesn't have to
+be read in full before it starts. This excludes paths
 and any ZIP wrapper decoded by the frontend. Playlists and disc sheets all share
 one ID, because players edit them without changing the game. A different game can't open
 existing files until the player agrees; the headless CLI refuses. Files without a
 record go to the first game that opens them. The new owner is recorded only
 after its battery files load. A lock covers the name from
 that check until the last save, so two sessions can't use one name at once.
-Full-path games require a streaming read for this ID at startup. Headless runs
-skip it without a battery region or state slot.
+Recordings still identify all of the content. Headless runs
+skip the ID without a battery region or state slot.
 
 RetroArch [`b4a1c92`](https://github.com/libretro/RetroArch/tree/b4a1c9234125fae38564970fd95ea5381c91c4cb)
 can sort both saves and states into folders by core name. Retroflux groups

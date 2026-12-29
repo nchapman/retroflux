@@ -478,7 +478,7 @@ fn check_preview(root: &Path, frames: usize) {
     use retroflux_frontend::preview::Preview;
     // The library folder of this one-game system is the root itself.
     let system = retroflux_library::System::new(root.into(), root.into()).id;
-    let content = retroflux_runtime::ContentId::new(Some(CONTENT)).unwrap();
+    let content = retroflux_runtime::ContentId::new(Some(std::io::Cursor::new(CONTENT))).unwrap();
     let slots = retroflux_runtime::SaveFolders::within(root)
         .game(Some(&system), "Demo".as_ref(), "GL benchmark")
         .unwrap()

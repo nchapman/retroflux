@@ -64,7 +64,7 @@ fn core_files(root: &Path, rom: &Path, core: &str) -> GameFiles {
 }
 
 fn slots(root: &Path, rom: &Path) -> StateSlots {
-    let content = ContentId::new(Some(&[3][..])).unwrap();
+    let content = ContentId::new(Some(std::io::Cursor::new(&[3][..]))).unwrap();
     files(root, rom).states("Pulse", content).unwrap()
 }
 
@@ -833,7 +833,7 @@ fn a_game_that_exits_by_itself_can_still_be_resumed() {
         wakes.recv_timeout(TIMEOUT).unwrap();
     }
     game.finish().unwrap();
-    let content = ContentId::new(Some(&b"test"[..])).unwrap();
+    let content = ContentId::new(Some(std::io::Cursor::new(&b"test"[..]))).unwrap();
     let states = core_files(&dir.0, &rom, "Diagnostic").states("Diagnostic", content);
     assert!(states.unwrap().path(StateSlots::RESUME).exists());
 }
@@ -891,7 +891,7 @@ fn a_resized_battery_region_is_recovered_and_the_game_still_resumes() {
     assert_eq!(std::fs::read(&ram).unwrap(), [1, 11, 21, 0]);
     let recovered = std::fs::read(ram.with_extension("srm.recovered")).unwrap();
     assert_eq!(recovered.len(), 3);
-    let content = ContentId::new(Some(&b"test"[..])).unwrap();
+    let content = ContentId::new(Some(std::io::Cursor::new(&b"test"[..]))).unwrap();
     let states = files.states("Diagnostic", content).unwrap();
     assert!(
         states

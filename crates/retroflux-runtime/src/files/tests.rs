@@ -1,7 +1,9 @@
+use std::io::{Cursor, SeekFrom};
+
 use super::*;
 
 fn id(bytes: &[u8]) -> ContentId {
-    ContentId::new(Some(bytes)).unwrap()
+    ContentId::new(Some(Cursor::new(bytes))).unwrap()
 }
 
 /// Start and end a session, returning whether the game may use these files.
@@ -296,7 +298,79 @@ fn names_cannot_leave_the_folders_or_exceed_the_file_name_limit() {
 
 #[test]
 fn no_content_is_not_an_empty_game() {
-    assert_ne!(ContentId::new(None::<&[u8]>).unwrap(), id(b""));
+    assert_ne!(ContentId::new(None::<fs::File>).unwrap(), id(b""));
+}
+
+/// An image of zeros, except for one byte, that counts what is read.
+struct Image {
+    size: u64,
+    marked: u64,
+    position: u64,
+    read: u64,
+}
+
+impl Image {
+    fn new(size: u64, marked: u64) -> Self {
+        Self {
+            size,
+            marked,
+            position: 0,
+            read: 0,
+        }
+    }
+}
+
+impl Read for Image {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let len = (self.size - self.position).min(buffer.len() as u64);
+        let buffer = &mut buffer[..len as usize];
+        buffer.fill(0);
+        if (self.position..self.position + len).contains(&self.marked) {
+            buffer[(self.marked - self.position) as usize] = 1;
+        }
+        self.position += len;
+        self.read += len;
+        Ok(buffer.len())
+    }
+}
+
+impl Seek for Image {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.position = match to {
+            SeekFrom::Start(at) => at,
+            SeekFrom::End(by) => self.size.checked_add_signed(by).unwrap(),
+            SeekFrom::Current(by) => self.position.checked_add_signed(by).unwrap(),
+        };
+        Ok(self.position)
+    }
+}
+
+const MIB: u64 = 1024 * 1024;
+
+#[test]
+fn a_disc_is_identified_without_reading_it_all() {
+    let mut disc = Image::new(700 * MIB, 0);
+    ContentId::new(Some(&mut disc)).unwrap();
+    assert!(disc.read <= 4 * MIB, "read {} bytes", disc.read);
+}
+
+#[test]
+fn discs_differ_by_size_header_and_end() {
+    let size = 700 * MIB;
+    let id = |size, marked| ContentId::new(Some(Image::new(size, marked))).unwrap();
+    // A CHD's header has a digest of the whole disc.
+    let disc = id(size, 84);
+    assert_eq!(disc, id(size, 84));
+    for other in [id(size, 85), id(size, size - 1), id(size + 1, 84)] {
+        assert_ne!(disc, other);
+    }
+}
+
+#[test]
+fn every_byte_of_a_cartridge_counts() {
+    // The largest GBA cartridge. A translation can change a few bytes anywhere.
+    let id = |marked| ContentId::new(Some(Image::new(32 * MIB, marked))).unwrap();
+    assert_ne!(id(20 * MIB + 12_345), id(20 * MIB + 12_346));
 }
 
 #[test]

@@ -13,8 +13,8 @@ use super::callbacks::{self, invoke};
 use super::disc;
 use super::environment::Environment;
 use super::{CoreOption, CoreOptionCategory, LibretroCore, Subsystem, SubsystemMemory};
-use crate::CoreError;
 use crate::content::Content;
+use crate::{CoreError, ReadSeek};
 
 /// Standard libretro memory blocks available for observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -677,7 +677,7 @@ impl LibretroSession {
 
     /// Selected content bytes for identification. Full-path content must
     /// remain unchanged while loaded. No-content runs have no reader.
-    pub fn content_reader(&self) -> std::io::Result<Option<Box<dyn std::io::Read + '_>>> {
+    pub fn content_reader(&self) -> std::io::Result<Option<Box<dyn ReadSeek + '_>>> {
         if self.subsystem.is_some() {
             return Err(std::io::Error::other(
                 "use component_readers for subsystem content",
@@ -701,7 +701,7 @@ impl LibretroSession {
     /// Selected bytes in slot order, preserving absent optional components.
     pub fn component_readers(
         &self,
-    ) -> impl Iterator<Item = std::io::Result<Option<Box<dyn std::io::Read + '_>>>> {
+    ) -> impl Iterator<Item = std::io::Result<Option<Box<dyn ReadSeek + '_>>>> {
         self.content
             .iter()
             .map(|slot| slot.as_ref().map(Content::reader).transpose())
