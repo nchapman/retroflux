@@ -133,11 +133,12 @@ loads for these cores and rejects path loads for ordinary byte-backed cores.
 Call `NativeSession::<E>::load_path(&absolute_path, &choices, &files)` with
 `(filename, bytes)` firmware pairs. The libretro export requests `need_fullpath`
 and ignores `data` and `size`. Both adapters require a stable nonempty regular
-file, match declared extensions ignoring ASCII case, and stream the whole file
-once before construction. `content.file` is the same read-only handle rewound
-to zero; `content.size` is in bytes and `content.content_id` matches the recording
-format: BLAKE3 of `0x01` followed by all image bytes, not the filename or
-decoded sectors. Keep that handle open, validate the format and any expected
+file and match declared extensions ignoring ASCII case. `content.file` is a
+read-only handle at zero and `content.size` is in bytes. `content.content_id()`
+matches the recording format: BLAKE3 of `0x01` followed by all image bytes, not
+the filename or decoded sectors. It reads the whole image, which can take half a
+minute for a disc on an SD card, so prefer a digest that the format has in its
+header if that is enough. Keep the handle open, validate the format and any expected
 identity, and bind states to the image and firmware identities. The host must
 not modify the underlying file during the session; opening it read-only does
 not freeze it.
