@@ -5,6 +5,7 @@ import re
 
 
 # Physical label -> Lab joypad button. See the ports' input descriptors, especially
+# NES src/options.rs (532d2ac), FCEUmm src/drivers/libretro/libretro.c (fb919fb),
 # Genesis src/lib.rs (4713de3) and Flycast shell/libretro/libretro.cpp (6c979875).
 _BUTTONS = {
     "nes": {"A": "a", "B": "b", "Select": "select"},
@@ -14,6 +15,7 @@ _BUTTONS = {
     "dc": {"A": "b", "B": "a", "X": "y", "Y": "x", "L": "l2", "R": "r2"},
 }
 _DIRECTIONS = ("left", "right", "up", "down")
+_MAX_CHOICES = 8  # Lab playtest --choice includes idle and chords in this limit.
 _TEXT = ("game", "system", "start", "objective")
 _LISTS = ("controls", "basics", "tips", "progress")
 
@@ -23,6 +25,12 @@ def _boot(system):
         raise ValueError("unsupported guide system")
     confirm = _BUTTONS[system]["C" if system == "genesis" else "A"]
     return ["idle", "start!", confirm + "!"]
+
+
+def _startup_options(system):
+    boot = _boot(system)
+    presses = [button + '!' for button in _BUTTONS[system].values()]
+    return list(_DIRECTIONS) + [press for press in presses if press not in boot]
 
 
 def guide_prompt(game: str, system: str) -> str:
@@ -38,19 +46,27 @@ Use single-line text (max 320 characters each). Give arrays of up to 8 short str
 progress (visible evidence of player control, not menus, demos or cutscenes).
 Translate physical buttons into lowercase libretro Lab inputs everywhere: {mapping}.
 D-pad: left, right, up, down. Start=start!.{stick}
-recommended_actions: rank 2-8 distinct Lab choice strings for this game, best first.
-Lab already provides {', '.join(boot)}. Include them and up to five gameplay options.
-Prioritize useful movement in both directions, primary actions and movement+action chords.
-Include any different required confirm. Each choice is simultaneous, not a sequence or script.
+The controller has ONLY the buttons above. Lab offers {_MAX_CHOICES} actions total. Always available: {', '.join(boot)}.
+startup_actions: list every EXTRA button needed to reach play, once, from: {', '.join(_startup_options(system))}.
+Use [] if none. Reserve menu navigation, name entry, file selection, world map movement and any different confirm.
+For a name grid include left, right, up, down when needed. In start, use ONLY always available or reserved actions.
+recommended_actions: rank 2-8 distinct gameplay choices, best first. You have {_MAX_CHOICES - len(boot)} slots shared with
+startup_actions. Startup always takes priority. Prioritize movement, primary actions and movement+action chords.
+Each choice is simultaneous, not a sequence or script.
 For a 30 or 60 frame hold use bare buttons for sustained input, ! for a fresh press with
 release at end, ~ for a one-frame tap. Join up to four terms with +, e.g. right+b!.
 Use idle and start! only alone. No player prefixes, macros, opposing directions or other inputs."""
 
 
-def guide_schema() -> dict:
+def guide_schema(system=None) -> dict:
     text = {"type": "string", "minLength": 1, "maxLength": 320}
     properties = {key: dict(text) for key in _TEXT}
-    properties["system"]["enum"] = list(_BUTTONS)
+    properties["system"]["enum"] = list(_BUTTONS) if system is None else [system]
+    if system is not None:
+        properties['startup_actions'] = {
+            'type': 'array', 'maxItems': _MAX_CHOICES - len(_boot(system)),
+            'items': {'type': 'string', 'enum': _startup_options(system)},
+        }
     for key in _LISTS:
         properties[key] = {"type": "array", "maxItems": 8, "items": dict(text)}
     properties["recommended_actions"] = {
@@ -85,9 +101,14 @@ def _action_key(action, system):
     return tuple(sorted(terms))
 
 
-def validate_guide(value) -> dict:
-    properties = guide_schema()["properties"]
-    if not isinstance(value, dict) or value.keys() != properties.keys():
+def validate_guide(value, *, require_startup=False) -> dict:
+    # Saved guides and manual overrides may predate the reserved startup slots.
+    system = value.get('system') if isinstance(value, dict) else None
+    if not isinstance(system, str) or system not in _BUTTONS:
+        raise ValueError('unsupported guide system')
+    grounded = require_startup or 'startup_actions' in value
+    properties = guide_schema(system if grounded else None)["properties"]
+    if value.keys() != properties.keys():
         raise ValueError("expected exactly these guide fields: " + ", ".join(properties))
     for key, spec in properties.items():
         items = value[key]
@@ -99,12 +120,14 @@ def validate_guide(value) -> dict:
         else:
             items = [items]
         for item in items:
-            if (not isinstance(item, str) or not item.strip() or len(item) > spec["maxLength"]
+            if 'enum' in spec and item not in spec['enum']:
+                raise ValueError(f'invalid {system} choice in {key}')
+            if (not isinstance(item, str) or not item.strip() or len(item) > spec.get('maxLength', 320)
                     or not item.isprintable()):
                 raise ValueError(f"expected short nonblank printable text in {key}")
-    system = value["system"]
-    if system not in _BUTTONS:
-        raise ValueError("unsupported guide system")
+    startup = value.get('startup_actions', [])
+    if len(set(startup)) != len(startup):
+        raise ValueError('startup_actions must be distinct')
     actions = value["recommended_actions"]
     if len({_action_key(action, system) for action in actions}) != len(actions):
         raise ValueError("recommended_actions must be distinct")
@@ -116,7 +139,7 @@ def controls(guide: dict, system: str) -> list[str]:
         raise ValueError("guide system does not match campaign system")
     boot = _boot(system)
     # A guide may omit boot choices. Reserve their slots before applying Lab's cap.
-    choices = list(dict.fromkeys(boot + guide["recommended_actions"]))
+    choices = list(dict.fromkeys(boot + guide.get('startup_actions', []) + guide["recommended_actions"]))
     # Supplement sparse recommendations, never displacing a model choice. Prefer
     # the guide's own movement (including a DC stick) when offering a chord.
     moves = [c for c in choices if c.rstrip("!~") in _DIRECTIONS or ("=" in c and "+" not in c)]
@@ -125,7 +148,7 @@ def controls(guide: dict, system: str) -> list[str]:
         choices.extend(moves)
     if not any("+" in c for c in choices):
         choices.extend(f"{move}+{boot[2]}" for move in moves)
-    return choices[:8]
+    return choices[:_MAX_CHOICES]
 
 
 def goal(guide: dict, system: str) -> str:

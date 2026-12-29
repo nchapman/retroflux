@@ -322,9 +322,19 @@ new trial. Prefer a dedicated file containing only the decision URL.
   and `--controller` for core settings and controller assignments. `--mode`
   defaults to `live`; `auto` and `replay` use previews instead. Set `--hold`
   to 3–60 frames; campaigns always offer fresh button presses.
+- Guide research uses the selected system's standard controller map, not a
+  guess about which buttons the game actually reads. Lab has eight action
+  slots, including combinations. Idle, Start and the default confirm button
+  take three. `startup_actions` reserves up to five more before ranked gameplay
+  choices, so a menu direction or Select doesn't get cut to make room for a
+  combo. On NES, for example, `["up", "down", "select!"]` leaves two slots.
+  This is a set of available buttons, not a scripted sequence. Check the
+  replay: the guide can still miss a required button or give bad advice.
 - A manifest row can supply `"guide":"guides/first.json"` (the guide object
-  defined by `guide_schema()` in `tools/playtest_controls.py`). Its `game` and
-  `system` must match the manifest title and `--system` exactly. Otherwise, omit
+  defined by `guide_schema(system)` in `tools/playtest_controls.py`). Its `game`
+  and `system` must match the manifest title and `--system` exactly. Older
+  saved guides and overrides without `startup_actions` remain usable. Fresh
+  research uses a new cache key. To generate a guide automatically, omit
   the override and use the cache. The
   runner uses `.retroflux/guides` or `--cache`. Only authorized cache misses
   call DeepSeek Flash with Parallel Fast search and Response Healing. Require

@@ -38,11 +38,10 @@ def request_for(game, system, model=None):
         }}],
         "plugins": [{"id": "response-healing"}],
         "response_format": {"type": "json_schema", "json_schema": {
-            "name": "guide", "strict": True, "schema": guide_schema(),
+            "name": "guide", "strict": True, "schema": guide_schema(system),
         }},
     }
     # Flash 4.1 often answers familiar titles from memory if search is optional.
-    # Leave legacy request hashes intact for offline campaigns using the alias.
     if model:
         request['tool_choice'] = 'required'
     return request
@@ -75,7 +74,7 @@ def parse_response(data):
         if not math.isfinite(cost) or cost < 0:
             raise ValueError("invalid research cost")
         message = choice["message"]
-        guide = validate_guide(json.loads(message["content"]))
+        guide = validate_guide(json.loads(message["content"]), require_startup=True)
         sources = [a["url_citation"]["url"] for a in message.get("annotations", [])
                    if a.get("type") == "url_citation"]
         return {"guide": guide, "model": data["model"], "cost": cost,
@@ -91,7 +90,7 @@ def get_guide(cache: Path, game: str, system: str, research: bool, key: str | No
     path = cache / f"{digest}.json"
 
     def checked(entry):
-        guide = validate_guide(entry["guide"])
+        guide = validate_guide(entry["guide"], require_startup=True)
         if (guide["game"], guide["system"]) != (game, system):
             raise ValueError("guide identifiers do not match the request")
         return entry

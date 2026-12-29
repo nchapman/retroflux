@@ -71,6 +71,24 @@ class GuideTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_guide(guide(system, ["right", bad]))
 
+    def test_name_entry_directions_and_select_survive_the_eight_action_cap(self):
+        sample = guide(actions=['idle', 'start!', 'a!', 'right+b!', 'left+b!', 'b!', 'right', 'left'])
+        sample.update(start='Use select! to register, then the D-pad to enter a name.',
+                      startup_actions=['select!', 'up', 'down', 'left', 'right'])
+        expected = ['idle', 'start!', 'a!', 'select!', 'up', 'down', 'left', 'right']
+        self.assertEqual(controls(sample, 'nes'), expected)
+        self.assertIn('Available inputs: ' + ', '.join(expected), goal(sample, 'nes'))
+
+    def test_startup_buttons_are_system_specific_and_leave_room_for_gameplay(self):
+        sample = guide('genesis', ['right', 'right+y!'])
+        sample['startup_actions'] = ['down', 'y!']
+        self.assertEqual(controls(sample, 'genesis')[:7],
+                         ['idle', 'start!', 'a!', 'down', 'y!', 'right', 'right+y!'])
+        for invalid in (['select!'], ['left+right'], ['down', 'down'], 'down', ['c!'],
+                        ['up', 'down', 'left', 'right', 'b!', 'y!']):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                validate_guide(dict(sample, startup_actions=invalid))
+
     def test_boot_slots_and_model_priority(self):
         actions = ["left", "right", "right+a!+b", "b~", "down", "up", "b", "left+b!"]
         self.assertEqual(controls(guide(actions=actions), "nes"), ["idle", "start!", "a!", *actions[:5]])

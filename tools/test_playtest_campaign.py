@@ -20,7 +20,7 @@ from test_playtest_controls import guide
 def response():
     return {'model': 'deepseek/deepseek-v4-flash-0731',
             'usage': {'cost': .002, 'server_tool_use_details': {'web_search_requests': 1}},
-            'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(guide())}}]}
+            'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(dict(guide(), startup_actions=[]))}}]}
 
 
 class ResearchTests(unittest.TestCase):
@@ -30,7 +30,7 @@ class ResearchTests(unittest.TestCase):
             'engine': 'parallel', 'mode': 'fast', 'max_uses': 1}}])
         self.assertTrue(request['response_format']['json_schema']['strict'])
         self.assertEqual(request['plugins'], [{'id': 'response-healing'}])
-        self.assertEqual(parse_response(response())['guide'], guide())
+        self.assertEqual(parse_response(response())['guide'], dict(guide(), startup_actions=[]))
 
     def test_pinned_flash_requires_the_one_search_used_to_verify_a_guide(self):
         req = request_for('Example', 'nes', campaign.router.FLASH)
@@ -38,8 +38,24 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual(req['tool_choice'], 'required')
         self.assertEqual(req['tools'][0]['parameters']['max_uses'], 1)
 
+    def test_research_limits_extra_startup_buttons_to_the_selected_controller(self):
+        for system, buttons in [('nes', {'b!', 'select!'}), ('genesis', {'y!', 'b!'}),
+                                ('snes', {'x!', 'y!', 'l!', 'r!', 'b!', 'select!'}),
+                                ('gba', {'b!', 'l!', 'r!', 'select!'}),
+                                ('dc', {'a!', 'y!', 'x!', 'l2!', 'r2!'})]:
+            request = request_for('Example', system)
+            schema = request['response_format']['json_schema']['schema']
+            self.assertIn('startup_actions', schema['required'])
+            startup = schema['properties']['startup_actions']
+            self.assertEqual(startup['maxItems'], 5)
+            self.assertEqual(set(startup['items']['enum']), buttons | {'left', 'right', 'up', 'down'})
+            prompt = request['messages'][0]['content']
+            self.assertIn('startup_actions', prompt)
+            for token in startup['items']['enum']:
+                self.assertIn(token, prompt)
+
     def test_no_partial_json_or_unsubstantiated_search(self):
-        for malformed in ('```json\n{}\n```', json.dumps(guide()) + '```', '{}'):
+        for malformed in ('```json\n{}\n```', json.dumps(guide()) + '```', '{}', json.dumps(guide())):
             data = response()
             data['choices'][0]['message']['content'] = malformed
             with self.assertRaises(ValueError):
