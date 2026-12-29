@@ -65,10 +65,13 @@ class LibraryTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.split()
 
-    def test_nes_selection(self):
-        names = json.loads(Path(__file__).with_name('nes-playtests.json').read_text())
-        self.assertEqual(len(names), 100)
-        self.assertEqual(names[0]['id'], 'super-mario-bros')
-        self.assertEqual(len({row['game'] for row in names}), 100)
-        self.assertEqual(len({row['id'] for row in names}), 100)
-        self.assertGreaterEqual(len({row['genre'] for row in names}), 8)
+    def test_console_selections(self):
+        for system, pilot in [('nes', 'super-mario-bros'), ('snes', 'super-mario-kart')]:
+            with self.subTest(system=system):
+                path = Path(__file__).with_name(f'{system}-playtests.json')
+                names = json.loads(path.read_text())
+                self.assertEqual(len(names), 100)
+                self.assertEqual(names[0]['id'], pilot)
+                self.assertEqual(len({row['game'] for row in names}), 100)
+                self.assertEqual(len({row['id'] for row in names}), 100)
+                self.assertGreaterEqual(len({row['genre'] for row in names}), 8)

@@ -217,9 +217,9 @@ no embedded failure marker; keep it separate from verified routes.
 ### Split a library into 100 playtests and boot tests
 
 For a flat cartridge library, pick 100 exact editions in a public JSON list
-like [the NES selection](../tools/nes-playtests.json). The first row is the
-pilot. The NES list keeps the existing 50 IDs and adds another 50 games.
-Generate both private manifests in one pass:
+like the [NES](../tools/nes-playtests.json) or [SNES](../tools/snes-playtests.json)
+selection. The first row is the pilot. Each list keeps the existing 50 game
+IDs and adds another 50 games. Generate both private manifests in one pass:
 
 ```sh
 trial=.retroflux/nes-trial
@@ -227,7 +227,12 @@ mise run lab:library -- "$NES_LIBRARY" --extension .nes \
   --selection tools/nes-playtests.json --output "$trial"
 ```
 
-`game` matches the filename without `.nes` or `.nes.zst`. Hidden entries are
+For SNES, use a separate output directory, `--extension .sfc`,
+`--selection tools/snes-playtests.json` and `--option snes9x_overscan=auto`
+with the pinned Snes9x reference. Pass the same option to the playtest campaign.
+
+`game` matches the filename without the cartridge extension and optional
+`.zst` suffix (for example, `.sfc` or `.sfc.zst`). Hidden entries are
 ignored. Unexpected formats, subdirectories, symlinks, duplicate editions and
 missing picks are errors. Use a new directory for a new split. `games.json`
 contains the picks; `boot.json` covers every remaining title, if any.

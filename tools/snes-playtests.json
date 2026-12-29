@@ -1,0 +1,502 @@
+[
+  {
+    "id": "super-mario-kart",
+    "game": "Super Mario Kart (USA)",
+    "genre": "Kart racing"
+  },
+  {
+    "id": "mega-man-x",
+    "game": "Mega Man X (USA) (Rev 1)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "contra-iii",
+    "game": "Contra III - The Alien Wars (USA)",
+    "genre": "Run and gun"
+  },
+  {
+    "id": "street-fighter-ii",
+    "game": "Street Fighter II (USA)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "super-castlevania-iv",
+    "game": "Super Castlevania IV (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "teenage-mutant-ninja-turtles-iv-turtles-in-time",
+    "game": "Teenage Mutant Ninja Turtles IV - Turtles in Time (USA)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "aladdin",
+    "game": "Aladdin (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "f-zero",
+    "game": "F-Zero (USA)",
+    "genre": "Racing"
+  },
+  {
+    "id": "aero-fighters",
+    "game": "Aero Fighters (USA)",
+    "genre": "Vertical shooter"
+  },
+  {
+    "id": "final-fight",
+    "game": "Final Fight (USA)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "batman-returns",
+    "game": "Batman Returns (USA)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "earthworm-jim",
+    "game": "Earthworm Jim (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "ninjawarriors",
+    "game": "Ninjawarriors (USA)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "super-r-type",
+    "game": "Super R-Type (USA)",
+    "genre": "Horizontal shooter"
+  },
+  {
+    "id": "bust-a-move",
+    "game": "Bust-A-Move (USA)",
+    "genre": "Bubble puzzle"
+  },
+  {
+    "id": "castlevania-dracula-x",
+    "game": "Castlevania - Dracula X (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "wild-guns",
+    "game": "Wild Guns (USA)",
+    "genre": "Gallery shooter"
+  },
+  {
+    "id": "super-double-dragon",
+    "game": "Super Double Dragon (USA)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "super-turrican",
+    "game": "Super Turrican (USA)",
+    "genre": "Run and gun"
+  },
+  {
+    "id": "lion-king-the",
+    "game": "Lion King, The (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "run-saber",
+    "game": "Run Saber (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "final-fight-2",
+    "game": "Final Fight 2 (USA)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "sparkster",
+    "game": "Sparkster (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "arkanoid-doh-it-again",
+    "game": "Arkanoid - Doh It Again (USA)",
+    "genre": "Brick breaker"
+  },
+  {
+    "id": "ms-pac-man",
+    "game": "Ms. Pac-Man (USA)",
+    "genre": "Maze action"
+  },
+  {
+    "id": "pocky-rocky",
+    "game": "Pocky & Rocky (USA)",
+    "genre": "Run and gun"
+  },
+  {
+    "id": "cool-spot",
+    "game": "Cool Spot (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "super-adventure-island",
+    "game": "Super Adventure Island (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "tetris-2",
+    "game": "Tetris 2 (USA) (Rev 1)",
+    "genre": "Falling block puzzle"
+  },
+  {
+    "id": "alien-3",
+    "game": "Alien 3 (USA) (Rev 1)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "street-fighter-ii-turbo",
+    "game": "Street Fighter II Turbo (USA) (Rev 1)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "super-star-wars",
+    "game": "Super Star Wars (USA) (Rev 1)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "battletoads-in-battlemaniacs",
+    "game": "Battletoads in Battlemaniacs (USA)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "super-buster-bros",
+    "game": "Super Buster Bros. (USA) (Rev 1)",
+    "genre": "Arcade action"
+  },
+  {
+    "id": "pitfall-the-mayan-adventure",
+    "game": "Pitfall - The Mayan Adventure (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "ninja-gaiden-trilogy",
+    "game": "Ninja Gaiden Trilogy (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "earthworm-jim-2",
+    "game": "Earthworm Jim 2 (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "teenage-mutant-ninja-turtles-tournament-fighters",
+    "game": "Teenage Mutant Ninja Turtles - Tournament Fighters (USA)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "bubsy-in-claws-encounters-of-the-furred-kind",
+    "game": "Bubsy in - Claws Encounters of the Furred Kind (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "thunder-spirits",
+    "game": "Thunder Spirits (USA)",
+    "genre": "Horizontal shooter"
+  },
+  {
+    "id": "super-ghouls-n-ghosts",
+    "game": "Super Ghouls 'N Ghosts (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "mortal-kombat",
+    "game": "Mortal Kombat (USA) (Rev 1)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "knights-of-the-round",
+    "game": "Knights of the Round (USA)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "zombies-ate-my-neighbors",
+    "game": "Zombies Ate My Neighbors (USA)",
+    "genre": "Top-down action"
+  },
+  {
+    "id": "mighty-morphin-power-rangers",
+    "game": "Mighty Morphin Power Rangers (USA)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "aero-the-acro-bat",
+    "game": "Aero the Acro-Bat (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "sonic-blast-man",
+    "game": "Sonic Blast Man (USA)",
+    "genre": "Beat 'em up"
+  },
+  {
+    "id": "clay-fighter",
+    "game": "Clay Fighter (USA)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "goof-troop",
+    "game": "Goof Troop (USA)",
+    "genre": "Puzzle adventure"
+  },
+  {
+    "id": "addams-family-the",
+    "game": "Addams Family, The (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "super-turrican-2",
+    "game": "Super Turrican 2 (USA)",
+    "genre": "Run and gun"
+  },
+  {
+    "id": "mario-all-stars-world",
+    "game": "Super Mario All-Stars + Super Mario World (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "yoshis-island",
+    "game": "Super Mario World 2 - Yoshi's Island (USA) (Rev 1)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "donkey-kong-country",
+    "game": "Donkey Kong Country (USA) (Rev 2)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "donkey-kong-country-2",
+    "game": "Donkey Kong Country 2 - Diddy's Kong Quest (USA) (En,Fr) (Rev 1)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "mega-man-x2",
+    "game": "Mega Man X2 (USA)",
+    "genre": "Action platformer"
+  },
+  {
+    "id": "link-to-the-past",
+    "game": "Legend of Zelda, The - A Link to the Past (USA)",
+    "genre": "Action adventure"
+  },
+  {
+    "id": "super-metroid",
+    "game": "Super Metroid (Japan, USA) (En,Ja)",
+    "genre": "Exploration platformer"
+  },
+  {
+    "id": "star-fox",
+    "game": "Star Fox (USA) (Rev 2)",
+    "genre": "Rail shooter"
+  },
+  {
+    "id": "stunt-race-fx",
+    "game": "Stunt Race FX (USA) (Rev 1)",
+    "genre": "Racing"
+  },
+  {
+    "id": "doom",
+    "game": "Doom (USA)",
+    "genre": "First-person shooter"
+  },
+  {
+    "id": "pilotwings",
+    "game": "Pilotwings (USA)",
+    "genre": "Flight simulation"
+  },
+  {
+    "id": "kirby-super-star",
+    "game": "Kirby Super Star (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "kirbys-dream-land-3",
+    "game": "Kirby's Dream Land 3 (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "super-mario-rpg",
+    "game": "Super Mario RPG - Legend of the Seven Stars (USA)",
+    "genre": "Turn-based RPG"
+  },
+  {
+    "id": "dragon-ball-z-hyper-dimension",
+    "game": "Dragon Ball Z - Hyper Dimension (Japan)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "street-fighter-alpha-2",
+    "game": "Street Fighter Alpha 2 (USA)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "killer-instinct",
+    "game": "Killer Instinct (USA) (Rev 1)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "super-punch-out",
+    "game": "Super Punch-Out!! (USA)",
+    "genre": "Boxing"
+  },
+  {
+    "id": "chrono-trigger",
+    "game": "Chrono Trigger (USA)",
+    "genre": "Turn-based RPG"
+  },
+  {
+    "id": "final-fantasy-iii",
+    "game": "Final Fantasy III (USA) (Rev 1)",
+    "genre": "Turn-based RPG"
+  },
+  {
+    "id": "earthbound",
+    "game": "EarthBound (USA)",
+    "genre": "Turn-based RPG"
+  },
+  {
+    "id": "secret-of-mana",
+    "game": "Secret of Mana (USA)",
+    "genre": "Action RPG"
+  },
+  {
+    "id": "shiren",
+    "game": "Fushigi no Dungeon 2 - Fuurai no Shiren (Japan) (Rev 1) (NP)",
+    "genre": "Roguelike"
+  },
+  {
+    "id": "dungeon-master",
+    "game": "Dungeon Master (USA)",
+    "genre": "Dungeon crawler"
+  },
+  {
+    "id": "illusion-of-gaia",
+    "game": "Illusion of Gaia (USA)",
+    "genre": "Action RPG"
+  },
+  {
+    "id": "harvest-moon",
+    "game": "Harvest Moon (USA)",
+    "genre": "Farming simulation"
+  },
+  {
+    "id": "on-the-ball",
+    "game": "On the Ball (USA)",
+    "genre": "Maze puzzle"
+  },
+  {
+    "id": "lemmings",
+    "game": "Lemmings (USA) (Rev 1)",
+    "genre": "Puzzle strategy"
+  },
+  {
+    "id": "lost-vikings",
+    "game": "Lost Vikings, The (USA)",
+    "genre": "Puzzle platformer"
+  },
+  {
+    "id": "super-pinball",
+    "game": "Super Pinball - Behind the Mask (USA) (Rev 1)",
+    "genre": "Pinball"
+  },
+  {
+    "id": "tetris-attack",
+    "game": "Tetris Attack (USA) (En,Ja)",
+    "genre": "Tile matching"
+  },
+  {
+    "id": "cybernator",
+    "game": "Cybernator (USA)",
+    "genre": "Mech action"
+  },
+  {
+    "id": "micro-machines",
+    "game": "Micro Machines (USA)",
+    "genre": "Racing"
+  },
+  {
+    "id": "nba-jam",
+    "game": "NBA Jam (USA) (Rev 1)",
+    "genre": "Basketball"
+  },
+  {
+    "id": "nhl-94",
+    "game": "NHL '94 (USA)",
+    "genre": "Ice hockey"
+  },
+  {
+    "id": "super-smash-tv",
+    "game": "Super Smash T.V. (USA)",
+    "genre": "Arena shooter"
+  },
+  {
+    "id": "ken-griffey-jr",
+    "game": "Ken Griffey Jr. Presents Major League Baseball (USA) (Rev 1)",
+    "genre": "Baseball"
+  },
+  {
+    "id": "super-tennis",
+    "game": "Super Tennis (USA)",
+    "genre": "Tennis"
+  },
+  {
+    "id": "international-superstar-soccer",
+    "game": "International Superstar Soccer (USA)",
+    "genre": "Soccer"
+  },
+  {
+    "id": "super-puyo-puyo-tsuu",
+    "game": "Super Puyo Puyo Tsuu Remix (Japan)",
+    "genre": "Tile matching"
+  },
+  {
+    "id": "rock-n-roll-racing",
+    "game": "Rock N' Roll Racing (USA)",
+    "genre": "Vehicular combat"
+  },
+  {
+    "id": "uniracers",
+    "game": "Uniracers (USA)",
+    "genre": "Stunt racing"
+  },
+  {
+    "id": "axelay",
+    "game": "Axelay (USA)",
+    "genre": "Scrolling shooter"
+  },
+  {
+    "id": "gokujou-parodius",
+    "game": "Gokujou Parodius (Japan)",
+    "genre": "Horizontal shooter"
+  },
+  {
+    "id": "space-megaforce",
+    "game": "Space Megaforce (USA)",
+    "genre": "Vertical shooter"
+  },
+  {
+    "id": "sunset-riders",
+    "game": "Sunset Riders (USA)",
+    "genre": "Run and gun"
+  },
+  {
+    "id": "mystical-ninja",
+    "game": "Legend of the Mystical Ninja, The (USA)",
+    "genre": "Action adventure"
+  },
+  {
+    "id": "out-of-this-world",
+    "game": "Out of This World (USA)",
+    "genre": "Cinematic platformer"
+  },
+  {
+    "id": "demons-crest",
+    "game": "Demon's Crest (USA)",
+    "genre": "Action platformer"
+  }
+]
