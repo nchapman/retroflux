@@ -55,8 +55,23 @@ impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQU
         "Test behavior",
         "normal",
         &[
-            "normal", "initial", "change", "skip", "twice", "stop", "fail", "invalid", "absent",
-            "vanish", "shrink", "short", "small",
+            "normal",
+            "initial",
+            "change",
+            "skip",
+            "twice",
+            "stop",
+            "fail",
+            "invalid",
+            "absent",
+            "vanish",
+            "shrink",
+            "short",
+            "small",
+            "accept",
+            "mutate",
+            "unsupported",
+            "terminal",
         ],
     )];
 
@@ -109,6 +124,7 @@ impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQU
         self.system_ram()
     }
 
+    const ATOMIC_RESTORE: bool = true;
     const STATE_BYTES: usize = 2;
 
     fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
@@ -117,6 +133,21 @@ impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQU
     }
 
     fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        if self.behavior == "unsupported" {
+            return Err("unsupported".into());
+        }
+        if bytes[1] == 0xff && self.behavior != "accept" {
+            // Simulate identical, unserialized damage on both adapters.
+            if bytes[0] == 0xfe {
+                self.behavior = "damage rtc".into();
+            }
+            match self.behavior.as_str() {
+                "mutate" => self.ram[1] = 1,
+                "terminal" => self.fps = 30.0,
+                _ => {}
+            }
+            return Err("invalid tag".into());
+        }
         self.ram.copy_from_slice(bytes);
         Ok(())
     }
@@ -149,6 +180,9 @@ impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQU
         assert_eq!(frame.input(3, axis), -1000 * i16::from(n));
         if self.behavior == "fail" {
             return Err("synthetic failure".into());
+        }
+        if self.behavior == "damage rtc" {
+            frame.rtc()[0].set(99);
         }
         let change = n == 2 && self.behavior == "change";
         if change {
@@ -184,7 +218,9 @@ impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQU
         })
     }
 
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
 }
 
 struct Live<const STRIDE: u8> {
@@ -222,9 +258,10 @@ impl<const STRIDE: u8> Emulator for Live<STRIDE> {
         }
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.system.cells()[0].set(0);
         self.video.cells()[0].set(0);
+        Ok(())
     }
 
     fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
@@ -642,6 +679,105 @@ mod parity {
         pair.step(input(1))?;
         assert_eq!(pair.frame(), 3);
         Ok(())
+    }
+
+    #[test]
+    fn atomic_rejection_replays_the_control_with_both_live_regions() -> Result<(), Error> {
+        let mut pair = pair("normal", 0)?;
+        pair.restore_battery(&[42])?;
+        pair.restore_rtc(&[73])?;
+        pair.rejects_corruption(
+            |bytes| bytes[1] = 0xff,
+            |e| e.to_string() == "invalid tag",
+            input(1),
+        )?;
+        assert_eq!(pair.frame(), 2);
+        assert_eq!(pair.checkpoint()?, [1, 0]);
+        assert_eq!(pair.battery()?, [42]);
+        assert_eq!(pair.rtc()?, [73]);
+        pair.step(input(2))?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejection_allows_absent_regions_only_when_both_sides_agree() -> Result<(), Error> {
+        let options = [("behavior", "absent")];
+        let load = || Load::content(Content::None).options(&options);
+        let native = NativeSession::<Reference>::load(load()).unwrap();
+        let mut absent = Parity::start(native, |host| {
+            let export = NativeSession::<Candidate>::load(load())?;
+            assert!(host.av.configure(export.av_info()));
+            Ok(export)
+        })?;
+        absent.rejects_corruption(
+            |bytes| bytes[1] = 0xff,
+            |e| e.to_string() == "invalid tag",
+            input(1),
+        )?;
+        let mut missing = pair("absent", 0)?;
+        let error = missing
+            .rejects_corruption(|bytes| bytes[1] = 0xff, |_| true, input(1))
+            .unwrap_err();
+        assert!(error.to_string().contains("battery size"));
+        assert_eq!(missing.frame(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn rejection_detects_matching_hidden_damage_on_the_next_frame() {
+        let error = pair("normal", 0)
+            .unwrap()
+            .rejects_corruption(
+                |bytes| bytes.copy_from_slice(&[0xfe, 0xff]),
+                |e| e.to_string() == "invalid tag",
+                input(1),
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("RTC differs from control"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn rejection_requires_changed_bytes_a_working_decoder_and_a_usable_session() {
+        for (behavior, expected) in [
+            ("accept", "accepted corrupt"),
+            ("mutate", "first state difference"),
+            ("unsupported", "unsupported"),
+            ("terminal", "checkpoint"),
+        ] {
+            let error = pair(behavior, 0)
+                .unwrap()
+                .rejects_corruption(
+                    |bytes| bytes[1] = 0xff,
+                    |e| e.to_string() == "invalid tag",
+                    input(1),
+                )
+                .unwrap_err();
+            assert!(error.to_string().contains(expected), "{behavior}: {error}");
+        }
+        let mut unchanged = pair("normal", 0).unwrap();
+        assert!(
+            unchanged
+                .rejects_corruption(|_| {}, |_| true, input(1))
+                .is_err()
+        );
+        assert_eq!(unchanged.frame(), 0);
+        let error = pair("normal", 0)
+            .unwrap()
+            .rejects_corruption(|bytes| bytes[1] = 0xff, |_| false, input(1))
+            .unwrap_err();
+        assert!(error.to_string().contains("invalid tag"));
+    }
+
+    #[test]
+    fn rtc_reports_divergence_and_rejects_wrong_length() {
+        let error = pair("normal", 9).unwrap().rtc().unwrap_err();
+        assert!(
+            matches!(error, Error::Divergence { difference, .. } if difference.channel == Channel::Rtc)
+        );
+        assert!(pair("normal", 0).unwrap().restore_rtc(&[]).is_err());
     }
 
     #[test]

@@ -66,7 +66,9 @@ impl<const FILE: bool, const EDITABLE: bool> Emulator for Changer<FILE, EDITABLE
             sample_rate_hz: 48000.,
         }
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         frame.save_ram()[0].set(self.selected.map_or(255, |i| i as u8));
         Ok(if self.slots.is_empty() {

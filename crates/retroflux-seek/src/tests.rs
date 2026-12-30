@@ -80,10 +80,11 @@ impl<const FAULT: u8> Emulator for Machine<FAULT> {
         Ok(())
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.ram = [0; 2];
         self.phase = 0;
         self.restored = false;
+        Ok(())
     }
 
     fn av_info(&self) -> AvInfo {
@@ -472,9 +473,10 @@ impl<const FAULT: bool> Emulator for Live<FAULT> {
         }
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.update(0);
         self.restored = false;
+        Ok(())
     }
 
     fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {

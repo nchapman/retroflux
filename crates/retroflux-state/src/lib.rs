@@ -1,7 +1,9 @@
 //! Opt-in, fixed-width little-endian snapshots. No implicit header or padding.
 //! Use [`encode`] and [`decode`] at the buffer boundary. Implement [`State`]
-//! for owned snapshot values, not necessarily the live machine.
+//! for owned snapshot values. Use [`state_fields!`] and [`state_record!`] to
+//! read into a preallocated candidate instead.
 
+mod fields;
 mod layout;
 
 use std::fmt;

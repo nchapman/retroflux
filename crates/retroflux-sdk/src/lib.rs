@@ -20,20 +20,21 @@ pub use execution::{
     Execution, ExecutionPhase, StateContext, StatePortability, StateSupport, Throttle, ThrottleMode,
 };
 pub use firmware::{FirmwareRequirement, MAX_FIRMWARE_BYTES, valid_firmware_name};
-pub use frame::{FrameContext, Pixels, RendererAccess};
+pub use frame::{FrameContext, MotorState, Pixels, RendererAccess, read_cells, write_cells};
 pub use geometry::VideoGeometry;
 pub use live_memory::{
     LiveMemory, MemoryDescriptor, MemoryFlags, MemoryLayout, MemoryMap, MemorySource, MemoryView,
     MemoryWidth, RamView,
 };
-pub use load::{Load, LoadConfig, LoadContent};
+pub use load::{Load, LoadConfig, LoadContent, SessionClock};
 pub use memory::{BankWindow, InspectMemory, LogicalAddress, MemoryRegion};
-pub use options::{CoreOption, InputDescriptor, JoypadPort, OptionCategory};
+pub use options::{CoreOption, InputDescriptor, JoypadPort, OptionCategory, OptionUpdate};
 pub use retroflux_core::{
     AnalogAxis, AnalogStick, AvInfo, Button, Control, Device, Geometry, Joypad, Location,
     RumbleMotor, Step, StereoSample,
 };
 pub use retroflux_core::{PixelFormat, graphics::*};
+pub use retroflux_time::{FixedClock, UnixNanos, WallClock};
 pub use session::NativeSession;
 pub use session::discs::{DiscContent, DiscControl, DiscDrive, DiscImage};
 pub use subsystem::{Subsystem, SubsystemContent, SubsystemInput, SubsystemMemory, SubsystemSlot};
@@ -287,7 +288,9 @@ pub trait Emulator: Sized {
     }
 
     /// Reset machine state without changing the loaded AV mode.
-    fn reset(&mut self);
+    /// A failed reset may have changed the machine and ends the session.
+    /// The libretro exporter requests shutdown since `retro_reset` returns void.
+    fn reset(&mut self) -> Result<(), CoreError>;
 
     /// Write exactly the loaded [`Self::state_bytes`] count of machine state.
     fn serialize(&self, _bytes: &mut [u8]) -> Result<(), CoreError> {
@@ -323,6 +326,16 @@ pub trait Emulator: Sized {
     /// Capability queries call this hook; do not change the cheat list here.
     fn cheats(&mut self) -> Option<&mut dyn Cheats> {
         None
+    }
+
+    /// One complete live notification, validated before delivery. Override to
+    /// coalesce expensive changes. The default preserves repeated commands.
+    /// As with [`Self::set_option`], leave the loaded AV mode unchanged.
+    fn set_options(&mut self, updates: &[OptionUpdate]) -> Result<(), CoreError> {
+        for update in updates {
+            self.set_option(update.key, update.value)?;
+        }
+        Ok(())
     }
 
     /// Apply a declared choice without changing the loaded AV mode.

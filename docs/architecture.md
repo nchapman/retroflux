@@ -70,6 +70,7 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-core](../crates/retroflux-core/src/lib.rs) | Dependency-free session, host, AV, control and optional persistence contracts |
 | [retroflux-runtime](../crates/retroflux-runtime/src/lib.rs) | Bounded stepping, AV history, pacing, drift control, save files, slots and option storage |
 | [retroflux-player](../crates/retroflux-player/src/lib.rs) | Caller-driven real-time session stepping, pause, frame advance, deadlines, timing and publication |
+| [retroflux-archive](../crates/retroflux-archive/src/lib.rs) | Checked ZIP, 7z and Zstandard member selection and decoding |
 | [retroflux-libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Pinned public header and checked-in ABI declarations |
 | [retroflux-libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, content preparation, environment, callback routing and `LibretroSession` |
 | [retroflux-state](state-codecs.md) | Optional fixed-width state codecs |
@@ -538,12 +539,13 @@ ignoring case, that matches a listed extension, or the first of any kind if
 the core lists none. Memory cores get the decoded
 bytes and an `archive#member` path. The extended descriptor also identifies
 the archive and member separately and uses the archive stem as the name.
-A [`.zst` file](../crates/retroflux-libretro/src/content/zstandard.rs) holds one
+A [`.zst` file](../crates/retroflux-archive/src/zstandard.rs) holds one
 unnamed file, so its member is the filename without `.zst`: `Game.nes.zst`
 contains `Game.nes`. Keep the original extension. The archive stem, and so the
 descriptor's name for a memory core, is `Game.nes`.
-Only the libretro loader unpacks archives. Hosts that call SDK sessions directly
-must supply uncompressed content.
+SDK sessions don't unpack archives. Native tools can use the same
+[archive reader](native-workloads.md) as the libretro loader, or supply the
+intact archive when that is the core's content format.
 Path-only cores get a temporary file removed
 after teardown. It keeps the member's filename in a private directory of its own,
 so cores that identify games by filename see the original name.
@@ -552,14 +554,14 @@ beside the extracted content. Entries with unsafe paths, links and
 the metadata that macOS adds to ZIP files are skipped.
 If the game's own name is repeated, the archive is rejected. Omitting content requires `SET_SUPPORT_NO_GAME`.
 
-Content has no fixed size limit. A game loaded into [memory](../crates/retroflux-libretro/src/content/memory.rs)
+Content has no fixed size limit. A game loaded into [memory](../crates/retroflux-archive/src/memory.rs)
 must fit in what is available, along with its decoder's dictionary or window.
 Linux and Android check this first.
 Extraction to a file streams, stops at the size that the archive states and
 needs that much space in the system's temporary directory. On some handhelds
 that directory is itself in memory. Use trusted local files that remain
 unchanged during loading.
-The [7z reader](../crates/retroflux-libretro/src/content/seven_zip.rs) supports
+The [7z reader](../crates/retroflux-archive/src/seven_zip.rs) supports
 unencrypted archives using LZMA, LZMA2, PPMd, bzip2, Deflate or stored data. It limits
 metadata to 64 MiB, the index to 65,536 entries and each decoder dictionary to
 1 GiB or the memory left by the game. Loading a game decodes its entire solid block,

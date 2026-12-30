@@ -33,8 +33,9 @@ impl Emulator for Counter {
         }
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.0 = 0;
+        Ok(())
     }
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {

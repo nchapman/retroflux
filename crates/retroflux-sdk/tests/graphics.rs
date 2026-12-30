@@ -136,7 +136,9 @@ impl<const FALLBACK: bool> Emulator for Machine<FALLBACK> {
             sample_rate_hz: 0.,
         }
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         match frame.output() {
             Output::Pixels if self.0 == 5 => {

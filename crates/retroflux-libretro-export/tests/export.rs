@@ -57,8 +57,9 @@ impl Emulator for Probe {
         }
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.0 = 0;
+        Ok(())
     }
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
@@ -348,7 +349,11 @@ fn negotiation_empty_content_reset_and_disconnected_joypad() {
 extern "C" fn rumble(port: u32, effect: sys::retro_rumble_effect, strength: u16) -> bool {
     LOG.with_borrow_mut(|log| {
         log.motors.push((port, effect, strength));
-        port != 3 && !(log.reject_stop && strength == 0)
+        if strength == 0 {
+            !log.reject_stop
+        } else {
+            port != 3
+        }
     })
 }
 
@@ -370,7 +375,7 @@ fn motors() -> Vec<(u32, sys::retro_rumble_effect, u16)> {
 }
 
 #[test]
-fn rumble_tracks_only_honored_requests_per_motor_and_port() {
+fn rumble_stops_even_unconfirmed_starts_per_motor_and_port() {
     use RumbleMotor::{Strong, Weak};
     let _guard = SERIAL.lock().unwrap();
     start(false);
@@ -407,10 +412,10 @@ fn rumble_tracks_only_honored_requests_per_motor_and_port() {
         retro_set_controller_port_device(2, sys::RETRO_DEVICE_JOYPAD);
         LOG.with_borrow_mut(|log| log.reject_stop = true);
         retro_reset();
-        assert_eq!(motors(), [(1, 0, 0)]);
+        assert_eq!(motors(), [(1, 0, 0), (3, 1, 0)]);
         LOG.with_borrow_mut(|log| log.reject_stop = false);
         retro_reset(); // The rejected stop must not have forgotten this motor.
-        assert_eq!(motors(), [(1, 0, 0)]);
+        assert_eq!(motors(), [(1, 0, 0), (3, 1, 0)]);
         vibrate();
         assert!(retro_unserialize([1u8].as_ptr().cast(), 1));
         assert_eq!(motors(), [(2, 1, 42), (2, 1, 0)]);

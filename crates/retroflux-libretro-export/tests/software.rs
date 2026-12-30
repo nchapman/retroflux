@@ -61,7 +61,9 @@ impl Emulator for Port {
         assert!(bytes.iter().all(|byte| *byte == 42));
         Ok(())
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
 
     fn av_info(&self) -> AvInfo {
         AvInfo {

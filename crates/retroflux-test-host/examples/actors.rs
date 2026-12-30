@@ -102,8 +102,9 @@ impl Emulator for Board {
             sample_rate_hz: 48000.,
         }
     }
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.0 = [0; 2];
+        Ok(())
     }
     fn system_ram(&self) -> &[u8] {
         &self.0

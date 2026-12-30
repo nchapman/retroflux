@@ -57,7 +57,7 @@ impl Emulator for Machine {
             sample_rate_hz: 48000.,
         }
     }
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         panic!("unexpected machine reset")
     }
     fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {

@@ -64,8 +64,12 @@ impl Emulator for Counter {
         &self.value
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
+        if self.value == [253; 2] {
+            return Err("reset step failed".into());
+        }
         self.value = [0; 2];
+        Ok(())
     }
 
     fn set_option(&mut self, _: &str, value: &str) -> Result<(), CoreError> {
@@ -354,6 +358,23 @@ fn stale_live_choices_restore_the_default_and_allow_later_updates() {
             }
             retro_unload_game();
         }
+        retro_deinit();
+    }
+}
+
+#[test]
+fn failed_reset_requests_shutdown_despite_the_void_abi() {
+    let _guard = SERIAL.lock().unwrap();
+    // SAFETY: sole owner, live input buffer, and static callbacks.
+    unsafe {
+        retro_set_environment(Some(environment));
+        retro_init();
+        assert!(retro_load_game(ptr::null()));
+        let state = [253u8; 2];
+        assert!(retro_unserialize(state.as_ptr().cast(), state.len()));
+        retro_reset();
+        assert!(SHUTDOWN.get());
+        retro_unload_game();
         retro_deinit();
     }
 }

@@ -31,7 +31,7 @@ impl Emulator for Machine {
             sample_rate_hz: 48000.,
         }
     }
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         panic!("clearing cheats must not reset the machine")
     }
     fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
@@ -116,7 +116,9 @@ fn unsupported_hooks_reject_without_ending_the_session() {
         fn av_info(&self) -> AvInfo {
             Machine::default().av_info()
         }
-        fn reset(&mut self) {}
+        fn reset(&mut self) -> Result<(), CoreError> {
+            Ok(())
+        }
         fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
             Ok(Step::Continue)
         }

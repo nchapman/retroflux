@@ -111,8 +111,8 @@ impl<E: Emulator> Emulator for Probe<E> {
         self.0.run_frame(frame)
     }
 
-    fn reset(&mut self) {
-        self.0.reset();
+    fn reset(&mut self) -> Result<(), CoreError> {
+        self.0.reset()
     }
 
     fn video_scale(&self) -> u32 {

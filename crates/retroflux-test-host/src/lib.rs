@@ -26,6 +26,7 @@ pub mod bench;
 mod capture;
 pub mod conformance;
 pub mod cost;
+pub mod profile;
 pub mod workload;
 
 pub use capture::{AudioCount, LatestAv, VideoCount};

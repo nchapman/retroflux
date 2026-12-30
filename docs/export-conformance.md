@@ -38,7 +38,10 @@ and resulting storage. Lab compares pixel and audio digests, ignoring row
 padding and audio batch boundaries. A repeat counts like a redraw of the same
 pixels. Guest writes during a step are allowed: Pulse increments save RAM on
 every step. A checkpoint with no writes cannot demonstrate rollback of those
-bytes. Select a different N to exercise another boundary.
+bytes. The `storage_changed` booleans for `save_ram` and `rtc` report
+whether bytes differed across the checkpoint step, not whether a guest
+write occurred. Missing regions also report false. Select a different N to
+exercise another boundary.
 
 Reset must preserve storage immediately. Lab steps once after reset, unloads
 and deinitializes, reopens the same pinned library mapping, loads again,

@@ -69,6 +69,10 @@ fn pulse_reports_only_main_run_counts_and_keeps_changing_save_ram() {
     assert_eq!(report["sample_rate_hz"], 48000.0);
     assert_eq!(report["state"], json!({"status":"passed", "bytes":1}));
     assert_eq!(report["save_ram"], report["state"]);
+    assert_eq!(
+        report["storage_changed"],
+        json!({"save_ram":true, "rtc":false})
+    );
     assert_eq!(report["rtc"], json!({"status":"unsupported", "bytes":0}));
     assert_eq!(report["reset"], "passed");
     assert_eq!(report["reload"], "passed");
@@ -104,6 +108,10 @@ fn replays_with_captured_storage_and_reinitializes_the_library() {
     );
     assert_eq!(report["save_ram"]["bytes"], 4);
     assert_eq!(report["rtc"]["bytes"], 2);
+    assert_eq!(
+        report["storage_changed"],
+        json!({"save_ram":true, "rtc":true})
+    );
     assert_eq!(report["video_frames"], 1);
     assert_eq!(report["video_repeats"], 1);
     assert_eq!(report["stereo_samples"], 4);

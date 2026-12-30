@@ -80,6 +80,7 @@ retroflux-signal = { path = "crates/retroflux-signal" }
 retroflux-test-host = { path = "crates/retroflux-test-host" }
 retroflux-gpu = { path = "crates/retroflux-gpu" }
 retroflux-graphics = { path = "crates/retroflux-graphics" }
+retroflux-archive = { path = "crates/retroflux-archive" }
 retroflux-core = { path = "crates/retroflux-core" }
 retroflux-libretro-sys = { path = "crates/retroflux-libretro-sys" }
 retroflux-libretro = { path = "crates/retroflux-libretro" }

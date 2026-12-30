@@ -112,8 +112,9 @@ impl Emulator for Machine {
         self.set(self.ram.cells()[2].get() + 1);
         Ok(Step::Continue)
     }
-    fn reset(&mut self) {
-        self.set(0)
+    fn reset(&mut self) -> Result<(), CoreError> {
+        self.set(0);
+        Ok(())
     }
     fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
         bytes[0] = self.ram.cells()[2].get();

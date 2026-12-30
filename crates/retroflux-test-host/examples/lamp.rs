@@ -63,10 +63,11 @@ impl Emulator for Lamp {
             sample_rate_hz: 48000.,
         }
     }
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.ticks = 0;
         let (source, target) = self.divider.rates();
         self.divider = Converter::new(source, target);
+        Ok(())
     }
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         self.step(frame, |_| {})

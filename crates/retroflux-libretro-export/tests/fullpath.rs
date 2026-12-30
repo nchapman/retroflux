@@ -67,7 +67,9 @@ impl Emulator for Disc {
             sample_rate_hz: 44100.,
         }
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
     fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         Ok(Step::Continue)
     }

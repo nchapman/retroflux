@@ -125,7 +125,9 @@ impl Emulator for Machine {
             sample_rate_hz: 48000.,
         }
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         if frame.output() == Output::Pixels {
             return Err("unexpected fallback".into());

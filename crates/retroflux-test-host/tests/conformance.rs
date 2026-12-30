@@ -99,10 +99,11 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
         }
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         if self.fault != b"no reset" {
             self.ticks = 0;
         }
+        Ok(())
     }
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
@@ -601,12 +602,13 @@ impl Emulator for LiveCounter {
         }
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         if self.fault == b"reset" {
             self.system = LiveMemory::new(1);
         }
         self.system.cells()[0].set(0);
         self.video.cells()[0].set(0);
+        Ok(())
     }
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {

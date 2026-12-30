@@ -96,9 +96,13 @@ impl Emulator for Machine {
         }
         Ok(machine)
     }
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
+        if self.count == 252 {
+            return Err("reset step failed".into());
+        }
         self.changed_mode = self.count == 253;
         self.count = 0;
+        Ok(())
     }
     fn av_info(&self) -> AvInfo {
         AvInfo {
@@ -204,6 +208,37 @@ fn snapshots_leave_stable_battery_and_live_options_alone() {
     let mut bytes = [0];
     session.serialize(&mut bytes).unwrap();
     assert_eq!(bytes, [4]);
+}
+
+#[test]
+fn persistent_subranges_are_exact_and_leave_neighbors_alone() {
+    use retroflux_sdk::{read_cells, write_cells};
+    let session = NativeSession::<Machine>::load(Content::None).unwrap();
+    let (cart, unit) = session.battery().split_at(1);
+    let mut dst = [9, 8];
+    assert!(read_cells(cart, &mut dst).is_err());
+    assert_eq!(dst, [9, 8]);
+    assert!(write_cells(cart, &dst).is_err());
+    write_cells(unit, &[7]).unwrap();
+    read_cells(session.battery(), &mut dst).unwrap();
+    assert_eq!(dst, [2, 7]);
+    write_cells(&cart[..0], &[]).unwrap();
+}
+
+#[test]
+fn failed_reset_is_reported_immediately_and_ends_the_session() {
+    let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
+    session.unserialize(&[252]).unwrap();
+    assert_eq!(
+        session.reset().unwrap_err().to_string(),
+        "reset step failed"
+    );
+    assert!(session.is_failed());
+    assert!(session.reset().is_err());
+    with_host(|host| {
+        assert!(session.capture_state(host).is_err());
+        assert!(session.step(host).is_err());
+    });
 }
 
 #[test]
@@ -329,7 +364,9 @@ impl<const RAM: usize, const STATE: usize, const RTC: usize> Emulator for Minima
     fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self)
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
     fn av_info(&self) -> AvInfo {
         Machine::default().av_info()
     }
@@ -392,7 +429,9 @@ impl Emulator for Configured {
     fn state_bytes(&self) -> usize {
         self.0 + 2
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
     fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         Ok(Step::Continue)
     }
@@ -454,7 +493,9 @@ impl Emulator for LocalState {
     fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self(1))
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
     fn av_info(&self) -> AvInfo {
         Machine::default().av_info()
     }
@@ -502,6 +543,80 @@ fn same_session_permits_explicit_local_snapshots_but_not_persistence() {
     assert_eq!(bytes, [2]);
 }
 
+struct Calendar(u64);
+
+impl Emulator for Calendar {
+    const INFO: CoreInfo = Machine::INFO;
+    const RTC_BYTES: usize = 2;
+
+    fn load(_: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        Ok(Self(config.clock().unix_seconds()?))
+    }
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn av_info(&self) -> AvInfo {
+        Machine::default().av_info()
+    }
+    fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        frame.copy_rtc_from(&[
+            self.0.try_into()?,
+            frame.clock().unix_seconds()?.try_into()?,
+        ])?;
+        Ok(Step::Continue)
+    }
+}
+
+#[test]
+fn clock_is_shared_across_load_and_frames_not_rewound_on_reset() {
+    use retroflux_sdk::{FixedClock, SessionClock, UnixNanos, WallClock};
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    struct Counter(AtomicU8);
+    impl WallClock for Counter {
+        fn now(&self) -> UnixNanos {
+            UnixNanos(i128::from(self.0.fetch_add(1, Ordering::Relaxed)) * 1_000_000_000)
+        }
+    }
+
+    let mut session = NativeSession::<Calendar>::load(
+        Load::content(Content::None).clock(&SessionClock::new(Counter(AtomicU8::new(17)))),
+    )
+    .unwrap();
+    with_host(|host| {
+        for second in [18, 19] {
+            session.reset().unwrap();
+            session.step(host).unwrap();
+            let mut bytes = [0; 2];
+            session.read_rtc(host, &mut bytes).unwrap();
+            assert_eq!(bytes, [17, second]);
+        }
+    });
+    let before_epoch = SessionClock::new(FixedClock(UnixNanos(-1)));
+    assert!(
+        Load::content(Content::None)
+            .clock(&before_epoch)
+            .build::<Calendar>()
+            .is_err()
+    );
+}
+
+#[test]
+fn invalid_live_batch_leaves_the_machine_and_selection_alone() {
+    let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
+    for key in ["unknown", "increment"] {
+        assert!(
+            session
+                .set_options(&[("increment", "one"), (key, "one")])
+                .is_err()
+        );
+    }
+    with_host(|host| {
+        session.step(host).unwrap();
+        assert_eq!(session.capture_state(host).unwrap(), [2]);
+    });
+}
+
 struct Transfer;
 
 impl Emulator for Transfer {
@@ -512,7 +627,9 @@ impl Emulator for Transfer {
     fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self)
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
     fn av_info(&self) -> AvInfo {
         Machine::default().av_info()
     }

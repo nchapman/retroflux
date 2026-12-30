@@ -67,8 +67,9 @@ impl Emulator for Core {
         Ok(Step::Continue)
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.0 = Machine::default();
+        Ok(())
     }
 }
 

@@ -1,9 +1,10 @@
 //! One native pass over the fixed synthetic fixture. Lab joins and checks the passes.
 use native_{{crate}}::Core;
 use retroflux_sdk::{Content, CoreError, Step};
+use retroflux_test_host::profile as worker;
 use retroflux_test_host::{AudioCount, LatestAv, TestHost, VideoCount, bench};
 use serde_json::{Value, json};
-use std::io::{self, BufRead, Read, Write};
+use std::io;
 
 type Player = TestHost<Core, VideoCount, AudioCount, LatestAv>;
 const FRAMES: usize = 120;
@@ -37,26 +38,20 @@ fn main() -> Result<(), CoreError> {
     }
     let mode = flags.remove("--mode").ok_or("missing mode")?;
     let first: usize = flags.remove("--first").ok_or("missing first")?.parse()?;
-    if !(1..=FRAMES).contains(&first) {
-        return Err("first outside fixture".into());
-    }
-    let left = FRAMES - first + 1;
-    let count = flags
-        .remove("--frames")
-        .map(|n| n.parse())
-        .transpose()?
-        .unwrap_or(left);
+    let count = flags.remove("--frames").map(|n| n.parse()).transpose()?;
+    let window = worker::window(first, count, FRAMES)?;
+    let count = window.len();
     let repeat = flags
         .remove("--repeat")
         .map(|n| n.parse::<usize>())
         .transpose()?
         .unwrap_or(1);
-    if !flags.is_empty() || !(1..=left).contains(&count) || !(1..=1000).contains(&repeat) {
+    let repeat = worker::repeats(repeat)?;
+    if !flags.is_empty() {
         return Err("invalid profile arguments".into());
     }
     let mut input = io::stdin().lock();
-    let mut line = Vec::new();
-    input.by_ref().take(4096).read_until(b'\n', &mut line)?;
+    let line = worker::workload_line(&mut input, 4095)?;
     // Lab overlays this harness on the base, not the worktree's profile.json.
     let identity = "0".repeat(64);
     let fixture = json!({
@@ -66,22 +61,15 @@ fn main() -> Result<(), CoreError> {
             "content_id": identity, "recording_checksum": identity
         }]
     });
-    if line.last() != Some(&b'\n') || serde_json::from_slice::<Value>(&line)? != fixture {
+    if serde_json::from_slice::<Value>(&line)? != fixture {
         return Err("expected the synthetic fixture".into());
     }
     if mode == "sample" && !cfg!(feature = "profile") {
-        println!("READY");
-        io::stdout().flush()?;
-        if input.fill_buf()?.first() != Some(&b'\n') {
-            return Err("missing sampler acknowledgement".into());
-        }
-        for _ in 0..repeat {
+        return worker::sample(input, io::stdout().lock(), repeat, window.end, |_| {
             let mut host = TestHost::<Core>::load_counting(Content::None)?;
-            advance(&mut host, first - 1)?;
-            profile_window(&mut host, count)?;
-        }
-        println!("DONE");
-        return Ok(());
+            advance(&mut host, window.start)?;
+            profile_window(&mut host, count)
+        });
     }
     if !matches!(
         (mode.as_str(), cfg!(feature = "profile")),
@@ -90,7 +78,7 @@ fn main() -> Result<(), CoreError> {
         return Err("wrong build for profile mode".into());
     }
     let mut host = TestHost::<Core>::load_counting(Content::None)?;
-    advance(&mut host, first - 1)?;
+    advance(&mut host, window.start)?;
     let mut row = measure(host, count)?;
     // Discard aggregate timing. Only the independent full replay digest is needed.
     let result = bench::run::<Core>(

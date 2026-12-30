@@ -112,8 +112,9 @@ retroflux-lab suite workload --case intro --json
 
 Pipe stdout directly to the native benchmark or [register coverage runner](execution-coverage.md#replay-frozen-routes).
 **Keep the output private**: it
-contains absolute local paths. No local configuration, emulator or adapter
-is required. The selectors follow `suite run` (default: acceptance). Selecting
+contains absolute local paths. The default v1 export needs no local
+configuration. Neither version loads an emulator or adapter. The selectors
+follow `suite run` (default: acceptance). Selecting
 a live suite, including through `--all`, blocks the entire export. Lab
 validates all pins and the frozen plan for each selected suite, then checks
 each selected recording's logical checksum, length and content identity
@@ -121,7 +122,7 @@ against the lock and actual content. Exit 2 with a diagnostic on stderr and
 no workload on validation failure. Exit 0 means verified inputs, not gameplay
 parity, benchmark timings or validation of any core binary.
 
-The JSON object has `schema: "retroflux.workload.v1"`, `project` and a
+By default the JSON object has `schema: "retroflux.workload.v1"`, `project` and a
 nonempty `cases` array in suite selection and plan order. Each row contains:
 
 - `suite`, `id` (use the pair as the stable key), `group`, `mode`;
@@ -140,6 +141,51 @@ spaces; parse the JSON rather than splitting strings or evaluating shell text.
 Open inputs and recheck identities before timing if files could have changed
 since export. Use [recording replay](recordings.md) for both legacy and
 compressed inputs.
+
+### Opt in to native workload v2
+
+```sh
+retroflux-lab --local local.toml suite workload --suite base --v2 --json
+```
+
+Use `--v2` for intact arcade ZIP sets, single-file CHDs, firmware or
+single-pad recordings. Firmware requires an explicit trusted `--local` file;
+Lab reads only the plan's named files and verifies their sizes and BLAKE3
+pins before emitting anything. Without firmware you can omit `--local`.
+**Pipe this JSON only to a trusted local runner.** It contains private
+firmware paths, not firmware bytes. Never commit or publish it.
+
+For runners that require a continuing session, pass `--reject-shutdown`.
+Lab rejects the selection if any frozen reference requested shutdown, even
+on the last frame. The runner must still check its own steps.
+
+`retroflux.workload.v2` keeps the v1 row fields and adds a `native` object:
+
+- `kind` says what `content_id` identifies. `bytes` means an ordinary file;
+  `member` means the exact expanded `zip_member` selected as above. A ZIP
+  whose **whole-file** identity matches the lock is `intact_zip` instead:
+  pass the entire set as bytes, without extracting a member. `chd` means
+  hash the full file and load it by path, not into a byte buffer. This is
+  only for standalone `.chd` images, not playlists or companion files.
+  `none` means no content. Only `member` has a non-null `zip_member`.
+- `single_pad` is a boolean checked against the recording. Apply the
+  single-pad layout when true and the default layout otherwise. Explicit
+  per-port controller overrides are unsupported and block export.
+- `firmware` is an array of `{name, path, pin: {size, blake3}}` entries,
+  empty when no files are pinned. Supply the verified bytes under `name`,
+  not the source basename.
+
+In `retroflux_test_host::workload`, use `read_checked(input, project, limits,
+accept)` for v2. Accept only candidate options you will apply. Call
+`route.open_checked(retroflux_archive::read_archive_member_exact)` for
+`(Checked, Replay)` or `load_checked` for `(Checked, Vec<Frame>)`. Both
+recheck the files, recording and layout before returning. The member resolver
+receives the archive path, exact name and `max_content` expanded byte limit.
+`Checked` contains `single_pad`, `firmware` (name to bytes) and `content`:
+`CheckedContent::None`, `Bytes`, `IntactZip` or `Chd`. The latter carries a
+path; the streamed image is bounded by `max_file`, not the in-memory
+`max_content` limit. Keep files stable through core load and playback.
+Use `read`/`read_with_options` and `open`/`load` only with v1.
 
 ## Add a suite
 

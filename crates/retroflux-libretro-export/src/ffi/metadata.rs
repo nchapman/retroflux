@@ -390,7 +390,7 @@ mod tests {
         fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
             unreachable!()
         }
-        fn reset(&mut self) {
+        fn reset(&mut self) -> Result<(), CoreError> {
             unreachable!()
         }
     }

@@ -20,8 +20,11 @@ impl Emulator for Display {
         extensions: &[],
         supports_no_content: true,
     };
-    const OPTIONS: &'static [CoreOption] =
-        &[CoreOption::new("width", "Width", "2", &["4", "2"]).startup_only()];
+    const OPTIONS: &'static [CoreOption] = &[
+        CoreOption::new("width", "Width", "2", &["4", "2"]).startup_only(),
+        CoreOption::new("brightness", "Brightness", "2", &["4", "2"]),
+        CoreOption::new("contrast", "Contrast", "2", &["4", "2"]),
+    ];
 
     fn load(_: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self(
@@ -39,10 +42,25 @@ impl Emulator for Display {
             sample_rate_hz: 48000.,
         }
     }
+    fn set_options(&mut self, updates: &[retroflux_sdk::OptionUpdate]) -> Result<(), CoreError> {
+        let [brightness, contrast] = updates else {
+            return Err("expected both live values together, without width".into());
+        };
+        assert_eq!((brightness.key, contrast.key), ("brightness", "contrast"));
+        let changed = BATCHES.get() == 0;
+        for update in updates {
+            assert_eq!(update.changed(), changed);
+            assert_eq!(update.value, if self.0 == 4 { "2" } else { "4" });
+        }
+        BATCHES.set(BATCHES.get() + 1);
+        Ok(())
+    }
     fn save_ram_bytes(&self) -> usize {
         self.0 as usize
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
     fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         STEPS.set(STEPS.get() + 1);
         Ok(Step::Continue)
@@ -65,6 +83,7 @@ unsafe extern "C" {
 }
 
 thread_local! {
+    static BATCHES: Cell<u32> = const { Cell::new(0) };
     static STEPS: Cell<u32> = const { Cell::new(0) };
     static RESPONSE: Cell<(bool, Option<&'static CStr>)> = const { Cell::new((false, None)) };
 }
@@ -87,7 +106,7 @@ unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
 }
 
 #[test]
-fn frontend_selection_determines_initial_av_and_storage_without_a_live_setter() {
+fn live_notifications_are_batched_without_reapplying_startup_geometry() {
     extern "C" fn poll() {}
     // SAFETY: sole owner, static callback, no content and a live AV output.
     unsafe {
@@ -113,8 +132,11 @@ fn frontend_selection_determines_initial_av_and_storage_without_a_live_setter() 
             // A frontend can re-send every selection on a live update.
             RESPONSE.set((true, Some(if width == 4 { c"2" } else { c"4" })));
             STEPS.set(0);
+            BATCHES.set(0);
             retro_run();
-            assert_eq!(STEPS.get(), 1);
+            retro_run();
+            assert_eq!(BATCHES.get(), 2);
+            assert_eq!(STEPS.get(), 2);
             retro_get_system_av_info(&mut av);
             assert_eq!(av.geometry.base_width, width);
             retro_unload_game();

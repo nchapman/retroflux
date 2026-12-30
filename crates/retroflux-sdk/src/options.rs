@@ -2,6 +2,23 @@ use std::collections::HashSet;
 
 use crate::{AnalogAxis, AnalogStick, Button, Control, CoreError, Emulator};
 
+/// One selection in a live notification. `previous` is the last accepted
+/// frontend selection, not a value inferred from restored machine state.
+/// Equal values still matter to cores that treat updates as commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OptionUpdate {
+    pub(crate) index: usize,
+    pub key: &'static str,
+    pub previous: &'static str,
+    pub value: &'static str,
+}
+
+impl OptionUpdate {
+    pub fn changed(&self) -> bool {
+        self.previous != self.value
+    }
+}
+
 /// A static core preference representable by the legacy libretro option format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CoreOption {
@@ -126,24 +143,30 @@ pub(crate) fn validate_definitions<E: Emulator>() -> Result<(), CoreError> {
     validate_ports(E::JOYPAD_PORTS, E::INPUT_DESCRIPTORS)
 }
 
-pub(crate) fn validate_choice<E: Emulator>(key: &str, value: &str) -> Result<usize, CoreError> {
+pub(crate) fn validate_choice<E: Emulator>(
+    key: &str,
+    value: &str,
+) -> Result<(usize, &'static str), CoreError> {
     let index = E::OPTIONS
         .iter()
         .position(|option| option.key == key)
         .ok_or_else(|| format!("unknown option {key:?}"))?;
-    if !E::OPTIONS[index].values.contains(&value) {
-        return Err(format!("invalid choice {value:?} for option {key:?}").into());
-    }
-    Ok(index)
+    let selected = E::OPTIONS[index]
+        .values
+        .iter()
+        .copied()
+        .find(|&v| v == value)
+        .ok_or_else(|| format!("invalid choice {value:?} for option {key:?}"))?;
+    Ok((index, selected))
 }
 
-pub(crate) fn resolve<'a, E: Emulator>(
-    choices: &[(&str, &'a str)],
-) -> Result<Vec<(&'static str, &'a str)>, CoreError> {
+pub(crate) fn resolve<E: Emulator>(
+    choices: &[(&str, &str)],
+) -> Result<Vec<(&'static str, &'static str)>, CoreError> {
     let mut resolved: Vec<_> = E::OPTIONS.iter().map(|o| (o.key, o.default)).collect();
     let mut seen = HashSet::new();
     for &(key, value) in choices {
-        let index = validate_choice::<E>(key, value)?;
+        let (index, value) = validate_choice::<E>(key, value)?;
         if !seen.insert(index) {
             return Err(format!("duplicate option {key:?}").into());
         }

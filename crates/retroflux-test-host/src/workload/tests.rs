@@ -113,6 +113,10 @@ fn frames() -> [Frame; 2] {
 }
 
 fn fixture(filename: &str) -> (Fixture, Value) {
+    recording_fixture(filename, Some("test cart.bin"), false)
+}
+
+fn recording_fixture(filename: &str, content: Option<&str>, single_pad: bool) -> (Fixture, Value) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
         "rf-workload-{}-{}",
@@ -121,11 +125,13 @@ fn fixture(filename: &str) -> (Fixture, Value) {
     ));
     fs::create_dir(&dir).unwrap();
     let root = Fixture(dir);
-    let cart = root.0.join("test cart.bin");
-    fs::write(&cart, b"cart").unwrap();
+    let cart = content.map(|name| root.0.join(name));
+    if let Some(path) = &cart {
+        fs::write(path, b"cart").unwrap();
+    }
     let path = root.0.join(filename);
-    let id = content_id(Some(&b"cart"[..])).unwrap();
-    let mut rec = Recording::create(&path, id).unwrap();
+    let id = content_id(content.map(|_| &b"cart"[..])).unwrap();
+    let mut rec = Recording::create_with_controllers(&path, id, single_pad).unwrap();
     for frame in frames() {
         rec.push(frame).unwrap();
     }
@@ -167,7 +173,7 @@ fn streams_or_preloads_all_ports_and_rechecks_identity() {
                 "{key}"
             );
         }
-        fs::write(&route.content, b"fake").unwrap();
+        fs::write(route.content.as_ref().unwrap(), b"fake").unwrap();
         assert!(route.open(|_| unreachable!()).is_err());
         let mut changed = data.clone();
         let id = content_id(Some(&b"fake"[..])).unwrap();
@@ -221,7 +227,9 @@ fn archives_require_same_selected_member_and_bounded_expanded_bytes() {
         let routes = parse(&data).unwrap();
         let route = &routes[0];
         let (cart, inputs) = route
-            .load(|path| {
+            .load_member(|path, name, limit| {
+                assert_eq!(name, "dir/game");
+                assert_eq!(limit, LIMITS.max_content);
                 assert_eq!(path, archive);
                 Ok(("dir/game".into(), b"cart".to_vec()))
             })
@@ -245,5 +253,166 @@ fn archives_require_same_selected_member_and_bounded_expanded_bytes() {
             panic!()
         };
         assert!(!error.to_string().contains("private path"));
+    }
+}
+
+fn native_fixture(filename: &str, kind: &str, single_pad: bool) -> (Fixture, Value) {
+    let (root, mut data) = recording_fixture(
+        "movie.rfr",
+        (kind != "none").then_some(filename),
+        single_pad,
+    );
+    data["schema"] = json!("retroflux.workload.v2");
+    let row = &mut data["cases"][0];
+    row["native"] = json!({"kind":kind,"single_pad":single_pad,"firmware":[]});
+    (root, data)
+}
+
+fn checked(data: &Value) -> Result<Vec<Route>, CoreError> {
+    read_checked(data.to_string().as_bytes(), "test", LIMITS, |row| {
+        row.candidate_options.is_empty()
+    })
+}
+
+fn no_archive(_: &Path, _: &str, _: u64) -> io::Result<(String, Vec<u8>)> {
+    panic!("unexpected member resolution")
+}
+
+#[test]
+fn v2_no_content_is_distinct_from_a_missing_file() {
+    let (_root, mut data) = native_fixture("", "none", false);
+    let (boot, _) = checked(&data).unwrap()[0].open_checked(no_archive).unwrap();
+    assert!(matches!(boot.content, CheckedContent::None));
+    data["cases"][0]["native"]["kind"] = json!("bytes");
+    assert!(checked(&data).is_err());
+}
+
+#[test]
+fn v2_is_explicit_and_checks_content_kind_and_recorded_layout() {
+    let (_root, mut data) = native_fixture("cart.bin", "bytes", true);
+    assert!(parse(&data).is_err());
+    assert!(checked(&export()).is_err());
+    let routes = checked(&data).unwrap();
+    assert!(routes[0].load(|_| unreachable!()).is_err());
+    let (boot, inputs) = routes[0].load_checked(no_archive).unwrap();
+    assert_eq!(inputs, frames());
+    assert!(boot.single_pad);
+    assert!(matches!(boot.content, CheckedContent::Bytes(b) if b == b"cart"));
+    data["cases"][0]["native"]["single_pad"] = json!(false);
+    assert!(checked(&data).unwrap()[0].open_checked(no_archive).is_err());
+    for kind in ["member", "intact_zip", "chd", "none", "unknown"] {
+        data["cases"][0]["native"]["kind"] = json!(kind);
+        assert!(checked(&data).is_err());
+    }
+    data["cases"][0]["native"] = Value::Null;
+    assert!(checked(&data).is_err());
+    data["schema"] = json!("retroflux.workload.v1");
+    assert!(parse(&data).is_err());
+}
+
+#[test]
+fn v2_rechecks_whole_sets_and_streams_chds_outside_the_memory_budget() {
+    for (name, kind) in [("set.ZIP", "intact_zip"), ("game.chd", "chd")] {
+        let (root, mut data) = native_fixture(name, kind, false);
+        let path = root.0.join(name);
+        let routes = read_checked(
+            data.to_string().as_bytes(),
+            "test",
+            Limits {
+                max_content: 1,
+                ..LIMITS
+            },
+            |_| true,
+        )
+        .unwrap();
+        if kind == "chd" {
+            let (boot, _) = routes[0].open_checked(no_archive).unwrap();
+            assert!(matches!(boot.content, CheckedContent::Chd(p) if p == path));
+        } else {
+            assert!(routes[0].open_checked(no_archive).is_err());
+        }
+        let rows = checked(&data).unwrap();
+        let (boot, mut replay) = rows[0].open_checked(no_archive).unwrap();
+        assert!(!boot.single_pad);
+        assert_eq!(replay.read_frame().unwrap(), frames()[0].0);
+        if kind == "intact_zip" {
+            assert!(matches!(boot.content, CheckedContent::IntactZip(b) if b == b"cart"));
+        }
+        data["cases"][0]["zip_member"] = json!("cart.bin");
+        assert!(checked(&data).is_err());
+        for bytes in [b"fake".as_slice(), &[], &[0; 1025]] {
+            fs::write(&path, bytes).unwrap();
+            assert!(rows[0].open_checked(no_archive).is_err());
+        }
+    }
+}
+
+#[test]
+fn v2_resolver_receives_selected_name_and_limit_and_cannot_substitute_content() {
+    let (root, mut data) = native_fixture("set.zip", "member", false);
+    assert!(checked(&data).is_err());
+    data["cases"][0]["zip_member"] = json!("game.bin");
+    let routes = checked(&data).unwrap();
+    let route = &routes[0];
+    let (boot, _) = route
+        .load_checked(|path, member, limit| {
+            assert_eq!(path, root.0.join("set.zip"));
+            assert_eq!(member, "game.bin");
+            assert_eq!(limit, LIMITS.max_content);
+            Ok((member.into(), b"cart".to_vec()))
+        })
+        .unwrap();
+    assert!(matches!(boot.content, CheckedContent::Bytes(b) if b == b"cart"));
+    for (member, bytes) in [
+        ("wrong", "cart"),
+        ("game.bin", "fake"),
+        ("game.bin", "oversize"),
+    ] {
+        assert!(
+            route
+                .open_checked(|_, _, _| Ok((member.into(), bytes.into())))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn v2_rechecks_pinned_firmware_and_rejects_aliases_or_invalid_pins() {
+    let (root, mut data) = native_fixture("cart.bin", "bytes", false);
+    let path = root.0.join("private source.bin");
+    let file = json!({"name":"bios.bin", "path":path, "pin":{"size":5,"blake3":blake3::hash(b"image").to_string()}});
+    data["cases"][0]["native"]["firmware"] = json!([file]);
+    let routes = checked(&data).unwrap();
+    assert!(routes[0].open_checked(no_archive).is_err());
+    fs::write(&path, b"image").unwrap();
+    let (boot, _) = routes[0].open_checked(no_archive).unwrap();
+    for bytes in ["other", "shorter", "img"] {
+        fs::write(&path, bytes).unwrap();
+        assert!(routes[0].open_checked(no_archive).is_err());
+    }
+    assert_eq!(boot.firmware["bios.bin"], b"image");
+    let files = &mut data["cases"][0]["native"]["firmware"];
+    *files = json!([file, file]);
+    files[1]["name"] = json!("BIOS.BIN");
+    assert!(checked(&data).is_err());
+    let files = &mut data["cases"][0]["native"]["firmware"];
+    files[1]["name"] = json!("second.bin");
+    files[1]["pin"]["size"] = json!(MAX_FIRMWARE_BYTES);
+    let limits = Limits {
+        max_file: u64::MAX,
+        ..LIMITS
+    };
+    assert!(read_checked(data.to_string().as_bytes(), "test", limits, |_| true).is_err());
+    for (key, value) in [
+        ("name", json!("../bad")),
+        ("path", json!("relative")),
+        ("pin", json!({"size":0,"blake3":"0".repeat(64)})),
+        ("pin", json!({"size":1025,"blake3":"0".repeat(64)})),
+        ("pin", json!({"size":5,"blake3":"A".repeat(64)})),
+    ] {
+        let mut invalid = file.clone();
+        invalid[key] = value;
+        data["cases"][0]["native"]["firmware"] = json!([invalid]);
+        assert!(checked(&data).is_err());
     }
 }

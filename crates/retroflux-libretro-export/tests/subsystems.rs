@@ -103,7 +103,9 @@ impl Emulator for Pair {
             sample_rate_hz: 44100.,
         }
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         if let Some(right) = frame.subsystem_memory(302) {
             right[0].set(

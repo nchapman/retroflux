@@ -80,6 +80,12 @@ through validation, then be copied once into live memory.
 
 ## Decode into a preallocated candidate
 
+To generate a local trait with scalar and array implementations, use
+`retroflux_state::state_fields!(pub(crate) Field, Error, const SIZE, save, load)`.
+Use `fn size` instead of `const SIZE` for variable widths and
+[`state_slice!`](../crates/retroflux-state/src/fields.rs) for preallocated
+buffers. The port still defines index widths, optional fields and tags.
+
 If a port already has an in-place field trait, `state_record!` and `state_tags!`
 can implement it without converting the machine into owned `State` records.
 The header names the local trait, error type, size member, write method and

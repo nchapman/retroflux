@@ -119,8 +119,9 @@ impl Emulator for Machine {
             achievements: Some(false),
         }
     }
-    fn reset(&mut self) {
-        self.ram.cells()[6].set(42)
+    fn reset(&mut self) -> Result<(), CoreError> {
+        self.ram.cells()[6].set(42);
+        Ok(())
     }
     fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
         bytes[..8].copy_from_slice(&self.ram.snapshot());

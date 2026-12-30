@@ -63,8 +63,9 @@ impl Emulator for Guest {
         Ok(())
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.counter = 0;
+        Ok(())
     }
 }
 

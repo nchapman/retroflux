@@ -45,7 +45,9 @@ impl Emulator for OneShot {
         Ok(Step::Shutdown)
     }
 
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
 }
 
 #[test]
@@ -158,7 +160,9 @@ impl Emulator for Switching {
         self.mode
     }
 
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         let mut next = self.mode;

@@ -210,7 +210,8 @@ impl Emulator for Pulse {
         Ok(Step::Continue)
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.column = self.start;
+        Ok(())
     }
 }

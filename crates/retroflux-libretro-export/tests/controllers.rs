@@ -47,7 +47,9 @@ impl Emulator for Pads {
             sample_rate_hz: 48000.,
         }
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         let buttons = frame.joypad(1).0;
         LOG.with_borrow_mut(|log| {

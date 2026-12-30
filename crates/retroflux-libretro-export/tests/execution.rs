@@ -32,8 +32,9 @@ impl Emulator for Clock {
     fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self(0x1234))
     }
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.0 = 0;
+        Ok(())
     }
     fn av_info(&self) -> AvInfo {
         AvInfo {

@@ -1,7 +1,7 @@
 //! Lockstep tests of a native SDK core and its trusted export. The caller owns
 //! library loading, content, options and any process isolation.
 
-use retroflux_core::{Button, Control, Host, InputSource, SaveRam, SaveState, Session, Step};
+use retroflux_core::{Button, Control, Host, InputSource, Rtc, SaveRam, SaveState, Session, Step};
 pub use retroflux_recording::Frame;
 use retroflux_sdk::{CoreError, Emulator, MemoryMap, NativeSession, VideoGeometry};
 
@@ -89,6 +89,29 @@ pub struct Parity<E, S> {
     right: Capture,
     frame: u64,
     ram_sizes: [Option<usize>; 2],
+}
+
+struct Image {
+    state: Vec<u8>,
+    battery: Vec<u8>,
+    rtc: Vec<u8>,
+}
+
+impl Image {
+    fn verify(&self, actual: &Self, frame: u64, operation: &'static str) -> Result<(), Error> {
+        for (name, expected, observed) in [
+            ("state", &self.state, &actual.state),
+            ("battery", &self.battery, &actual.battery),
+            ("RTC", &self.rtc, &actual.rtc),
+        ] {
+            if expected != observed {
+                return Err(failed(frame, "both", operation)(format!(
+                    "{name} differs from control"
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<E: Emulator, S: Session> Parity<E, S>
@@ -247,10 +270,20 @@ where
     where
         S: SaveRam,
     {
+        self.read_battery(false)
+    }
+
+    fn read_battery(&mut self, optional: bool) -> Result<Vec<u8>, Error>
+    where
+        S: SaveRam,
+    {
         let size = self
             .export
             .save_ram_size(&mut self.right.host(&mut Frame::default()))
             .map_err(failed(self.frame, "export", "battery size"))?;
+        if optional && size == 0 && self.native.battery().is_empty() {
+            return Ok(Vec::new());
+        }
         check_memory_size(size).map_err(failed(self.frame, "export", "battery size"))?;
         self.memory(Channel::Save, |session, host| {
             let mut bytes = vec![0; size];
@@ -271,6 +304,47 @@ where
             .restore_save_ram(&mut self.right.host(&mut Frame::default()), bytes)
             .map_err(failed(self.frame, "export", "restore battery"))?;
         equal(self.frame, Channel::Save, bytes, &self.battery()?)
+    }
+
+    /// Compare live RTC bytes, independently of the machine checkpoint.
+    pub fn rtc(&mut self) -> Result<Vec<u8>, Error>
+    where
+        S: Rtc,
+    {
+        self.read_rtc(false)
+    }
+
+    fn read_rtc(&mut self, optional: bool) -> Result<Vec<u8>, Error>
+    where
+        S: Rtc,
+    {
+        let size = self
+            .export
+            .rtc_size(&mut self.right.host(&mut Frame::default()))
+            .map_err(failed(self.frame, "export", "RTC size"))?;
+        if optional && size == 0 && self.native.rtc().is_empty() {
+            return Ok(Vec::new());
+        }
+        check_memory_size(size).map_err(failed(self.frame, "export", "RTC size"))?;
+        self.memory(Channel::Rtc, |session, host| {
+            let mut bytes = vec![0; size];
+            session.read_rtc(host, &mut bytes)?;
+            Ok(bytes)
+        })
+    }
+
+    /// Write host-owned RTC data to both sessions and check the readback.
+    pub fn restore_rtc(&mut self, bytes: &[u8]) -> Result<(), Error>
+    where
+        S: Rtc,
+    {
+        self.native
+            .restore_rtc(&mut self.left.host(&mut Frame::default()), bytes)
+            .map_err(failed(self.frame, "native", "restore RTC"))?;
+        self.export
+            .restore_rtc(&mut self.right.host(&mut Frame::default()), bytes)
+            .map_err(failed(self.frame, "export", "restore RTC"))?;
+        equal(self.frame, Channel::Rtc, bytes, &self.rtc()?)
     }
 
     /// Require byte-identical machine images. Only one copy needs to be kept
@@ -317,6 +391,102 @@ where
             .map_err(failed(self.frame, "export", "restore state"))?;
         self.finish()?;
         Ok(())
+    }
+
+    fn image(&mut self) -> Result<Image, Error>
+    where
+        S: SaveState + SaveRam + Rtc,
+    {
+        Ok(Image {
+            state: self.checkpoint()?,
+            battery: self.read_battery(true)?,
+            rtc: self.read_rtc(true)?,
+        })
+    }
+
+    /// Check a format-specific, same-length corruption on both atomic adapters.
+    /// `rejected` must recognize the export's decoder refusal, not an arbitrary
+    /// host error. A successful round trip first establishes restore support.
+    /// Runs `input` twice: once uninterrupted, then again after rejection.
+    /// Leaves both sessions one emulated step ahead; [`Self::frame`] counts both.
+    pub fn rejects_corruption(
+        &mut self,
+        corrupt: impl FnOnce(&mut [u8]),
+        rejected: impl FnOnce(&S::Error) -> bool,
+        input: Frame,
+    ) -> Result<(), Error>
+    where
+        S: SaveState + SaveRam + Rtc,
+    {
+        if !E::ATOMIC_RESTORE {
+            return Err(failed(self.frame, "native", "reject state")(
+                "atomic restore not declared",
+            ));
+        }
+        let before = self.image()?;
+        let mut damaged = before.state.clone();
+        corrupt(&mut damaged);
+        if damaged == before.state {
+            return Err(failed(self.frame, "both", "reject state")(
+                "corruption did not change state bytes",
+            ));
+        }
+
+        let output = self.step(input)?;
+        let video = output.video.to_vec();
+        let audio = output.audio.to_vec();
+        let av = output.av.expect("compared by finish").to_vec();
+        let after = self.image()?;
+        if !before.battery.is_empty() {
+            self.restore_battery(&before.battery)?;
+        }
+        if !before.rtc.is_empty() {
+            self.restore_rtc(&before.rtc)?;
+        }
+        self.restore(&before.state)?;
+        before.verify(&self.image()?, self.frame, "valid round trip")?;
+
+        self.begin();
+        if self
+            .native
+            .restore_state(&mut self.left.host(&mut Frame::default()), &damaged)
+            .is_ok()
+        {
+            return Err(failed(self.frame, "native", "reject state")(
+                "accepted corrupt state",
+            ));
+        }
+        match self
+            .export
+            .restore_state(&mut self.right.host(&mut Frame::default()), &damaged)
+        {
+            Ok(()) => {
+                return Err(failed(self.frame, "export", "reject state")(
+                    "accepted corrupt state",
+                ));
+            }
+            Err(error) if !rejected(&error) => {
+                return Err(failed(self.frame, "export", "reject state")(error));
+            }
+            Err(_) => {}
+        }
+        self.finish()?;
+        before.verify(&self.image()?, self.frame, "rejection")?;
+        let frame = self.frame + 1;
+        let output = self.step(input)?;
+        for (channel, expected, observed) in [
+            (Channel::Video, video.as_slice(), output.video),
+            (Channel::Audio, &audio, output.audio),
+            (Channel::Av, &av, output.av.expect("compared by finish")),
+        ] {
+            if let Some(diff) = difference(channel, expected, observed) {
+                return Err(failed(frame, "both", "continuation")(format!(
+                    "{channel:?} differs from control: {}",
+                    diff.detail
+                )));
+            }
+        }
+        after.verify(&self.image()?, frame, "continuation")
     }
 
     /// Unload the export on the same host, reporting teardown failures.

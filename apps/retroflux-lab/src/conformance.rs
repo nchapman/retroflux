@@ -157,6 +157,10 @@ fn check(args: &ArgMatches, session: &mut LibretroSession, probe: &mut Probe) ->
         "fps": info.frames_per_second, "sample_rate_hz": info.sample_rate_hz,
         "state": capability(state.as_ref().map_or(0, Vec::len)),
         "save_ram": capability(context.save.len()), "rtc": capability(context.rtc.len()),
+        "storage_changed": {
+            "save_ram": context.save != advanced.save,
+            "rtc": context.rtc != advanced.rtc,
+        },
         "unsupported_count": unsupported.into_iter().filter(|missing| *missing).count(),
         "reset": "passed", "reload": "passed",
     }))

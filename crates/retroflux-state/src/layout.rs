@@ -5,12 +5,8 @@
 /// uses this crate's cursor and returns `Result<(), PortError>`.
 ///
 /// ```
-/// use retroflux_state::{Error, Kind, Reader, Result, Writer, state_record, state_tags};
-/// trait Field {
-///     const SIZE: usize;
-///     fn save(&self, w: &mut Writer<'_>) -> Result<()>;
-///     fn load(&mut self, r: &mut Reader<'_>) -> Result<()>;
-/// }
+/// use retroflux_state::{Error, Kind, state_fields, state_record, state_tags};
+/// state_fields!(Field, Error, const SIZE, save, load);
 /// enum Level { Low, High }
 /// state_tags!(Field, Error, const SIZE, save, load; Level { Low = 1, High = 9 });
 /// struct Gate { level: Level, connected: bool }
@@ -28,12 +24,8 @@
 /// derive them only from trusted, bounded dimensions.
 ///
 /// ```compile_fail,E0027
-/// use retroflux_state::{Error, Reader, Result, Writer, state_record};
-/// trait Field {
-///     const SIZE: usize;
-///     fn save(&self, w: &mut Writer<'_>) -> Result<()>;
-///     fn load(&mut self, r: &mut Reader<'_>) -> Result<()>;
-/// }
+/// use retroflux_state::{Error, state_fields, state_record};
+/// state_fields!(Field, Error, const SIZE, save, load);
 /// struct Device { mode: Mode, new_field: bool }
 /// enum Mode { Off }
 /// retroflux_state::state_tags!(Field, Error, const SIZE, save, load; Mode { Off = 0 });
@@ -94,12 +86,8 @@ macro_rules! state_record {
 ///
 /// Tags must be unique:
 /// ```compile_fail
-/// use retroflux_state::{Error, Reader, Result, Writer, state_tags};
-/// trait Field {
-///     const SIZE: usize;
-///     fn save(&self, w: &mut Writer<'_>) -> Result<()>;
-///     fn load(&mut self, r: &mut Reader<'_>) -> Result<()>;
-/// }
+/// use retroflux_state::{Error, state_fields, state_tags};
+/// state_fields!(Field, Error, const SIZE, save, load);
 /// enum Mode { Idle, Run }
 /// state_tags!(Field, Error, const SIZE, save, load; Mode { Idle = 0, Run = 0 });
 /// ```

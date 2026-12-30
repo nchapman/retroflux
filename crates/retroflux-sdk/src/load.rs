@@ -1,7 +1,34 @@
 use std::path::Path;
+use std::sync::Arc;
+
+use retroflux_time::{HostClock, UnixNanos, WallClock};
 
 use crate::firmware::Firmware;
 use crate::{Content, CoreError, Emulator, PathContent, SubsystemInput};
+
+/// External clock shared by a load and its sessions. The default reads system
+/// time only when requested. Not guest state: reset and restore do not rewind it.
+#[derive(Clone, Default)]
+pub struct SessionClock(Option<Arc<dyn WallClock + Send + Sync>>);
+
+impl SessionClock {
+    pub fn new(source: impl WallClock + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(source)))
+    }
+
+    /// Read once, rejecting pre-epoch times and out-of-range timestamps.
+    pub fn unix_seconds(&self) -> Result<u64, CoreError> {
+        Ok(self.now().0.div_euclid(1_000_000_000).try_into()?)
+    }
+}
+
+impl WallClock for SessionClock {
+    fn now(&self) -> UnixNanos {
+        self.0
+            .as_deref()
+            .map_or_else(|| HostClock.now(), WallClock::now)
+    }
+}
 
 /// What a host wants to boot. Copying a load shares only its inputs, never a
 /// running machine. Each use revalidates the configuration and reopens files.
@@ -10,6 +37,7 @@ use crate::{Content, CoreError, Emulator, PathContent, SubsystemInput};
 #[must_use]
 pub struct Load<'a> {
     source: Source<'a>,
+    pub(crate) clock: &'a SessionClock,
     choices: &'a [(&'a str, &'a str)],
     files: &'a [(&'a str, &'a [u8])],
 }
@@ -27,10 +55,17 @@ impl<'a> From<Content<'a>> for Load<'a> {
     }
 }
 
+pub(crate) struct Mounted<E> {
+    pub emulator: E,
+    pub regions: Vec<u32>,
+    pub options: Vec<(&'static str, &'static str)>,
+}
+
 impl<'a> Load<'a> {
     const fn new(source: Source<'a>) -> Self {
         Self {
             source,
+            clock: &SessionClock(None),
             choices: &[],
             files: &[],
         }
@@ -55,6 +90,13 @@ impl<'a> Load<'a> {
         matches!(self.source, Source::Subsystem(..))
     }
 
+    /// Share an external clock with the machine at construction and during
+    /// execution. Leave unset for system time. The session retains the source.
+    pub const fn clock(mut self, clock: &'a SessionClock) -> Self {
+        self.clock = clock;
+        self
+    }
+
     /// Replace startup overrides. Unknown or duplicate keys and undeclared
     /// values are rejected before construction. Omitted keys use defaults.
     pub const fn options(mut self, choices: &'a [(&'a str, &'a str)]) -> Self {
@@ -72,12 +114,12 @@ impl<'a> Load<'a> {
     /// decoder. Validates inputs but does not create session storage or check
     /// output capabilities. For playback use [`crate::NativeSession::load`].
     pub fn build<E: Emulator>(self) -> Result<E, CoreError> {
-        self.mount().map(|(machine, _)| machine)
+        self.mount().map(|mounted| mounted.emulator)
     }
 
     // Keep the active region IDs alongside the result: the core takes ownership
     // of the prepared slots, and missing slots must never allocate storage.
-    pub(crate) fn mount<E: Emulator>(self) -> Result<(E, Vec<u32>), CoreError> {
+    pub(crate) fn mount<E: Emulator>(self) -> Result<Mounted<E>, CoreError> {
         crate::validate_declarations::<E>()?;
         let options = crate::options::resolve::<E>(self.choices)?;
         // Explain an incompatible source before a missing BIOS obscures it.
@@ -93,6 +135,7 @@ impl<'a> Load<'a> {
         }
         let firmware = Firmware::validate(E::FIRMWARE, self.files)?;
         let config = LoadConfig {
+            clock: self.clock,
             options: &options,
             firmware,
         };
@@ -113,10 +156,18 @@ impl<'a> Load<'a> {
                     .filter(|(_, input)| !matches!(input, SubsystemInput::Missing))
                     .flat_map(|(slot, _)| slot.memory.iter().map(|region| region.id))
                     .collect();
-                return Ok((machine, regions));
+                return Ok(Mounted {
+                    emulator: machine,
+                    regions,
+                    options,
+                });
             }
         };
-        Ok((E::load(content, config)?, Vec::new()))
+        Ok(Mounted {
+            emulator: E::load(content, config)?,
+            regions: Vec::new(),
+            options,
+        })
     }
 }
 
@@ -154,9 +205,15 @@ pub enum LoadContent<'a> {
 pub struct LoadConfig<'a> {
     options: &'a [(&'static str, &'a str)],
     firmware: Firmware<'a>,
+    clock: &'a SessionClock,
 }
 
 impl<'a> LoadConfig<'a> {
+    /// Same external source as [`crate::FrameContext::clock`].
+    pub fn clock(&self) -> &SessionClock {
+        self.clock
+    }
+
     /// Selected value (including the default), or `None` for an undeclared key.
     pub fn option(&self, key: &str) -> Option<&'a str> {
         self.options

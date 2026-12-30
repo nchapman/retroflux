@@ -48,7 +48,9 @@ impl Emulator for Raster {
         SCALE.get()
     }
 
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         for next in REQUESTS.take() {

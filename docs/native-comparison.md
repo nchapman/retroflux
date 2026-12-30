@@ -163,7 +163,13 @@ fn check_export<E: Emulator>(
   pairing `System`, `Vram`, `Save` or `Rtc` with the corresponding export read.
   Both views must be nonempty and at most 16 MiB. `battery()` uses `SaveRam`
   directly; `restore_battery(bytes)` installs the same host bytes on both sides
-  and checks readback. Omit these calls on machines without those regions.
+  and checks readback. Use `rtc()` and `restore_rtc(bytes)` for the clock.
+  Omit these calls on machines without those regions.
+- For atomic cores, `rejects_corruption(corrupt, rejected, input)` takes a
+  format-aware byte edit and a predicate recognizing the export's decoder
+  refusal. It checks both refusals, state and persistent bytes, then compares
+  continuation with an uninterrupted control. This counts two inputs and
+  advances the machines by one step. Don't assume arbitrary imports are atomic.
 - `checkpoint()` compares both `SaveState` images byte for byte and keeps one
   copy. `restore()` sends those identical bytes through both restore paths,
   not a battery or clock snapshot. To check exact continuation, also restore

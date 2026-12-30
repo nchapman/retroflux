@@ -1,8 +1,8 @@
 # Clock domains and repeatable external inputs
 
 `retroflux-time` is an optional Rust library. Add a path dependency on
-`crates/retroflux-time` from the consuming crate. Nothing selects a clock,
-changes SDK behavior or decides when a device runs.
+`crates/retroflux-time` from the consuming crate. The SDK also exposes a wall clock
+service, separate from the machine's emulated time.
 
 ## Convert elapsed ticks, not calls
 
@@ -74,6 +74,21 @@ only on explicit deltas, carrying sub-nanosecond fractions. Each delta must
 fit in `u64` whole nanoseconds. Use `change_rate` at clock boundaries.
 The optional `host-clock` feature exposes `HostClock`; reading it explicitly
 uses system time, which can go backwards. Never substitute it on replay.
+
+An SDK embedder can pass a shared source to a load:
+
+```rust
+use retroflux_sdk::{Content, FixedClock, Load, SessionClock, UnixNanos};
+
+let clock = SessionClock::new(FixedClock(UnixNanos(1_700_000_000_000_000_000)));
+let load = Load::content(Content::None).clock(&clock);
+```
+
+The core reads `config.clock()` at construction and `frame.clock()` during
+execution. `unix_seconds()?` rejects dates before 1970. The default is system
+time, read only on request. The session retains the source; a reset or snapshot
+restore doesn't rewind it. Neither libretro nor a Lab workload conveys this
+injection. Use a core's deterministic clock mode for exported replay.
 
 Use `SeededBytes` for reproducible test data, not security. The same seed
 produces the same SplitMix64 byte stream regardless of read sizes. To

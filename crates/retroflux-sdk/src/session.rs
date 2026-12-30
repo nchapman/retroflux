@@ -16,6 +16,8 @@ mod states;
 /// Adapt an emulator to the runtime without a dynamic library or C callbacks.
 pub struct NativeSession<E> {
     emulator: E,
+    clock: crate::SessionClock,
+    options: Vec<(&'static str, &'static str)>,
     battery: Box<[Cell<u8>]>,
     rtc: Box<[Cell<u8>]>,
     subsystem: Vec<crate::subsystem::Storage>,
@@ -115,8 +117,13 @@ impl<E: Emulator> NativeSession<E> {
     /// }
     /// ```
     pub fn load<'a>(load: impl Into<Load<'a>>) -> Result<Self, CoreError> {
-        let (emulator, regions) = load.into().mount::<E>()?;
-        let mut session = Self::construct(emulator)?;
+        let load = load.into();
+        let crate::load::Mounted {
+            emulator,
+            regions,
+            options,
+        } = load.mount::<E>()?;
+        let mut session = Self::construct(emulator, load.clock.clone(), options)?;
         let mut remaining = 16 * 1024 * 1024;
         for id in regions {
             let size = session.emulator.subsystem_memory_bytes(id);
@@ -155,7 +162,11 @@ impl<E: Emulator> NativeSession<E> {
             .map(|region| (region.id, region.bytes.as_ref()))
     }
 
-    fn construct(emulator: E) -> Result<Self, CoreError> {
+    fn construct(
+        emulator: E,
+        clock: crate::SessionClock,
+        options: Vec<(&'static str, &'static str)>,
+    ) -> Result<Self, CoreError> {
         let mode = emulator.av_info();
         if !mode.is_valid() {
             return Err("invalid initial AV mode".into());
@@ -194,6 +205,8 @@ impl<E: Emulator> NativeSession<E> {
         let rtc = power_on_memory(rtc_bytes, |bytes| emulator.init_rtc(bytes));
         Ok(Self {
             emulator,
+            clock,
+            options,
             mode,
             video_scale,
             can_repeat: false,
@@ -338,12 +351,38 @@ impl<E: Emulator> NativeSession<E> {
     /// Unknown, invalid or startup-only choices are recoverable. Once the
     /// emulator is called, a hook failure or AV change ends the session.
     pub fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
+        self.set_options(&[(key, value)])
+    }
+
+    /// Deliver a batch in caller order. Omitted selections stay unchanged.
+    /// Validation errors reject the entire batch before calling the machine.
+    pub fn set_options(&mut self, choices: &[(&str, &str)]) -> Result<(), CoreError> {
         self.require_active()?;
-        let index = crate::options::validate_choice::<E>(key, value)?;
-        if E::OPTIONS[index].startup_only {
-            return Err(format!("option {key:?} requires a reload").into());
+        if choices.is_empty() {
+            return Ok(());
         }
-        self.with_fixed_av(|emulator| emulator.set_option(key, value))
+        let mut updates = Vec::<crate::OptionUpdate>::new();
+        for &(key, value) in choices {
+            let (index, value) = crate::options::validate_choice::<E>(key, value)?;
+            if E::OPTIONS[index].startup_only {
+                return Err(format!("option {key:?} requires a reload").into());
+            }
+            if updates.iter().any(|u| u.index == index) {
+                return Err(format!("duplicate option {key:?}").into());
+            }
+            let (key, previous) = self.options[index];
+            updates.push(crate::OptionUpdate {
+                index,
+                key,
+                previous,
+                value,
+            });
+        }
+        self.with_fixed_av(|emulator| emulator.set_options(&updates))?;
+        for update in updates {
+            self.options[update.index].1 = update.value;
+        }
+        Ok(())
     }
 
     /// Capture only machine state. Clean shutdown still permits a final capture.
@@ -435,10 +474,7 @@ impl<E: Emulator> NativeSession<E> {
     /// Reset the machine, retaining loaded content. A terminated session must be reloaded.
     pub fn reset(&mut self) -> Result<(), CoreError> {
         self.require_active()?;
-        self.with_fixed_av(|emulator| {
-            emulator.reset();
-            Ok(())
-        })?;
+        self.with_fixed_av(E::reset)?;
         self.state = State::NeedsConfiguration;
         Ok(())
     }
@@ -535,6 +571,7 @@ impl<E: Emulator> NativeSession<E> {
             self.can_repeat = false;
         }
         let mut frame = FrameContext {
+            clock: &self.clock,
             execution,
             mode: &mut self.mode,
             can_repeat: &mut self.can_repeat,

@@ -62,9 +62,10 @@ impl Emulator for Counter {
         &self.tiles
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.work.fill(0);
         self.tiles.fill(0);
+        Ok(())
     }
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {

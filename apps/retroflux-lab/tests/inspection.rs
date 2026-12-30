@@ -16,7 +16,9 @@ impl Emulator for Board {
     fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self)
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
     fn av_info(&self) -> AvInfo {
         AvInfo {
             geometry: Geometry {

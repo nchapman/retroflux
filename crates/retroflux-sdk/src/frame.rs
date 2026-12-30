@@ -43,8 +43,46 @@ impl<P: 'static> RendererAccess<'_, P> {
     }
 }
 
+/// Optional delivery cache for one (port, motor) pair. Keep this outside
+/// guest snapshots. A new motor is idle; invalidate it on reset and restore.
+#[derive(Clone, Copy, Debug)]
+pub struct MotorState(Option<u16>);
+
+impl Default for MotorState {
+    fn default() -> Self {
+        Self(Some(0))
+    }
+}
+
+impl MotorState {
+    /// Forget the last submission, including a successful stop.
+    pub fn invalidate(&mut self) {
+        self.0 = None;
+    }
+
+    /// The last acknowledged request, not a measurement of physical output.
+    pub fn acknowledged(&self) -> Option<u16> {
+        self.0
+    }
+
+    /// Submit changes on retained frames. An unconfirmed request must not
+    /// suppress the next one, even if the next strength returns to zero.
+    pub fn submit(
+        &mut self,
+        frame: &mut FrameContext<'_>,
+        port: u32,
+        motor: crate::RumbleMotor,
+        strength: u16,
+    ) {
+        if frame.execution().phase == crate::ExecutionPhase::Retained && self.0 != Some(strength) {
+            self.0 = frame.set_rumble(port, motor, strength).then_some(strength);
+        }
+    }
+}
+
 /// Frame-scoped services. Input is already polled and stays stable for this call.
 pub struct FrameContext<'a> {
+    pub(crate) clock: &'a crate::SessionClock,
     pub(crate) execution: crate::Execution,
     pub(crate) mode: &'a mut AvInfo,
     pub(crate) work_generation: &'a mut Option<Generation>,
@@ -167,6 +205,11 @@ impl FrameContext<'_> {
         }
     }
 
+    /// External wall time. Sample explicitly, not as an emulation timer.
+    pub fn clock(&self) -> &crate::SessionClock {
+        self.clock
+    }
+
     /// Battery-backed bytes shared with the frontend between frames.
     pub fn save_ram(&self) -> &[Cell<u8>] {
         self.battery
@@ -187,22 +230,22 @@ impl FrameContext<'_> {
 
     /// Read all save RAM into `dst`. A length mismatch leaves `dst` unchanged.
     pub fn copy_save_ram_into(&self, dst: &mut [u8]) -> Result<(), &'static str> {
-        copy_into(self.save_ram(), dst)
+        read_cells(self.save_ram(), dst)
     }
 
     /// Replace all save RAM. A length mismatch leaves save RAM unchanged.
     pub fn copy_save_ram_from(&self, src: &[u8]) -> Result<(), &'static str> {
-        copy_from(self.save_ram(), src)
+        write_cells(self.save_ram(), src)
     }
 
     /// Read all RTC bytes into `dst`. A length mismatch leaves `dst` unchanged.
     pub fn copy_rtc_into(&self, dst: &mut [u8]) -> Result<(), &'static str> {
-        copy_into(self.rtc(), dst)
+        read_cells(self.rtc(), dst)
     }
 
     /// Replace all RTC bytes. A length mismatch leaves the RTC unchanged.
     pub fn copy_rtc_from(&self, src: &[u8]) -> Result<(), &'static str> {
-        copy_from(self.rtc(), src)
+        write_cells(self.rtc(), src)
     }
 
     /// Apply a complete mode now. Update the machine's AV info only on success.
@@ -391,7 +434,8 @@ impl Drop for FrameContext<'_> {
     }
 }
 
-fn copy_into(cells: &[Cell<u8>], dst: &mut [u8]) -> Result<(), &'static str> {
+/// Read a whole persistent region or subslice. On length mismatch, write nothing.
+pub fn read_cells(cells: &[Cell<u8>], dst: &mut [u8]) -> Result<(), &'static str> {
     if cells.len() != dst.len() {
         return Err("destination length does not match persistent storage");
     }
@@ -401,7 +445,8 @@ fn copy_into(cells: &[Cell<u8>], dst: &mut [u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn copy_from(cells: &[Cell<u8>], src: &[u8]) -> Result<(), &'static str> {
+/// Publish a whole persistent region or subslice. On length mismatch, write nothing.
+pub fn write_cells(cells: &[Cell<u8>], src: &[u8]) -> Result<(), &'static str> {
     if cells.len() != src.len() {
         return Err("source length does not match persistent storage");
     }

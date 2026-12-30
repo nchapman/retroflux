@@ -1,7 +1,8 @@
 # Read frozen inputs in a native core tool
 
 Pipe a trusted [Lab workload v1 export](projects.md#export-inputs-for-a-native-benchmark)
-directly to the tool. **Keep the JSON private.** It names absolute local
+directly to the tool. For firmware, single-pad input, intact ZIP sets and
+path-backed CHDs use [v2](projects.md#opt-in-to-native-workload-v2) instead. **Keep the JSON private.** It names absolute local
 files. Report routes by `suite` and `id`, never by path or archive member.
 Lab verifies the private locks; `retroflux_test_host::workload` checks the
 selection and rechecks the inputs on disk. It doesn't authenticate arbitrary
@@ -53,20 +54,21 @@ also rejects mixed groups, wrong modes and missing or extra cases.
 
 ```rust
 for route in &routes {
-    let (rom, frames) = route.load(|path| retroflux_libretro::read_archive_member(path, &[]))?;
+    let (rom, frames) = route.load_member(retroflux_archive::read_archive_member_exact)?;
     // Pass &rom and &frames to the native runner before loading the next route.
 }
 ```
 
 The archive resolver belongs to the caller. It must safely select exactly one
 member and bound decompression **before** returning `(String, Vec<u8>)`.
-Match Lab's `--zip-extension` filters, e.g. `&["gb".into(), "gbc".into()]`
-instead of `&[]`. Raw cartridges bypass the resolver. The host checks the
+The resolver receives the path, exact verified name and expanded byte limit.
+Don't repeat extension selection or guess by hash. Raw cartridges bypass
+the resolver. The host checks the
 member name, size and cartridge identity, verifies the recording against
 that cartridge and compares its encoding, logical checksum and frame count
 to the export. The port still checks the actual machine mode.
 
-`load` returns all `retroflux_recording::Frame` values in order, including
+`load_member` returns all `retroflux_recording::Frame` values in order, including
 all four players and both analog sticks. Load before timing. For streaming,
-`route.open(resolver)?` returns `(Vec<u8>, retroflux_recording::Replay)`
+`route.open_member(resolver)?` returns `(Vec<u8>, retroflux_recording::Replay)`
 positioned at the first step instead. Neither method runs a core.

@@ -45,7 +45,11 @@ Run `mise run sdk:graphics` on macOS or Linux with matching devices.
    and send stereo frames with `frame.write_audio(&samples)?`. `Xrgb1555`
    also takes `u16` words; `Xrgb8888` takes `u32`. Dimensions and pitch
    come from the array type.
-4. Implement `reset` to restore machine state with the same content. Test with
+4. Implement `fn reset(&mut self) -> Result<(), CoreError>` to reset the
+   same content. Report failures immediately: the SDK ends the session.
+   The exporter requests shutdown because
+   [libretro reset has no return value](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/runloop.c#L12954-L12980).
+   Test with
    a bounded number of frames. Run `mise exec -- cargo test -p <package>` once
    to update the lockfile after adding a package, then `mise run check`.
 
@@ -241,7 +245,11 @@ in an emulator.
   snapshots. `frame.rtc()` works the same way. Native hosts can pair `SaveRam`
   and `Rtc` with `GameFiles::ram` and `GameFiles::rtc`, after `SaveFolders::game`
   names the files and `GameFiles::claim` confirms which game owns them. The exporter exposes
-  stable pointers for each nonempty region until unload.
+  stable pointers for each nonempty region until unload. Import external edits
+  before running the guest. For a whole region use `frame.copy_save_ram_into`
+  and `frame.copy_save_ram_from`; for subslices use `read_cells(cells, dst)`
+  and `write_cells(cells, src)`. Each transfer checks lengths before copying.
+  To supply wall time separately, see [session clocks](docs/time.md#control-external-observations).
 - **Discs.** Set `DISC_CONTROL` to `DiscControl::Fixed` for switching and
   initial insertion or `DiscControl::Editable` for [playlist edits](docs/sdk-discs.md).
   Implement `disc_drive()` for loads with media. Native hosts can check
@@ -320,6 +328,13 @@ in an emulator.
   selection alone for a missing response. Startup-only changes wait for the
   next load. Direct native requests reject invalid values.
 
+  `NativeSession::set_options` validates the complete batch before delivery.
+  Override `Emulator::set_options` to coalesce work. The default forwards
+  each selection to `set_option`, including repetitions. The exporter reads
+  all keys on [one global notification](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/runloop.c#L2675-L2727).
+  `OptionUpdate::changed()` compares with the last frontend selection,
+  not the restored machine. Don't discard retries for command-like settings.
+
 - **Input and region.** Declare `INPUT_DESCRIPTORS` for control labels. The
   default `region()` is `Region::Ntsc`; override it for PAL machines. Timing
   always comes from `av_info()`, not the region.
@@ -339,8 +354,11 @@ in an emulator.
   must preserve the mode; queue changes for the next frame.
 - **Controller rumble.** `frame.set_rumble(port, RumbleMotor::Weak, strength)`
   or `RumbleMotor::Strong` sets one motor on a zero-based port. Strength is
-  a `u16` from 0 (stop) to 65535 (full). A false result means the request
-  was not accepted. Never make guest execution depend on it. Hosts opt in
+  a `u16` from 0 (stop) to 65535 (full). False means unconfirmed:
+  [RetroArch can queue a change before returning a previous result](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/input/input_driver.c#L10820-L10876).
+  Use one `MotorState` per motor to suppress repeats and retry on the next
+  `submit`. Invalidate it on reset and restore; never serialize this host cache.
+  Never make guest execution depend on the answer. Hosts opt in
   through `AvSink`, and must silence active motors on pause and teardown.
   The export negotiates libretro's rumble interface. For bounded tests,
   `TestHost::load` records requests in `host.av.rumble()`.

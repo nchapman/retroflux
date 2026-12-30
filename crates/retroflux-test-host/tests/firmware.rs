@@ -47,7 +47,9 @@ impl Emulator for Tone {
         frame.write_audio_pairs(&[[self.0, self.0]])?;
         Ok(Step::Continue)
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
 }
 
 const NOTE: Content<'_> = Content::Bytes(&[3]);

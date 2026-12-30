@@ -95,13 +95,7 @@ struct Machine<E> {
 
 impl<E: Emulator> Machine<E> {
     fn load(content: Game<'_>, callbacks: &Callbacks, geometry: VideoGeometry) -> Option<Self> {
-        let mut choices = Vec::new();
-        callbacks
-            .read_options::<E>(|option, value| {
-                choices.push((option.key, value));
-                Ok(())
-            })
-            .ok()?;
+        let choices = callbacks.read_options::<E>(false);
         let session = callbacks.load_session::<E>(content, &choices)?;
         let av = session.av_info();
         let Some(geometry) = geometry.scaled(session.video_scale()) else {
@@ -875,14 +869,9 @@ impl<E: Emulator> Export<E> {
                 machine.frame = machine.frame.wrapping_add(1);
             }
             if state.callbacks.options_updated()
-                && state
-                    .callbacks
-                    .read_options::<E>(|option, value| {
-                        if option.startup_only {
-                            return Ok(());
-                        }
-                        machine.session.set_option(option.key, value)
-                    })
+                && machine
+                    .session
+                    .set_options(&state.callbacks.read_options::<E>(true))
                     .is_err()
             {
                 self.failed.store(true, Relaxed);

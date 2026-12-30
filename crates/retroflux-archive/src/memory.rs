@@ -35,7 +35,7 @@ pub(super) fn left(available: Option<u64>, size: u64) -> io::Result<Option<u64>>
 }
 
 /// Read exactly `size` bytes, reaching the end so that decoders check them.
-pub(super) fn read(mut reader: impl Read, size: u64) -> io::Result<Vec<u8>> {
+pub fn read(mut reader: impl Read, size: u64) -> io::Result<Vec<u8>> {
     left(available(), size)?;
     let mut data = Vec::new();
     data.try_reserve_exact(usize::try_from(size).map_err(|_| not_enough(size))?)

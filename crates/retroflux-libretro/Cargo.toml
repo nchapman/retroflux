@@ -16,9 +16,7 @@ gpu = ["dep:objc2", "dep:objc2-metal", "dep:objc2-core-foundation", "dep:objc2-i
 [dependencies]
 libloading.workspace = true
 thiserror.workspace = true
-zip.workspace = true
-sevenz-rust2.workspace = true
-zstd.workspace = true
+retroflux-archive.workspace = true
 retroflux-core.workspace = true
 retroflux-libretro-sys.workspace = true
 
@@ -48,6 +46,8 @@ objc2-io-surface = { version = "0.3", optional = true }
 
 [dev-dependencies]
 pollster.workspace = true
+zip.workspace = true
+zstd.workspace = true
 sevenz-rust2 = { workspace = true, features = ["compress"] }
 
 [build-dependencies]

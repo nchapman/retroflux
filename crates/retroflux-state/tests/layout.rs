@@ -1,13 +1,29 @@
-use retroflux_state::{Error, Kind, Reader, Writer, state_record, state_tags};
+use retroflux_state::{
+    Error, Kind, Reader, Writer, state_fields, state_record, state_slice, state_tags,
+};
 
 mod fixed {
     use super::*;
     use retroflux_state::Result;
 
-    trait Field {
-        const SIZE: usize;
-        fn save(&self, dst: &mut Writer<'_>) -> Result<()>;
-        fn load(&mut self, src: &mut Reader<'_>) -> Result<()>;
+    state_fields!(Field, Error, const SIZE, save, load);
+
+    #[test]
+    fn nested_arrays_match_owned_state_bytes() -> Result<()> {
+        let samples = [[-2i16, 0x1234], [0, i16::MIN]];
+        let mut expected = [0; <[[i16; 2]; 2] as Field>::SIZE];
+        retroflux_state::encode(&samples, &mut expected)?;
+        let mut bytes = [0; 8];
+        let mut writer = Writer::new(&mut bytes);
+        samples.save(&mut writer)?;
+        writer.finish()?;
+        assert_eq!(bytes, expected);
+        let mut candidate = [[0i16; 2]; 2];
+        let mut reader = Reader::new(&expected);
+        candidate.load(&mut reader)?;
+        reader.finish()?;
+        assert_eq!(candidate, samples);
+        Ok(())
     }
 
     impl Field for usize {
@@ -82,11 +98,8 @@ mod loaded {
     use super::*;
     type Failure = Box<dyn std::error::Error>;
     type Result<T> = std::result::Result<T, Failure>;
-    trait Field {
-        fn size(&self) -> usize;
-        fn put(&self, dst: &mut Writer<'_>) -> Result<()>;
-        fn read_field(&mut self, src: &mut Reader<'_>) -> Result<()>;
-    }
+    state_fields!(Field, Failure, fn size, put, read_field);
+
     impl Field for usize {
         fn size(&self) -> usize {
             4
@@ -100,16 +113,47 @@ mod loaded {
         }
     }
     impl Field for Vec<u8> {
-        fn size(&self) -> usize {
-            self.len()
-        }
-        fn put(&self, dst: &mut Writer<'_>) -> Result<()> {
-            Ok(dst.bytes(self)?)
-        }
-        fn read_field(&mut self, src: &mut Reader<'_>) -> Result<()> {
-            Ok(src.bytes_into(self)?)
-        }
+        state_slice!(Field, Failure, fn size, put, read_field; u8);
     }
+    impl<T: Field> Field for Box<[T]> {
+        state_slice!(Field, Failure, fn size, put, read_field; T);
+    }
+    impl<T: Field, const N: usize> Field for Box<[T; N]> {
+        state_slice!(Field, Failure, fn size, put, read_field; T);
+    }
+
+    #[test]
+    fn runtime_arrays_sum_actual_widths_without_length_prefixes() -> Result<()> {
+        let mut rows = [vec![], vec![0u8; 3], vec![0u8; 1]];
+        let mut words: Box<[i16]> = vec![0; 2].into_boxed_slice();
+        let bytes = [1, 2, 3, 4, 0xfe, 0xff, 0x34, 0x12];
+        let mut reader = Reader::new(&bytes);
+        rows.read_field(&mut reader)?;
+        words.read_field(&mut reader)?;
+        reader.finish()?;
+        assert_eq!(rows, [vec![], vec![1, 2, 3], vec![4]]);
+        assert_eq!(*words, [-2, 0x1234]);
+        let mut output = vec![0; rows.size() + words.size()];
+        let mut writer = Writer::new(&mut output);
+        rows.put(&mut writer)?;
+        words.put(&mut writer)?;
+        writer.finish()?;
+        assert_eq!(output, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn short_byte_blocks_are_not_partially_copied() {
+        let mut block = Box::new([9u8; 3]);
+        let mut reader = Reader::new(&[1, 2]);
+        let err = block.read_field(&mut reader).unwrap_err();
+        assert_eq!(err.to_string(), "byte 0: need 3 bytes, 2 left");
+        assert_eq!(*block, [9; 3]);
+        let mut output = [0; 2];
+        assert!(block.put(&mut Writer::new(&mut output)).is_err());
+        assert_eq!(output, [0; 2]);
+    }
+
     enum Side {
         Left,
         Right,

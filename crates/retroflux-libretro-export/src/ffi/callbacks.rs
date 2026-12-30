@@ -8,7 +8,7 @@ use retroflux_core::{
     AudioSink, AvInfo, AvSink, Control, Device, InputSource, PixelFormat, RumbleMotor,
     StereoSample, VideoFrame, VideoSink,
 };
-use retroflux_sdk::{CoreError, CoreOption, Emulator};
+use retroflux_sdk::{CoreOption, Emulator};
 
 use super::hardware::Hardware;
 use crate::{VideoGeometry, sys};
@@ -133,12 +133,10 @@ impl Callbacks {
             })
     }
 
-    pub fn read_options<E: Emulator>(
-        &self,
-        mut apply: impl FnMut(&CoreOption, &'static str) -> Result<(), CoreError>,
-    ) -> Result<(), CoreError> {
+    pub fn read_options<E: Emulator>(&self, live: bool) -> Vec<(&'static str, &'static str)> {
+        let mut choices = Vec::new();
         let Some(env) = self.environment else {
-            return Ok(());
+            return choices;
         };
         for (option, (key, _)) in E::OPTIONS.iter().zip(&self.strings) {
             let mut query = sys::retro_variable {
@@ -161,10 +159,14 @@ impl Callbacks {
                     .copied()
                     .find(|choice| choice.as_bytes() == value.to_bytes())
                     .unwrap_or(option.default);
-                apply(option, selection)?;
+                // Read even startup-only keys: GET_VARIABLE acknowledges the
+                // frontend's global update flag (RetroArch 4e439082, runloop.c).
+                if !live || !option.startup_only {
+                    choices.push((option.key, selection));
+                }
             }
         }
-        Ok(())
+        choices
     }
 
     pub fn negotiate(&self, format: PixelFormat) -> bool {
@@ -271,19 +273,20 @@ impl AvSink for &Bridge<'_> {
             RumbleMotor::Strong => sys::RETRO_RUMBLE_STRONG,
         };
         // SAFETY: negotiated owner-thread callback with scalar arguments only.
-        if !unsafe { set(port, effect, strength) } {
-            return false;
-        }
-        // Even if the callback reentered and failed the export, silence any
-        // motor it just started when the outer call handles that failure.
+        let accepted = unsafe { set(port, effect, strength) };
+        // RetroArch 4e439082 input_set_rumble_state_inst queues the new value
+        // before reporting the previous driver result. Even an unconfirmed
+        // start (or a reentrant failure) may need a stop at the next boundary.
         let mut active = self.cb.active_motors.borrow_mut();
         let key = (port, effect);
         if strength == 0 {
-            active.retain(|&motor| motor != key);
+            if accepted {
+                active.retain(|&motor| motor != key);
+            }
         } else if !active.contains(&key) {
             active.push(key);
         }
-        !self.failed.load(Relaxed)
+        accepted && !self.failed.load(Relaxed)
     }
 
     fn configure(&mut self, info: AvInfo) -> bool {

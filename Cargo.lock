@@ -2913,6 +2913,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-archive"
+version = "0.2.0"
+dependencies = [
+ "sevenz-rust2",
+ "tempfile",
+ "zip",
+ "zstd",
+]
+
+[[package]]
 name = "retroflux-audio"
 version = "0.2.0"
 dependencies = [
@@ -3129,6 +3139,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "pollster",
  "raw-window-handle",
+ "retroflux-archive",
  "retroflux-core",
  "retroflux-gpu",
  "retroflux-graphics",
@@ -3250,6 +3261,7 @@ dependencies = [
  "blake3",
  "bytemuck",
  "retroflux-core",
+ "retroflux-time",
  "serde",
 ]
 

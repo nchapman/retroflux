@@ -268,13 +268,13 @@ diagnostic core, not external games or a paired RetroArch run.
   follows the same rule: only `block_extract` prevents extraction, even if the
   core lists the archive's extension. Compare
   `libretro-common/file/archive_file_7z.c:192–245` (open and extract by
-  index) with our [7z decoder](../crates/retroflux-libretro/src/content/seven_zip.rs).
+  index) with our [7z decoder](../crates/retroflux-archive/src/seven_zip.rs).
   Retroflux selects the first matching file, in the order of
-  `content_archive_choose_name`, before decoding its block and streams only
+  [`content_archive_choose_name`](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/tasks/task_content.c#L1311-L1335), before decoding its block and streams only
   that file to the host.
 - **Zstandard.** RetroArch [5ebd916](https://github.com/libretro/RetroArch/blob/5ebd91638e0570a974509cb881c52ff4e85e222d/libretro-common/file/archive_file_zstd.c)
   treats `.zst` as a one-member archive, names the member by removing the
-  suffix and rejects frames without a stated size. Our [decoder](../crates/retroflux-libretro/src/content/zstandard.rs)
+  suffix and rejects frames without a stated size. Our [decoder](../crates/retroflux-archive/src/zstandard.rs)
   does the same. We also select cores by the original extension.
   Extracted files from every archive format keep the member's filename, as in
   RetroArch's `file_archive_extract_cb` (`libretro-common/file/archive_file.c`).
