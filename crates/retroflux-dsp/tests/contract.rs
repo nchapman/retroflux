@@ -121,6 +121,23 @@ fn wrapped_batch_is_submitted_once_even_on_failure() {
 }
 
 #[test]
+fn truncate_keeps_the_oldest_pairs_at_every_split() {
+    for count in (0..=5).chain([usize::MAX]) {
+        let mut queue = StereoQueue::<5>::default();
+        queue.truncate(count);
+        assert!(queue.is_empty());
+        for i in 0..8 {
+            queue.push_latest([i, -i]);
+        }
+        queue.truncate(count);
+        let expected = (3..8).take(count).map(|i| [i, -i]);
+        assert!(queue.iter().copied().eq(expected));
+        queue.truncate(usize::MAX);
+        assert_eq!(queue.len(), count.min(5));
+    }
+}
+
+#[test]
 fn overflow_wrap_and_partial_drain_keep_stereo_order() {
     let mut queue = StereoQueue::<3>::default();
     for i in 1..=3 {

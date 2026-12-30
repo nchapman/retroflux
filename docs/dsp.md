@@ -73,6 +73,26 @@ clock speeds and synthetic data limit this result to choosing the PSX staging
 experiment. It is **not** an end-to-end speedup. Private per-port timing
 and allocation counts are not measured here. Frozen results follow below.
 
+## Discarding speculative output
+
+`StereoQueue::drain(n)` removes the oldest `n` pairs. `truncate(n)` keeps
+those pairs and discards everything newer, even if the retained audio wraps
+across both slices. A count at or above the length keeps everything. Neither
+operation changes the queue's capacity.
+
+Dreamcast's sound worker can run ahead. At rollback the port subtracts
+already drained frames from the count at the mark, truncates the live queue
+and replays the remaining ticks. It limits speculation to available space:
+truncation can't recover a frame already evicted by `push_latest`. The mark,
+clock, overflow rule and serialization order stay in the port. Don't apply
+this to GB's saved FIFO or SNES and PSX's whole-batch submissions.
+
+The [allocation test](../crates/retroflux-dsp/tests/truncate.rs) runs alone
+so the process-wide counter only measures truncation and refill. The former
+collect, clear and reinsert sequence allocated and freed a temporary vector
+for this wrapped prefix. The in-place operation did neither. This is not an
+allocation count for cloning a sound device or an entire emulator frame.
+
 ## DSP performance gate
 
 ```sh

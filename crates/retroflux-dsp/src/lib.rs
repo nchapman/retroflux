@@ -94,6 +94,12 @@ impl<const N: usize> StereoQueue<N> {
         self.0.clear();
     }
 
+    /// Keep the oldest `count` pairs in place, discarding any newer ones.
+    /// Does nothing if fewer pairs are queued.
+    pub fn truncate(&mut self, count: usize) {
+        self.0.truncate(count);
+    }
+
     /// Borrow the head followed by the wrapped tail without copying.
     pub fn as_slices(&self) -> (&[[i16; 2]], &[[i16; 2]]) {
         self.0.as_slices()
