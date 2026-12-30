@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Native memory:** Replace `session.memory_layout()?` with
+  `let map = session.memory_map()?;`. Resolve on the map; read through
+  `map.view(&session)?`. Use `view.backing(index)` instead of `session.memory_source`.
+  The core hook is unchanged. [Live RAM](docs/sdk-memory.md) now takes precedence
+  in native compare, parity and seek.
+- **Snapshot restrictions:** `SameSession` no longer allows persistent `SaveState`,
+  seek indexing or fresh-load restore checks. Use [in-place snapshots](docs/sdk-execution.md)
+  on the originating session.
+- [Conformance checks](docs/conformance.md) now accept file and subsystem
+  loads, verify component saves and reject incompatible AV modes before restore.
 - **SDK migration:** Replace `DISC_CONTROL: bool` and `DISC_EDITS` with
   `const DISC_CONTROL: DiscControl = DiscControl::Fixed;` for switching,
   `DiscControl::Editable` for edits, or omit it for no drive. Native sessions

@@ -17,35 +17,46 @@
 //! }
 //! ```
 
+mod persistence;
 mod probe;
 
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::marker::PhantomData;
+use std::path::Path;
 
+use persistence::copy;
 pub use retroflux_compare::Channel;
 use retroflux_compare::{capture::Capture, difference};
-use retroflux_core::{MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session};
+use retroflux_core::{MAX_STATE_BYTES, SaveState, Session};
 pub use retroflux_recording::Frame;
 use retroflux_sdk::{
     Content, CoreError, Emulator, Execution, ExecutionPhase, LiveMemory, MemoryLayout,
-    NativeSession, ObservedEmulator, StateContext, StateSupport, Step,
+    NativeSession, ObservedEmulator, StateContext, StatePortability, StateSupport, Step,
+    SubsystemInput,
 };
 
 /// The expected machine immediately after reset, before replaying the suffix.
 #[derive(Clone, Copy, Debug)]
 pub enum Reset {
-    /// A new load with the pre-reset battery and RTC bytes.
+    /// A new load with the pre-reset persistent storage.
     KeepPersistence,
     /// The uninterrupted machine (a declared no-op reset).
     Unchanged,
 }
 
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Content(Content<'a>),
+    Path(&'a Path),
+    Subsystem(u32, &'a [SubsystemInput<'a>]),
+}
+
 /// Each check starts independent sessions with identical content, options and firmware.
 /// Frame zero is load; frame N is the boundary after N inputs. Empty scripts and
 /// shutdown before the last input are errors. Only the first failure is returned.
+#[must_use = "select a conformance check to run"]
 pub struct Checks<'a, E> {
-    content: Content<'a>,
+    source: Source<'a>,
     frames: &'a [Frame],
     options: &'a [(&'a str, &'a str)],
     firmware: &'a [(&'a str, &'a [u8])],
@@ -56,8 +67,22 @@ pub struct Checks<'a, E> {
 
 impl<'a, E: Emulator> Checks<'a, E> {
     pub fn new(content: Content<'a>, frames: &'a [Frame]) -> Self {
+        Self::from_source(Source::Content(content), frames)
+    }
+
+    /// Reopen an absolute full-path image independently for each load.
+    pub fn from_path(path: &'a Path, frames: &'a [Frame]) -> Self {
+        Self::from_source(Source::Path(path), frames)
+    }
+
+    /// Load slots in declaration order, reopening each path on every load.
+    pub fn from_subsystem(id: u32, inputs: &'a [SubsystemInput<'a>], frames: &'a [Frame]) -> Self {
+        Self::from_source(Source::Subsystem(id, inputs), frames)
+    }
+
+    fn from_source(source: Source<'a>, frames: &'a [Frame]) -> Self {
         Self {
-            content,
+            source,
             frames,
             options: &[],
             firmware: &[],
@@ -81,7 +106,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
     }
 
     /// Require nonempty, stable memory observations at load and every boundary.
-    /// Only System, Vram, Save and Rtc are valid. Battery and RTC are compared
+    /// Only System, Vram, Save and Rtc are valid. All persistent regions are compared
     /// whenever present, even if not explicitly required.
     pub fn memory(mut self, channels: &'a [Channel]) -> Self {
         self.memory = channels;
@@ -118,9 +143,12 @@ impl<'a, E: Emulator> Checks<'a, E> {
         self.run("reset", Some((at, Change::Reset(expected))), Machine::step)
     }
 
-    /// Resume a fresh load from machine, battery and RTC snapshots taken after
+    /// Resume a fresh load from machine and persistence snapshots taken after
     /// `at` inputs. Compare against uninterrupted execution through the suffix.
     pub fn restore(&self, at: usize) -> Result<(), CoreError> {
+        if E::STATE_PORTABILITY == StatePortability::SameSession {
+            return Err("restore: SameSession states cannot be restored on a fresh load".into());
+        }
         self.run("restore", Some((at, Change::Restore)), Machine::step)
     }
 
@@ -149,7 +177,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
     }
 
     /// Restore the machine at `at` in place after advancing to `newer`. Require
-    /// a change in battery or RTC and compare against the earlier machine with
+    /// a change in persistent storage and compare against the earlier machine with
     /// the newer storage, replaying the suffix from `at`.
     pub fn restore_with_newer_persistence(&self, at: usize, newer: usize) -> Result<(), CoreError> {
         if newer <= at || newer > self.frames.len() {
@@ -184,7 +212,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
         if at >= self.frames.len() {
             return Err("rejects_corruption: need at least one input after the edit".into());
         }
-        let mut checks = Checks::<probe::Probe<E>>::new(self.content, self.frames)
+        let mut checks = Checks::<probe::Probe<E>>::from_source(self.source, self.frames)
             .options(self.options)
             .firmware(self.firmware)
             .memory(self.memory);
@@ -198,6 +226,11 @@ impl<'a, E: Emulator> Checks<'a, E> {
                 context,
                 corrupt: corrupt.take(),
                 views: &machine.views,
+                subsystem: machine
+                    .session
+                    .subsystem_memory()
+                    .map(|(id, bytes)| (id, copy(bytes)))
+                    .collect(),
             };
             machine
                 .session
@@ -307,6 +340,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
                         return Err(format!("shutdown at prediction frame {frame}").into());
                     }
                 }
+                right.check_restore_mode(left, "prediction ended in")?;
                 right
                     .session
                     .unserialize_for(StateContext::Rollback, &state)?;
@@ -320,7 +354,8 @@ impl<'a, E: Emulator> Checks<'a, E> {
                 }
             }
             Change::Rewind(newer) => {
-                let state = right.state()?;
+                let mut state = vec![0; right.session.state_bytes()];
+                right.session.serialize(&mut state)?;
                 for index in at..newer {
                     let mut input = self.frames[index];
                     right.capture.begin();
@@ -331,19 +366,18 @@ impl<'a, E: Emulator> Checks<'a, E> {
                         return Err(format!("shutdown advancing to frame {}", index + 1).into());
                     }
                 }
-                if left.session.battery() == right.session.battery()
-                    && left.session.rtc() == right.session.rtc()
-                {
-                    return Err("neither battery nor RTC changed".into());
+                right.check_restore_mode(left, "advance ended in")?;
+                if !left.copy_persistence(&right.session)? {
+                    return Err(
+                        "neither battery nor RTC changed and no subsystem memory changed".into(),
+                    );
                 }
-                left.copy_persistence(&right.session)?;
-                right
-                    .session
-                    .restore_state(&mut right.capture.host(&mut Frame::default()), &state)?;
+                right.session.unserialize(&state)?;
             }
             Change::Restore => {
                 let state = right.state()?;
                 let mut fresh = Machine::load(self)?;
+                fresh.check_restore_mode(right, "fresh load has")?;
                 fresh.copy_persistence(&right.session)?;
                 fresh
                     .session
@@ -383,21 +417,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
             // An extra read on one side also tests for effects on later steps.
             equal(channel, &b, &candidate.read(&right.session)?)?;
         }
-        for (channel, a, b) in [
-            (
-                Channel::Save,
-                left.session.battery(),
-                right.session.battery(),
-            ),
-            (Channel::Rtc, left.session.rtc(), right.session.rtc()),
-        ] {
-            if (a.is_empty() || b.is_empty()) && self.memory.contains(&channel) {
-                return Err(format!("{channel:?} unavailable").into());
-            }
-            if a != b {
-                equal(channel, &copy(a), &copy(b))?;
-            }
-        }
+        persistence::compare(&left.session, &right.session, self.memory)?;
         if rollback {
             equal_state(
                 &left.state_for(StateContext::Rollback)?,
@@ -427,11 +447,17 @@ struct Machine<E> {
 
 impl<E: Emulator> Machine<E> {
     fn load(checks: &Checks<'_, E>) -> Result<Self, CoreError> {
-        let session = NativeSession::<E>::load_with_firmware(
-            checks.content,
-            checks.options,
-            checks.firmware,
-        )?;
+        let options = checks.options;
+        let firmware = checks.firmware;
+        let session = match checks.source {
+            Source::Content(content) => {
+                NativeSession::<E>::load_with_firmware(content, options, firmware)
+            }
+            Source::Path(path) => NativeSession::load_path(path, options, firmware),
+            Source::Subsystem(id, inputs) => {
+                NativeSession::load_subsystem(id, inputs, options, firmware)
+            }
+        }?;
         let mut capture = Capture::default();
         let mode = session.av_info();
         if !mode.is_valid() || !capture.host(&mut Frame::default()).av.configure(mode) {
@@ -461,6 +487,14 @@ impl<E: Emulator> Machine<E> {
         Ok(())
     }
 
+    // The native decoder has no host with which to renegotiate video or timing.
+    fn check_restore_mode(&self, checkpoint: &Self, operation: &str) -> Result<(), CoreError> {
+        if self.session.av_info() != checkpoint.session.av_info() {
+            return Err(format!("{operation} an incompatible AV mode for the checkpoint").into());
+        }
+        Ok(())
+    }
+
     fn state(&mut self) -> Result<Vec<u8>, CoreError> {
         self.session
             .capture_state(&mut self.capture.host(&mut Frame::default()))
@@ -476,14 +510,6 @@ impl<E: Emulator> Machine<E> {
         let mut bytes = vec![0; size];
         self.session.serialize_for(context, &mut bytes)?;
         Ok(bytes)
-    }
-
-    fn copy_persistence(&mut self, source: &NativeSession<E>) -> Result<(), CoreError> {
-        let mut frame = Frame::default();
-        let mut host = self.capture.host(&mut frame);
-        self.session
-            .restore_save_ram(&mut host, &copy(source.battery()))?;
-        self.session.restore_rtc(&mut host, &copy(source.rtc()))
     }
 }
 
@@ -565,10 +591,6 @@ impl View {
             _ => Err(format!("{channel:?} live allocation changed").into()),
         }
     }
-}
-
-fn copy(bytes: &[Cell<u8>]) -> Vec<u8> {
-    bytes.iter().map(Cell::get).collect()
 }
 
 fn equal_state(a: &[u8], b: &[u8]) -> Result<(), CoreError> {

@@ -3,8 +3,8 @@ use std::cell::Cell;
 use retroflux_recording::FRAME_BYTES;
 use retroflux_sdk::{
     AvInfo, Content, CoreError, CoreInfo, Emulator, ExecutionPhase, Firmware, FirmwareRequirement,
-    FrameContext, Geometry, LiveMemory, MemoryLayout, ObservedEmulator, StateContext, StateSupport,
-    Step,
+    FrameContext, Geometry, LiveMemory, MemoryLayout, ObservedEmulator, StateContext,
+    StatePortability, StateSupport, Step,
 };
 use retroflux_test_host::conformance::{Channel, Checks, Frame, Reset, rejects_corruption};
 
@@ -31,10 +31,18 @@ struct TestCounter<const REQUIRED: bool, const DETERMINISTIC: bool = true> {
 impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
     for TestCounter<REQUIRED, DETERMINISTIC>
 {
+    const VIDEO: retroflux_sdk::Video = retroflux_sdk::Renderers::<()>::new()
+        .or_pixels(retroflux_sdk::PixelFormat::Rgb565)
+        .video();
     const STATE_SUPPORT: StateSupport = if DETERMINISTIC {
         StateSupport::Deterministic
     } else {
         StateSupport::Basic
+    };
+    const STATE_PORTABILITY: StatePortability = if DETERMINISTIC {
+        StatePortability::Portable
+    } else {
+        StatePortability::SameSession
     };
     const FIRMWARE: &'static [FirmwareRequirement] = &[
         FirmwareRequirement {
@@ -93,7 +101,14 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
     }
 
     fn av_info(&self) -> AvInfo {
-        MODE
+        if self.fault == b"dynamic AV" && self.pending {
+            AvInfo {
+                frames_per_second: 50.,
+                ..MODE
+            }
+        } else {
+            MODE
+        }
     }
 
     fn reset(&mut self) {
@@ -103,6 +118,10 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
     }
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        if self.fault == b"dynamic AV" && frame.joypad(0).0 == 0 {
+            self.pending = true;
+            assert!(frame.configure(self.av_info()));
+        }
         self.ticks += 1;
         let replay = frame.execution().phase == ExecutionPhase::Replay;
         if self.fault == b"input" {
@@ -127,7 +146,11 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
             }
         }
         frame.write_audio_pairs(&[[self.ticks.into(), audio]])?;
-        frame.present_rgb565(&[self.ticks.into()], 1, 1, 1)?;
+        if self.fault == b"wrong format" {
+            frame.present_xrgb8888(&[0], 1, 1, 1)?;
+        } else {
+            frame.present_rgb565(&[self.ticks.into()], 1, 1, 1)?;
+        }
         if self.fault == b"stop" {
             return Ok(Step::Shutdown);
         }
@@ -174,6 +197,7 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
     }
 
     fn unserialize_for(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), CoreError> {
+        assert_ne!(self.fault, b"dynamic AV", "incompatible decoder invoked");
         let result = self.unserialize(bytes);
         if result.is_err() && context == StateContext::Normal && self.fault == b"broken normal hook"
         {
@@ -703,4 +727,41 @@ fn rejection_uses_the_selected_machine_encoding() -> Result<(), CoreError> {
         bytes[0] = 0;
     })?;
     Ok(())
+}
+
+#[test]
+fn same_session_allows_rewind_but_refuses_fresh_restore_before_load() -> Result<(), CoreError> {
+    let route = [Frame::default(); 3];
+    let checks = Checks::<TestCounter<true, false>>::new(Content::None, &route);
+    fails(checks.restore(1), "SameSession");
+    let checks = checks.firmware(&[("boot.bin", &[1])]);
+    fails(checks.restore(1), "SameSession");
+    checks.restore_with_newer_persistence(1, 2)
+}
+
+#[test]
+fn corruption_probe_enforces_the_same_pixel_format_as_the_machine() {
+    let checks = checks(b"wrong format");
+    let message = "pixel submission does not match selected video output";
+    fails(checks.cold(), message);
+    fails(checks.rejects_corruption(0, |state| state[0] = 0), message);
+}
+
+#[test]
+fn ordinary_restore_checks_the_destination_mode_before_decode() {
+    let route = [Frame::default(); 3];
+    let checks = Checks::<Counter>::new(Content::Bytes(b"dynamic AV"), &route);
+    fails(checks.restore(1), "fresh load has an incompatible AV mode");
+    fails(
+        checks.restore_with_newer_persistence(0, 1),
+        "advance ended in an incompatible AV mode",
+    );
+}
+
+#[test]
+fn rollback_rejects_an_incompatible_prediction_mode_before_decode() {
+    fails(
+        checks(b"dynamic AV").rollback(1, &[Frame::default()]),
+        "rollback frame 1 checkpoint: prediction ended in an incompatible AV mode",
+    );
 }
