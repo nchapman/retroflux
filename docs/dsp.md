@@ -113,8 +113,8 @@ load native cores or use private recordings. The current harness needs
 The release example emits JSON lines. Each workload repeats one deterministic
 step 32,000 times after 100 warmups. Hash the complete ordered step output
 (BLAKE3, little endian) before warmup and after timing; keep hashing and
-reporting out of the timed loop. The allocator counter wraps the system
-allocator **in the example only**. Any allocation, reallocation or free in
+reporting out of the timed loop. Only the benchmark example and the isolated
+allocation test instrument the system allocator. Any allocation, reallocation or free in
 the measured region fails the probe. This covers the Rust DSP hot loops
 and preallocated staging, not startup, clones, core code or device drivers.
 The DSP library still has no runtime dependencies.

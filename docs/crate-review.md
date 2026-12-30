@@ -73,6 +73,7 @@ This is a source and dependency review, not a claim about all external users.
 | `trace` | Keep optional core instrumentation and Lab readers together, independent of the SDK. GB uses SM83 observations. Four ports share register reports and seven have physical watches, including two fixture-only implementations. Keep checkpoint execution in `test-host`. |
 | `archive` | Keep decoding independent of the ABI loader. Remove the unused ZIP-only readers, not the exact-member resolver. The latter takes a verified name and size budget; GB also checks unselected ZIP names, so retain that stricter port policy. |
 | `test-host` | Keep the dev-only harness used by all nine. Remove the unconsumed timing shortcut tester and the two path-only route callbacks that discarded the expected member name and size budget. Keep v1 and positional sampling: existing workers still call them. |
+| `dsp` | Keep fixed-point math and bounded stereo staging independent of playback. All nine ports use it. Share prefix retention, not guest speculation, clock or overflow policy. |
 | `compare` | Keep normalization shared between native tools and Lab. Capture rumble only when selected, alongside AV timing; compare the first differing port and motor at a step boundary. No device mapping or output. [Lab](diff.md) still checks libretro negotiation; [native comparison](native-comparison.md) observes writes directly. |
 
 ### Compatibility and verification
@@ -219,6 +220,43 @@ but the SNES S-RTC prescaler rewinds with the machine. No other port or
 Pulse reads the SDK wall clock. Don't infer a host clock dependency from
 a device name or a nonempty RTC region.
 
+### DSP pass
+
+Keep the dependency-free arithmetic and bounded PCM queue in `dsp`. All
+nine ports use it; Pulse and the host audio device don't. Dreamcast was
+the only port copying and reinserting a queue prefix. [Truncate in place](dsp.md#discarding-speculative-output)
+at rewind and on a snapshot copy. GB still saves the pending FIFO in order;
+SNES and PSX still drain whole batches. The port selects which end to drop
+on overflow.
+
+This happens before `AudioSink::write_samples`. The native sink, libretro
+batch and single-sample callbacks, loader and Lab only see submitted audio.
+Truncation can't retract submitted pairs. No state format, controller input,
+resampler or clock change.
+
+Against `4eb4b8c`, 12 paired runs of the [DSP gate](dsp.md#dsp-performance-gate)
+matched all 15 digests with zero measured allocator activity and no slowdown flags.
+Those workloads don't use `truncate`. The separate allocation test covers
+a wrapped prefix and measures truncation and refill after a partial drain.
+
+A disposable Dreamcast release probe compared `9453018`, its pin-only
+update to SDK `d2020c6` and the same update with in-place rewind. Start
+with an empty or wrapped queue, mark, then time one synthetic `[55, -55]`
+input tick and a rewind to the mark (100 warmups, 32,000 iterations,
+12 alternating pairs). The worker normally speculates with silent input.
+Full sound snapshots matched in all three builds. Against the pin-only
+control, median time fell from 229 to 188 ns for 32 retained pairs,
+707 to 189 ns for 735, and 1,572 to 189 ns for 2,048. No clear change
+at zero. These are synthetic rollback costs, not frame or gameplay times.
+
+Dreamcast's wrapped-mark test compared unheard PCM and complete state bytes
+after a partial host drain, both in place and on a snapshot copy. The
+original test disc matched native versus export across reset and restore.
+Before and after the change, Flycast `6c97987` matched 5,376 voice observations
+and two 384-tick ARM7 traces (interpreter and ARM64 block driver). Those
+probes check the devices, not speculative scheduling. No private discs,
+firmware or gameplay replays were used.
+
 ## Retained packages and follow-ups
 
 The source review covers all 42 original packages. The last column below
@@ -231,7 +269,6 @@ coverage.
 
 | Package | Decision and evidence | Next proof before changing behavior |
 | --- | --- | --- |
-| `dsp` | Keep. All nine use it. GB, SNES, PSX and Dreamcast use the stereo queue. GBA and Genesis call `retroflux_dsp::low_pass_q16` directly; scanning imports misses them. | Dreamcast copies samples to retain a prefix. Check wrapped queues, partial drains and overflow policy against the other three before sharing an operation. Run the [DSP gate](dsp.md#dsp-performance-gate). |
 | `state` | Keep. Eight ports use fixed-width codecs or cursors. PICO-8's workspace declaration isn't an import. Remove unused `checked_size`, not cursor overflow checks. | Compare GB, Dreamcast and PSX bounded audio snapshots. Require identical lengths, padding, rejection and existing bytes. Don't impose a new format on PICO-8. |
 | `worker` | Keep. Dreamcast's TA, PSX's GPU and [disc read-ahead](../crates/retroflux-disc/src/cache.rs) recycle batches. The callers bound outstanding work; disc cancellation precedes the join. | Exercise inline and threaded order, outstanding work at restore and joined shutdown. |
 | `disc` | Keep. Genesis and PSX parse CUE and playlists; Dreamcast also uses shared media support. A sampled disc identity isn't a checksum of an entire set. | Cross-check CHD, malformed sets and cancellation without changing drive timing. |

@@ -76,7 +76,7 @@ fn creates_an_independent_project_without_running_tools() {
     assert!(manifest.contains("name = \"test-port2\""));
     assert!(read("libretro/Cargo.toml").contains("name = \"test-port2-libretro\""));
     let cargo: toml::Table = toml::from_str(&manifest).unwrap();
-    let rev = "6903dc6faf723c4da05907811fc13e3e633b0717";
+    let rev = "d2020c65ac817a35f01d93a6a6b7f651e44a7f77";
     for name in [
         "retroflux-core",
         "retroflux-state",

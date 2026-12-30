@@ -14,7 +14,7 @@ macro_rules! templates {
 }
 
 // Published revision shared by the SDK dependencies and the Lab launcher.
-const RETROFLUX_REV: &str = "6903dc6faf723c4da05907811fc13e3e633b0717";
+const RETROFLUX_REV: &str = "d2020c65ac817a35f01d93a6a6b7f651e44a7f77";
 
 const FILES: &[(&str, &str)] = templates![
     ".github/workflows/ci.yml",
