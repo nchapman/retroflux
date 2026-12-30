@@ -191,18 +191,41 @@ resolve that exact name, not the first matching extension. Intact MVS ZIPs
 and path-backed CHDs bypass this resolver. The other ports and Pulse don't
 need a new decoder dependency.
 
+### Comparison pass
+
+Keep `compare` separate from Lab's process and loader policy. GB, GBA,
+NES, SNES, Dreamcast, PICO-8 and Pulse use the parity harness. Lab and
+test-host share capture and difference reporting. No current port links
+the native two-core replay driver into a shipping build; the
+[archived GB investigation](investigate.md#historical-cross-check) used it
+to isolate a real regression without the ABI.
+
+Don't add a fixed-time argument. The two ports that read the SDK wall
+clock already accept [deterministic options](native-comparison.md#choose-the-clock-before-comparing).
+With SDK `6903dc6`, disposable native comparisons used neutral inputs and
+public probes:
+
+- GB `6849b23`: the MBC3 rollover cartridge matched itself for 75 steps on
+  video, audio, AV, system RAM and RTC with both sides set to Emulated.
+  Leaving only the candidate on Real time produced an RTC difference at
+  step 1. Use the existing fixed-clock headless tests for offline catch-up.
+- Neo Geo `37254d0`: the no-content self-test matched for 65 steps on video,
+  audio, AV and system RAM in verification mode. This doesn't compare calendar
+  bytes or establish parity with FBNeo. Neither probe is gameplay.
+
+GBA and SNES use guest time. Their native/export checks now exercise
+`Parity::rtc` and `restore_rtc`: the GBA divider belongs to the host image,
+but the SNES S-RTC prescaler rewinds with the machine. No other port or
+Pulse reads the SDK wall clock. Don't infer a host clock dependency from
+a device name or a nonempty RTC region.
+
 ## Retained packages and follow-ups
 
 The source review covers all 42 original packages. The last column below
-lists open verification work, not completed tests or known failures. Start
-with the verification tools, then work through machine, playback and host
-rows in order. Preserve the separate build or test boundary unless the
-replacement can demonstrate the same coverage.
-
-### Follow-ups for retained verification tools
-
-- `compare`: native differential loads still use system time. Determine which
-  RTC-bearing cores can use fixed-time comparisons before adding more API.
+lists open verification work, not completed tests or known failures. Work
+through the machine, playback and host rows in order. Preserve the separate
+build or test boundary unless the replacement can demonstrate the same
+coverage.
 
 ### Machine implementation
 

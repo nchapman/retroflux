@@ -48,6 +48,26 @@ overrides such as
 `&[("pulse_stride", "2")]`; `&[]` selects SDK defaults. The same emulator type
 may be used twice. The comparison neither restores nor persists user saves.
 
+## Choose the clock before comparing
+
+`Channel::Rtc` observes persistent bytes. It doesn't set the time. Neither
+`compare` nor `compare_with_firmware` injects a [session clock](time.md).
+If a core asks for wall time, even two loads of the same core can see
+different seconds. Omitting `Rtc` doesn't prevent a guest clock read from
+changing RAM, video or audio.
+
+Pass deterministic startup options on **both** sides when supported.
+For example, use `&[("retroflux_gb_rtc", "Emulated")]` for GB. That clock
+advances with the machine; it isn't a frozen timestamp. On Retroflux Neo
+Geo, `retroflux_ng_clock=verification` starts the calendar on June 1, 2018
+to match the [patched FBNeo reference](https://github.com/nchapman/retroflux-ng/blob/37254d0fe549c69fe2868aa869aa3e52787a894a/docs/reference.md#private-verification-build).
+It doesn't configure FBNeo. The Neo Geo core exposes no RTC memory region
+to compare.
+
+To test elapsed time across a power-off, load the native session yourself
+with `Load::clock` and restore the saved RTC bytes before stepping. Don't
+assume that a native clock override also reaches an exported core.
+
 ## Supply firmware per side
 
 `compare` supplies no firmware. For cores that [declare firmware](authoring-patterns.md#load-firmware-separately-from-game-content),
@@ -170,7 +190,9 @@ fn check_export<E: Emulator>(
   pairing `System`, `Vram`, `Save` or `Rtc` with the corresponding export read.
   Both views must be nonempty and at most 16 MiB. `battery()` uses `SaveRam`
   directly; `restore_battery(bytes)` installs the same host bytes on both sides
-  and checks readback. Use `rtc()` and `restore_rtc(bytes)` for the clock.
+  and checks readback. Use `rtc()` and `restore_rtc(bytes)` for the live clock
+  image. Check that restoring a checkpoint leaves a newer image intact
+  **before** reinstalling an earlier image to test exact continuation.
   Omit these calls on machines without those regions.
 - For atomic cores, `rejects_corruption(corrupt, rejected, input)` takes a
   format-aware byte edit and a predicate recognizing the export's decoder
