@@ -1,0 +1,135 @@
+use std::io::Read;
+
+use retroflux_sdk::{
+    AvInfo, Content, CoreError, CoreInfo, DiscContent, DiscDrive, DiscImage, Emulator,
+    FrameContext, Geometry, Step,
+};
+
+pub struct Changer<const FILE: bool> {
+    slots: Vec<Option<(String, String)>>,
+    selected: Option<u32>,
+    open: bool,
+    enabled: bool,
+    bad_av: bool,
+}
+
+impl<const FILE: bool> Emulator for Changer<FILE> {
+    const INFO: CoreInfo = CoreInfo {
+        name: "Changer",
+        version: "1",
+        extensions: &["bin"],
+        supports_no_content: true,
+    };
+    const NEED_FULLPATH: bool = FILE;
+    const DISC_CONTROL: bool = true;
+    const SAVE_RAM_BYTES: usize = 1;
+
+    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+        Ok(Self {
+            slots: vec![
+                Some(("one.bin".into(), "Début".into())),
+                Some(("two.bin".into(), "End".into())),
+            ],
+            selected: Some(0),
+            open: false,
+            enabled: matches!(content, Content::None),
+            bad_av: false,
+        })
+    }
+    fn disc_drive(&mut self) -> Option<&mut dyn DiscDrive> {
+        self.enabled.then_some(self)
+    }
+    fn av_info(&self) -> AvInfo {
+        AvInfo {
+            geometry: Geometry {
+                width: if self.bad_av { 2 } else { 1 },
+                height: 1,
+                aspect_ratio: None,
+            },
+            frames_per_second: 60.,
+            sample_rate_hz: 48000.,
+        }
+    }
+    fn reset(&mut self) {}
+    fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        frame.save_ram()[0].set(self.selected.map_or(255, |i| i as u8));
+        Ok(if self.slots.is_empty() {
+            Step::Shutdown
+        } else {
+            Step::Continue
+        })
+    }
+}
+
+impl<const FILE: bool> DiscDrive for Changer<FILE> {
+    fn count(&self) -> u32 {
+        self.slots.len() as u32
+    }
+    fn ejected(&self) -> bool {
+        self.open
+    }
+    fn selected(&self) -> Option<u32> {
+        self.selected
+    }
+    fn image(&self, index: u32) -> Option<DiscImage<'_>> {
+        let (path, label) = self.slots.get(index as usize)?.as_ref()?;
+        Some(DiscImage {
+            path: Some(path),
+            label: Some(label),
+        })
+    }
+    fn set_ejected(&mut self, open: bool) -> Result<(), CoreError> {
+        assert_ne!(open, self.open);
+        if !open
+            && self
+                .selected
+                .is_some_and(|i| self.image(i).unwrap().label == Some("busy"))
+        {
+            return Err("busy".into());
+        }
+        self.open = open;
+        Ok(())
+    }
+    fn select(&mut self, index: Option<u32>) -> Result<(), CoreError> {
+        assert!(self.open);
+        assert_ne!(index, self.selected);
+        self.selected = index;
+        Ok(())
+    }
+    fn set_initial(&mut self, index: u32) -> Result<(), CoreError> {
+        self.open = false;
+        self.selected = Some(index);
+        Ok(())
+    }
+    fn add(&mut self) -> Result<(), CoreError> {
+        self.slots.push(None);
+        Ok(())
+    }
+    fn replace(&mut self, index: u32, content: DiscContent<'_>) -> Result<(), CoreError> {
+        assert!(self.open);
+        let (path, label) = match content {
+            DiscContent::Bytes { data, path } => (
+                path.unwrap_or_default(),
+                std::str::from_utf8(data)?.to_owned(),
+            ),
+            DiscContent::File { mut image, path } => {
+                let mut label = String::new();
+                image.file.read_to_string(&mut label)?;
+                (path, label)
+            }
+        };
+        self.bad_av = label == "resize";
+        self.slots[index as usize] = Some((path.into(), label));
+        Ok(())
+    }
+    fn remove(&mut self, index: u32) -> Result<(), CoreError> {
+        assert!(self.open);
+        self.slots.remove(index as usize);
+        self.selected = match self.selected {
+            Some(i) if i == index => None,
+            Some(i) if i > index => Some(i - 1),
+            other => other,
+        };
+        Ok(())
+    }
+}

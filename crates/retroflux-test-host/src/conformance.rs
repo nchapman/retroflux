@@ -26,7 +26,10 @@ pub use retroflux_compare::Channel;
 use retroflux_compare::{capture::Capture, difference};
 use retroflux_core::{Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session};
 pub use retroflux_recording::Frame;
-use retroflux_sdk::{Content, CoreError, Emulator, NativeSession, ObservedEmulator, Step};
+use retroflux_sdk::{
+    Content, CoreError, Emulator, Execution, ExecutionPhase, NativeSession, ObservedEmulator,
+    StateContext, StateSupport, Step,
+};
 
 /// The expected machine immediately after reset, before replaying the suffix.
 #[derive(Clone, Copy, Debug)]
@@ -122,6 +125,30 @@ impl<'a, E: Emulator> Checks<'a, E> {
         self.run("restore", Some((at, Change::Restore)), NativeSession::step)
     }
 
+    /// Run `predicted` after `at` inputs, then restore the other session's
+    /// rollback checkpoint and replay that window with the route's inputs.
+    /// Require deterministic rollback bytes even without `.with_state()`.
+    pub fn rollback(&self, at: usize, predicted: &[Frame]) -> Result<(), CoreError> {
+        if E::STATE_SUPPORT != StateSupport::Deterministic {
+            return Err("rollback: requires StateSupport::Deterministic".into());
+        }
+        let Some(corrected) = self
+            .frames
+            .get(at..)
+            .and_then(|rest| rest.get(..predicted.len()))
+        else {
+            return Err("rollback: prediction extends beyond route length".into());
+        };
+        if predicted == corrected {
+            return Err("rollback: need at least one different predicted input".into());
+        }
+        self.run(
+            "rollback",
+            Some((at, Change::Rollback(predicted))),
+            NativeSession::step,
+        )
+    }
+
     /// Restore the machine at `at` in place after advancing to `newer`. Require
     /// a change in battery or RTC and compare against the earlier machine with
     /// the newer storage, replaying the suffix from `at`.
@@ -166,7 +193,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
     fn run(
         &self,
         name: &str,
-        change: Option<(usize, Change)>,
+        change: Option<(usize, Change<'_>)>,
         mut step: impl FnMut(&mut NativeSession<E>, &mut Host<'_>) -> Result<Step, CoreError>,
     ) -> Result<(), CoreError> {
         if self.frames.is_empty() || change.is_some_and(|(at, _)| at >= self.frames.len()) {
@@ -188,6 +215,10 @@ impl<'a, E: Emulator> Checks<'a, E> {
         let mut left = Machine::load(self).map_err(|e| format!("{name} frame 0 reference: {e}"))?;
         let mut right =
             Machine::load(self).map_err(|e| format!("{name} frame 0 candidate: {e}"))?;
+        let replay = match change {
+            Some((at, Change::Rollback(inputs))) => Some(at..at + inputs.len()),
+            _ => None,
+        };
         for frame in 0..=self.frames.len() {
             let context = |e: CoreError| format!("{name} frame {frame}: {e}");
             if frame > 0 {
@@ -197,10 +228,25 @@ impl<'a, E: Emulator> Checks<'a, E> {
                 left.session
                     .step(&mut left.capture.host(&mut input))
                     .map_err(|e| format!("{name} frame {frame} reference: {e}"))?;
-                step(&mut right.session, &mut right.capture.host(&mut input))
-                    .map_err(|e| format!("{name} frame {frame} candidate: {e}"))?;
+                let mut host = right.capture.host(&mut input);
+                if replay
+                    .as_ref()
+                    .is_some_and(|window| window.contains(&(frame - 1)))
+                {
+                    right.session.step_in(
+                        &mut host,
+                        Execution {
+                            phase: ExecutionPhase::Replay,
+                            ..Execution::default()
+                        },
+                    )
+                } else {
+                    step(&mut right.session, &mut host)
+                }
+                .map_err(|e| format!("{name} frame {frame} candidate: {e}"))?;
             }
-            self.compare(&mut left, &mut right).map_err(context)?;
+            self.compare(&mut left, &mut right, replay.is_some())
+                .map_err(context)?;
             if left.session.is_shutdown() && frame < self.frames.len() {
                 return Err(format!("{name} frame {frame}: shutdown before route end").into());
             }
@@ -208,7 +254,10 @@ impl<'a, E: Emulator> Checks<'a, E> {
                 && at == frame
             {
                 self.change(at, action, &mut left, &mut right)
-                    .map_err(|e| format!("{name} frame {frame} during {action:?}: {e}"))?;
+                    .map_err(|e| match action {
+                        Change::Rollback(_) => format!("{name} frame {frame} checkpoint: {e}"),
+                        _ => format!("{name} frame {frame} during {action:?}: {e}"),
+                    })?;
             }
         }
         Ok(())
@@ -217,11 +266,33 @@ impl<'a, E: Emulator> Checks<'a, E> {
     fn change(
         &self,
         at: usize,
-        action: Change,
+        action: Change<'_>,
         left: &mut Machine<E>,
         right: &mut Machine<E>,
     ) -> Result<(), CoreError> {
         match action {
+            Change::Rollback(predicted) => {
+                let state = left.rollback_state()?;
+                // Discard predicted presentations, including the image a repeat would use.
+                let mut capture = right.capture.clone();
+                for (i, mut input) in predicted.iter().copied().enumerate() {
+                    let frame = at + i + 1;
+                    capture.begin();
+                    right
+                        .session
+                        .step(&mut capture.host(&mut input))
+                        .map_err(|e| format!("prediction frame {frame}: {e}"))?;
+                    capture
+                        .finish()
+                        .map_err(|e| format!("prediction frame {frame}: {e}"))?;
+                    if right.session.is_shutdown() {
+                        return Err(format!("shutdown at prediction frame {frame}").into());
+                    }
+                }
+                right
+                    .session
+                    .unserialize_for(StateContext::Rollback, &state)?;
+            }
             Change::Reset(expected) => {
                 right.session.reset()?;
                 if matches!(expected, Reset::KeepPersistence) {
@@ -264,10 +335,15 @@ impl<'a, E: Emulator> Checks<'a, E> {
         // No output from the preceding step belongs to this new boundary.
         left.capture.begin();
         right.capture.begin();
-        self.compare(left, right)
+        self.compare(left, right, matches!(action, Change::Rollback(_)))
     }
 
-    fn compare(&self, left: &mut Machine<E>, right: &mut Machine<E>) -> Result<(), CoreError> {
+    fn compare(
+        &self,
+        left: &mut Machine<E>,
+        right: &mut Machine<E>,
+        rollback: bool,
+    ) -> Result<(), CoreError> {
         if left.session.is_shutdown() != right.session.is_shutdown() {
             return Err("shutdown differs".into());
         }
@@ -304,24 +380,19 @@ impl<'a, E: Emulator> Checks<'a, E> {
                 equal(channel, &copy(a), &copy(b))?;
             }
         }
+        if rollback {
+            equal_state(&left.rollback_state()?, &right.rollback_state()?)?;
+        }
         if self.state {
-            let a = left.state()?;
-            let b = right.state()?;
-            if a.len() != b.len() {
-                return Err(
-                    format!("serialized state differs: {} vs {} bytes", a.len(), b.len()).into(),
-                );
-            }
-            if let Some(i) = a.iter().zip(&b).position(|(x, y)| x != y) {
-                return Err(format!("serialized state differs at offset {i:#06x}").into());
-            }
+            equal_state(&left.state()?, &right.state()?)?;
         }
         Ok(())
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Change {
+enum Change<'a> {
+    Rollback(&'a [Frame]),
     Reset(Reset),
     Restore,
     Rewind(usize),
@@ -386,6 +457,17 @@ impl<E: Emulator> Machine<E> {
             .capture_state(&mut self.capture.host(&mut Frame::default()))
     }
 
+    fn rollback_state(&self) -> Result<Vec<u8>, CoreError> {
+        let size = self.session.state_bytes_for(StateContext::Rollback);
+        if !(1..=MAX_STATE_BYTES).contains(&size) {
+            return Err("rollback state unavailable or oversized".into());
+        }
+        let mut bytes = vec![0; size];
+        self.session
+            .serialize_for(StateContext::Rollback, &mut bytes)?;
+        Ok(bytes)
+    }
+
     fn copy_persistence(&mut self, source: &NativeSession<E>) -> Result<(), CoreError> {
         let mut frame = Frame::default();
         let mut host = self.capture.host(&mut frame);
@@ -397,6 +479,16 @@ impl<E: Emulator> Machine<E> {
 
 fn copy(bytes: &[Cell<u8>]) -> Vec<u8> {
     bytes.iter().map(Cell::get).collect()
+}
+
+fn equal_state(a: &[u8], b: &[u8]) -> Result<(), CoreError> {
+    if a.len() != b.len() {
+        return Err(format!("serialized state differs: {} vs {} bytes", a.len(), b.len()).into());
+    }
+    if let Some(i) = a.iter().zip(b).position(|(x, y)| x != y) {
+        return Err(format!("serialized state differs at offset {i:#06x}").into());
+    }
+    Ok(())
 }
 
 fn equal(channel: Channel, a: &[u8], b: &[u8]) -> Result<(), CoreError> {

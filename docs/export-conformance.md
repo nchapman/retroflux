@@ -86,6 +86,12 @@ have identical metadata without checking them.
   digits or underscores, at most 64 characters total; Lab appends `_libretro`),
   `expected_name`, `display_name`, `systemname`, `supports_no_game` and
   `savestate`. The last two are booleans declared by the port, not inferred.
+- With `savestate = true`, the optional `savestate_features` string must
+  match the port's `Emulator::STATE_SUPPORT`: `"basic"` (`StateSupport::Basic`,
+  ordinary saves), `"serialized"` (`Serialized`, complete snapshots for local
+  rewind and runahead) or `"deterministic"` (`Deterministic`, portable replay
+  across peers). Declare this manually: `retro_get_system_info` has no field
+  for the level. With `savestate = false`, omit `savestate_features`.
 - Optional: `manufacturer`, `systemid`, `license`, string arrays `authors`
   and `database`, and one `[[firmware]]` table per file with `name`,
   `description` and a boolean `required`. Use simple filenames, not paths.
@@ -93,6 +99,12 @@ have identical metadata without checking them.
 - The manifest is limited to 64 KiB. String values must be nonempty, trimmed,
   at most 512 UTF-8 bytes and free of control characters, double quotes,
   backslashes, `#` and `|`. Lab supplies list separators.
+
+For `savestate = true`, Lab and release builds explicitly write
+`savestate_features = "basic"` unless the manifest specifies a level.
+Regenerate older `.info` files before shipping: RetroArch
+[defaults missing or unrecognized levels to deterministic](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/core_info.c#L1854-L1882)
+and [normally requires that level for netplay](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/core_info.c#L2847-L2861).
 
 Review the declarations against real behavior and distribution rights before
 shipping. An `.info` file neither grants a license nor registers the core in

@@ -15,6 +15,18 @@
 
 int main(void) {
     puts("#![allow(non_camel_case_types)]\ninclude!(\"bindings.rs\");\nuse std::mem::offset_of;");
+    LAYOUT(retro_memory_map);
+    FIELD(retro_memory_map, descriptors);
+    FIELD(retro_memory_map, num_descriptors);
+    LAYOUT(retro_memory_descriptor);
+    FIELD(retro_memory_descriptor, flags);
+    FIELD(retro_memory_descriptor, ptr);
+    FIELD(retro_memory_descriptor, offset);
+    FIELD(retro_memory_descriptor, start);
+    FIELD(retro_memory_descriptor, select);
+    FIELD(retro_memory_descriptor, disconnect);
+    FIELD(retro_memory_descriptor, len);
+    FIELD(retro_memory_descriptor, addrspace);
     LAYOUT(retro_throttle_state);
     FIELD(retro_throttle_state, mode);
     FIELD(retro_throttle_state, rate);

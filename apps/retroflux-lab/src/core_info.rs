@@ -46,6 +46,7 @@ struct Metadata {
     database: Vec<String>,
     supports_no_game: bool,
     savestate: bool,
+    savestate_features: Option<String>,
     #[serde(default)]
     firmware: Vec<Firmware>,
 }
@@ -106,6 +107,16 @@ impl Metadata {
         {
             return Err("expected a lowercase core id (letters, digits, underscores)".into());
         }
+        if let Some(features) = meta.savestate_features.as_deref() {
+            if !meta.savestate {
+                return Err("savestate_features requires savestate = true".into());
+            }
+            if !matches!(features, "basic" | "serialized" | "deterministic") {
+                return Err(
+                    "expected basic, serialized or deterministic for savestate_features".into(),
+                );
+            }
+        }
         Ok(meta)
     }
 
@@ -140,6 +151,11 @@ impl Metadata {
             ("savestate", self.savestate),
         ] {
             field(&mut out, key, &flag.to_string())?;
+        }
+        if self.savestate {
+            // RetroArch assumes deterministic support if this field is absent.
+            let features = self.savestate_features.as_deref().unwrap_or("basic");
+            field(&mut out, "savestate_features", features)?;
         }
         let mut names = HashSet::new();
         out.push_str(&format!("firmware_count = {}\n", self.firmware.len()));

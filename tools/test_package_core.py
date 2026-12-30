@@ -80,6 +80,21 @@ class PackageCore(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return out / result.stdout.strip()
 
+    def test_savestate_features_are_optional_but_must_match_state_support(self):
+        path = self.root / (STEM + ".info")
+        disabled = INFO.replace(b'savestate = "true"', b'savestate = "false"')
+        path.write_bytes(disabled)
+        self.invoke(output_dir="disabled")
+        for level in ("basic", "serialized", "deterministic"):
+            data = INFO + f'savestate_features = "{level}"\n'.encode()
+            path.write_bytes(data)
+            with zipfile.ZipFile(self.invoke(output_dir=level)) as package:
+                self.assertEqual(package.read(path.name), data)
+        for data in (INFO + b'savestate_features = "unknown"\n',
+                     disabled + b'savestate_features = "basic"\n'):
+            path.write_bytes(data)
+            self.invoke("savestate_features")
+
     def test_reproducible_exact_inventory_and_checksums(self):
         (self.root / "private.nes").write_bytes(b"not for distribution")
         source = "retroflux-nes-0.1.0-source-test.tar.gz"

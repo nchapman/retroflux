@@ -29,6 +29,9 @@ impl Callbacks {
         let session = match content {
             Load::Memory(content) => NativeSession::load_with_firmware(content, choices, &borrowed),
             Load::Path(path) => NativeSession::load_path(&path, choices, &borrowed),
+            Load::Subsystem(id, inputs) => {
+                NativeSession::load_subsystem(id, &inputs, choices, &borrowed)
+            }
         };
         // Core errors can contain arbitrary user data. Only report our own diagnostics.
         if session.is_err() && !E::FIRMWARE.is_empty() {

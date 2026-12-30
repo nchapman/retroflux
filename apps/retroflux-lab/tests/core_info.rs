@@ -54,6 +54,7 @@ supported_extensions = "pulse"
 needs_fullpath = "false"
 supports_no_game = "true"
 savestate = "true"
+savestate_features = "basic"
 firmware_count = 1
 firmware0_path = "demo.bin"
 firmware0_desc = "Optional test file"
@@ -62,7 +63,11 @@ firmware0_opt = "true"
             env!("CARGO_PKG_VERSION")
         )
     );
+    let disabled = valid.replace("savestate = true", "savestate = false");
     for invalid in [
+        format!("savestate_features = 'basic'\n{disabled}"),
+        format!("savestate_features = 'unknown'\n{valid}"),
+        format!("savestate_features = true\n{valid}"),
         valid.replace("retroflux_pulse", "../other"),
         valid.replace("retroflux_pulse", "MixedCase"),
         valid.replace("Pulse", "Not Pulse"),
@@ -77,4 +82,16 @@ firmware0_opt = "true"
         assert!(!generate(&invalid).status.success());
         assert_eq!(fs::read_to_string(&path).unwrap(), info);
     }
+    for level in ["basic", "serialized", "deterministic"] {
+        let result = generate(&format!("savestate_features = '{level}'\n{valid}"));
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            info.replace("basic", level)
+        );
+    }
+    assert!(generate(&disabled).status.success());
+    let info = fs::read_to_string(&path).unwrap();
+    assert!(info.contains(r#"savestate = "false""#));
+    assert!(!info.contains("savestate_features"));
 }

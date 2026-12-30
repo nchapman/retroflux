@@ -262,6 +262,18 @@ class ReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "P8"):
                     release.notices(self.src, release.P8)
 
+    def test_release_savestate_features_require_a_known_level_and_states(self):
+        meta = tomllib.loads(PSX)
+        args = (release.PSX, VERSION, "linux-x86_64", [release.PSX, VERSION, "chd|cue|bin", True])
+        for level in ("basic", "serialized", "deterministic"):
+            info = release.render_info(dict(meta, savestate_features=level), *args)
+            self.assertEqual(tomllib.loads(info.decode())["savestate_features"], level)
+        for level in ("unknown", True, ["basic"]):
+            with self.assertRaisesRegex(ValueError, "savestate_features"):
+                release.render_info(dict(meta, savestate_features=level), *args)
+        with self.assertRaisesRegex(ValueError, "capabilities"):
+            release.render_info(dict(meta, savestate=False, savestate_features="basic"), *args)
+
     def test_psx_playlists_follow_target_support_not_cross_build_host(self):
         meta = tomllib.loads(PSX)
         abi = [release.PSX, VERSION, "chd|cue|bin|m3u", True]
@@ -285,6 +297,7 @@ class ReleaseTests(unittest.TestCase):
                 info = tomllib.loads(archive.read("retroflux_psx_libretro.info").decode())
                 self.assertEqual(info["supported_extensions"], extensions)
                 self.assertEqual(info["firmware_count"], 1)
+                self.assertEqual(info["savestate_features"], "basic")
                 self.assertEqual(info["firmware0_path"], "scph5501.bin")
                 self.assertEqual(info["firmware0_opt"], "false")
                 self.assertEqual(info["needs_fullpath"], "true")

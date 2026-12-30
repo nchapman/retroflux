@@ -42,6 +42,12 @@ fn with_host(run: impl FnOnce(&mut Host<'_>)) -> usize {
     av.0
 }
 
+#[test]
+fn a_session_without_shared_live_memory_can_move_to_a_worker() {
+    fn assert_send<T: Send>() {}
+    assert_send::<NativeSession<Machine>>();
+}
+
 #[derive(Default)]
 struct Machine {
     count: u8,

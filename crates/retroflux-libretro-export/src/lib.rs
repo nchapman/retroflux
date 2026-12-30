@@ -44,10 +44,13 @@
 //! State buffers need only byte alignment. Supply one disjoint allocation range
 //! of the declared length, exclusively writable for serialize or initialized and
 //! immutable for unserialize. Neither may alias core storage (including save RAM and RTC).
-//! Access returned save RAM and RTC only between calls on the owner thread, within
+//! Access save RAM, RTC and subsystem memory only between calls on the owner thread, within
 //! the reported size and before unload or deinit.
 //!
-//! System and video RAM are independent observation snapshots. Query the size
+//! Explicit live system/video RAM and mapped memory may be retained until unload
+//! or deinit. Read only in bounds between calls on the owner thread. Never free,
+//! modify or concurrently access mapped bytes. Copy the map header during registration.
+//! Otherwise system/video RAM are independent observation snapshots. Query the size
 //! then the data for each read. Read only the reported bytes on the owner
 //! thread before the next core call; never retain the pointer. Each data
 //! query refreshes the snapshot, including after reset or state restore.
@@ -60,7 +63,7 @@ mod geometry;
 pub use geometry::VideoGeometry;
 
 #[doc(hidden)]
-pub use ffi::{Callback, Export, State};
+pub use ffi::{Callback, DiscExport, Export, State};
 #[doc(hidden)]
 pub use retroflux_core::PixelFormat;
 #[doc(hidden)]
@@ -92,6 +95,11 @@ macro_rules! export_core {
             use std::ffi::{c_char, c_void};
             std::thread_local! {
                 static STATE: std::cell::RefCell<$crate::State<$emulator>> = Default::default();
+            }
+            struct __RetrofluxDiscCallbacks;
+            impl $crate::DiscExport for __RetrofluxDiscCallbacks {
+                type Core = $emulator;
+                fn export() -> &'static $crate::Export<Self::Core> { &CORE }
             }
             extern "C" fn context_reset() { CORE.context_reset() }
             extern "C" fn context_destroy() { CORE.context_destroy() }
@@ -135,11 +143,11 @@ macro_rules! export_core {
                     // SAFETY: registered callbacks are valid through deinit.
                     unsafe { CORE.register(Callback::Input(cb)) }
                 }
-                retro_init() -> () { CORE.init() }
+                retro_init() -> () { CORE.init::<__RetrofluxDiscCallbacks>() }
                 retro_deinit() -> () { CORE.deinit() }
                 retro_load_game(game: *const sys::retro_game_info) -> bool {
                     // SAFETY: caller supplies readable game info and bytes or null.
-                    unsafe { CORE.load(game) }
+                    unsafe { CORE.load(game, None) }
                 }
                 retro_unload_game() -> () { CORE.unload() }
                 retro_reset() -> () { CORE.reset() }
@@ -157,9 +165,15 @@ macro_rules! export_core {
                     // SAFETY: caller supplies disjoint immutable bytes or null.
                     unsafe { CORE.unserialize(data, len) }
                 }
-                retro_cheat_reset() -> () {}
-                retro_cheat_set(_index: u32, _enabled: bool, _code: *const c_char) -> () {}
-                retro_load_game_special(_kind: u32, _info: *const sys::retro_game_info, _count: usize) -> bool { false }
+                retro_cheat_reset() -> () { CORE.cheat_reset() }
+                retro_cheat_set(index: u32, enabled: bool, code: *const c_char) -> () {
+                    // SAFETY: caller supplies a live C string or null.
+                    unsafe { CORE.cheat_set(index, enabled, code) }
+                }
+                retro_load_game_special(kind: u32, info: *const sys::retro_game_info, count: usize) -> bool {
+                    // SAFETY: caller supplies one game info per slot under the load contract.
+                    unsafe { CORE.load(info, Some((kind, count))) }
+                }
                 retro_get_memory_data(id: u32) -> *mut c_void { CORE.memory_data(id) }
                 retro_get_memory_size(id: u32) -> usize { CORE.memory_size(id) }
             }

@@ -2,21 +2,28 @@ use std::cell::Cell;
 
 use retroflux_recording::FRAME_BYTES;
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, Emulator, Firmware, FirmwareRequirement, FrameContext,
-    Geometry, ObservedEmulator, Step,
+    AvInfo, Content, CoreError, CoreInfo, Emulator, ExecutionPhase, Firmware, FirmwareRequirement,
+    FrameContext, Geometry, ObservedEmulator, StateSupport, Step,
 };
 use retroflux_test_host::conformance::{Channel, Checks, Frame, Reset, rejects_corruption};
 
 // Choose faults through content so every load in a check runs the same implementation.
 type Counter = TestCounter<false>;
-struct TestCounter<const REQUIRED: bool> {
+struct TestCounter<const REQUIRED: bool, const DETERMINISTIC: bool = true> {
     fault: Vec<u8>,
     ticks: u8,
     reads: Cell<bool>,
     pending: bool,
 }
 
-impl<const REQUIRED: bool> Emulator for TestCounter<REQUIRED> {
+impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
+    for TestCounter<REQUIRED, DETERMINISTIC>
+{
+    const STATE_SUPPORT: StateSupport = if DETERMINISTIC {
+        StateSupport::Deterministic
+    } else {
+        StateSupport::Basic
+    };
     const FIRMWARE: &'static [FirmwareRequirement] = &[
         FirmwareRequirement {
             name: "boot.bin",
@@ -92,6 +99,13 @@ impl<const REQUIRED: bool> Emulator for TestCounter<REQUIRED> {
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         self.ticks += 1;
+        let replay = frame.execution().phase == ExecutionPhase::Replay;
+        if self.fault == b"input" {
+            self.ticks += frame.joypad(0).0.to_le_bytes()[0];
+        }
+        if self.fault == b"stop prediction" && frame.joypad(0).0 == 0 {
+            return Ok(Step::Shutdown);
+        }
         let save = &frame.save_ram()[0];
         let rtc = &frame.rtc()[0];
         if self.fault != b"static storage" {
@@ -111,6 +125,16 @@ impl<const REQUIRED: bool> Emulator for TestCounter<REQUIRED> {
         frame.present_rgb565(&[self.ticks.into()], 1, 1, 1)?;
         if self.fault == b"stop" {
             return Ok(Step::Shutdown);
+        }
+        if replay {
+            match self.fault.as_slice() {
+                b"replay state" => self.ticks += 1,
+                b"replay audio" => frame.write_audio_pairs(&[[1, 1]])?,
+                b"replay save" => frame.save_ram()[0].set(0),
+                b"replay rtc" => frame.rtc()[0].set(0),
+                b"replay too far" if self.ticks == 3 => return Err("past replay window".into()),
+                _ => (),
+            }
         }
         Ok(Step::Continue)
     }
@@ -381,6 +405,71 @@ fn rewind_keeps_newer_host_storage_and_replays_from_the_old_boundary() -> Result
         );
     }
     Ok(())
+}
+
+#[test]
+fn rollback_replays_only_the_prediction_window_then_resumes_retained_steps() -> Result<(), CoreError>
+{
+    let prediction = [Frame::default(); 2];
+    checks(b"input")
+        .memory(&[Channel::Save, Channel::Rtc, Channel::System])
+        .rollback(1, &prediction)?;
+    checks(b"replay too far")
+        .with_state()
+        .rollback(0, &prediction)?;
+    fails(
+        checks(b"stop prediction").rollback(1, &prediction),
+        "shutdown at prediction frame 2",
+    );
+    fails(
+        checks(b"late rtc").rollback(1, &prediction[..1]),
+        "rollback frame 3: Rtc: offset",
+    );
+    Ok(())
+}
+
+#[test]
+fn rollback_requires_deterministic_state_and_a_real_correction() {
+    let prediction = [Frame::default()];
+    fails(
+        Checks::<TestCounter<false, false>>::new(Content::None, &prediction)
+            .rollback(0, &[Frame([1; FRAME_BYTES])]),
+        "StateSupport::Deterministic",
+    );
+    fails(
+        checks(b"no states").rollback(0, &prediction),
+        "rollback state unavailable",
+    );
+    fails(
+        checks(b"nondeterministic").rollback(1, &prediction),
+        "rollback frame 0: serialized state differs",
+    );
+    fails(checks(b"").rollback(1, &[]), "different predicted input");
+    fails(
+        checks(b"").rollback(1, &[Frame([2; FRAME_BYTES])]),
+        "different predicted input",
+    );
+    fails(checks(b"").rollback(3, &prediction), "beyond route length");
+}
+
+#[test]
+fn rollback_compares_the_checkpoint_and_each_replayed_boundary_without_with_state() {
+    let prediction = [Frame::default(); 2];
+    fails(
+        checks(b"ignore state").rollback(1, &prediction),
+        "rollback frame 1 checkpoint: serialized state differs",
+    );
+    for (fault, message) in [
+        ("replay state", "serialized state differs"),
+        ("replay audio", "Audio:"),
+        ("replay save", "Save: offset"),
+        ("replay rtc", "Rtc: offset"),
+    ] {
+        fails(
+            checks(fault.as_bytes()).rollback(1, &prediction),
+            &format!("rollback frame 2: {message}"),
+        );
+    }
 }
 
 #[test]

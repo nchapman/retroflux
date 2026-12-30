@@ -45,9 +45,9 @@ array. The session owns buffers and temporary extractions through deinit.
 the selected one. Use `component_readers` for identity, not `content_reader`.
 `subsystem_memory` lists only present slots. The session checks declarations
 before querying, reading or restoring a region. This is host support for
-third-party libretro cores. Library launch, handheld and Android hosts, Lab
-workloads, native SDK declarations and the SDK exporter do not select or
-publish subsystems. `info` remains a metadata query, not a registration pass.
+third-party libretro cores. [SDK cores and their exports](sdk-subsystems.md)
+can publish and load these modes. Library launch, handheld and Android hosts
+and Lab workloads do not select them. `info` remains a metadata query, not a registration pass.
 
 ## Identity and persistence
 

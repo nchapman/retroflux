@@ -371,6 +371,31 @@ fn repeat_history_belongs_to_the_device_generation_and_guest_timeline() {
 }
 
 #[test]
+fn hidden_hardware_output_discards_the_target_and_requires_a_fresh_draw() {
+    let mut session = load::<false>(1);
+    let mut display = Display::default();
+    display.step(&mut session).unwrap();
+    display.expect(&["create", "poll", "rebuild", "publish"]);
+    session
+        .step_in(
+            &mut Host {
+                input: &mut Inputs(display.events.clone()),
+                video: &mut display,
+                av: &mut Sink,
+                audio: &mut Sink,
+            },
+            retroflux_sdk::Execution {
+                video: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    display.expect(&["poll", "rebuild", "discard"]);
+    display.step(&mut session).unwrap();
+    display.expect(&["poll", "rebuild", "publish"]);
+}
+
+#[test]
 fn ignored_render_errors_double_submission_and_publication_failure_are_terminal() {
     for n in [9, 2, 3, 0] {
         let mut session = load::<true>(n);

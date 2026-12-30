@@ -290,6 +290,13 @@ fn unsupported_and_duplicate_loads_do_not_replace_content() {
     assert_eq!(LOG.take().pixels, [1]);
 }
 
+const FIRST_FRAME_QUERIES: [u32; 4] = [
+    sys::RETRO_ENVIRONMENT_GET_EXECUTION_PHASE,
+    sys::RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE,
+    sys::RETRO_ENVIRONMENT_GET_THROTTLE_STATE,
+    sys::RETRO_ENVIRONMENT_GET_TARGET_SAMPLE_RATE,
+];
+
 #[test]
 fn negotiation_empty_content_reset_and_disconnected_joypad() {
     let _guard = SERIAL.lock().unwrap();
@@ -314,16 +321,17 @@ fn negotiation_empty_content_reset_and_disconnected_joypad() {
         retro_deinit();
     }
     let log = LOG.take();
-    assert_eq!(
-        log.commands,
-        [
-            sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME,
+    let mut expected = vec![sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME];
+    for _ in 0..2 {
+        expected.extend([
             sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
+            sys::RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS,
             sys::RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
-            sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
-            sys::RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
-        ]
-    );
+        ]);
+        expected.extend(FIRST_FRAME_QUERIES);
+    }
+    expected.push(sys::RETRO_ENVIRONMENT_GET_TARGET_SAMPLE_RATE);
+    assert_eq!(log.commands, expected);
     assert_eq!(log.polls, 3);
     assert_eq!(log.pixels, [0, 1, 0]);
     assert_eq!(log.samples, [(1, -1), (0, 0), (1, -1)]);
@@ -463,8 +471,12 @@ fn panic_shutdown_error_wrong_format_and_invalid_calls_stop_once() {
         let mut expected = vec![
             sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME,
             sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
+            sys::RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS,
             sys::RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
         ];
+        if mode != 7 {
+            expected.extend(FIRST_FRAME_QUERIES);
+        }
         if matches!(mode, 4..=6) {
             // This frontend rejects private commands; shutdown must still follow.
             expected.push(sys::RETROFLUX_ENVIRONMENT_STEP_FAILED);

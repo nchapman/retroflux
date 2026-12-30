@@ -1,0 +1,238 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use crate::{CoreError, Emulator, NativeSession};
+
+/// Fixed, single-threaded storage. Cloning shares the allocation, not the bytes.
+/// Keep this allocation as the machine's actual memory through reset and restore.
+#[derive(Clone)]
+pub struct LiveMemory(Rc<[Cell<u8>]>);
+
+impl LiveMemory {
+    pub fn new(len: usize) -> Self {
+        Self((0..len).map(|_| Cell::new(0)).collect())
+    }
+
+    pub fn cells(&self) -> &[Cell<u8>] {
+        &self.0
+    }
+}
+
+/// The loaded machine's stable memory. Live system/video buffers take precedence
+/// over observation snapshots in the exporter. Descriptors are in priority order.
+#[derive(Default)]
+pub struct MemoryLayout {
+    pub system: Option<LiveMemory>,
+    pub video: Option<LiveMemory>,
+    pub descriptors: Vec<MemoryDescriptor>,
+    /// None leaves policy to the host. Some(true) requires accessible live memory.
+    pub achievements: Option<bool>,
+}
+
+#[derive(Clone, Default)]
+pub enum MemorySource {
+    #[default]
+    Unmapped,
+    Live(LiveMemory),
+    SaveRam,
+    Rtc,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum MemoryWidth {
+    #[default]
+    Byte,
+    Two,
+    Four,
+    Eight,
+}
+
+/// Properties of the emulated memory, not host pointer alignment guarantees.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct MemoryFlags {
+    pub constant: bool,
+    pub big_endian: bool,
+    pub system_ram: bool,
+    pub save_ram: bool,
+    pub video_ram: bool,
+    pub alignment: MemoryWidth,
+    pub minimum_size: MemoryWidth,
+}
+
+/// A linear range (select = 0) or a chip selected by address bits.
+/// Offset and length count bytes in the backing allocation, not guest addresses.
+#[derive(Clone, Default)]
+pub struct MemoryDescriptor {
+    pub source: MemorySource,
+    pub flags: MemoryFlags,
+    pub space: &'static str,
+    pub offset: usize,
+    pub start: usize,
+    /// Bits required to match start. Zero requires a naturally aligned power-of-two range.
+    pub select: usize,
+    /// Address pins removed before indexing the chip, allowing mirrors.
+    pub disconnect: usize,
+    /// Zero infers the span from the map's address width, select and disconnect.
+    pub len: usize,
+}
+
+fn low_bits(max: usize) -> usize {
+    usize::MAX.checked_shr(max.leading_zeros()).unwrap_or(0)
+}
+
+// Remove pins from high to low so the remaining bit positions stay valid.
+fn connected(mut address: usize, mut disconnect: usize) -> usize {
+    while disconnect != 0 {
+        let pin = disconnect.isolate_highest_one();
+        let below = pin - 1;
+        address = (address & below) | ((address >> 1) & !below);
+        disconnect ^= pin;
+    }
+    address
+}
+
+impl MemoryDescriptor {
+    fn last_address(&self) -> Result<usize, CoreError> {
+        if self.select != 0 {
+            if self.start & !self.select != 0 {
+                return Err("memory start has bits outside select".into());
+            }
+            return Ok(self.select);
+        }
+        if !self.len.is_power_of_two()
+            || !self.start.is_multiple_of(self.len)
+            || self.disconnect != 0
+        {
+            return Err(
+                "linear memory needs an aligned power-of-two span and no disconnect".into(),
+            );
+        }
+        Ok(self.start | (self.len - 1))
+    }
+
+    fn index(&self, address: usize) -> Option<usize> {
+        let mut index = address.checked_sub(self.start)?;
+        if self.select == 0 {
+            if index >= self.len {
+                return None;
+            }
+        } else {
+            if address & self.select != self.start {
+                return None;
+            }
+            index = connected(index, self.disconnect);
+            // libretro.h: discard high address bits until the byte fits.
+            while index >= self.len {
+                index ^= index.isolate_highest_one();
+            }
+        }
+        self.offset.checked_add(index)
+    }
+}
+
+impl MemoryLayout {
+    // RetroArch 69a4f0e runloop.c infers a common bus width across descriptors.
+    fn address_mask(&self) -> Result<usize, CoreError> {
+        let mut max = 1;
+        for d in &self.descriptors {
+            max = max.max(d.last_address()?);
+        }
+        Ok(low_bits(max))
+    }
+
+    pub(crate) fn validate(&mut self, save: usize, rtc: usize) -> Result<(), CoreError> {
+        for view in [&self.system, &self.video].into_iter().flatten() {
+            if view.cells().is_empty() {
+                return Err("empty live RAM view".into());
+            }
+        }
+        u32::try_from(self.descriptors.len())?;
+        let mask = self.address_mask()?;
+        let mut names = std::collections::HashSet::new();
+        let mut accessible = self.system.is_some() || self.video.is_some() || save != 0;
+        for d in &mut self.descriptors {
+            if d.space.len() > 8
+                || !d
+                    .space
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            {
+                return Err("invalid memory address space name".into());
+            }
+            names.insert(d.space);
+            if d.len == 0 {
+                d.len = low_bits(connected(mask & !d.select, d.disconnect))
+                    .checked_add(1)
+                    .ok_or("memory span overflow")?;
+            }
+            let capacity = match &d.source {
+                MemorySource::Live(memory) => memory.cells().len(),
+                MemorySource::SaveRam => save,
+                MemorySource::Rtc => rtc,
+                MemorySource::Unmapped => {
+                    if d.flags != MemoryFlags::default() || d.offset != 0 {
+                        return Err("unmapped memory cannot have flags or offset".into());
+                    }
+                    continue;
+                }
+            };
+            if d.offset.checked_add(d.len).is_none_or(|end| end > capacity) {
+                return Err("memory descriptor exceeds its backing storage".into());
+            }
+            accessible = true;
+        }
+        for name in &names {
+            if let Some(prefix) = name.strip_suffix(|c| matches!(c, '0'..='9' | 'A'..='F'))
+                && names.contains(prefix)
+            {
+                return Err("ambiguous memory address space names".into());
+            }
+        }
+        if self.achievements == Some(true) && !accessible {
+            return Err("achievement support requires live memory".into());
+        }
+        Ok(())
+    }
+}
+
+impl<E: Emulator> NativeSession<E> {
+    /// Resolve the entire allocation, before applying the descriptor offset.
+    pub fn memory_source<'a>(&'a self, source: &'a MemorySource) -> Option<&'a [Cell<u8>]> {
+        match source {
+            MemorySource::Live(memory) => Some(memory.cells()),
+            MemorySource::SaveRam => Some(self.battery()),
+            MemorySource::Rtc => Some(self.rtc()),
+            MemorySource::Unmapped => None,
+        }
+    }
+}
+
+impl MemoryLayout {
+    /// Return the first matching descriptor and the byte index in its allocation
+    /// (including offset). An explicit hole blocks lower-priority matches.
+    pub fn resolve(&self, space: &str, address: usize) -> Option<(&MemoryDescriptor, usize)> {
+        if address > self.address_mask().ok()? {
+            return None;
+        }
+        for d in &self.descriptors {
+            if d.space == space
+                && d.len != 0
+                && let Some(index) = d.index(address)
+            {
+                return (!matches!(d.source, MemorySource::Unmapped)).then_some((d, index));
+            }
+        }
+        None
+    }
+
+    /// Read a mapped byte without invoking the machine.
+    pub fn read<E: Emulator>(
+        &self,
+        session: &NativeSession<E>,
+        space: &str,
+        address: usize,
+    ) -> Option<u8> {
+        let (d, index) = self.resolve(space, address)?;
+        Some(session.memory_source(&d.source)?.get(index)?.get())
+    }
+}

@@ -100,7 +100,7 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
 - **`SET_DISK_CONTROL_EXT_INTERFACE`.** RetroArch pairs path lookup with
   initial-image selection ([drive checks](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/disk_control_interface.c#L151-L195)).
   Our host can request each optional label or path independently for an
-  existing image. The [SDK and exporter still lack standard disk control](compatibility.md#standard-disk-control-for-psx).
+  existing image. The [SDK and exporter](sdk-discs.md) also support editable drives.
   The host accepts nonempty UTF-8 terminated inside a 4,096-byte buffer,
   not arbitrary native path bytes. Unavailable metadata returns `None`;
   we never open it or edit the playlist. The frontend remembers the disc in
@@ -123,8 +123,8 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   [negotiation tests][env] and [save format](architecture.md#save-states).
 - **`retro_serialize` versus `retro_unserialize`.** RetroArch normally passes
   the exact size. Our SDK export also accepts a larger output buffer and
-  writes only the payload, but restore requires the exact SDK payload size.
-  Revisit if the SDK changes its state format. See [ABI and source](clean-room.md#libretro-host-and-sdk-export-cross-check)
+  writes only the advertised size. Restore requires that size except for
+  [older unpadded normal snapshots](sdk-execution.md). See [ABI and source](clean-room.md#libretro-host-and-sdk-export-cross-check)
   and [export tests](../crates/retroflux-libretro-export/tests/persistence.rs).
 
 ## Options, input and presentation

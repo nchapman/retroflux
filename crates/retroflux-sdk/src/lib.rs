@@ -2,17 +2,26 @@
 //! Implement [`Emulator`] and use [`NativeSession`] to run on any Retroflux host.
 
 mod content;
+mod execution;
 mod firmware;
 mod frame;
 #[cfg(feature = "inspection")]
 pub mod inspection;
+mod live_memory;
 mod memory;
 mod options;
 mod session;
+mod subsystem;
 
 pub use content::PathContent;
+pub use execution::{
+    Execution, ExecutionPhase, StateContext, StatePortability, StateSupport, Throttle, ThrottleMode,
+};
 pub use firmware::{Firmware, FirmwareRequirement, MAX_FIRMWARE_BYTES, valid_firmware_name};
 pub use frame::{FrameContext, Pixels, RendererAccess};
+pub use live_memory::{
+    LiveMemory, MemoryDescriptor, MemoryFlags, MemoryLayout, MemorySource, MemoryWidth,
+};
 pub use memory::{BankWindow, InspectMemory, LogicalAddress, MemoryRegion};
 pub use options::{CoreOption, InputDescriptor, OptionCategory, OptionMetadata};
 pub use retroflux_core::{
@@ -20,6 +29,8 @@ pub use retroflux_core::{
 };
 pub use retroflux_core::{PixelFormat, graphics::*};
 pub use session::NativeSession;
+pub use session::discs::{DiscContent, DiscDrive, DiscImage};
+pub use subsystem::{Subsystem, SubsystemContent, SubsystemInput, SubsystemMemory, SubsystemSlot};
 
 /// Core-specific errors can be propagated with `?` without a shared error enum.
 pub type CoreError = Box<dyn std::error::Error + Send + Sync>;
@@ -69,9 +80,36 @@ pub trait Emulator: Sized {
     const RTC_BYTES: usize = 0;
     /// Machine snapshot size, excluding battery RAM and RTC. Zero disables snapshots.
     const STATE_BYTES: usize = 0;
+    /// Only opt into stronger guarantees after testing load, restore and replay.
+    const STATE_SUPPORT: StateSupport = StateSupport::Basic;
+    const STATE_PORTABILITY: StatePortability = StatePortability::Portable;
+    /// Optional relative CPU requirement (libretro performance level).
+    const PERFORMANCE_LEVEL: Option<u32> = None;
     /// Require an opened file instead of bytes for supplied content. The export
     /// advertises `need_fullpath`; no-content support remains independent.
     const NEED_FULLPATH: bool = false;
+    /// Additional load modes, independent of the ordinary content flags.
+    const SUBSYSTEMS: &'static [Subsystem] = &[];
+
+    /// Receive one validated input per declared slot, in declaration order.
+    fn load_subsystem(
+        _id: u32,
+        _content: Vec<SubsystemContent<'_>>,
+        _options: &[(&str, &str)],
+        _firmware: Firmware<'_>,
+    ) -> Result<Self, CoreError> {
+        Err("core does not implement load_subsystem".into())
+    }
+
+    /// Sampled once per declared region of each present slot. Zero disables
+    /// that region. All subsystem regions together may use up to 16 MiB.
+    fn subsystem_memory_bytes(&self, _id: u32) -> usize {
+        0
+    }
+
+    /// Initialize nonempty, zeroed subsystem storage before host restore.
+    fn init_subsystem_memory(&self, _id: u32, _bytes: &mut [u8]) {}
+
     /// Receive ZIP, 7z and other archives as they are. Set this if the core reads
     /// archives itself. Otherwise libretro frontends extract a file that matches
     /// [`CoreInfo::extensions`], even if the archive's own extension is listed.
@@ -94,6 +132,14 @@ pub trait Emulator: Sized {
     const OPTION_CATEGORIES: &'static [OptionCategory] = &[];
     const OPTION_METADATA: &'static [OptionMetadata] = &[];
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[];
+
+    /// Advertise disc callbacks before loading. Return the loaded drive from
+    /// [`Self::disc_drive`] for content that supports switching.
+    const DISC_CONTROL: bool = false;
+
+    fn disc_drive(&mut self) -> Option<&mut dyn DiscDrive> {
+        None
+    }
 
     /// Additional joypad types for each densely described joypad port, in
     /// subclass order (0..=255). Keep this list fixed for the loaded content.
@@ -157,6 +203,12 @@ pub trait Emulator: Sized {
 
     fn region(&self) -> Region {
         Region::Ntsc
+    }
+
+    /// Return the same layout and live allocations on every query and through
+    /// every frame, option change, reset and restore; mutate their cells in place.
+    fn memory_layout(&self) -> MemoryLayout {
+        MemoryLayout::default()
     }
 
     /// Current system/work RAM for observation. Empty means unsupported.
@@ -223,6 +275,19 @@ pub trait Emulator: Sized {
         Err("save states are unsupported".into())
     }
 
+    /// Encode the same fixed number of machine bytes for a particular use.
+    /// Override alongside [`Self::unserialize_for`] if rollback needs a different
+    /// wire format. The SDK handles battery, clock and component storage.
+    fn serialize_for(&self, _context: StateContext, bytes: &mut [u8]) -> Result<(), CoreError> {
+        self.serialize(bytes)
+    }
+
+    /// Decode the matching [`Self::serialize_for`] payload. The ordinary restore
+    /// contract, including atomic rejection when declared, still applies.
+    fn unserialize_for(&mut self, _context: StateContext, bytes: &[u8]) -> Result<(), CoreError> {
+        self.unserialize(bytes)
+    }
+
     /// Opt in only after verifying that every rejected snapshot leaves all
     /// machine state unchanged, including state omitted from serialization.
     /// Without this guarantee the session must stop on a restore hook error.
@@ -233,6 +298,21 @@ pub trait Emulator: Sized {
     /// bytes unchanged. See [`Self::ATOMIC_RESTORE`] for recovery policy.
     fn unserialize(&mut self, _bytes: &[u8]) -> Result<(), CoreError> {
         Err("save states are unsupported".into())
+    }
+
+    /// Set or replace one core-native cheat, including its enabled state.
+    /// Implement together with [`Self::clear_cheats`]. Indices may be sparse;
+    /// the core owns storage and syntax. The session passes a nonempty, NUL-free
+    /// code unchanged. Preserve the loaded AV mode and leave all state unchanged
+    /// on rejection so the session can continue.
+    fn set_cheat(&mut self, _index: u32, _enabled: bool, _code: &str) -> Result<(), CoreError> {
+        Err("cheats are unsupported".into())
+    }
+
+    /// Clear all core-native cheats without resetting the machine. As for
+    /// [`Self::set_cheat`], preserve the loaded AV mode and reject atomically.
+    fn clear_cheats(&mut self) -> Result<(), CoreError> {
+        Err("cheats are unsupported".into())
     }
 
     /// Apply a declared choice without changing the loaded AV mode.

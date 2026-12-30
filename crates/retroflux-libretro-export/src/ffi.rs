@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::thread::{self, LocalKey, ThreadId};
 
-use retroflux_core::{Host, PixelFormat, Session, Step};
+use retroflux_core::{Host, PixelFormat, Step};
 use retroflux_sdk::{AvInfo, Content, Emulator, NativeSession, Region};
 
 use crate::{VideoGeometry, sys};
@@ -23,9 +23,15 @@ macro_rules! trace {
 }
 
 mod callbacks;
+mod discs;
+pub use discs::DiscExport;
+mod cheats;
+mod execution;
 mod firmware;
 mod hardware;
+mod memory;
 mod metadata;
+mod subsystem;
 use callbacks::Callbacks;
 
 pub enum Callback {
@@ -45,8 +51,12 @@ struct Observation {
 }
 
 impl Observation {
-    fn new(size: usize) -> Option<Self> {
-        (size <= 16 * 1024 * 1024).then_some(Self {
+    fn new(
+        live: Option<&retroflux_sdk::LiveMemory>,
+        legacy: impl FnOnce() -> usize,
+    ) -> Option<Self> {
+        let size = live.map_or_else(legacy, |m| m.cells().len());
+        (live.is_some() || size <= 16 * 1024 * 1024).then_some(Self {
             size,
             snapshot: Vec::new(),
         })
@@ -65,9 +75,13 @@ impl Observation {
 enum Load<'a> {
     Memory(Content<'a>),
     Path(PathBuf),
+    Subsystem(u32, Vec<retroflux_sdk::SubsystemInput<'a>>),
 }
 
 struct Machine<E> {
+    queries: execution::Queries,
+    state_capacity: usize,
+    memory_map: memory::MemoryMap,
     system: Observation,
     video: Observation,
     av: Cell<AvInfo>,
@@ -93,11 +107,16 @@ impl<E: Emulator> Machine<E> {
         if !geometry.accepts(av) {
             return None;
         }
+        let memory_map = memory::MemoryMap::new(&session)?;
+        let layout = &memory_map.layout;
         Some(Self {
-            system: Observation::new(session.system_ram().len())?,
-            video: Observation::new(session.video_ram().len())?,
+            system: Observation::new(layout.system.as_ref(), || session.system_ram().len())?,
+            video: Observation::new(layout.video.as_ref(), || session.video_ram().len())?,
             av: Cell::new(av),
             geometry,
+            memory_map,
+            queries: execution::Queries::default(),
+            state_capacity: 0,
             last_pitch: Cell::new(None),
             session,
             #[cfg(feature = "oracle")]
@@ -109,10 +128,12 @@ impl<E: Emulator> Machine<E> {
 pub struct State<E> {
     callbacks: Callbacks,
     initialized: bool,
+    initial_disc: Option<(u32, String)>,
     no_content: bool,
     disconnected: HashSet<u32>,
     subclasses: BTreeMap<u32, u8>,
     controllers: Option<metadata::ControllerChoices>,
+    subsystems: subsystem::Table,
     machine: Option<Machine<E>>,
     // Frontends may unload the machine before destroying the context.
     hardware: Option<hardware::Hardware>,
@@ -123,10 +144,12 @@ impl<E> Default for State<E> {
         Self {
             callbacks: Callbacks::default(),
             initialized: false,
+            initial_disc: None,
             no_content: false,
             disconnected: HashSet::new(),
             subclasses: BTreeMap::new(),
             controllers: None,
+            subsystems: subsystem::Table::default(),
             machine: None,
             hardware: None,
         }
@@ -345,6 +368,7 @@ impl<E: Emulator> Export<E> {
                     cb.bitmasks.take();
                     state.no_content =
                         E::INFO.supports_no_content && Callbacks::support_no_game(env);
+                    state.subsystems.register(env, E::SUBSYSTEMS);
                     let registration = metadata::register::<E>(env);
                     if registration != metadata::Registration::Skip {
                         cb.register_options(
@@ -377,10 +401,16 @@ impl<E: Emulator> Export<E> {
         });
     }
 
-    pub fn init(&self) {
+    pub fn init<D: DiscExport<Core = E>>(&self) {
         self.call(Operation::Register, |state| {
             trace!("init");
             state.initialized = true;
+            if let Some(level) = E::PERFORMANCE_LEVEL {
+                state.callbacks.performance_level(level);
+            }
+            if E::DISC_CONTROL {
+                discs::register::<D>(state.callbacks.environment);
+            }
         });
     }
 
@@ -396,40 +426,61 @@ impl<E: Emulator> Export<E> {
     /// `game` must be null or point to readable, aligned game info. In full-path
     /// mode a non-null path must be a live C string. Otherwise nonempty data
     /// must be one immutable allocation readable for `size` bytes during load.
-    pub unsafe fn load(&self, game: *const sys::retro_game_info) -> bool {
+    /// For a subsystem supply the declared count of entries under the same
+    /// rules per slot, with zeroed entries for absent optional slots.
+    pub unsafe fn load(
+        &self,
+        game: *const sys::retro_game_info,
+        special: Option<(u32, usize)>,
+    ) -> bool {
         trace!("load");
         let loaded = self.call(Operation::Active, |state| {
             if !state.initialized || state.machine.is_some() || state.hardware.is_some() {
                 return false;
             }
-            // SAFETY: game info is readable for this call if non-null.
-            let content = match unsafe { game.as_ref() } {
-                None if state.no_content => Load::Memory(Content::None),
-                Some(game) if E::NEED_FULLPATH => {
-                    // Libretro leaves data and size invalid in this mode. Copy
-                    // the path before making any further frontend callbacks.
-                    if game.path.is_null() {
-                        return false;
+            let initial_disc = state.initial_disc.take();
+            let content = if let Some((id, count)) = special {
+                // SAFETY: caller supplies the array and per-slot content above.
+                let Some(content) = (unsafe { subsystem::decode::<E>(id, game, count) }) else {
+                    return false;
+                };
+                content
+            } else {
+                // SAFETY: game info is readable for this call if non-null.
+                match unsafe { game.as_ref() } {
+                    None if state.no_content => Load::Memory(Content::None),
+                    Some(game) if E::NEED_FULLPATH => {
+                        // Libretro leaves data and size invalid in this mode. Copy
+                        // the path before making any further frontend callbacks.
+                        if game.path.is_null() {
+                            return false;
+                        }
+                        // SAFETY: non-null path is a live C string per load contract.
+                        let Ok(path) = unsafe { CStr::from_ptr(game.path) }.to_str() else {
+                            return false;
+                        };
+                        Load::Path(path.into())
                     }
-                    // SAFETY: non-null path is a live C string per load contract.
-                    let Ok(path) = unsafe { CStr::from_ptr(game.path) }.to_str() else {
-                        return false;
-                    };
-                    Load::Path(path.into())
+                    Some(game) if game.size == 0 => Load::Memory(Content::Bytes(&[])),
+                    Some(game) if !game.data.is_null() && game.size <= isize::MAX as usize => {
+                        // SAFETY: validated length and nullability; allocation and
+                        // immutability guaranteed by the frontend through load.
+                        Load::Memory(Content::Bytes(unsafe {
+                            std::slice::from_raw_parts(game.data.cast(), game.size)
+                        }))
+                    }
+                    _ => return false,
                 }
-                Some(game) if game.size == 0 => Load::Memory(Content::Bytes(&[])),
-                Some(game) if !game.data.is_null() && game.size <= isize::MAX as usize => {
-                    // SAFETY: validated length and nullability; allocation and
-                    // immutability guaranteed by the frontend through load.
-                    Load::Memory(Content::Bytes(unsafe {
-                        std::slice::from_raw_parts(game.data.cast(), game.size)
-                    }))
-                }
-                _ => return false,
             };
             let Some(mut machine) = Machine::load(content, &state.callbacks, self.geometry) else {
                 return false;
             };
+            if let Some((index, path)) = initial_disc
+                && machine.session.disc_drive().is_some()
+                && machine.session.set_initial_disc(index, &path).is_err()
+            {
+                return false;
+            }
             let hardware = machine.session.wants_hardware();
             if !hardware && !self.format.is_some_and(|f| state.callbacks.negotiate(f)) {
                 return false;
@@ -454,6 +505,7 @@ impl<E: Emulator> Export<E> {
             if self.failed.load(Relaxed) {
                 return false;
             }
+            machine.state_capacity = state.callbacks.register_states(&machine.session);
             state.callbacks.negotiate_rumble();
             if self.failed.load(Relaxed) {
                 state.callbacks.release_rumble();
@@ -482,6 +534,7 @@ impl<E: Emulator> Export<E> {
                     return false;
                 }
             }
+            machine.memory_map.register(state.callbacks.environment);
             // Re-probe lazily: the next game may have a different input backend.
             state.callbacks.bitmasks.take();
             state.machine = Some(machine);
@@ -489,7 +542,9 @@ impl<E: Emulator> Export<E> {
         });
         trace!(
             "content mode={} loaded={loaded}",
-            if game.is_null() {
+            if special.is_some() {
+                "subsystem"
+            } else if game.is_null() {
                 "none"
             } else if E::NEED_FULLPATH {
                 "path"
@@ -503,6 +558,7 @@ impl<E: Emulator> Export<E> {
     pub fn unload(&self) {
         self.call(Operation::Unload, |state| {
             trace!("unload");
+            state.initial_disc = None;
             state.callbacks.release_rumble();
             drop(state.machine.take());
             if state.hardware.as_ref().is_some_and(|hw| !hw.attached()) {
@@ -602,7 +658,7 @@ impl<E: Emulator> Export<E> {
                 sys::RETRO_MEMORY_VIDEO_RAM => machine.video.size,
                 sys::RETRO_MEMORY_SAVE_RAM => machine.session.battery().len(),
                 sys::RETRO_MEMORY_RTC => machine.session.rtc().len(),
-                _ => 0,
+                _ => subsystem::memory(&machine.session, id).len(),
             }
         })
     }
@@ -614,14 +670,20 @@ impl<E: Emulator> Export<E> {
             };
             let ram = match id {
                 sys::RETRO_MEMORY_SYSTEM_RAM => {
-                    return machine.system.refresh(machine.session.system_ram());
+                    let Some(live) = &machine.memory_map.layout.system else {
+                        return machine.system.refresh(machine.session.system_ram());
+                    };
+                    live.cells()
                 }
                 sys::RETRO_MEMORY_VIDEO_RAM => {
-                    return machine.video.refresh(machine.session.video_ram());
+                    let Some(live) = &machine.memory_map.layout.video else {
+                        return machine.video.refresh(machine.session.video_ram());
+                    };
+                    live.cells()
                 }
                 sys::RETRO_MEMORY_SAVE_RAM => machine.session.battery(),
                 sys::RETRO_MEMORY_RTC => machine.session.rtc(),
-                _ => return Default::default(),
+                _ => subsystem::memory(&machine.session, id),
             };
             if ram.is_empty() {
                 return Default::default();
@@ -637,7 +699,7 @@ impl<E: Emulator> Export<E> {
             state
                 .machine
                 .as_ref()
-                .map_or(0, |machine| machine.session.state_bytes())
+                .map_or(0, |machine| machine.state_capacity)
         })
     }
 
@@ -646,10 +708,10 @@ impl<E: Emulator> Export<E> {
     /// single allocation, disjoint from core storage.
     pub unsafe fn serialize(&self, data: *mut c_void, len: usize) -> bool {
         self.call(Operation::Active, |state| {
-            let Some(machine) = &state.machine else {
+            let Some(machine) = &mut state.machine else {
                 return false;
             };
-            let size = machine.session.state_bytes();
+            let size = machine.state_capacity;
             if data.is_null() || size == 0 || len < size || len > isize::MAX as usize {
                 return false;
             }
@@ -659,7 +721,13 @@ impl<E: Emulator> Export<E> {
                 data.cast::<u8>().write_bytes(0, size);
                 std::slice::from_raw_parts_mut(data.cast(), size)
             };
-            machine.session.serialize(bytes).is_ok()
+            let context = machine.queries.state_context(&state.callbacks);
+            let used = machine.session.state_bytes_for(context);
+            used != 0
+                && machine
+                    .session
+                    .serialize_for(context, &mut bytes[..used])
+                    .is_ok()
         })
     }
 
@@ -671,25 +739,26 @@ impl<E: Emulator> Export<E> {
             let Some(machine) = &mut state.machine else {
                 return false;
             };
-            if data.is_null()
-                || len == 0
-                || len != machine.session.state_bytes()
-                || len > isize::MAX as usize
-            {
+            if data.is_null() || machine.state_capacity == 0 || machine.session.is_shutdown() {
+                return false;
+            }
+            let context = machine.queries.state_context(&state.callbacks);
+            let used = machine.session.state_bytes_for(context);
+            // Also accept ordinary saves written before opting into temporary states.
+            if used == 0 || (len != machine.state_capacity && len != used) {
                 return false;
             }
             // SAFETY: checked length, byte alignment, immutable per contract.
-            let bytes = unsafe { std::slice::from_raw_parts(data.cast(), len) };
-            if machine.session.is_shutdown() {
-                return false;
-            }
-            if machine.session.unserialize(bytes).is_err() {
+            let bytes = unsafe { std::slice::from_raw_parts(data.cast(), used) };
+            if machine.session.unserialize_for(context, bytes).is_err() {
                 if machine.session.is_failed() {
                     self.failed.store(true, Relaxed);
                 }
                 return false;
             }
-            state.callbacks.stop_rumble(None);
+            if context == retroflux_sdk::StateContext::Normal {
+                state.callbacks.stop_rumble(None);
+            }
             true
         })
     }
@@ -774,6 +843,10 @@ impl<E: Emulator> Export<E> {
             if self.failed.load(Relaxed) {
                 return;
             }
+            let execution = machine.queries.frame::<E>(&state.callbacks);
+            if self.failed.load(Relaxed) {
+                return;
+            }
             let bridge = callbacks::Bridge {
                 cb: &state.callbacks,
                 hardware: RefCell::new(&mut state.hardware),
@@ -786,17 +859,21 @@ impl<E: Emulator> Export<E> {
                 disconnected: &state.disconnected,
                 failed: &self.failed,
             };
-            let result = machine.session.step(&mut Host {
-                input: &mut &bridge,
-                video: &mut callbacks::VideoBridge {
-                    bridge: &bridge,
-                    pending: None,
+            let result = machine.session.step_in(
+                &mut Host {
+                    input: &mut &bridge,
+                    video: &mut callbacks::VideoBridge {
+                        bridge: &bridge,
+                        pending: None,
+                    },
+                    audio: &mut &bridge,
+                    av: &mut &bridge,
                 },
-                audio: &mut &bridge,
-                av: &mut &bridge,
-            });
+                execution,
+            );
             match result {
                 Ok(Step::Continue) => {}
+                Ok(Step::Shutdown) if !machine.session.is_shutdown() => {}
                 // The frontend still needs save RAM and state before unload.
                 Ok(Step::Shutdown) => state.callbacks.shutdown(),
                 Err(error) => {

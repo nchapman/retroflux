@@ -17,7 +17,7 @@ import build_binaries as desktop
 import pgo
 import release_notices
 import release_source
-from package_core import NUMBER, regular
+from package_core import NUMBER, SAVESTATE_FEATURES, regular
 
 
 FRONTEND = "retroflux"
@@ -143,6 +143,9 @@ def render_info(meta, product, version, target, abi):
             or fullpath != (product in (PSX, DC) or sega_cd) or meta["savestate"] is not True
             or meta["supports_no_game"] is not (product in (GENESIS, "retroflux-gba", DC, NG))):
         raise ValueError("unexpected core capabilities")
+    features = meta.get("savestate_features", "basic")
+    if features not in SAVESTATE_FEATURES:
+        raise ValueError("invalid savestate_features")
     if product in (DC, NG) and extensions != ("chd" if product == DC else "zip"):
         raise ValueError("unexpected core extensions")
     if product in (P8, PICO) and extensions != "png":
@@ -183,7 +186,7 @@ def render_info(meta, product, version, target, abi):
             fields[key] = meta[key]
     fields.update(supported_extensions=extensions.split("|"), needs_fullpath=str(fullpath).lower(),
                   supports_no_game=str(meta["supports_no_game"]).lower(), savestate="true",
-                  firmware_count=len(firmware))
+                  savestate_features=features, firmware_count=len(firmware))
     for i, item in enumerate(firmware):
         fields[f"firmware{i}_path"] = item["name"]
         fields[f"firmware{i}_desc"] = item["description"]

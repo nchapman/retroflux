@@ -1,3 +1,5 @@
+pub(crate) mod discs;
+
 use std::cell::Cell;
 use std::path::Path;
 
@@ -8,17 +10,21 @@ use crate::{
     Content, CoreError, Emulator, Firmware, FrameContext, InspectMemory, Location, LogicalAddress,
     MemoryRegion, Region, Step,
 };
-use crate::{Generation, SessionId};
+use crate::{Execution, Generation, SessionId, StateContext, StatePortability, StateSupport};
+
+mod states;
 
 /// Adapt an emulator to the runtime without a dynamic library or C callbacks.
 pub struct NativeSession<E> {
     emulator: E,
     battery: Box<[Cell<u8>]>,
     rtc: Box<[Cell<u8>]>,
+    subsystem: Vec<crate::subsystem::Storage>,
     state_bytes: usize,
     mode: AvInfo,
     video_scale: u32,
     can_repeat: bool,
+    started: bool,
     work_generation: Option<Generation>,
     graphics_id: SessionId,
     selection: Selection,
@@ -165,6 +171,55 @@ impl<E: Emulator> NativeSession<E> {
         Ok((session, value))
     }
 
+    /// Load one of the declared modes, supplying options and firmware exactly
+    /// as for [`Self::load_with_firmware`]. Omitted slots retain their positions.
+    pub fn load_subsystem(
+        id: u32,
+        inputs: &[crate::SubsystemInput<'_>],
+        choices: &[(&str, &str)],
+        files: &[(&str, &[u8])],
+    ) -> Result<Self, CoreError> {
+        crate::Subsystem::validate_all(E::SUBSYSTEMS)?;
+        let mode = E::SUBSYSTEMS
+            .iter()
+            .find(|mode| mode.id == id)
+            .ok_or("unknown subsystem")?;
+        let mut session = Self::construct(choices, files, |options, firmware| {
+            E::load_subsystem(id, mode.prepare(inputs)?, options, firmware)
+        })?;
+        let mut remaining = 16 * 1024 * 1024;
+        for (slot, input) in mode.slots.iter().zip(inputs) {
+            if matches!(input, crate::SubsystemInput::Missing) {
+                continue;
+            }
+            for region in slot.memory {
+                let id = region.id;
+                let size = session.emulator.subsystem_memory_bytes(id);
+                if size > remaining {
+                    return Err("subsystem memory exceeds 16 MiB".into());
+                }
+                remaining -= size;
+                if size != 0 {
+                    let bytes = power_on_memory(size, |bytes| {
+                        session.emulator.init_subsystem_memory(id, bytes)
+                    });
+                    session
+                        .subsystem
+                        .push(crate::subsystem::Storage { id, bytes });
+                }
+            }
+        }
+        Ok(session)
+    }
+
+    /// Active nonempty storage in slot then region declaration order, with
+    /// the same pointer lifetime and access rules as [`Self::battery`].
+    pub fn subsystem_memory(&self) -> impl Iterator<Item = (u32, &[Cell<u8>])> {
+        self.subsystem
+            .iter()
+            .map(|region| (region.id, region.bytes.as_ref()))
+    }
+
     fn construct(
         choices: &[(&str, &str)],
         files: &[(&str, &[u8])],
@@ -196,9 +251,16 @@ impl<E: Emulator> NativeSession<E> {
         if rtc_bytes > 16 * 1024 * 1024 {
             return Err("RTC exceeds 16 MiB".into());
         }
+        if E::STATE_SUPPORT == StateSupport::Deterministic
+            && E::STATE_PORTABILITY != StatePortability::Portable
+        {
+            return Err("deterministic states must be portable".into());
+        }
         if state_bytes > MAX_STATE_BYTES {
             return Err("machine state exceeds MAX_STATE_BYTES".into());
         }
+        let mut memory = emulator.memory_layout();
+        memory.validate(save_ram_bytes, rtc_bytes)?;
         let battery = power_on_memory(save_ram_bytes, |bytes| emulator.init_save_ram(bytes));
         let rtc = power_on_memory(rtc_bytes, |bytes| emulator.init_rtc(bytes));
         Ok(Self {
@@ -206,11 +268,13 @@ impl<E: Emulator> NativeSession<E> {
             mode,
             video_scale,
             can_repeat: false,
+            started: false,
             work_generation: None,
             graphics_id: SessionId::new(),
             selection,
             battery,
             rtc,
+            subsystem: Vec::new(),
             state_bytes,
             state: State::NeedsConfiguration,
         })
@@ -244,6 +308,15 @@ impl<E: Emulator> NativeSession<E> {
         self.state_bytes
     }
 
+    /// Obtain a validated layout once and retain it between steps. Keeping the
+    /// shared handles with the consumer preserves `Send` for unrelated cores.
+    pub fn memory_layout(&self) -> Result<crate::MemoryLayout, CoreError> {
+        self.require_readable()?;
+        let mut layout = self.emulator.memory_layout();
+        layout.validate(self.battery.len(), self.rtc.len())?;
+        Ok(layout)
+    }
+
     /// Borrow the current [`Emulator::system_ram`] without a copy.
     pub fn system_ram(&self) -> &[u8] {
         self.emulator.system_ram()
@@ -263,6 +336,15 @@ impl<E: Emulator> NativeSession<E> {
     /// Independent clock storage with the same lifetime as [`Self::battery`].
     pub fn rtc(&self) -> &[Cell<u8>] {
         &self.rtc
+    }
+
+    /// Query an active drive without exposing unchecked mutation to hosts.
+    pub fn disc_drive(&mut self) -> Option<&dyn crate::DiscDrive> {
+        self.require_active().ok()?;
+        if !E::DISC_CONTROL {
+            return None;
+        }
+        Some(self.emulator.disc_drive()?)
     }
 
     /// Joypad choices for the loaded system, excluding the default pad.
@@ -291,6 +373,22 @@ impl<E: Emulator> NativeSession<E> {
         })
     }
 
+    /// Set or replace a core-native cheat between frames. A rejected code
+    /// leaves the previous entry and session intact.
+    pub fn set_cheat(&mut self, index: u32, enabled: bool, code: &str) -> Result<(), CoreError> {
+        self.require_active()?;
+        if code.is_empty() || code.contains('\0') {
+            return Err("cheat code must be nonempty and NUL-free".into());
+        }
+        self.apply_fixed_av(true, |emulator| emulator.set_cheat(index, enabled, code))
+    }
+
+    /// Clear all core-native cheats between frames, without a machine reset.
+    pub fn clear_cheats(&mut self) -> Result<(), CoreError> {
+        self.require_active()?;
+        self.apply_fixed_av(true, E::clear_cheats)
+    }
+
     pub fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
         self.require_active()?;
         crate::options::validate_choice::<E>(key, value)?;
@@ -302,16 +400,12 @@ impl<E: Emulator> NativeSession<E> {
 
     /// Capture only machine state. Clean shutdown still permits a final capture.
     pub fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
-        self.require_readable()?;
-        Self::check_state_size(self.state_bytes, bytes.len())?;
-        self.emulator.serialize(bytes)
+        self.serialize_for(StateContext::Normal, bytes)
     }
 
     /// Restore without host callbacks. Invalid lengths never reach the core.
     pub fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
-        self.require_active()?;
-        Self::check_state_size(self.state_bytes, bytes.len())?;
-        self.apply_fixed_av(E::ATOMIC_RESTORE, |emulator| emulator.unserialize(bytes))
+        self.unserialize_for(StateContext::Normal, bytes)
     }
 
     fn check_state_size(expected: usize, size: usize) -> Result<(), CoreError> {
@@ -404,11 +498,21 @@ impl<E: Emulator> Session for NativeSession<E> {
     type Error = CoreError;
 
     fn step(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
-        self.step_with(host, E::run_frame)
+        self.step_in(host, Execution::default())
     }
 }
 
 impl<E: Emulator> NativeSession<E> {
+    /// Step with explicit output and replay intent. The host owns checkpointing
+    /// and must restore speculative state before continuing ordinary playback.
+    pub fn step_in(
+        &mut self,
+        host: &mut Host<'_>,
+        execution: Execution,
+    ) -> Result<Step, CoreError> {
+        self.step_with(host, execution, E::run_frame)
+    }
+
     /// Run one diagnostic step with the same input, storage and lifecycle
     /// guarantees as [`Session::step`]. An observer error ends the session.
     pub fn step_observed<O: ?Sized>(
@@ -419,7 +523,9 @@ impl<E: Emulator> NativeSession<E> {
     where
         E: crate::ObservedEmulator<O>,
     {
-        self.step_with(host, |emu, frame| emu.run_observed(frame, observer))
+        self.step_with(host, Execution::default(), |emu, frame| {
+            emu.run_observed(frame, observer)
+        })
     }
 
     fn prepare_video(&mut self, host: &mut Host<'_>) -> Result<Submission, CoreError> {
@@ -456,6 +562,7 @@ impl<E: Emulator> NativeSession<E> {
     fn step_with(
         &mut self,
         host: &mut Host<'_>,
+        execution: Execution,
         run: impl FnOnce(&mut E, &mut FrameContext<'_>) -> Result<Step, CoreError>,
     ) -> Result<Step, CoreError> {
         self.require_active()?;
@@ -465,15 +572,22 @@ impl<E: Emulator> NativeSession<E> {
 
         // Preparation, execution and publication failures all terminate the load.
         self.state = State::Failed;
+        self.started = true;
         let submission = self.prepare_video(host)?;
         host.input.poll();
+        if !execution.video {
+            // The next visible frame cannot reuse a picture we discarded.
+            self.can_repeat = false;
+        }
         let mut frame = FrameContext {
+            execution,
             mode: &mut self.mode,
             can_repeat: &mut self.can_repeat,
             work_generation: &mut self.work_generation,
             av: host.av,
             battery: &self.battery,
             rtc: &self.rtc,
+            subsystem: &self.subsystem,
             input: host.input,
             audio: host.audio,
             video: host.video,
@@ -485,6 +599,9 @@ impl<E: Emulator> NativeSession<E> {
         }
         frame.commit()?;
         self.state = match result {
+            Step::Shutdown if execution.phase == crate::ExecutionPhase::Speculative => {
+                State::Running
+            }
             Step::Continue => State::Running,
             Step::Shutdown => State::Shutdown,
         };

@@ -103,6 +103,8 @@ Battery and RTC bytes are compared whenever present.
   exercise both. Add `.with_state()` for byte comparisons at the rewind and
   throughout replay. For example, `checks.restore_with_newer_persistence(10, 30)?;`
   tests that restoring frame 10 keeps frame 30's persistence.
+- `rollback(at, predicted)` checks a [corrected input window](#replay-corrected-inputs)
+  against a clean run, including deterministic rollback state.
 - `observed(&mut observer)` uses `step_observed` on the candidate and normal
   `step` on the reference. It requires `ObservedEmulator` for that observer.
   Assert expected events separately: a transparent observer may see no events.
@@ -114,6 +116,37 @@ For example, `restore frame 31: Audio: sample 0 left: 5 vs 0` identifies the
 first sample after restoring frame 30. Keep these tests local to trusted cores.
 Capture and snapshot storage is bounded independently of route length; the
 borrowed script, emulator and any observer buffers are caller-controlled.
+
+## Replay corrected inputs
+
+For a core that declares `Emulator::STATE_SUPPORT = StateSupport::Deterministic`,
+use the route as the **correct** inputs. Pass only the predictions to replace.
+For example, change player one's first button for one of three predicted frames:
+
+```rust
+let mut predicted = [route[10], route[11], route[12]];
+predicted[0].0[0] ^= 1;
+Checks::<MyCore>::new(Content::Bytes(rom), &route).rollback(10, &predicted)?;
+```
+
+After ten ordinary steps the reference supplies a `StateContext::Rollback`
+checkpoint. The candidate runs the three predictions as retained frames, then
+loads that other instance's checkpoint, **including battery and RTC**. No
+separate persistence copy repairs an incomplete snapshot. The candidate runs
+frames 11–13 again with `ExecutionPhase::Replay` and the correct inputs. Both
+sessions run the rest of the route normally. The reference never rewinds.
+
+The check compares rollback bytes even without `.with_state()` at load, after
+restore and at every matching frame, alongside the usual output, memory and
+persistence checks. Predicted outputs are discarded. Predictions must fit the
+route, differ from it at least once and not shut down the machine. Choose an
+input that actually affects the guest and leave enough later frames to expose
+delayed effects. A passing test on one build doesn't verify cross-platform
+encoding, network transport or suppression of one-shot host effects.
+
+[RetroArch at 69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/network/netplay/netplay_frontend.c#L3902-L3966)
+also restores and re-simulates corrected inputs. This native test uses SDK
+states, not RetroArch's [netplay container](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/network/netplay/netplay_frontend.c#L7733-L7770).
 
 ## Reject invalid state without partial mutation
 

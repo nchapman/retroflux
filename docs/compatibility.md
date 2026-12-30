@@ -20,11 +20,12 @@ an assertion that every frontend offers the same controls.
 | [Hardware video](sdk-video.md) | GL Core and Vulkan on Linux and macOS; GLES on Linux | Typed renderers and host-owned devices | Negotiates declared renderers and optional pixel fallback |
 | Save RAM, RTC and states | Persistence and restore | Memory and serialization hooks | Memory and state entry points |
 | Messages and logging | Console messages and logging | Frame messages | Basic messages; firmware diagnostics use frontend logging or stderr |
-| Disc switching and metadata | Legacy and extended control, optional labels and paths | No shared drive API | Neither callback table registered |
-| Performance interface, performance level and achievement declaration | Provides callbacks and records hints | No shared hooks | Not exposed |
-| Throttle, execution phase and target sample rate | Answers from host state when available | No shared queries | Not queried |
-| [Subsystem loading](frontend-subsystems.md) | Explicit headless launch and per-component saves | No shared hook | `retro_load_game_special` returns false |
-| Cheats | No host controls | No shared hook | Entry points are no-ops |
+| [Disc control](sdk-discs.md) | Switch existing images, read metadata | Optional drive and playlist edits | Extended table, legacy fallback |
+| Performance | Provides callbacks and records hints | Optional level, not perf counters | Publishes level |
+| [Live memory and achievements](sdk-memory.md) | Records declarations, no maps or service | Live views, descriptors and explicit policy | Publishes maps and declarations |
+| [Execution](sdk-execution.md) | Retained playback, ordinary states | Phase, A/V, timing, temporary states | Queries host intent and serialization context |
+| [Subsystems](sdk-subsystems.md) | [Headless launch](frontend-subsystems.md) | Multi-slot loads and independent storage | Publishes declarations and loads special content |
+| Cheats | No host controls | Indexed codes and reset | Forwards both ABI calls |
 
 For the next SDK/export audit, check the [pinned ABI](clean-room.md#libretro-api-1),
 compare native and exported behavior on the same fixture, then record which
@@ -33,21 +34,21 @@ only covers the paths it exercises. Prioritize gaps with a core that needs them.
 
 ### Standard disk control for PSX
 
-**Open SDK/export gap.** The PSX port already handles M3U playlists, disc
+**Open port integration.** The PSX port already handles M3U playlists, disc
 changes and drive state across saves. Its `retroflux_psx_disc` option sends
 commands; the last command is not the current drive state. RetroArch's disk
 menu cannot use that option as a callback table. Our host's [disc support](../crates/retroflux-libretro/src/loader/disc.rs)
 works in the opposite direction.
 
-- [ ] Add an optional SDK drive API for image count, selected index and tray
+- [x] Add an optional SDK drive API for image count, selected index and tray
   state. Keep eject, select and close separate so a game can run with the
   tray open. Distinguish an open tray from a closed, empty one. Use the
   [ABI's zero-based indices and no-image convention](../crates/retroflux-libretro-sys/libretro.h#L7281-L7342),
   not the PSX option's one-based numbering.
-- [ ] In `retro_init`, [query the interface version](../crates/retroflux-libretro-sys/libretro.h#L2050-L2082).
+- [x] In `retro_init`, [query the interface version](../crates/retroflux-libretro-sys/libretro.h#L2050-L2082).
   Register `SET_DISK_CONTROL_EXT_INTERFACE` for v1 or later, otherwise
   `SET_DISK_CONTROL_INTERFACE`. Supply the [five switching callbacks](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/disk_control_interface.c#L124-L144)
-  and optional labels and paths. Defer playlist editing and initial-image restore.
+  and optional labels and paths. [Drive tests](sdk-discs.md) also cover playlist edits and initial-image selection.
 - [ ] Exercise a synthetic two-disc core natively, through our loader and in
   RetroArch. Check an open-tray frame, selection while ejected, rejection
   while closed, empty close, disc 2 and state restore. Test legacy fallback

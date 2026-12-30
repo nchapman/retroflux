@@ -21,6 +21,7 @@ TARGETS = {
 # not load. NDKs before r28 link for 4 KB unless told otherwise.
 ANDROID_PAGE = 16384
 ANDROID_RUSTFLAGS = f"-Clink-arg=-Wl,-z,max-page-size={ANDROID_PAGE}"
+SAVESTATE_FEATURES = ("basic", "serialized", "deterministic")
 NUMBER = r"(?:0|[1-9][0-9]*)"
 NOTICE = re.compile(
     r"(?:[A-Za-z0-9][A-Za-z0-9._+-]*[-_])?(?:LICENSE|NOTICE|COPYING|COPYRIGHT)S?"
@@ -59,7 +60,7 @@ def metadata(path, core_id, version):
         "license", "supported_extensions", "needs_fullpath", "supports_no_game",
         "savestate", "firmware_count",
     }
-    optional = {"manufacturer", "systemid", "authors", "database"}
+    optional = {"manufacturer", "systemid", "authors", "database", "savestate_features"}
     if not required <= fields.keys() <= required | optional:
         raise ValueError("expected Lab .info fields including license and no firmware entries")
     if re.sub("[- ]", "_", fields["corename"].lower()) != core_id:
@@ -72,6 +73,10 @@ def metadata(path, core_id, version):
             or any(fields[key] not in ("true", "false")
                    for key in ("needs_fullpath", "supports_no_game", "savestate"))):
         raise ValueError("invalid .info values")
+    # Older Lab packages omit the level. Preserve their metadata verbatim.
+    if "savestate_features" in fields and (
+            fields["savestate"] != "true" or fields["savestate_features"] not in SAVESTATE_FEATURES):
+        raise ValueError("invalid .info savestate_features")
     return data
 
 

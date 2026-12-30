@@ -45,11 +45,13 @@ impl<P: 'static> RendererAccess<'_, P> {
 
 /// Frame-scoped services. Input is already polled and stays stable for this call.
 pub struct FrameContext<'a> {
+    pub(crate) execution: crate::Execution,
     pub(crate) mode: &'a mut AvInfo,
     pub(crate) work_generation: &'a mut Option<Generation>,
     pub(crate) can_repeat: &'a mut bool,
     pub(crate) av: &'a mut dyn AvSink,
     pub(crate) rtc: &'a [Cell<u8>],
+    pub(crate) subsystem: &'a [crate::subsystem::Storage],
     pub(crate) battery: &'a [Cell<u8>],
     pub(crate) input: &'a dyn InputSource,
     pub(crate) audio: &'a mut dyn AudioSink,
@@ -58,6 +60,12 @@ pub struct FrameContext<'a> {
 }
 
 impl FrameContext<'_> {
+    /// Host intent for this invocation only. Guest time and state must advance
+    /// identically even when a presentation or audio batch will be discarded.
+    pub fn execution(&self) -> crate::Execution {
+        self.execution
+    }
+
     /// Selected before input is polled, fixed for the loaded machine.
     pub fn output(&self) -> Output {
         match self.submission {
@@ -138,6 +146,8 @@ impl FrameContext<'_> {
 
     pub(crate) fn commit(&mut self) -> Result<(), CoreError> {
         match self.submission {
+            // Drop discards the unpublished target, not intermediate guest work.
+            Submission::Ready if !self.execution.video => Ok(()),
             Submission::Ready => {
                 self.video
                     .graphics()
@@ -165,6 +175,14 @@ impl FrameContext<'_> {
     /// Real-time clock bytes shared with the frontend between frames.
     pub fn rtc(&self) -> &[Cell<u8>] {
         self.rtc
+    }
+
+    /// Persistent storage for a present subsystem component, if enabled.
+    pub fn subsystem_memory(&self, id: u32) -> Option<&[Cell<u8>]> {
+        self.subsystem
+            .iter()
+            .find(|region| region.id == id)
+            .map(|region| region.bytes.as_ref())
     }
 
     /// Read all save RAM into `dst`. A length mismatch leaves `dst` unchanged.
@@ -205,18 +223,20 @@ impl FrameContext<'_> {
     /// Request counter-clockwise quarter turns for presentation only. Keep
     /// submitting pixels in core order; a host may decline the transform.
     pub fn set_rotation(&mut self, turns: u32) -> bool {
-        self.video.set_rotation(turns % 4)
+        self.execution.phase != crate::ExecutionPhase::Speculative
+            && self.video.set_rotation(turns % 4)
     }
 
     /// Request a temporary frontend notification, if supported.
     pub fn message(&mut self, text: &str, frames: u32) -> bool {
-        self.av.message(text, frames)
+        self.execution.phase == crate::ExecutionPhase::Retained && self.av.message(text, frames)
     }
 
     /// Request a controller motor strength. Zero stops the motor. An unsupported
     /// host or port returns false; emulation must not depend on the result.
     pub fn set_rumble(&mut self, port: u32, motor: crate::RumbleMotor, strength: u16) -> bool {
-        self.av.set_rumble(port, motor, strength)
+        self.execution.phase == crate::ExecutionPhase::Retained
+            && self.av.set_rumble(port, motor, strength)
     }
 
     /// Present the previous frame again if available; otherwise draw normally.
@@ -256,6 +276,9 @@ impl FrameContext<'_> {
 
     /// A short write is an error rather than silently dropping stereo frames.
     pub fn write_audio(&mut self, samples: &[StereoSample]) -> Result<(), CoreError> {
+        if !self.execution.audio {
+            return Ok(());
+        }
         let written = self.audio.write_samples(samples);
         if written != samples.len() {
             return Err(
@@ -320,6 +343,9 @@ impl FrameContext<'_> {
             .and_then(|offset| offset.checked_add(width as usize))
             .ok_or("frame size overflow")?;
         let visible = pixels.get(..required).ok_or("frame buffer is too short")?;
+        if !self.execution.video {
+            return Ok(());
+        }
         *self.can_repeat = true;
         self.video.submit_frame(VideoFrame {
             data: bytemuck::cast_slice(visible),
@@ -350,7 +376,7 @@ impl FrameContext<'_> {
                 bytemuck::cast_slice(rows.as_flattened()),
             ),
         };
-        if self.check_pixels(format).is_err() {
+        if self.check_pixels(format).is_err() || !self.execution.video {
             return;
         }
         *self.can_repeat = true;

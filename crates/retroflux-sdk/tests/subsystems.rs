@@ -1,0 +1,251 @@
+#[allow(dead_code)]
+#[path = "../../../tests/support/mod.rs"]
+mod support;
+
+use std::io::Read;
+
+use retroflux_sdk::{
+    AvInfo, Content, CoreError, CoreInfo, CoreOption, Emulator, Firmware, FirmwareRequirement,
+    FrameContext, Geometry, NativeSession, Step, Subsystem, SubsystemContent, SubsystemInput::*,
+    SubsystemMemory, SubsystemSlot,
+};
+
+const MAIN: SubsystemSlot = SubsystemSlot {
+    description: "Primary",
+    extensions: &["bin"],
+    required: true,
+    need_fullpath: false,
+    block_extract: false,
+    memory: &[
+        SubsystemMemory {
+            id: 300,
+            extension: "sav",
+        },
+        SubsystemMemory {
+            id: 256,
+            extension: "rtc",
+        },
+    ],
+};
+const LINK: Subsystem = Subsystem {
+    description: "Link cable",
+    ident: "link",
+    id: 3,
+    slots: &[
+        MAIN,
+        SubsystemSlot {
+            description: "Secondary",
+            required: false,
+            need_fullpath: true,
+            extensions: &["img"],
+            memory: &[SubsystemMemory {
+                id: 257,
+                extension: "sav",
+            }],
+            ..MAIN
+        },
+    ],
+};
+
+struct Link([u8; 4]);
+impl Emulator for Link {
+    const INFO: CoreInfo = CoreInfo {
+        name: "Link",
+        version: "1",
+        extensions: &[],
+        supports_no_content: false,
+    };
+    const SUBSYSTEMS: &'static [Subsystem] = &[LINK];
+    const STATE_SUPPORT: retroflux_sdk::StateSupport = retroflux_sdk::StateSupport::Deterministic;
+    const STATE_BYTES: usize = 4;
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        bytes.copy_from_slice(&self.0);
+        Ok(())
+    }
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        self.0.copy_from_slice(bytes);
+        Ok(())
+    }
+    const OPTIONS: &'static [CoreOption] = &[CoreOption {
+        key: "speed",
+        description: "Speed",
+        values: &["slow", "fast"],
+        default: "slow",
+    }];
+    const FIRMWARE: &'static [FirmwareRequirement] = &[FirmwareRequirement {
+        name: "boot.bin",
+        size: 1,
+        required: true,
+    }];
+    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+        Err("ordinary load".into())
+    }
+    fn load_subsystem(
+        id: u32,
+        mut content: Vec<SubsystemContent<'_>>,
+        options: &[(&str, &str)],
+        firmware: Firmware<'_>,
+    ) -> Result<Self, CoreError> {
+        assert_eq!(id, 3);
+        let [SubsystemContent::Bytes(main), other] = content.as_mut_slice() else {
+            panic!("invalid slots")
+        };
+        let mut data = [
+            main[0],
+            0,
+            firmware.get("boot.bin").unwrap()[0],
+            u8::from(options == [("speed", "fast")]),
+        ];
+        if let SubsystemContent::Path(image) = other {
+            image.file.read_exact(&mut data[1..2])?;
+        } else {
+            assert!(matches!(other, SubsystemContent::Missing));
+        }
+        Ok(Self(data))
+    }
+    fn subsystem_memory_bytes(&self, id: u32) -> usize {
+        match id {
+            300 => 4,
+            256 if self.0[0] == 255 => usize::MAX,
+            256 | 257 => 1,
+            _ => panic!("unexpected region"),
+        }
+    }
+    fn init_subsystem_memory(&self, id: u32, bytes: &mut [u8]) {
+        if id == 300 {
+            bytes.copy_from_slice(&self.0);
+        }
+    }
+    fn av_info(&self) -> AvInfo {
+        AvInfo {
+            geometry: Geometry {
+                width: 1,
+                height: 1,
+                aspect_ratio: None,
+            },
+            frames_per_second: 60.,
+            sample_rate_hz: 44100.,
+        }
+    }
+    fn reset(&mut self) {}
+    fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        Ok(Step::Continue)
+    }
+}
+
+type Session = NativeSession<Link>;
+const BOOT: &[(&str, &[u8])] = &[("boot.bin", &[8])];
+
+#[test]
+fn configured_mixed_inputs_have_independent_ordered_storage() {
+    let dir = support::TestDir::new("link");
+    let path = dir.0.join("second.IMG");
+    std::fs::write(&path, [7]).unwrap();
+    let session =
+        Session::load_subsystem(3, &[Bytes(&[6]), Path(path)], &[("speed", "fast")], BOOT).unwrap();
+    let regions: Vec<_> = session.subsystem_memory().collect();
+    assert_eq!(
+        regions.iter().map(|r| r.0).collect::<Vec<_>>(),
+        [300, 256, 257]
+    );
+    assert!(
+        regions[0]
+            .1
+            .iter()
+            .map(std::cell::Cell::get)
+            .eq([6, 7, 8, 1])
+    );
+    regions[1].1[0].set(42);
+    assert_eq!(regions[2].1[0].get(), 0);
+    assert_eq!(session.subsystem_memory().nth(1).unwrap().1[0].get(), 42);
+    let solo = Session::load_subsystem(3, &[Bytes(&[6]), Missing], &[], BOOT).unwrap();
+    assert!(solo.subsystem_memory().map(|r| r.0).eq([300, 256]));
+    assert!(
+        solo.subsystem_memory()
+            .next()
+            .unwrap()
+            .1
+            .iter()
+            .map(std::cell::Cell::get)
+            .eq([6, 0, 8, 0])
+    );
+}
+
+#[test]
+fn temporary_states_include_only_active_components_in_declaration_order() {
+    use retroflux_sdk::StateContext;
+    let mut session = Session::load_subsystem(3, &[Bytes(&[6]), Missing], &[], BOOT).unwrap();
+    let mut bytes = vec![0; session.state_bytes_for(StateContext::Rollback)];
+    session.subsystem_memory().nth(1).unwrap().1[0].set(9);
+    session
+        .serialize_for(StateContext::Rollback, &mut bytes)
+        .unwrap();
+    assert_eq!(bytes, [6, 0, 8, 0, 6, 0, 8, 0, 9]);
+    session.subsystem_memory().nth(1).unwrap().1[0].set(42);
+    session.unserialize(&bytes[..4]).unwrap();
+    assert_eq!(session.subsystem_memory().nth(1).unwrap().1[0].get(), 42);
+    session
+        .unserialize_for(StateContext::Rollback, &bytes)
+        .unwrap();
+    assert_eq!(session.subsystem_memory().nth(1).unwrap().1[0].get(), 9);
+}
+
+#[test]
+fn invalid_selections_files_and_region_sizes_fail_load() {
+    let valid = [Bytes(&[1]), Missing];
+    assert!(Session::load_subsystem(4, &valid, &[], BOOT).is_err());
+    assert!(Session::load_subsystem(3, &valid, &[], &[]).is_err());
+    assert!(Session::load_subsystem(3, &valid, &[("speed", "bad")], BOOT).is_err());
+    for invalid in [
+        vec![Missing, Missing],
+        vec![Bytes(&[1])],
+        vec![Bytes(&[1]), Bytes(&[2])],
+        vec![Path("one.bin".into()), Missing],
+        vec![Bytes(&[1]), Path("relative.img".into())],
+        vec![Bytes(&[255]), Missing],
+    ] {
+        assert!(Session::load_subsystem(3, &invalid, &[], BOOT).is_err());
+    }
+}
+
+#[test]
+fn declarations_reject_collisions_reserved_ids_and_invalid_strings() {
+    assert!(Subsystem::validate_all(&[LINK, LINK]).is_err());
+    for mode in [
+        Subsystem {
+            ident: "Bad",
+            ..LINK
+        },
+        Subsystem {
+            description: "bad\0label",
+            ..LINK
+        },
+        Subsystem { slots: &[], ..LINK },
+        Subsystem {
+            slots: &[MAIN, MAIN],
+            ..LINK
+        },
+        Subsystem {
+            slots: &[SubsystemSlot {
+                memory: &[SubsystemMemory {
+                    id: 2,
+                    extension: "sav",
+                }],
+                ..MAIN
+            }],
+            ..LINK
+        },
+        Subsystem {
+            slots: &[SubsystemSlot {
+                memory: &[SubsystemMemory {
+                    id: 300,
+                    extension: "../sav",
+                }],
+                ..MAIN
+            }],
+            ..LINK
+        },
+    ] {
+        assert!(Subsystem::validate_all(&[mode]).is_err());
+    }
+}

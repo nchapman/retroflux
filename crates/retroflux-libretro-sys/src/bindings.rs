@@ -125,6 +125,17 @@ pub const RETRO_SERIALIZATION_QUIRK_FRONT_VARIABLE_SIZE: u32 = 8;
 pub const RETRO_SERIALIZATION_QUIRK_SINGLE_SESSION: u32 = 16;
 pub const RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT: u32 = 32;
 pub const RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT: u32 = 64;
+pub const RETRO_MEMDESC_CONST: u32 = 1;
+pub const RETRO_MEMDESC_BIGENDIAN: u32 = 2;
+pub const RETRO_MEMDESC_SYSTEM_RAM: u32 = 4;
+pub const RETRO_MEMDESC_SAVE_RAM: u32 = 8;
+pub const RETRO_MEMDESC_VIDEO_RAM: u32 = 16;
+pub const RETRO_MEMDESC_ALIGN_2: u32 = 65536;
+pub const RETRO_MEMDESC_ALIGN_4: u32 = 131072;
+pub const RETRO_MEMDESC_ALIGN_8: u32 = 196608;
+pub const RETRO_MEMDESC_MINSIZE_2: u32 = 16777216;
+pub const RETRO_MEMDESC_MINSIZE_4: u32 = 33554432;
+pub const RETRO_MEMDESC_MINSIZE_8: u32 = 50331648;
 pub const RETRO_SIMD_SSE: u32 = 1;
 pub const RETRO_SIMD_SSE2: u32 = 2;
 pub const RETRO_SIMD_VMX: u32 = 4;
@@ -210,6 +221,24 @@ pub const RETRO_AV_ENABLE_FAST_SAVESTATES: retro_av_enable_flags = 4;
 pub const RETRO_AV_ENABLE_HARD_DISABLE_AUDIO: retro_av_enable_flags = 8;
 pub const RETRO_AV_ENABLE_DUMMY: retro_av_enable_flags = 2147483647;
 pub type retro_av_enable_flags = ::std::os::raw::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_memory_descriptor {
+    pub flags: u64,
+    pub ptr: *mut ::std::os::raw::c_void,
+    pub offset: usize,
+    pub start: usize,
+    pub select: usize,
+    pub disconnect: usize,
+    pub len: usize,
+    pub addrspace: *const ::std::os::raw::c_char,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_memory_map {
+    pub descriptors: *const retro_memory_descriptor,
+    pub num_descriptors: ::std::os::raw::c_uint,
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct retro_controller_description {

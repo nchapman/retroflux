@@ -167,8 +167,8 @@ the SDK. Native and exported cores can share the same `Emulator::load_path`:
    resolve companions through `RelativeFile`, not by joining unchecked paths.
    A native host can query a save key covering all mounted tracks with
    [`NativeSession::load_path_with_metadata`](crates/retroflux-sdk/src/session.rs).
-   A sampled save key is not a recording ID. Mounting a playlist does not
-   provide [libretro disc-switching callbacks](docs/compatibility.md#standard-disk-control-for-psx).
+   A sampled save key is not a recording ID. To switch images at runtime,
+   expose the mounted playlist through [disc control](docs/sdk-discs.md).
 
 ## Optional capabilities
 
@@ -198,10 +198,25 @@ in an emulator.
   and `Rtc` with `GameFiles::ram` and `GameFiles::rtc`, after `SaveFolders::game`
   names the files and `GameFiles::claim` confirms which game owns them. The exporter exposes
   stable pointers for each nonempty region until unload.
+- **Discs.** Set `DISC_CONTROL` and implement `disc_drive()` for loads with
+  media. The [drive contract](docs/sdk-discs.md) keeps selection, tray state,
+  initial insertion and optional playlist edits separate.
+- **Multiple components.** Declare `SUBSYSTEMS` and implement `load_subsystem`
+  for [simultaneous slots](docs/sdk-subsystems.md), not a playlist. Each slot
+  can have its own content mode, requirements and persistent memory IDs.
+- **Core-native cheats.** Implement `set_cheat(index, enabled, code)` and
+  `clear_cheats()`. Replace the indexed entry, including disabled codes. Parse
+  the code in the emulator, leaving the old entry intact on rejection. Native
+  hosts call `session.set_cheat(0, true, "CODE")?` and `session.clear_cheats()?`.
+  The exporter forwards the ABI calls; [RetroArch resets and replays enabled codes](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/cheat_manager.c#L82-L102).
+  This is independent of frontend memory patching.
 - **Memory observation.** Override `system_ram()` and `video_ram()` to expose
   [comparison channels](docs/diff.md). Keep each region's length and byte order
   fixed for the load. Native sessions borrow the bytes; the exporter copies
   them on each data query. These views are not persistent storage.
+- **Live memory and achievements.** For retained views, return handles to the
+  machine's actual buffers from `memory_layout()`. See [memory maps](docs/sdk-memory.md)
+  for address translation and the explicit `achievements` declaration.
 - **Machine snapshots.** Set `STATE_BYTES` or override `state_bytes()` (maximum
   256 MiB) and implement
   `serialize` and `unserialize` over exact-size byte slices. Use an explicit
@@ -209,11 +224,15 @@ in an emulator.
   Rust layout. Keep AV settings fixed. The SDK exposes `SaveState` to hosts;
   a zero size means unsupported. All three storage sizes are sampled once after
   resolving startup choices and constructing the machine, and remain fixed for
-  that load. Restoring a snapshot doesn't roll back SDK-managed RAM or RTC.
+  that load. Restoring an ordinary snapshot doesn't roll back SDK-managed RAM or RTC.
   The SDK stores clock bytes but doesn't interpret or advance them. See
   [RTC verification](docs/rtc-verification.md) for time-dependent routes.
   The [loader](docs/architecture.md#save-states) can handle changing snapshot
   sizes from third-party libretro cores; that doesn't change the SDK contract.
+- **Execution and rollback.** `frame.execution()` reports host intent and
+  pacing. Set `STATE_SUPPORT` beyond `Basic` only after verifying temporary
+  snapshots. See [execution and state contracts](docs/sdk-execution.md) for
+  output suppression, complete checkpoints and netplay readiness.
 - **Options.** The SDK supports configurable cores. For Retroflux's own
   emulators, [reserve settings for player needs](docs/design.md#make-the-engineering-decisions);
   don't expose competing audio algorithms or accuracy levels.
@@ -357,7 +376,7 @@ contract violation stops stepping and requests frontend shutdown.
 After clean shutdown, the exporter ignores reset and rejects unserialization
 but still allows final reads. Unload and deinitialize before starting a fresh
 session. Only run trusted native code: panic containment cannot protect against invalid C pointers,
-foreign exceptions or aborts. The exporter does not provide cheats or special loading.
+foreign exceptions or aborts.
 
 Keep [the independent diagnostic core](tests/test-core) separate from this SDK
 and exporter: otherwise a shared ABI error could hide a frontend bug. See the
