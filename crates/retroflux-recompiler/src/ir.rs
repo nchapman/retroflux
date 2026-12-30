@@ -629,7 +629,7 @@ impl Builder {
         find(&self.0.borrow(), value.arg(), entry, 6)
     }
 
-    /// Compute in single precision what [`FloatMode::apply`] says, on bits.
+    /// Apply [`FloatOp`] to single-precision bit patterns using `mode`.
     /// Unused operands can be anything.
     pub fn float<'b>(&'b self, op: FloatOp, mode: FloatMode, args: [Sym<'b>; 3]) -> Sym<'b> {
         let mut known = [0; 3];
@@ -640,7 +640,8 @@ impl Builder {
         self.push(Op::Float(op, mode, args.map(Sym::arg)))
     }
 
-    /// Compute the sum of up to four products, as [`FloatMode::dot`] says.
+    /// Sum up to four products from first to last, keeping the running sum
+    /// in double precision before rounding to single precision.
     ///
     /// # Panics
     /// If there are more, or none.

@@ -10,9 +10,6 @@ pub enum Source {
     /// At this offset in the region that holds code. The whole instruction has
     /// to be in there. If it goes past the end, the source is unknown.
     Ram(u32),
-    /// In memory that never changes, or only when the core calls
-    /// [`crate::Compiler::clear`].
-    Rom,
     /// Out of reach. The core has to interpret it.
     Unknown,
 }
@@ -180,15 +177,12 @@ pub fn record(guest: &mut impl Guest, builder: &Builder, at: At, most: u32) {
 
 // `None` if there is nothing to read there.
 fn translate<'b>(guest: &mut impl Guest, here: &Here<'b>) -> Option<Step<'b>> {
-    let source = guest.source(here.pc);
-    if source == Source::Unknown {
+    let Source::Ram(offset) = guest.source(here.pc) else {
         return None;
-    }
+    };
     let step = guest.translate(here.builder, here);
     // Even if the core declines: this can change into one that it takes.
-    if let Source::Ram(offset) = source {
-        here.builder.source(offset, offset + step.size);
-    }
+    here.builder.source(offset, offset + step.size);
     Some(step)
 }
 

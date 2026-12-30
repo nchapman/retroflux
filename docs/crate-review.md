@@ -80,6 +80,8 @@ This is a source and dependency review, not a claim about all external users.
 | `disc` | Keep CHD storage, verified relative access and image parsing independent of drive timing. PSX now uses the mounted CUE reader. Remove the unused path, eager set, sibling mount and fixed-budget identity wrappers. |
 | `cpu` | Keep the `no_std` arithmetic and decoder toolkit. All nine ports use it; the recompiler implements the same `Word` trait for symbolic values. Test one copy through both paths. |
 | `cpu-macros` | Keep the host proc-macro target. Eight ports use it through the CPU re-export. Use the existing grouped decoder in Genesis instead of a second dispatch map. |
+| `recompiler` | Keep executable code generation and invalidation independent of the CPU toolkit. Share range invalidation, not instruction fallback policy. |
+| `graphics` | Keep optional device bindings independent of the SDK and loader. Share device classification, not guest rendering or host selection. |
 
 ### Compatibility and verification
 
@@ -482,7 +484,7 @@ profile names. No new syntax or dispatch strategy was needed.
   identification and profile expectations.
 - PSX shares maps with its recorder; Dreamcast has separate SH-4 maps.
   Counting every selection would conflate recording and execution. Check
-  refusal and fallback in the recompiler pass.
+  [refusal and fallback](#recompiler-and-graphics-psx-and-dreamcast) separately.
 
 Genesis now uses `group = 4` instead of reconstructing each 68000 word
 in a second 16-way match. Keep its non-inlined boundary and GX timing
@@ -517,19 +519,99 @@ operand reads such as `89` (FCEUmm `fb919fb`) against their pinned binaries.
 These differences predate this pass. Don't change guest policy based on
 row coverage alone.
 
+### Recompiler and graphics: PSX and Dreamcast
+
+The same two ports depend on both packages in production. The reasons
+are independent: a machine can generate code without a device, and an
+interpreter can draw on one. Neither should pull executable memory or
+driver bindings into every core. The native and exported machines share
+these paths. Embedders choose core options and lend devices; the libretro
+loader and Lab observe negotiation and output, not JIT entry.
+
+**Recording and fallback.** PSX uses `Builder` directly with the same
+instruction implementation as the interpreter. A block exit commits
+a pending load. If the recorder can't inspect a known jump target, it
+now backs up rather than committing a slot load early. With the cache
+off, the target in cached RAM must see the old register. At a misaligned
+target the first exception-handler instruction must see it too (Beetle
+`0e58788`, `mednafen/psx/cpu_run.h`: fetch fault before load retirement).
+Test both against the interpreter, recorded blocks and eager code.
+
+Dreamcast uses `Guest` for SH-4, not ARM7. Its separate recorder deliberately
+leaves traps, sleep, exception return, TLB load and the BIOS call to the
+interpreter. An SR or FPSCR pop can change modes and retry the instruction.
+Guard it **before** a device read: Flycast `6c97987` reads once in
+`core/hw/sh4/interpr/sh4_opcodes.cpp`. A second sound DMA status poll
+can return a different value. Both port regressions check actual JIT
+entries, not just block creation. Unsupported hosts, denied executable
+memory, Dreamcast profiling and PSX geometry correction can preclude
+generated execution.
+
+Dreamcast now splits device writes at the RAM mirror for both the
+follower and `CodeMap::wrote_range`. Check code on both sides and just
+outside the transfer. Keep the separate decoded-code epoch, and don't
+turn PSX's individual bus writes into DMA ranges.
+
+**Device ownership.** PSX's optional enhanced renderer uses GLES 3.0 or
+Vulkan graphics. Dreamcast requests GLES 3.1 or Vulkan graphics and
+compute. Pixel output there still needs an owned GPU. Its Vulkan selection
+now uses the same software evidence as a lent device: a GPU type doesn't
+override a software renderer name. Keep ranking and opt-in in the port.
+[Intermediate submissions](sdk-video.md) and the final presentation have
+different owners; a host still needs the output image after recording.
+
+**Rust API changes.** Clear the compiler and its map together with
+`Compiler::clear`. The map-only reset and the scalar `FloatMode` arithmetic
+oracles are internal; record with `Builder::float` and `dot`. Remove unused
+`Source::Rom`: report `Unknown` for untracked instructions or use the
+lower-level recorder as PSX does for BIOS code. Use `VkFrame::view` to draw,
+not the removed `image()` accessor. No ABI or snapshot format change.
+
+**Verification.** On macOS ARM64 the [recompiler gate](recompiler.md#checking-a-change)
+against `ad07b40` matched all 40 states (aggregate instruction change
++0.0%, individual changes within 0.7%). Strict preflight entered generated
+code for both deadline modes. The Pulse GL and MoltenVK gates passed.
+PSX's enhanced renderer tests used Vulkan; Dreamcast's lent-device tests
+compare against owned-device pixels, audio, memory and state. Replacing
+the device **and restoring a snapshot** does not test unexpected loss
+with a pending surface. The Dreamcast synthetic SDK/export probes also
+matched across reset and restore.
+
+The ports still build on published pin `d612c4b`, which has both shared
+operations. Disposable builds with the candidate SDK passed the port
+recorder and Vulkan tests and all-feature workspace checks. Dreamcast's
+12 native benchmark pairs matched all three digests. The standard PSX
+boot comparison needs private media and selects the interpreter.
+
+For a generated-code comparison, use PSX's `cached_loop` and Dreamcast's
+`around` with the RAM increment loop (`63b2 7301 2b32 e300`). Enable the
+recompiler, warm up for ten frames or fields and time 900 more. Compare
+the final serialized state digest and JIT entry count to PSX `e68b971`
+and Dreamcast `c13e838` on their original SDK. Both matched (14,191 and
+7,281 entries respectively). Over 24 paired runs, median changes (−0.55%
+and −0.45%) were smaller than the variation between runs of two copies
+of each baseline. These synthetic loops test steady execution,
+not the exceptional cases above or gameplay. No private acceptance or
+other host targets tested.
+
+**Separate Dreamcast leads.** Investigate paired FMOV across mapping
+boundaries and a store-queue flush overwriting the running block. On
+Linux GLES, require successful fence completion before reading a persistent
+mapping; test revocation before any CPU read or save. The current wait
+ignores timeout/error and abandoned rows can turn black. Test borrowed
+GL state including rasterizer discard, and automatic fallback when Vulkan
+opens but painter creation fails. These port-specific paths need separate
+device and guest coverage, not changes to the shared graphics contract.
+
 ## Retained packages and follow-ups
 
-The source review covers all 42 original packages. The last column below
-lists open verification work, not completed tests or known failures. Work
-through the machine, playback and host rows in order. Preserve the separate
-build or test boundary unless the replacement can demonstrate the same
-coverage.
-
-### Machine implementation
-
-| Package | Decision and evidence | Next proof before changing behavior |
-| --- | --- | --- |
-| `recompiler` | Keep. PSX and Dreamcast use the same IR and runtime. PSX shares instruction semantics; Dreamcast has separate maps. | Check exceptions, invalidation, interpreter lockstep and [guest performance](recompiler.md#checking-a-change). |
+The source review covers all 42 original packages. The current pass is
+limited to production dependencies of the nine emulator workspaces,
+including optional backends and exports, not dev dependencies. Four of
+the 14 SDK packages in those graphs remain: `core`, `sdk`, `libretro-export`
+and `libretro-sys`. The loader (`libretro`) and other host-only rows are
+deferred. The last column lists open verification work, not completed
+tests or known failures.
 
 ### Contracts and playback
 
@@ -544,7 +626,6 @@ coverage.
 | `player` | Keep. The frontend worker controls playback on the session thread, independently of devices and the event loop. Remove the unused mutable feedback accessor; the host still forwards feedback. | [Test pause, advance and resume](../crates/retroflux-player/tests/playback.rs) alongside redraw and shutdown across hosts. |
 | `input` | Keep. Hosts use physical sources; the test host uses scripts. Both answer device, port and control queries. | Compare disconnect, remap, analog normalization and motor routing; scripts don't establish physical behavior. |
 | `audio` | Keep. Playback, theme sounds and the handheld probe only open the default device. Remove unused CPAL enumeration and ID selection. Miyoo uses `StereoReader` with a different transport. | Check resampling, starvation and drift in simulation before device tests. Guest DSP stays independent. |
-| `graphics` | Keep. PSX enhanced rendering and Dreamcast's GPU use GL ES and Vulkan services in native and exported builds. | Exercise context negotiation, loss and recreation per backend. |
 | `gpu` | Keep. Loader and presenter share frame transport. Linux external images and macOS Metal sources are platform-specific. | Verify synchronization and explicit readback on each supported platform. |
 | `video` | Keep. Comparison and test-host consumers need software frames without a device. Desktop presentation also needs shaders. | Check duplicates, scaling, previews, menus and paused redraw. Apply the [presentation gate](hardware-bench.md#presentation-gate). |
 

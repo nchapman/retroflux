@@ -310,12 +310,13 @@ fn recording_transitions_the_borrowed_target_and_returns_it_without_submitting()
         (frame.slot(), frame.extent(), frame.invalidated()),
         (7, SIZE, true)
     );
-    let (image, view, command) = (frame.image(), frame.view(), frame.command());
+    let (view, command) = (frame.view(), frame.command());
     let output = ctx.end().unwrap();
     assert_eq!(
-        (output.image, output.view, output.command, output.format),
-        (image, view, command, FORMAT)
+        (output.view, output.command, output.format),
+        (view, command, FORMAT)
     );
+    let image = output.image;
     let readers = Stage::FRAGMENT_SHADER | Stage::TRANSFER;
     let draw = Stage::COLOR_ATTACHMENT_OUTPUT;
     let color = Layout::COLOR_ATTACHMENT_OPTIMAL;

@@ -125,8 +125,8 @@ impl CodeMap {
         self.words[page as usize] = 0;
     }
 
-    /// Forget all marks, for example after replacing all of guest memory.
-    pub fn clear(&mut self) {
+    /// Only clear marks together with the blocks that depend on them.
+    pub(crate) fn clear(&mut self) {
         self.pages.fill(0);
         self.words.fill(0);
         self.hits.clear();

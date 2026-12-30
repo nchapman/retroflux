@@ -338,10 +338,6 @@ impl VkFrame<'_> {
         self.context.device()
     }
 
-    pub fn image(&self) -> vk::Image {
-        self.target.output.image
-    }
-
     pub fn view(&self) -> vk::ImageView {
         self.target.output.view
     }

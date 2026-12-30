@@ -87,7 +87,7 @@ impl FloatMode {
     /// What generated code computes for these operands. Unused ones can be
     /// anything.
     #[must_use]
-    pub fn apply(self, op: FloatOp, [a, b, c]: [u32; 3]) -> u32 {
+    pub(crate) fn apply(self, op: FloatOp, [a, b, c]: [u32; 3]) -> u32 {
         let (x, y, z) = (self.operand(a), self.operand(b), self.operand(c));
         let result = match op {
             FloatOp::Neg => return a ^ 1 << 31,
@@ -124,7 +124,7 @@ impl FloatMode {
     /// The sum of up to four products, from the first to the last. It is kept
     /// in double precision, and rounded there too.
     #[must_use]
-    pub fn dot(self, terms: &[[u32; 2]]) -> u32 {
+    pub(crate) fn dot(self, terms: &[[u32; 2]]) -> u32 {
         let products = terms
             .iter()
             .map(|&[a, b]| self.operand(a) * self.operand(b));
