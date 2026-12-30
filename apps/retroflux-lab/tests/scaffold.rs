@@ -223,6 +223,15 @@ fn generated_workspace_checks_published_pin() {
 }
 
 fn use_local_crates(root: &Path) {
+    // The published pin predates the new Emulator signature. Exercise the
+    // matching hook with each SDK until the starter can pin this revision.
+    let adapter = root.join("src/lib.rs");
+    let source = fs::read_to_string(&adapter).unwrap();
+    let published = include_str!("../../../templates/sdk/published.rs.in").trim_end();
+    let checkout = include_str!("../../../templates/sdk/checkout.rs.in").trim_end();
+    assert!(source.contains(published));
+    fs::write(adapter, source.replace(published, checkout)).unwrap();
+
     let manifest = root.join("Cargo.toml");
     let mut data: toml::Table = toml::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -1,8 +1,9 @@
 use retroflux_compare::{ByteDifference, Channel::*, Error, compare, compare_with_firmware};
 use retroflux_recording::{Frame, Recording, Replay, content_id};
 use retroflux_sdk::{
-    AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, Firmware,
-    FirmwareRequirement, FrameContext, Geometry, LiveMemory, MemoryLayout, Step,
+    AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator,
+    FirmwareRequirement, FrameContext, Geometry, LiveMemory, LoadConfig, LoadContent, MemoryLayout,
+    Step,
 };
 
 const ALL: &[retroflux_compare::Channel] = &[Video, Audio, Av, System, Vram, Save, Rtc];
@@ -39,22 +40,9 @@ type Candidate = Machine<true>;
 
 impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQUIRED> {
     const FIRMWARE: &'static [FirmwareRequirement] = &[FirmwareRequirement {
-        name: "boot.bin",
-        size: 1,
         required: REQUIRED,
+        ..FirmwareRequirement::required("boot.bin", 1)
     }];
-
-    fn load_with_firmware(
-        content: Content<'_>,
-        options: &[(&str, &str)],
-        firmware: Firmware<'_>,
-    ) -> Result<Self, CoreError> {
-        let mut machine = Self::load_configured(content, options)?;
-        if let Some(bytes) = firmware.get("boot.bin") {
-            machine.ram[1] += bytes[0];
-        }
-        Ok(machine)
-    }
 
     const INFO: CoreInfo = CoreInfo {
         name: "test",
@@ -62,30 +50,25 @@ impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQU
         extensions: &[],
         supports_no_content: true,
     };
-    const OPTIONS: &'static [CoreOption] = &[CoreOption {
-        key: "behavior",
-        description: "Test behavior",
-        default: "normal",
-        values: &[
+    const OPTIONS: &'static [CoreOption] = &[CoreOption::new(
+        "behavior",
+        "Test behavior",
+        "normal",
+        &[
             "normal", "initial", "change", "skip", "twice", "stop", "fail", "invalid", "absent",
             "vanish", "shrink", "short", "small",
         ],
-    }];
+    )];
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        if let Content::Bytes(bytes) = content {
+    fn load(content: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        if let LoadContent::Bytes(bytes) = content {
             assert_eq!(bytes, b"expected");
         }
-        Ok(Self {
-            behavior: String::new(),
+        let mut machine = Self {
+            behavior: config.option("behavior").unwrap().into(),
             ram: [0; 2],
             fps: 60.0,
-        })
-    }
-
-    fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
-        let mut machine = Self::load(content)?;
-        machine.behavior = options[0].1.into();
+        };
         match machine.behavior.as_str() {
             "initial" => {
                 machine.ram[1] = 7;
@@ -93,6 +76,9 @@ impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQU
             }
             "invalid" => machine.fps = 0.0,
             _ => {}
+        }
+        if let Some(bytes) = config.firmware("boot.bin") {
+            machine.ram[1] += bytes[0];
         }
         Ok(machine)
     }
@@ -209,7 +195,7 @@ struct Live<const STRIDE: u8> {
 impl<const STRIDE: u8> Emulator for Live<STRIDE> {
     const INFO: CoreInfo = Reference::INFO;
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self {
             system: LiveMemory::new(1),
             video: LiveMemory::new(1),
@@ -534,7 +520,7 @@ mod parity {
     use super::{Candidate, Live, Reference};
     use retroflux_compare::parity::{Error, Frame, Parity, buttons};
     use retroflux_compare::{ByteDifference, Channel};
-    use retroflux_sdk::{Button, Content, NativeSession, Step};
+    use retroflux_sdk::{Button, Content, Load, NativeSession, Step};
 
     // Stand in for the loader with a second SDK session. As with libretro,
     // negotiate AV on the supplied host before returning the loaded session.
@@ -544,10 +530,10 @@ mod parity {
     ) -> Result<Parity<Reference, NativeSession<Candidate>>, Error> {
         let native = NativeSession::load(Content::None).unwrap();
         Parity::start(native, |host| {
-            let export = NativeSession::<Candidate>::load_with_firmware(
-                Content::None,
-                &[("behavior", behavior)],
-                &[("boot.bin", &[boot])],
+            let export = NativeSession::<Candidate>::load(
+                Load::content(Content::None)
+                    .options(&[("behavior", behavior)])
+                    .firmware(&[("boot.bin", &[boot])]),
             )?;
             assert!(host.av.configure(export.av_info()));
             Ok(export)

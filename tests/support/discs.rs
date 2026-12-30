@@ -2,8 +2,8 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, DiscContent, DiscControl, DiscDrive, DiscImage, Emulator,
-    Firmware, FrameContext, Geometry, PathContent, Step,
+    AvInfo, CoreError, CoreInfo, DiscContent, DiscControl, DiscDrive, DiscImage, Emulator,
+    FrameContext, Geometry, LoadConfig, LoadContent, Step,
 };
 
 pub struct Changer<const FILE: bool, const EDITABLE: bool = false> {
@@ -29,33 +29,28 @@ impl<const FILE: bool, const EDITABLE: bool> Emulator for Changer<FILE, EDITABLE
     };
     const SAVE_RAM_BYTES: usize = 1;
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        Ok(Self {
-            slots: vec![
+    fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let enabled = !matches!(content, LoadContent::Bytes(_));
+        let slots = if let LoadContent::Path(mut image) = content {
+            // Synthetic playlist: each line names a slot, not a file to open.
+            let mut list = String::new();
+            image.file.read_to_string(&mut list)?;
+            list.lines()
+                .map(|label| Some((image.source.with_file_name(label), label.into())))
+                .collect()
+        } else {
+            vec![
                 Some(("one.bin".into(), "Début".into())),
                 Some(("two.bin".into(), "End".into())),
-            ],
+            ]
+        };
+        Ok(Self {
+            slots,
             selected: Some(0),
             open: false,
-            enabled: matches!(content, Content::None),
+            enabled,
             bad_av: false,
         })
-    }
-    fn load_path(
-        mut content: PathContent,
-        _options: &[(&str, &str)],
-        _firmware: Firmware<'_>,
-    ) -> Result<Self, CoreError> {
-        // Synthetic playlist: each line names a slot, not a file to open.
-        let mut list = String::new();
-        content.file.read_to_string(&mut list)?;
-        let mut changer = Self::load(Content::None)?;
-        changer.slots.clear();
-        for label in list.lines() {
-            let path = content.source.with_file_name(label);
-            changer.slots.push(Some((path, label.into())));
-        }
-        Ok(changer)
     }
     fn disc_drive(&mut self) -> Option<&mut dyn DiscDrive> {
         self.enabled.then_some(self)

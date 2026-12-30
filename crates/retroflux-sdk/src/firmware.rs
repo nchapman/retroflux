@@ -38,9 +38,33 @@ pub struct FirmwareRequirement {
     pub size: usize,
     /// Optional files may be absent, but must still validate when supplied.
     pub required: bool,
+    /// Optional BLAKE3 digest, checked whenever this file is supplied.
+    pub blake3: Option<[u8; 32]>,
 }
 
 impl FirmwareRequirement {
+    pub const fn required(name: &'static str, size: usize) -> Self {
+        Self {
+            name,
+            size,
+            required: true,
+            blake3: None,
+        }
+    }
+
+    pub const fn optional(name: &'static str, size: usize) -> Self {
+        Self {
+            required: false,
+            ..Self::required(name, size)
+        }
+    }
+
+    #[must_use]
+    pub const fn blake3(mut self, digest: [u8; 32]) -> Self {
+        self.blake3 = Some(digest);
+        self
+    }
+
     /// Hosts resolving files must validate the entire list before joining paths.
     pub fn validate_all(requirements: &[Self]) -> Result<(), CoreError> {
         let mut remaining = MAX_FIRMWARE_BYTES;
@@ -67,7 +91,7 @@ impl FirmwareRequirement {
 
 /// Validated, read-only firmware borrowed only during machine construction.
 /// Copy any bytes needed by the machine after load.
-pub struct Firmware<'a>(&'a [(&'a str, &'a [u8])]);
+pub(crate) struct Firmware<'a>(&'a [(&'a str, &'a [u8])]);
 
 impl<'a> Firmware<'a> {
     /// Look up an exact filename. Missing optional or undeclared names return `None`.
@@ -80,10 +104,9 @@ impl<'a> Firmware<'a> {
 
     pub(crate) fn validate(
         requirements: &[FirmwareRequirement],
-        pins: &[(&str, [u8; 32])],
         files: &'a [(&'a str, &'a [u8])],
     ) -> Result<Self, CoreError> {
-        FirmwareRequirement::validate_all(requirements)?;
+        // Static names and sizes have already passed validate_declarations.
         let mut seen = HashSet::new();
         for &(name, bytes) in files {
             let Some(file) = requirements.iter().find(|file| file.name == name) else {
@@ -100,28 +123,18 @@ impl<'a> Firmware<'a> {
                 )
                 .into());
             }
+            if let Some(expected) = file.blake3
+                && *blake3::hash(bytes).as_bytes() != expected
+            {
+                return Err(format!("firmware {name}: BLAKE3 mismatch").into());
+            }
         }
         for file in requirements {
             if file.required && !seen.contains(file.name) {
                 return Err(format!("missing required firmware: {}", file.name).into());
             }
         }
-        let firmware = Self(files);
-        let mut pinned = HashSet::new();
-        for &(name, expected) in pins {
-            if !requirements.iter().any(|file| file.name == name) {
-                return Err("undeclared firmware BLAKE3 pin".into());
-            }
-            if !pinned.insert(name) {
-                return Err(format!("duplicate firmware BLAKE3 pin: {name}").into());
-            }
-            if let Some(bytes) = firmware.get(name)
-                && *blake3::hash(bytes).as_bytes() != expected
-            {
-                return Err(format!("firmware {name}: BLAKE3 mismatch").into());
-            }
-        }
-        Ok(firmware)
+        Ok(Self(files))
     }
 }
 
@@ -130,32 +143,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pins_are_unique_exact_declarations_and_allow_optional_absence() {
-        let requirements = [FirmwareRequirement {
-            name: "boot",
-            size: 1,
-            required: false,
-        }];
-        let pin = ("boot", [0; 32]);
-        assert!(Firmware::validate(&requirements, &[pin], &[]).is_ok());
-        assert!(Firmware::validate(&requirements, &[pin, pin], &[]).is_err());
-        assert!(Firmware::validate(&requirements, &[("BOOT", pin.1)], &[]).is_err());
-        assert!(Firmware::validate(&requirements, &[pin], &[("boot", &[0])]).is_err());
+    fn digest_is_checked_only_when_optional_firmware_is_present() {
+        let requirements =
+            [FirmwareRequirement::optional("boot", 1).blake3(*blake3::hash(&[1]).as_bytes())];
+        assert!(
+            Firmware::validate(&requirements, &[])
+                .unwrap()
+                .get("boot")
+                .is_none()
+        );
+        assert!(Firmware::validate(&requirements, &[("BOOT", &[1])]).is_err());
+        assert!(Firmware::validate(&requirements, &[("boot", &[0])]).is_err());
+        let firmware = Firmware::validate(&requirements, &[("boot", &[1])]).unwrap();
+        assert_eq!(firmware.get("boot"), Some(&[1][..]));
+        assert_eq!(firmware.get("BOOT"), None);
     }
 
     #[test]
     fn limit_the_total_size_before_reading_any_files() {
-        let file = FirmwareRequirement {
-            name: "a",
-            size: 64 * 1024 * 1024,
-            required: true,
-        };
+        let file = FirmwareRequirement::required("a", 64 * 1024 * 1024);
         assert!(FirmwareRequirement::validate_all(&[file]).is_ok());
-        let extra = FirmwareRequirement {
-            name: "b",
-            size: 1,
-            required: false,
-        };
+        let extra = FirmwareRequirement::optional("b", 1);
         assert!(FirmwareRequirement::validate_all(&[file, extra]).is_err());
         assert!(
             FirmwareRequirement::validate_all(&[FirmwareRequirement {
@@ -195,11 +203,7 @@ mod tests {
         for name in ["0", "A-b_c.2", &"a".repeat(255)] {
             assert!(valid_firmware_name(name));
         }
-        let file = FirmwareRequirement {
-            name: "a.bin",
-            required: false,
-            size: 1,
-        };
+        let file = FirmwareRequirement::optional("a.bin", 1);
         for invalid in [
             file,
             FirmwareRequirement {

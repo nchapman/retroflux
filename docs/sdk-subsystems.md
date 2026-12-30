@@ -2,7 +2,7 @@
 
 Use a subsystem for content that operates together, such as two linked
 cartridges. Keep BIOS files in `Emulator::FIRMWARE` and use disc controls for
-swappable media. Ordinary `load` and `load_path` remain separate entry points.
+swappable media. Use `Emulator::load` for ordinary byte, file and no-content loads.
 
 ## Declare a mode
 
@@ -41,8 +41,7 @@ const SUBSYSTEMS: &'static [Subsystem] = &[Subsystem {
 fn load_subsystem(
     id: u32,
     content: Vec<SubsystemContent<'_>>,
-    options: &[(&str, &str)],
-    firmware: Firmware<'_>,
+    config: LoadConfig<'_>,
 ) -> Result<Self, CoreError> {
     let mut slots = content.into_iter();
     let (42, Some(SubsystemContent::Bytes(left))) = (id, slots.next()) else {
@@ -53,7 +52,7 @@ fn load_subsystem(
         Some(SubsystemContent::Missing) => None,
         _ => return Err("invalid right cartridge".into()),
     };
-    Self::boot_pair(left, right, options, firmware)
+    Self::boot_pair(left, right, config)
 }
 
 fn subsystem_memory_bytes(&self, id: u32) -> usize {
@@ -96,9 +95,11 @@ let inputs = [
     SubsystemInput::Bytes(&left_rom),
     SubsystemInput::Path(right_path), // absolute PathBuf
 ];
-let session = NativeSession::<Pair>::load_subsystem(
-    42, &inputs, &[("link", "on")], &[("boot.bin", &boot)],
-)?;
+let files: &[(&str, &[u8])] = &[("boot.bin", &boot)];
+let load = Load::subsystem(42, &inputs)
+    .options(&[("link", "on")])
+    .firmware(files);
+let session = NativeSession::<Pair>::load(load)?;
 for (id, cells) in session.subsystem_memory() {
     let bytes: Vec<u8> = cells.iter().map(std::cell::Cell::get).collect();
     // Save `bytes` under the component and region identified by `id`.
@@ -106,7 +107,7 @@ for (id, cells) in session.subsystem_memory() {
 ```
 
 Options resolve to declared values and firmware is validated as for
-`load_with_firmware`. The SDK asks for each present component's region sizes
+ordinary loads. The SDK asks for each present component's region sizes
 once, skips zeros and limits the total to 16 MiB. Override
 `init_subsystem_memory(id, bytes)` to change zeroed power-on contents. Restore
 saved bytes with `Cell::set` before stepping, after checking lengths. During

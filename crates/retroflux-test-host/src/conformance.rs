@@ -22,17 +22,15 @@ mod probe;
 
 use std::borrow::Cow;
 use std::marker::PhantomData;
-use std::path::Path;
 
 use persistence::copy;
 pub use retroflux_compare::Channel;
 use retroflux_compare::{capture::Capture, difference};
-use retroflux_core::{MAX_STATE_BYTES, SaveState, Session};
+use retroflux_core::{MAX_STATE_BYTES, SaveState};
 pub use retroflux_recording::Frame;
 use retroflux_sdk::{
-    Content, CoreError, Emulator, Execution, ExecutionPhase, LiveMemory, MemoryLayout,
-    NativeSession, ObservedEmulator, StateContext, StatePortability, StateSupport, Step,
-    SubsystemInput,
+    CoreError, Emulator, Execution, ExecutionPhase, LiveMemory, Load, MemoryLayout, NativeSession,
+    ObservedEmulator, StateContext, StatePortability, StateSupport, Step,
 };
 
 /// The expected machine immediately after reset, before replaying the suffix.
@@ -44,65 +42,28 @@ pub enum Reset {
     Unchanged,
 }
 
-#[derive(Clone, Copy)]
-enum Source<'a> {
-    Content(Content<'a>),
-    Path(&'a Path),
-    Subsystem(u32, &'a [SubsystemInput<'a>]),
-}
-
 /// Each check starts independent sessions with identical content, options and firmware.
 /// Frame zero is load; frame N is the boundary after N inputs. Empty scripts and
 /// shutdown before the last input are errors. Only the first failure is returned.
 #[must_use = "select a conformance check to run"]
 pub struct Checks<'a, E> {
-    source: Source<'a>,
+    load: Load<'a>,
     frames: &'a [Frame],
-    options: &'a [(&'a str, &'a str)],
-    firmware: &'a [(&'a str, &'a [u8])],
     memory: &'a [Channel],
     state: Option<StateContext>,
     emulator: PhantomData<E>,
 }
 
 impl<'a, E: Emulator> Checks<'a, E> {
-    pub fn new(content: Content<'a>, frames: &'a [Frame]) -> Self {
-        Self::from_source(Source::Content(content), frames)
-    }
-
-    /// Reopen an absolute full-path image independently for each load.
-    pub fn from_path(path: &'a Path, frames: &'a [Frame]) -> Self {
-        Self::from_source(Source::Path(path), frames)
-    }
-
-    /// Load slots in declaration order, reopening each path on every load.
-    pub fn from_subsystem(id: u32, inputs: &'a [SubsystemInput<'a>], frames: &'a [Frame]) -> Self {
-        Self::from_source(Source::Subsystem(id, inputs), frames)
-    }
-
-    fn from_source(source: Source<'a>, frames: &'a [Frame]) -> Self {
+    /// Revalidate options and firmware and reopen any paths for each session.
+    pub fn new(load: impl Into<Load<'a>>, frames: &'a [Frame]) -> Self {
         Self {
-            source,
+            load: load.into(),
             frames,
-            options: &[],
-            firmware: &[],
             memory: &[],
             state: None,
             emulator: PhantomData,
         }
-    }
-
-    /// Validated startup overrides for every load.
-    pub fn options(mut self, options: &'a [(&'a str, &'a str)]) -> Self {
-        self.options = options;
-        self
-    }
-
-    /// Named files validated by the SDK on every load, including fresh sessions
-    /// for reset and restore. Defaults to no firmware.
-    pub fn firmware(mut self, files: &'a [(&'a str, &'a [u8])]) -> Self {
-        self.firmware = files;
-        self
     }
 
     /// Require nonempty, stable memory observations at load and every boundary.
@@ -212,10 +173,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
         if at >= self.frames.len() {
             return Err("rejects_corruption: need at least one input after the edit".into());
         }
-        let mut checks = Checks::<probe::Probe<E>>::from_source(self.source, self.frames)
-            .options(self.options)
-            .firmware(self.firmware)
-            .memory(self.memory);
+        let mut checks = Checks::<probe::Probe<E>>::new(self.load, self.frames).memory(self.memory);
         checks.state = Some(context);
         let mut corrupt = Some(corrupt);
         checks.run("rejects_corruption", None, |machine, input, completed| {
@@ -447,17 +405,7 @@ struct Machine<E> {
 
 impl<E: Emulator> Machine<E> {
     fn load(checks: &Checks<'_, E>) -> Result<Self, CoreError> {
-        let options = checks.options;
-        let firmware = checks.firmware;
-        let session = match checks.source {
-            Source::Content(content) => {
-                NativeSession::<E>::load_with_firmware(content, options, firmware)
-            }
-            Source::Path(path) => NativeSession::load_path(path, options, firmware),
-            Source::Subsystem(id, inputs) => {
-                NativeSession::load_subsystem(id, inputs, options, firmware)
-            }
-        }?;
+        let session = NativeSession::<E>::load(checks.load)?;
         let mut capture = Capture::default();
         let mode = session.av_info();
         if !mode.is_valid() || !capture.host(&mut Frame::default()).av.configure(mode) {

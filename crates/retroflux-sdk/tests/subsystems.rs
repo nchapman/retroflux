@@ -5,9 +5,9 @@ mod support;
 use std::io::Read;
 
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, CoreOption, Emulator, Firmware, FirmwareRequirement,
-    FrameContext, Geometry, NativeSession, Step, Subsystem, SubsystemContent, SubsystemInput::*,
-    SubsystemMemory, SubsystemSlot,
+    AvInfo, CoreError, CoreInfo, CoreOption, Emulator, FirmwareRequirement, FrameContext, Geometry,
+    Load, LoadConfig, LoadContent, NativeSession, Step, Subsystem, SubsystemContent,
+    SubsystemInput::*, SubsystemMemory, SubsystemSlot,
 };
 
 const MAIN: SubsystemSlot = SubsystemSlot {
@@ -66,25 +66,17 @@ impl Emulator for Link {
         self.0.copy_from_slice(bytes);
         Ok(())
     }
-    const OPTIONS: &'static [CoreOption] = &[CoreOption {
-        key: "speed",
-        description: "Speed",
-        values: &["slow", "fast"],
-        default: "slow",
-    }];
-    const FIRMWARE: &'static [FirmwareRequirement] = &[FirmwareRequirement {
-        name: "boot.bin",
-        size: 1,
-        required: true,
-    }];
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    const OPTIONS: &'static [CoreOption] =
+        &[CoreOption::new("speed", "Speed", "slow", &["slow", "fast"])];
+    const FIRMWARE: &'static [FirmwareRequirement] =
+        &[FirmwareRequirement::required("boot.bin", 1)];
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Err("ordinary load".into())
     }
     fn load_subsystem(
         id: u32,
         mut content: Vec<SubsystemContent<'_>>,
-        options: &[(&str, &str)],
-        firmware: Firmware<'_>,
+        config: LoadConfig<'_>,
     ) -> Result<Self, CoreError> {
         assert_eq!(id, 3);
         let [SubsystemContent::Bytes(main), other] = content.as_mut_slice() else {
@@ -93,8 +85,8 @@ impl Emulator for Link {
         let mut data = [
             main[0],
             0,
-            firmware.get("boot.bin").unwrap()[0],
-            u8::from(options == [("speed", "fast")]),
+            config.firmware("boot.bin").unwrap()[0],
+            u8::from(config.option("speed") == Some("fast")),
         ];
         if let SubsystemContent::Path(image) = other {
             assert!(image.source.is_absolute() && image.source.ends_with("second.IMG"));
@@ -142,8 +134,12 @@ fn configured_mixed_inputs_have_independent_ordered_storage() {
     let dir = support::TestDir::new("link");
     let path = dir.0.join("second.IMG");
     std::fs::write(&path, [7]).unwrap();
-    let session =
-        Session::load_subsystem(3, &[Bytes(&[6]), Path(path)], &[("speed", "fast")], BOOT).unwrap();
+    let session = Session::load(
+        Load::subsystem(3, &[Bytes(&[6]), Path(path)])
+            .options(&[("speed", "fast")])
+            .firmware(BOOT),
+    )
+    .unwrap();
     let regions: Vec<_> = session.subsystem_memory().collect();
     assert_eq!(
         regions.iter().map(|r| r.0).collect::<Vec<_>>(),
@@ -159,7 +155,7 @@ fn configured_mixed_inputs_have_independent_ordered_storage() {
     regions[1].1[0].set(42);
     assert_eq!(regions[2].1[0].get(), 0);
     assert_eq!(session.subsystem_memory().nth(1).unwrap().1[0].get(), 42);
-    let solo = Session::load_subsystem(3, &[Bytes(&[6]), Missing], &[], BOOT).unwrap();
+    let solo = Session::load(Load::subsystem(3, &[Bytes(&[6]), Missing]).firmware(BOOT)).unwrap();
     assert!(solo.subsystem_memory().map(|r| r.0).eq([300, 256]));
     assert!(
         solo.subsystem_memory()
@@ -175,7 +171,8 @@ fn configured_mixed_inputs_have_independent_ordered_storage() {
 #[test]
 fn temporary_states_include_only_active_components_in_declaration_order() {
     use retroflux_sdk::StateContext;
-    let mut session = Session::load_subsystem(3, &[Bytes(&[6]), Missing], &[], BOOT).unwrap();
+    let mut session =
+        Session::load(Load::subsystem(3, &[Bytes(&[6]), Missing]).firmware(BOOT)).unwrap();
     let mut bytes = vec![0; session.state_bytes_for(StateContext::Rollback)];
     session.subsystem_memory().nth(1).unwrap().1[0].set(9);
     session
@@ -194,9 +191,16 @@ fn temporary_states_include_only_active_components_in_declaration_order() {
 #[test]
 fn invalid_selections_files_and_region_sizes_fail_load() {
     let valid = [Bytes(&[1]), Missing];
-    assert!(Session::load_subsystem(4, &valid, &[], BOOT).is_err());
-    assert!(Session::load_subsystem(3, &valid, &[], &[]).is_err());
-    assert!(Session::load_subsystem(3, &valid, &[("speed", "bad")], BOOT).is_err());
+    assert!(Session::load(Load::subsystem(4, &valid).firmware(BOOT)).is_err());
+    assert!(Session::load(Load::subsystem(3, &valid)).is_err());
+    assert!(
+        Session::load(
+            Load::subsystem(3, &valid)
+                .options(&[("speed", "bad")])
+                .firmware(BOOT)
+        )
+        .is_err()
+    );
     for invalid in [
         vec![Missing, Missing],
         vec![Bytes(&[1])],
@@ -205,7 +209,39 @@ fn invalid_selections_files_and_region_sizes_fail_load() {
         vec![Bytes(&[1]), Path("relative.img".into())],
         vec![Bytes(&[255]), Missing],
     ] {
-        assert!(Session::load_subsystem(3, &invalid, &[], BOOT).is_err());
+        assert!(Session::load(Load::subsystem(3, &invalid).firmware(BOOT)).is_err());
+    }
+}
+
+#[test]
+fn ordinary_and_subsystem_extensions_use_the_same_rules() {
+    for slots in [
+        &[SubsystemSlot {
+            extensions: &["", "bin"],
+            ..MAIN
+        }][..],
+        &[SubsystemSlot {
+            extensions: &["   "],
+            ..MAIN
+        }],
+        &[SubsystemSlot {
+            extensions: &["a\0b"],
+            ..MAIN
+        }],
+        &[SubsystemSlot {
+            extensions: &["rom|bin"],
+            ..MAIN
+        }],
+    ] {
+        assert!(
+            CoreInfo {
+                extensions: slots[0].extensions,
+                ..Link::INFO
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(Subsystem::validate_all(&[Subsystem { slots, ..LINK }]).is_err());
     }
 }
 

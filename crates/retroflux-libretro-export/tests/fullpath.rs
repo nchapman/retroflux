@@ -12,8 +12,8 @@ use std::{fs, ptr};
 
 use retroflux_libretro_export::{export_core, sys};
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, Emulator, Firmware, FirmwareRequirement, FrameContext,
-    Geometry, NativeSession, PathContent, Step,
+    AvInfo, Content, CoreError, CoreInfo, Emulator, FirmwareRequirement, FrameContext, Geometry,
+    Load, LoadConfig, LoadContent, NativeSession, PathContent, Step,
 };
 
 const OFFSET: u64 = 256 * 1024 * 1024;
@@ -34,27 +34,19 @@ impl Emulator for Disc {
     };
     const NEED_FULLPATH: bool = true;
     const BLOCK_EXTRACT: bool = true;
-    const FIRMWARE: &'static [FirmwareRequirement] = &[FirmwareRequirement {
-        name: "boot.bin",
-        size: 3,
-        required: true,
-    }];
-    const FIRMWARE_BLAKE3: &'static [(&'static str, [u8; 32])] = &[("boot.bin", BOOT)];
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
-        Err("expected file".into())
-    }
-    fn load_path(
-        mut content: PathContent,
-        _: &[(&str, &str)],
-        firmware: Firmware<'_>,
-    ) -> Result<Self, CoreError> {
+    const FIRMWARE: &'static [FirmwareRequirement] =
+        &[FirmwareRequirement::required("boot.bin", 3).blake3(BOOT)];
+    fn load(content: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let LoadContent::Path(mut content) = content else {
+            return Err("expected file".into());
+        };
         assert_eq!(content.file.stream_position()?, 0);
         if content.size != OFFSET + 3 {
             return Err("invalid image size".into());
         }
         let mut ram = content.content_id()?.to_vec();
         assert_eq!(content.file.stream_position()?, 0);
-        ram.extend_from_slice(firmware.get("boot.bin").unwrap());
+        ram.extend_from_slice(config.firmware("boot.bin").unwrap());
         content.file.seek(SeekFrom::Start(OFFSET - 1))?;
         let mut boundary = [0; 4];
         content.file.read_exact(&mut boundary)?;
@@ -118,10 +110,10 @@ fn full_path_and_pinned_firmware_reach_the_same_constructor() {
     drop(image);
     let files = [("boot.bin", b"abc".as_slice())];
     type Native = NativeSession<Disc>;
-    assert!(Native::load_with_firmware(Content::Bytes(&[]), &[], &files).is_err());
-    assert!(Native::load_path(&path, &[], &[]).is_err());
-    assert!(Native::load_path(&path, &[], &[("boot.bin", b"abd")]).is_err());
-    let native = Native::load_path(&path, &[], &files).unwrap();
+    assert!(Native::load(Load::content(Content::Bytes(&[])).firmware(&files)).is_err());
+    assert!(Native::load(Load::path(&path)).is_err());
+    assert!(Native::load(Load::path(&path).firmware(&[("boot.bin", b"abd")])).is_err());
+    let native = Native::load(Load::path(&path).firmware(&files)).unwrap();
     let expected = retroflux_recording::content_id(Some(fs::File::open(&path).unwrap())).unwrap();
     assert_eq!(&native.system_ram()[..32], &expected);
     assert_eq!(&native.system_ram()[32..], b"abc\0xyz");
@@ -206,7 +198,7 @@ fn identity_rewinds_the_same_handle_after_short_and_long_images() {
 fn reject_missing_empty_non_regular_wrong_extension_and_truncated_images() {
     let dir = support::TestDir::new("invalid-image");
     let load = |name: &str| {
-        NativeSession::<Disc>::load_path(&dir.0.join(name), &[], &[("boot.bin", b"abc")])
+        NativeSession::<Disc>::load(Load::path(&dir.0.join(name)).firmware(&[("boot.bin", b"abc")]))
             .err()
             .expect("invalid image accepted")
             .to_string()

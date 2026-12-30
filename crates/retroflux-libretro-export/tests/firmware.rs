@@ -10,12 +10,12 @@ use std::ffi::{CString, c_char, c_void};
 use std::{fs, ptr};
 
 use retroflux_core::{
-    AudioSink, AvSink, Control, Host, InputSource, Session, StereoSample, VideoFrame, VideoSink,
+    AudioSink, AvSink, Control, Host, InputSource, StereoSample, VideoFrame, VideoSink,
 };
 use retroflux_libretro_export::{export_core, sys};
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, Emulator, Firmware, FirmwareRequirement, FrameContext,
-    Geometry, NativeSession, Step,
+    AvInfo, Content, CoreError, CoreInfo, Emulator, FirmwareRequirement, FrameContext, Geometry,
+    Load, LoadConfig, LoadContent, NativeSession, Step,
 };
 
 struct Tone(i16);
@@ -28,30 +28,15 @@ impl Emulator for Tone {
         supports_no_content: true,
     };
     const FIRMWARE: &'static [FirmwareRequirement] = &[
-        FirmwareRequirement {
-            name: "tone",
-            size: 2,
-            required: true,
-        },
-        FirmwareRequirement {
-            name: "extra",
-            size: 1,
-            required: false,
-        },
+        FirmwareRequirement::required("tone", 2),
+        FirmwareRequirement::optional("extra", 1),
     ];
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
-        Err("missing firmware".into())
-    }
-    fn load_with_firmware(
-        _: Content<'_>,
-        _: &[(&str, &str)],
-        firmware: Firmware<'_>,
-    ) -> Result<Self, CoreError> {
-        let [base, 1] = firmware.get("tone").unwrap() else {
+    fn load(_: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let [base, 1] = config.firmware("tone").unwrap() else {
             return Err("unsupported revision".into());
         };
         Ok(Self(
-            i16::from(*base) + i16::from(firmware.get("extra").unwrap_or(&[0])[0]),
+            i16::from(*base) + i16::from(config.firmware("extra").unwrap_or(&[0])[0]),
         ))
     }
     fn av_info(&self) -> AvInfo {
@@ -125,7 +110,8 @@ impl InputSource for Sink {
 }
 
 fn parity(files: &[(&str, &[u8])], expected: i16) {
-    let mut native = NativeSession::<Tone>::load_with_firmware(Content::None, &[], files).unwrap();
+    let mut native =
+        NativeSession::<Tone>::load(Load::content(Content::None).firmware(files)).unwrap();
     let mut audio = Sink::default();
     native
         .step(&mut Host {

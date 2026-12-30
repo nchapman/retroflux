@@ -1,7 +1,7 @@
-use retroflux_core::{AudioSink, Host, PixelFormat, Session};
+use retroflux_core::{AudioSink, AvSink, Host, PixelFormat};
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, NativeSession, Pixels,
-    Step, StereoSample,
+    AvInfo, Content, CoreError, CoreInfo, Emulator, Execution, FrameContext, Geometry, LoadConfig,
+    LoadContent, NativeSession, Pixels, Step, StereoSample,
 };
 use retroflux_test_host::{TestHost, VideoCount, VideoFrame, VideoSink};
 
@@ -18,8 +18,8 @@ impl Emulator for OneShot {
         supports_no_content: false,
     };
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        let Content::Bytes(bytes) = content else {
+    fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let LoadContent::Bytes(bytes) = content else {
             panic!("missing content should have been rejected before loading");
         };
         Ok(Self {
@@ -41,7 +41,7 @@ impl Emulator for OneShot {
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         frame.write_audio(&[StereoSample { left: 0, right: 1 }])?;
-        frame.present(Pixels::Xrgb8888(&[[0x00123456]]));
+        frame.present(Pixels::Xrgb8888(&[[0x00123456]]))?;
         Ok(Step::Shutdown)
     }
 
@@ -54,8 +54,26 @@ fn required_content_is_checked_before_calling_the_core() {
 }
 
 #[test]
+fn invalid_initial_mode_is_rejected_at_load() {
+    assert!(NativeSession::<OneShot>::load(Content::Bytes(&[])).is_err());
+}
+
+#[test]
 fn rejected_configuration_ends_the_session_before_output() {
-    let mut host = TestHost::<OneShot>::load(Content::Bytes(&[])).unwrap();
+    struct Reject;
+    impl retroflux_core::AvSink for Reject {
+        fn configure(&mut self, mode: AvInfo) -> bool {
+            assert!(mode.is_valid());
+            false
+        }
+    }
+    let session = NativeSession::<OneShot>::load(Content::Bytes(&[1])).unwrap();
+    let mut host = TestHost::from_session(
+        session,
+        VideoCount::default(),
+        retroflux_audio::AudioRecorder::default(),
+        Reject,
+    );
     assert!(host.run_frames(1).is_err());
     assert!(host.reset().is_err());
     assert!(host.audio.samples().is_empty());
@@ -105,8 +123,8 @@ struct Switching {
 impl Emulator for Switching {
     const INFO: CoreInfo = OneShot::INFO;
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        let Content::Bytes([action]) = content else {
+    fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let LoadContent::Bytes([action]) = content else {
             return Err("expected one action".into());
         };
         Ok(Self {
@@ -129,7 +147,10 @@ impl Emulator for Switching {
         match self.action {
             0 => {
                 assert!(!frame.repeat_frame());
+                assert!(frame.present_rgb565(&[], 1, 1, 1).is_err());
+                frame.present(Pixels::Rgb565(&[[0]]))?;
                 assert!(frame.configure(next));
+                assert!(!frame.repeat_frame());
                 self.mode = next;
                 let pixels = Vec::from([1, 2, 0xffff, 3, 4, 0]);
                 frame.present_rgb565(&pixels, 2, 2, 3)?;
@@ -155,11 +176,17 @@ impl Emulator for Switching {
                 next.geometry.width = 3 - self.mode.geometry.width;
                 assert!(frame.configure(next));
                 self.mode = next;
-                frame.present(Pixels::Rgb565(&[[123]]));
+                frame.present_rgb565(&[123; 4], next.geometry.width, 2, 2)?;
                 assert!(frame.repeat_frame());
                 let sample = StereoSample { left: 1, right: -1 };
                 frame.write_audio(&[sample; 2])?;
                 frame.write_audio(&[sample])?;
+            }
+            8 => {
+                assert!(frame.present(Pixels::Rgb565(&[[1, 2]])).is_err());
+            }
+            9 => {
+                assert!(frame.present_rgb565(&[1, 2], 1, 2, 1).is_err());
             }
             _ => {
                 assert!(!frame.configure(AvInfo {
@@ -186,7 +213,7 @@ fn negotiated_modes_persist_across_reset_and_pitched_pixels_preserve_row_gaps() 
     let mode = host.session().av_info();
     assert_eq!(mode.frames_per_second, 50.);
     assert_eq!(host.av.changes(), &[OneShot { width: 1 }.av_info(), mode]);
-    assert_eq!(host.video.presentations(), 2);
+    assert_eq!(host.video.presentations(), 3);
     let frame = host.video.last_frame().unwrap();
     assert_eq!(frame.format, PixelFormat::Rgb565);
     assert_eq!((frame.width, frame.height, frame.pitch), (2, 2, 6));
@@ -206,6 +233,16 @@ fn negotiated_modes_persist_across_reset_and_pitched_pixels_preserve_row_gaps() 
     assert_eq!(frame.format, PixelFormat::Xrgb8888);
     assert_eq!(frame.pitch, 12);
     assert_eq!(frame.data.len(), 20);
+}
+
+#[test]
+fn ignored_raster_mismatches_are_terminal_before_delivery() {
+    for action in [8, 9] {
+        let mut host = TestHost::<Switching>::load(Content::Bytes(&[action])).unwrap();
+        assert!(host.run_frames(1).is_err());
+        assert_eq!(host.video.presentations(), 0);
+        assert!(host.reset().is_err());
+    }
 }
 
 #[test]
@@ -307,5 +344,37 @@ fn custom_sinks_observe_borrowed_output_in_order_through_shutdown() -> Result<()
     assert_eq!(host.run_frames(10)?, Step::Shutdown);
     assert_eq!(value.get(), 0x00123456);
     assert!(host.run_frames(1).is_err());
+    Ok(())
+}
+
+#[test]
+fn attached_hosts_keep_session_state_and_use_the_standard_sink_policies() -> Result<(), CoreError> {
+    let load = || NativeSession::<OneShot>::load(Content::Bytes(&[1]));
+    let mut recording = TestHost::recording(load()?);
+    let mut counting = TestHost::counting(load()?);
+    let mut streaming = TestHost::streaming(
+        load()?,
+        VideoCount::default(),
+        retroflux_test_host::AudioCount::default(),
+    );
+    assert!(recording.av.supports_rumble());
+    let initial = recording.session().av_info();
+    let (session, mut host) = recording.parts();
+    assert_eq!(
+        session.step_in(&mut host, Execution::default())?,
+        Step::Shutdown
+    );
+    assert!(recording.session().is_shutdown());
+    assert_eq!(recording.av.changes(), &[initial]);
+    assert_eq!(recording.video.presentations(), 1);
+    assert_eq!(recording.audio.samples().len(), 1);
+    for host in [&mut counting, &mut streaming] {
+        assert!(!host.av.supports_rumble());
+        assert_eq!(host.run_frames(1)?, Step::Shutdown);
+        assert_eq!(host.av.current(), Some(initial));
+        assert_eq!(host.video.presentations(), 1);
+        assert_eq!(host.audio.samples(), 1);
+        assert!(host.session_mut().reset().is_err());
+    }
     Ok(())
 }

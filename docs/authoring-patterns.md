@@ -177,19 +177,17 @@ and full flag. Each output is evaluated independently against the snapshot.
 
 ## Load firmware separately from game content
 
-Declare `Emulator::FIRMWARE` as a slice of `FirmwareRequirement` values
-with an exact filename, byte `size` and `required` flag. The combined size
-of required and optional declarations cannot exceed 64 MiB. Implement
-`load_with_firmware(content, options, firmware)` to use the resolved startup
-options and borrow bytes with `firmware.get("boot.bin")`. Copy any bytes
-needed after load. Optional absence returns `None`; missing required files
-and wrong lengths fail before construction. To require a particular revision,
-set `Emulator::FIRMWARE_BLAKE3` to a slice of `(filename, digest)` pairs.
-The SDK checks these pins for byte loads and [full-path loads](../CORE_SDK.md#full-path-content-and-firmware)
-before calling the core. Firmware-free cores need no changes.
+In `Emulator::FIRMWARE`, list `FirmwareRequirement::required("boot.bin", 4096)`
+or `FirmwareRequirement::optional("clock.bin", 256)` with exact filenames and
+byte sizes. Chain `.blake3(digest)` for a specific revision. The combined size
+cannot exceed 64 MiB. In `load`, borrow bytes with `config.firmware("boot.bin")`.
+Copy any bytes needed later. Optional absence returns `None`; missing required
+files, wrong lengths and mismatched digests fail before construction.
 
-Native callers use `NativeSession::<MyCore>::load_with_firmware(content,
-&choices, &[("boot.bin", bytes)])`, or the same constructor on `TestHost`.
+Use `Load::content(content).options(&choices).firmware(&files)` with
+`NativeSession::<MyCore>::load` or `TestHost::<MyCore>::load`. For
+[full-path loads](../CORE_SDK.md#full-path-content-and-firmware) start with
+`Load::path(&path)` instead. Files are pairs of exact names and byte slices.
 The [test host example](../crates/retroflux-test-host/tests/firmware.rs)
 shows startup choices and per-machine isolation. The libretro export asks
 the frontend for its [system directory](../crates/retroflux-libretro-sys/libretro.h#L866)

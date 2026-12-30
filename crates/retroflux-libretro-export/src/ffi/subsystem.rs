@@ -3,7 +3,7 @@ use std::ptr;
 
 use retroflux_sdk::{Emulator, NativeSession, Subsystem, SubsystemInput};
 
-use super::{Callbacks, Load};
+use super::{Callbacks, Game};
 use crate::sys;
 
 // RetroArch 69a4f0ea runloop.c shallow-copies the outer array. Retain the
@@ -73,10 +73,6 @@ impl Table {
         if modes.is_empty() {
             return;
         }
-        if let Err(error) = Subsystem::validate_all(modes) {
-            callbacks.report(&error.to_string());
-            return;
-        }
         if self.modes.is_empty() {
             self.build(modes);
         }
@@ -98,7 +94,7 @@ pub(super) unsafe fn decode<'a, E: Emulator>(
     id: u32,
     info: *const sys::retro_game_info,
     count: usize,
-) -> Option<Load<'a>> {
+) -> Option<Game<'a>> {
     Subsystem::validate_all(E::SUBSYSTEMS).ok()?;
     let mode = E::SUBSYSTEMS.iter().find(|mode| mode.id == id)?;
     if count != mode.slots.len() || info.is_null() {
@@ -135,7 +131,7 @@ pub(super) unsafe fn decode<'a, E: Emulator>(
         };
         inputs.push(input);
     }
-    Some(Load::Subsystem(id, inputs))
+    Some(Game::Subsystem(id, inputs))
 }
 
 pub(super) fn memory<E: Emulator>(session: &NativeSession<E>, id: u32) -> &[std::cell::Cell<u8>] {
@@ -143,35 +139,4 @@ pub(super) fn memory<E: Emulator>(session: &NativeSession<E>, id: u32) -> &[std:
         .subsystem_memory()
         .find_map(|(key, bytes)| (key == id).then_some(bytes))
         .unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-    use std::ffi::c_void;
-
-    use super::*;
-
-    #[test]
-    fn invalid_table_requests_diagnostics_instead_of_registering() {
-        thread_local! {
-            static COMMANDS: Cell<Vec<u32>> = const { Cell::new(Vec::new()) };
-        }
-        unsafe extern "C" fn environment(cmd: u32, _: *mut c_void) -> bool {
-            let mut commands = COMMANDS.take();
-            commands.push(cmd);
-            COMMANDS.set(commands);
-            false
-        }
-        let invalid = Subsystem {
-            id: 5,
-            ident: "pair",
-            description: "Pair",
-            slots: &[],
-        };
-        let mut callbacks = Callbacks::default();
-        callbacks.environment = Some(environment);
-        Table::default().register(&callbacks, &[invalid]);
-        assert_eq!(COMMANDS.take(), [sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE]);
-    }
 }

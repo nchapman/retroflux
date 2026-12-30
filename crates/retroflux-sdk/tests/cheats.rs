@@ -1,6 +1,6 @@
 use retroflux_sdk::{
-    AvInfo, Cheats, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, NativeSession,
-    Step,
+    AvInfo, Cheats, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, LoadConfig,
+    LoadContent, NativeSession, Step,
 };
 
 #[derive(Default)]
@@ -17,7 +17,7 @@ impl Emulator for Machine {
         supports_no_content: true,
     };
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self::default())
     }
     fn av_info(&self) -> AvInfo {
@@ -110,7 +110,7 @@ fn unsupported_hooks_reject_without_ending_the_session() {
     struct Plain;
     impl Emulator for Plain {
         const INFO: CoreInfo = Machine::INFO;
-        fn load(_: Content<'_>) -> Result<Self, CoreError> {
+        fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
             Ok(Self)
         }
         fn av_info(&self) -> AvInfo {

@@ -6,7 +6,7 @@ mod input;
 mod video;
 
 pub use audio::{AudioBuffer, AudioSink, StereoSample};
-pub use input::{Button, Control, Device, InputSource, Joypad};
+pub use input::{AnalogAxis, AnalogStick, Button, Control, Device, InputSource, Joypad};
 pub use video::{Geometry, PixelFormat, VideoFrame, VideoSink};
 
 /// Print a diagnostic line to stderr. Unlike `eprintln!`, never panic if the

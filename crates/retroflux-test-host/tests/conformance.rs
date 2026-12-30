@@ -2,9 +2,9 @@ use std::cell::Cell;
 
 use retroflux_recording::FRAME_BYTES;
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, Emulator, ExecutionPhase, Firmware, FirmwareRequirement,
-    FrameContext, Geometry, LiveMemory, MemoryLayout, ObservedEmulator, StateContext,
-    StatePortability, StateSupport, Step,
+    AvInfo, Content, CoreError, CoreInfo, Emulator, ExecutionPhase, FirmwareRequirement,
+    FrameContext, Geometry, LiveMemory, Load, LoadConfig, LoadContent, MemoryLayout,
+    ObservedEmulator, StateContext, StatePortability, StateSupport, Step,
 };
 use retroflux_test_host::conformance::{Channel, Checks, Frame, Reset, rejects_corruption};
 
@@ -46,30 +46,11 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
     };
     const FIRMWARE: &'static [FirmwareRequirement] = &[
         FirmwareRequirement {
-            name: "boot.bin",
-            size: 1,
             required: REQUIRED,
+            ..FirmwareRequirement::required("boot.bin", 1)
         },
-        FirmwareRequirement {
-            name: "extra.bin",
-            size: 1,
-            required: false,
-        },
+        FirmwareRequirement::optional("extra.bin", 1),
     ];
-
-    fn load_with_firmware(
-        content: Content<'_>,
-        _: &[(&str, &str)],
-        firmware: Firmware<'_>,
-    ) -> Result<Self, CoreError> {
-        if REQUIRED {
-            assert_eq!(firmware.get("boot.bin"), Some(&[1][..]));
-            if let Some(extra) = firmware.get("extra.bin") {
-                assert_eq!(extra, &[2]);
-            }
-        }
-        Self::load(content)
-    }
 
     const INFO: CoreInfo = CoreInfo {
         name: "Counter",
@@ -80,10 +61,17 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
     const SAVE_RAM_BYTES: usize = 1;
     const RTC_BYTES: usize = 1;
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+    fn load(content: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        if REQUIRED {
+            assert_eq!(config.firmware("boot.bin"), Some(&[1][..]));
+            if let Some(extra) = config.firmware("extra.bin") {
+                assert_eq!(extra, &[2]);
+            }
+        }
         let fault = match content {
-            Content::Bytes(bytes) => bytes.to_vec(),
-            Content::None => vec![],
+            LoadContent::Bytes(bytes) => bytes.to_vec(),
+            LoadContent::Path(_) => unreachable!(),
+            LoadContent::None => vec![],
         };
         thread_local! { static ALTERNATE: Cell<bool> = const { Cell::new(false) }; }
         let ticks = if fault == b"nondeterministic" {
@@ -301,7 +289,11 @@ fn cold_checks_the_initial_boundary_and_requires_complete_playback() {
     );
     fails(checks(b"").restore(3), "at least one input");
     fails(
-        checks(b"").options(&[("unknown", "1")]).cold(),
+        Checks::<Counter>::new(
+            Load::content(Content::Bytes(b"")).options(&[("unknown", "1")]),
+            &[Frame::default()],
+        )
+        .cold(),
         "cold frame 0 reference",
     );
 }
@@ -371,19 +363,22 @@ fn observation_fails_at_the_first_changed_step_even_for_transient_output() {
 #[test]
 fn rejection_checks_for_partial_mutation_and_rejects_vacuous_tests() -> Result<(), CoreError> {
     let invalidate = |bytes: &mut [u8]| bytes[0] = 0;
-    rejects_corruption(Counter::load(Content::None)?, invalidate)?;
+    rejects_corruption(Load::content(Content::None).build::<Counter>()?, invalidate)?;
     for (fault, message) in [
         ("accept invalid", "accepted corrupt state"),
         ("partial load", "mutated machine"),
         ("no states", "unavailable"),
     ] {
         fails(
-            rejects_corruption(Counter::load(Content::Bytes(fault.as_bytes()))?, invalidate),
+            rejects_corruption(
+                Load::content(Content::Bytes(fault.as_bytes())).build::<Counter>()?,
+                invalidate,
+            ),
             message,
         );
     }
     fails(
-        rejects_corruption(Counter::load(Content::None)?, |_| {}),
+        rejects_corruption(Load::content(Content::None).build::<Counter>()?, |_| {}),
         "did not change",
     );
     Ok(())
@@ -530,20 +525,22 @@ fn rollback_compares_the_checkpoint_and_each_replayed_boundary_without_with_stat
 #[test]
 fn firmware_reaches_every_load_including_reset_and_restore() -> Result<(), CoreError> {
     let route = [Frame::default(); 3];
-    let checks = Checks::<TestCounter<true>>::new(Content::None, &route);
+    let load = Load::content(Content::None);
+    let configured = |load| Checks::<TestCounter<true>>::new(load, &route);
+    let checks = configured(load);
     assert_eq!(
         checks.cold().unwrap_err().to_string(),
         "cold frame 0 reference: missing required firmware: boot.bin"
     );
-    let checks = checks.firmware(&[("boot.bin", &[1])]);
+    let checks = configured(load.firmware(&[("boot.bin", &[1])]));
     checks.cold()?;
-    let checks = checks.firmware(&[("boot.bin", &[1]), ("extra.bin", &[2])]);
+    let checks = configured(load.firmware(&[("boot.bin", &[1]), ("extra.bin", &[2])]));
     checks.reset(1, Reset::KeepPersistence)?;
     checks.restore(1)?;
     checks.restore_with_newer_persistence(1, 2)?;
     checks.rejects_corruption(0, |bytes| bytes[0] = 0)?;
     checks.observed(&mut vec![])?;
-    let invalid = checks.firmware(&[("boot.bin", &[1]), ("extra.bin", b"secret")]);
+    let invalid = configured(load.firmware(&[("boot.bin", &[1]), ("extra.bin", b"secret")]));
     assert_eq!(
         invalid.restore(1).unwrap_err().to_string(),
         "restore frame 0 reference: firmware extra.bin: expected 1 bytes, got 6"
@@ -556,7 +553,10 @@ fn legacy_rejection_cannot_mask_a_broken_normal_hook() -> Result<(), CoreError> 
     let fault = b"broken normal hook";
     let invalidate = |bytes: &mut [u8]| bytes[0] = 0;
     fails(
-        rejects_corruption(Counter::load(Content::Bytes(fault))?, invalidate),
+        rejects_corruption(
+            Load::content(Content::Bytes(fault)).build::<Counter>()?,
+            invalidate,
+        ),
         "mutated machine",
     );
     fails(
@@ -577,13 +577,14 @@ impl Emulator for LiveCounter {
     const STATE_BYTES: usize = 2;
     const STATE_SUPPORT: StateSupport = StateSupport::Deterministic;
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+    fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self {
             system: LiveMemory::new(1),
             video: LiveMemory::new(1),
             fault: match content {
-                Content::Bytes(bytes) => bytes.to_vec(),
-                Content::None => vec![],
+                LoadContent::Bytes(bytes) => bytes.to_vec(),
+                LoadContent::Path(_) => unreachable!(),
+                LoadContent::None => vec![],
             },
         })
     }
@@ -664,7 +665,10 @@ fn live_only_memory_and_context_only_states() -> Result<(), CoreError> {
     checks.restore(1)?;
     checks.rollback(1, &[Frame::default()])?;
     checks.rejects_corruption(1, |bytes| bytes[0] = 0)?;
-    rejects_corruption(LiveCounter::load(Content::None)?, |bytes| bytes[0] = 0)
+    rejects_corruption(
+        Load::content(Content::None).build::<LiveCounter>()?,
+        |bytes| bytes[0] = 0,
+    )
 }
 
 #[test]
@@ -716,7 +720,7 @@ fn rejection_uses_the_selected_machine_encoding() -> Result<(), CoreError> {
     );
     fails(
         rejects_corruption_for(
-            LiveCounter::load(Content::Bytes(b"partial rollback"))?,
+            Load::content(Content::Bytes(b"partial rollback")).build::<LiveCounter>()?,
             rollback,
             invalidate,
         ),
@@ -734,7 +738,10 @@ fn same_session_allows_rewind_but_refuses_fresh_restore_before_load() -> Result<
     let route = [Frame::default(); 3];
     let checks = Checks::<TestCounter<true, false>>::new(Content::None, &route);
     fails(checks.restore(1), "SameSession");
-    let checks = checks.firmware(&[("boot.bin", &[1])]);
+    let checks = Checks::<TestCounter<true, false>>::new(
+        Load::content(Content::None).firmware(&[("boot.bin", &[1])]),
+        &route,
+    );
     fails(checks.restore(1), "SameSession");
     checks.restore_with_newer_persistence(1, 2)
 }
@@ -764,4 +771,21 @@ fn rollback_rejects_an_incompatible_prediction_mode_before_decode() {
         checks(b"dynamic AV").rollback(1, &[Frame::default()]),
         "rollback frame 1 checkpoint: prediction ended in an incompatible AV mode",
     );
+}
+
+#[test]
+fn benchmark_verifies_the_second_power_on_not_the_timed_machine() -> Result<(), CoreError> {
+    use retroflux_test_host::bench::{Inputs, replay_digest, run};
+
+    // This counter alternates its initial tick on each construction.
+    let load = Load::content(Content::Bytes(b"nondeterministic")).firmware(&[("boot.bin", &[1])]);
+    let route = [Frame::default(); 2];
+    let digest = || replay_digest::<TestCounter<true>>("counter", load, &route);
+    let first = digest()?;
+    let second = digest()?;
+    assert_ne!(first, second);
+    let report = run::<TestCounter<true>>("counter", load, Inputs::Replay(&route))?;
+    assert_eq!(report.digest, second);
+    assert_eq!(digest()?, first);
+    Ok(())
 }

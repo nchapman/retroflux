@@ -8,7 +8,8 @@ use std::ptr;
 
 use retroflux_libretro_export::{export_core, sys};
 use retroflux_sdk::{
-    AvInfo, Cheats, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, Step,
+    AvInfo, Cheats, CoreError, CoreInfo, Emulator, FrameContext, Geometry, LoadConfig, LoadContent,
+    Step,
 };
 
 #[derive(Debug, PartialEq)]
@@ -38,10 +39,10 @@ impl Emulator for Machine {
         extensions: &[],
         supports_no_content: true,
     };
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+    fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self {
             width: 1,
-            supported: matches!(content, Content::None),
+            supported: matches!(content, LoadContent::None),
             enabled: BTreeMap::new(),
         })
     }

@@ -7,7 +7,8 @@ use std::ptr;
 
 use retroflux_libretro_export::{export_core, sys};
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry, Step,
+    AvInfo, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry, LoadConfig,
+    LoadContent, Step,
 };
 
 struct Display(u32);
@@ -19,22 +20,13 @@ impl Emulator for Display {
         extensions: &[],
         supports_no_content: true,
     };
-    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &["width"];
-    const OPTIONS: &'static [CoreOption] = &[CoreOption {
-        key: "width",
-        description: "Width",
-        values: &["4", "2"],
-        default: "2",
-    }];
+    const OPTIONS: &'static [CoreOption] =
+        &[CoreOption::new("width", "Width", "2", &["4", "2"]).startup_only()];
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
-        Err("requires configured construction".into())
-    }
-    fn load_configured(_: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
-        let [("width", width)] = options else {
-            return Err("missing width".into());
-        };
-        Ok(Self(width.parse()?))
+    fn load(_: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        Ok(Self(
+            config.option("width").ok_or("missing width")?.parse()?,
+        ))
     }
     fn av_info(&self) -> AvInfo {
         AvInfo {

@@ -2,11 +2,18 @@
 
 ## Unreleased
 
+- SDK (breaking): implement one [`Emulator::load`](CORE_SDK.md#add-a-core)
+  with `LoadContent` and `LoadConfig`. Apply startup choices in that hook;
+  declare labels, startup-only behavior and firmware digests on the entries.
+  [Native hosts](CORE_SDK.md#lifecycle-and-boundaries), checks and benchmarks
+  take a reusable `Load`. Use `session_mut()` for test-host mutations.
+- Software presentation now returns a result and requires the accepted raster
+  in both adapters. For SNES, use the existing export machine's exact-width
+  negotiation natively too. See [variable geometry](CORE_SDK.md#export-a-libretro-core).
 - SDK: expose [disc control](docs/sdk-discs.md) and core-native cheats. Native
   hosts can query support without editing the playlist or cheat list.
 - `PathContent` includes the original path as `source` for metadata. Tests that
   construct it directly, such as the PSX disc fixtures, must supply that field.
-  Cores that only receive it through `load_path` need no changes.
 - Native comparison, parity and seek use [live RAM](docs/sdk-memory.md) when
   available. Memory maps and [session-local snapshots](docs/sdk-execution.md)
   belong to the load that created them.

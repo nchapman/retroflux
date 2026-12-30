@@ -8,7 +8,8 @@ use std::ptr;
 use retroflux_libretro_export::{export_core, sys};
 use retroflux_sdk::{
     AvInfo, Content, CoreError, CoreInfo, Emulator, Execution, ExecutionPhase, FrameContext,
-    Geometry, NativeSession, Pixels, StateContext, StateSupport, Step, Throttle, ThrottleMode,
+    Geometry, LoadConfig, LoadContent, NativeSession, PixelFormat, Pixels, StateContext,
+    StateSupport, Step, Throttle, ThrottleMode, Video,
 };
 
 struct Clock(u16);
@@ -20,6 +21,7 @@ impl Emulator for Clock {
         extensions: &[],
         supports_no_content: true,
     };
+    const VIDEO: Video = Video::software(PixelFormat::Xrgb1555);
     const STATE_BYTES: usize = 2;
     const SAVE_RAM_BYTES: usize = 1;
     const RTC_BYTES: usize = 1;
@@ -27,7 +29,7 @@ impl Emulator for Clock {
     const PERFORMANCE_LEVEL: Option<u32> = Some(3);
     const ATOMIC_RESTORE: bool = true;
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self(0x1234))
     }
     fn reset(&mut self) {
@@ -50,7 +52,12 @@ impl Emulator for Clock {
         frame.save_ram()[0].set(self.0 as u8);
         frame.rtc()[0].set(frame.rtc()[0].get() + 1);
         frame.message("tick", 1);
-        frame.present(Pixels::Xrgb1555(&[[self.0]]));
+        if WRONG_FORMAT.get() {
+            // Ignore the immediate error: commit must still fail this step.
+            let _ = frame.present(Pixels::Rgb565(&[[self.0]]));
+        } else {
+            frame.present(Pixels::Xrgb1555(&[[self.0]]))?;
+        }
         frame.write_audio_pairs(&[[1, -1]])?;
         Ok(if STOP.get() {
             Step::Shutdown
@@ -77,7 +84,7 @@ impl Emulator for Clock {
     }
 }
 
-export_core!(Clock, Xrgb1555);
+export_core!(Clock);
 
 thread_local! {
     static CONTEXT: Cell<u32> = const { Cell::new(sys::RETRO_SAVESTATE_CONTEXT_NORMAL) };
@@ -89,6 +96,7 @@ thread_local! {
     static MESSAGES: Cell<u32> = const { Cell::new(0) };
     static LEVEL: Cell<u32> = const { Cell::new(0) };
     static CLIENT_QUERIES: Cell<u32> = const { Cell::new(0) };
+    static WRONG_FORMAT: Cell<bool> = const { Cell::new(false) };
     static STOP: Cell<bool> = const { Cell::new(false) };
     static SHUTDOWN: Cell<bool> = const { Cell::new(false) };
 }
@@ -298,6 +306,16 @@ fn rollback_restores_storage_but_disk_saves_leave_it_alone() {
         assert_eq!((VIDEO.get(), AUDIO.get()), (4, 3));
         retro_run();
         assert_eq!(CLIENT_QUERIES.get(), 1);
+        retro_unload_game();
+
+        // Suppression prevents delivery, not validation of the declared format.
+        PHASE.set(sys::RETRO_EXECUTION_PHASE_REPLAY);
+        WRONG_FORMAT.set(true);
+        assert!(retro_load_game(ptr::null()));
+        retro_run();
+        assert!(!LAST.get().video);
+        assert!(SHUTDOWN.get());
+        assert_eq!(VIDEO.get(), 5);
         retro_unload_game();
         retro_deinit();
     }

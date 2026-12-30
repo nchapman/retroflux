@@ -6,9 +6,9 @@ use std::cell::Cell;
 use std::io::Read;
 
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, CoreOption, Emulator, Firmware, FirmwareRequirement,
-    FrameContext, Geometry, PathContent, StateSupport, Step, Subsystem, SubsystemContent,
-    SubsystemInput, SubsystemMemory, SubsystemSlot,
+    AvInfo, CoreError, CoreInfo, CoreOption, Emulator, FirmwareRequirement, FrameContext, Geometry,
+    Load, LoadConfig, LoadContent, StateSupport, Step, Subsystem, SubsystemContent, SubsystemInput,
+    SubsystemMemory, SubsystemSlot,
 };
 use retroflux_test_host::conformance::{Checks, Frame, Reset};
 
@@ -26,17 +26,10 @@ impl Emulator for Image {
         supports_no_content: false,
     };
     const NEED_FULLPATH: bool = true;
-    const OPTIONS: &'static [CoreOption] = &[CoreOption {
-        key: "speed",
-        description: "Speed",
-        values: &["slow", "fast"],
-        default: "slow",
-    }];
-    const FIRMWARE: &'static [FirmwareRequirement] = &[FirmwareRequirement {
-        name: "boot.bin",
-        size: 1,
-        required: true,
-    }];
+    const OPTIONS: &'static [CoreOption] =
+        &[CoreOption::new("speed", "Speed", "slow", &["slow", "fast"])];
+    const FIRMWARE: &'static [FirmwareRequirement] =
+        &[FirmwareRequirement::required("boot.bin", 1)];
     const SUBSYSTEMS: &'static [Subsystem] = &[Subsystem {
         id: 7,
         ident: "link",
@@ -72,17 +65,13 @@ impl Emulator for Image {
     const STATE_BYTES: usize = 2;
     const STATE_SUPPORT: StateSupport = StateSupport::Deterministic;
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
-        Err("expected a file".into())
-    }
-
-    fn load_path(
-        mut image: PathContent,
-        options: &[(&str, &str)],
-        firmware: Firmware<'_>,
-    ) -> Result<Self, CoreError> {
+    fn load(content: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let LoadContent::Path(mut image) = content else {
+            return Err("expected a file".into());
+        };
+        let options = config.options();
         assert_eq!(options, [("speed", "fast")]);
-        assert_eq!(firmware.get("boot.bin"), Some(&[1][..]));
+        assert_eq!(config.firmware("boot.bin"), Some(&[1][..]));
         assert!(image.source.ends_with("disk.img"));
         let mut header = [0];
         image.file.read_exact(&mut header)?;
@@ -97,8 +86,7 @@ impl Emulator for Image {
     fn load_subsystem(
         id: u32,
         inputs: Vec<SubsystemContent<'_>>,
-        options: &[(&str, &str)],
-        firmware: Firmware<'_>,
+        config: LoadConfig<'_>,
     ) -> Result<Self, CoreError> {
         assert_eq!(id, 7);
         let mut slots = inputs.into_iter();
@@ -108,7 +96,7 @@ impl Emulator for Image {
         let Some(SubsystemContent::Path(image)) = slots.next() else {
             panic!("missing disk")
         };
-        let mut machine = Self::load_path(image, options, firmware)?;
+        let mut machine = Self::load(LoadContent::Path(image), config)?;
         // Faulty carts vary the active region or its size across two loads.
         thread_local! { static ALTERNATE: Cell<bool> = const { Cell::new(false) }; }
         let alternate = ALTERNATE.with(|flag| flag.replace(!flag.get()));
@@ -177,11 +165,9 @@ impl Emulator for Image {
     }
 }
 
-fn configured(checks: Checks<'_, Image>) -> Checks<'_, Image> {
-    checks
-        .options(&[("speed", "fast")])
+fn configured(load: Load<'_>) -> Load<'_> {
+    load.options(&[("speed", "fast")])
         .firmware(&[("boot.bin", &[1])])
-        .with_state()
 }
 
 #[test]
@@ -194,8 +180,8 @@ fn file_loads_reopen_with_options_firmware_and_component_saves() -> Result<(), C
         SubsystemInput::Path(path.clone()),
     ];
     let route = [Frame::default(); 3];
-    let path_checks = configured(Checks::from_path(&path, &route));
-    let link = configured(Checks::from_subsystem(7, &inputs, &route));
+    let path_checks = Checks::<Image>::new(configured(Load::path(&path)), &route).with_state();
+    let link = Checks::<Image>::new(configured(Load::subsystem(7, &inputs)), &route).with_state();
     for checks in [&path_checks, &link] {
         checks.cold()?;
         checks.reset(1, Reset::KeepPersistence)?;
@@ -225,14 +211,42 @@ fn subsystem_layout_checks_ids_and_lengths_before_playback() -> Result<(), CoreE
             SubsystemInput::Bytes(&cart),
             SubsystemInput::Path(path.clone()),
         ];
-        let error = configured(Checks::from_subsystem(7, &inputs, &[Frame::default()]))
-            .cold()
-            .unwrap_err()
-            .to_string();
+        let error =
+            Checks::<Image>::new(configured(Load::subsystem(7, &inputs)), &[Frame::default()])
+                .with_state()
+                .cold()
+                .unwrap_err()
+                .to_string();
         assert!(
             error.contains("cold frame 0: subsystem memory layout differs"),
             "{error}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn benchmark_reopens_the_configured_image_and_rejects_subsystems() -> Result<(), CoreError> {
+    use retroflux_test_host::bench::{Inputs, replay_digest, run};
+
+    let dir = support::TestDir::new("benchmark");
+    let path = dir.0.join("disk.img");
+    std::fs::write(&path, [8])?;
+    let load = configured(Load::path(&path));
+    let route = [Frame::default(); 3];
+    let inputs = Inputs::Replay(&route);
+    let report = run::<Image>("disk", load, inputs)?;
+    assert_eq!(report.digest, replay_digest::<Image>("disk", load, &route)?);
+    assert!(run::<Image>("disk", load.options(&[("speed", "invalid")]), inputs).is_err());
+    assert!(replay_digest::<Image>("disk", Load::path(&path), &route).is_err());
+
+    let slots = [SubsystemInput::Bytes(&[4]), SubsystemInput::Path(path)];
+    let link = configured(Load::subsystem(7, &slots));
+    for error in [
+        run::<Image>("link", link, inputs).unwrap_err(),
+        replay_digest::<Image>("link", link, &route).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("subsystem memory"), "{error}");
     }
     Ok(())
 }

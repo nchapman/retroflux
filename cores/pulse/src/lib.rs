@@ -15,8 +15,8 @@ mod gles;
 mod vk;
 
 use retroflux_sdk::{
-    AvInfo, Button, Content, Control, CoreError, CoreInfo, CoreOption, Emulator, FrameContext,
-    Geometry, Output, PixelFormat, Pixels, Renderers, Step, StereoSample, Video,
+    AvInfo, Button, Control, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry,
+    LoadConfig, LoadContent, Output, PixelFormat, Pixels, Renderers, Step, StereoSample, Video,
 };
 
 const WIDTH: usize = 16;
@@ -34,12 +34,12 @@ struct Bar {
 }
 
 impl Bar {
-    fn present_rgb565(&self, frame: &mut FrameContext<'_>) {
+    fn present_rgb565(&self, frame: &mut FrameContext<'_>) -> Result<(), CoreError> {
         let mut pixels = [[0; WIDTH]; HEIGHT];
         for row in &mut pixels {
             row[self.column] = if self.reverse { 0xf800 } else { 0x07e0 };
         }
-        frame.present(Pixels::Rgb565(&pixels));
+        frame.present(Pixels::Rgb565(&pixels))
     }
 }
 
@@ -95,6 +95,7 @@ pub struct Pulse {
 }
 
 impl Emulator for Pulse {
+    // For software-only cores use Video::software(PixelFormat::Rgb565) instead.
     const VIDEO: Video = DISPLAY.video();
     const INFO: CoreInfo = CoreInfo {
         name: "Pulse",
@@ -108,12 +109,12 @@ impl Emulator for Pulse {
     const STATE_BYTES: usize = 1;
     // unserialize validates the whole snapshot before assigning the column.
     const ATOMIC_RESTORE: bool = true;
-    const OPTIONS: &'static [CoreOption] = &[CoreOption {
-        key: "pulse_stride",
-        description: "Columns per frame",
-        default: "1",
-        values: &["1", "2"],
-    }];
+    const OPTIONS: &'static [CoreOption] = &[CoreOption::new(
+        "pulse_stride",
+        "Columns per frame",
+        "1",
+        &["1", "2"],
+    )];
 
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
         self.stride = match (key, value) {
@@ -143,17 +144,21 @@ impl Emulator for Pulse {
         Ok(())
     }
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+    fn load(content: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
         let start = match content {
-            Content::None => 0,
-            Content::Bytes([column]) if usize::from(*column) < WIDTH => usize::from(*column),
+            LoadContent::None => 0,
+            LoadContent::Bytes([column]) if usize::from(*column) < WIDTH => usize::from(*column),
             _ => return Err("expected a one-byte starting column in 0..16".into()),
         };
-        Ok(Self {
+        let mut pulse = Self {
             start,
             column: start,
             stride: 1,
-        })
+        };
+        for &(key, value) in config.options() {
+            pulse.set_option(key, value)?;
+        }
+        Ok(pulse)
     }
 
     fn av_info(&self) -> AvInfo {
@@ -180,7 +185,7 @@ impl Emulator for Pulse {
                 probe(frame, bar.column)?;
                 frame.render(&DISPLAY, &bar)?;
             }
-            Output::Pixels => bar.present_rgb565(frame),
+            Output::Pixels => bar.present_rgb565(frame)?,
         }
 
         // Eight complete 480 Hz cycles per frame. Opposite channels expose channel swaps.

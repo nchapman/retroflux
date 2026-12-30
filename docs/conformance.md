@@ -24,27 +24,28 @@ fn repeatable<E: Emulator>(rom: &[u8]) -> Result<(), CoreError> {
 Use `Content::None` for a no-content machine. `Frame` is the full
 `retroflux_recording::Frame`, including all four players and analog axes. For a
 [recording](recordings.md), verify content identity before extracting frames;
-the slice has no header. Pin startup choices with `.options(&[(key, value)])`,
+the slice has no header. Pin startup choices on the load with
+`Load::content(content).options(&[(key, value)])`,
 control any external time or randomness and use the same content on every run.
 No user save files, clocks or devices are supplied by the kit.
 
 ## Load files and subsystems
 
-For a full-path core, pass an absolute path to `Checks::<MyCore>::from_path(&path, &route)`.
+For a full-path core, pass an absolute path to `Checks::<MyCore>::new(Load::path(&path), &route)`.
 For a subsystem, pass its numeric ID and one `SubsystemInput` per declared slot,
 in order. Use `Missing` for an omitted optional slot. For example, for a mode
 with a byte cartridge and a full-path disk:
 
 ```rust
-use retroflux_sdk::SubsystemInput;
+use retroflux_sdk::{Load, SubsystemInput};
 
 let inputs = [SubsystemInput::Bytes(cart), SubsystemInput::Path(disk_path)];
-let checks = Checks::<MyCore>::from_subsystem(7, &inputs, &route);
+let checks = Checks::<MyCore>::new(Load::subsystem(7, &inputs), &route);
 checks.cold()?;
 checks.restore(30)?;
 ```
 
-These use `NativeSession::load_path` and `NativeSession::load_subsystem`.
+These use the same `Load` as `NativeSession::load` and `TestHost::load`.
 Each load reopens every file independently, including during corruption checks.
 Keep the files unchanged for the whole test. All constructors accept the same
 startup options and firmware. The checks use a software capture host; hardware-only
@@ -57,7 +58,8 @@ pass borrowed bytes under their exact filenames, not paths:
 
 ```rust
 let files: &[(&str, &[u8])] = &[("boot.bin", boot)];
-let checks = Checks::<MyCore>::new(Content::Bytes(rom), &route).firmware(files);
+let load = retroflux_sdk::Load::content(Content::Bytes(rom)).firmware(files);
+let checks = Checks::<MyCore>::new(load, &route);
 checks.cold()?;
 checks.restore(30)?;
 ```
@@ -238,5 +240,6 @@ hooks directly without checking session support:
 ```rust
 use retroflux_test_host::conformance::rejects_corruption;
 
-rejects_corruption(MyCore::load(Content::Bytes(rom))?, |bytes| bytes[0] ^= 1)?;
+let machine = retroflux_sdk::Load::content(Content::Bytes(rom)).build::<MyCore>()?;
+rejects_corruption(machine, |bytes| bytes[0] ^= 1)?;
 ```

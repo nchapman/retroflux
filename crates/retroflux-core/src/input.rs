@@ -17,6 +17,37 @@ pub struct Control {
     pub id: u32,
 }
 
+/// RetroPad stick indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnalogStick {
+    Left = 0,
+    Right = 1,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnalogAxis {
+    X = 0,
+    Y = 1,
+}
+
+impl Control {
+    pub const fn analog(stick: AnalogStick, axis: AnalogAxis) -> Self {
+        Self {
+            device: Device::Analog,
+            index: stick as u32,
+            id: axis as u32,
+        }
+    }
+
+    pub const fn analog_button(button: Button) -> Self {
+        Self {
+            device: Device::Analog,
+            index: 2,
+            id: button as u32,
+        }
+    }
+}
+
 /// Virtual joypad buttons, ordered by the control IDs used by the core contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]

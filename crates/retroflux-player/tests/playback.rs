@@ -107,7 +107,6 @@ fn rejected_negotiation_retains_the_last_mode_and_shutdown_publishes_final_geome
             &mut AudioRecorder::default(),
             &mut ScriptedInput::default(),
             |mut host, _, _| {
-                use retroflux_core::Session;
                 session.step(&mut host).unwrap();
                 assert!(host.av.configure(resized));
                 assert!(!host.av.configure(AvInfo {

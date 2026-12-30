@@ -8,8 +8,8 @@ use std::sync::Mutex;
 
 use retroflux_libretro_export::{export_core, sys};
 use retroflux_sdk::{
-    AvInfo, Content, Control, CoreError, CoreInfo, Device, Emulator, FrameContext, Geometry,
-    Pixels, Region, Step,
+    AvInfo, Control, CoreError, CoreInfo, Device, Emulator, FrameContext, Geometry, LoadConfig,
+    LoadContent, Pixels, Region, Step,
 };
 
 struct Port {
@@ -27,12 +27,13 @@ impl Emulator for Port {
     const RTC_BYTES: usize = 1;
     const SAVE_RAM_BYTES: usize = 1;
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+    fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self {
             wide: false,
             size: match content {
-                Content::None => 1,
-                Content::Bytes(bytes) => bytes.len(),
+                LoadContent::Path(_) => unreachable!(),
+                LoadContent::None => 1,
+                LoadContent::Bytes(bytes) => bytes.len(),
             },
         })
     }
@@ -114,9 +115,9 @@ impl Emulator for Port {
         assert_eq!(accepted, LOG.with_borrow(|log| log.accept));
         if !frame.repeat_frame() {
             if self.wide {
-                frame.present(Pixels::Xrgb1555(&[[1, 2]]));
+                frame.present(Pixels::Xrgb1555(&[[1, 2]]))?;
             } else {
-                frame.present(Pixels::Xrgb1555(&[[1]]));
+                frame.present(Pixels::Xrgb1555(&[[1]]))?;
             }
         }
         Ok(Step::Continue)

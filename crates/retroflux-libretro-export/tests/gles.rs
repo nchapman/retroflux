@@ -13,8 +13,8 @@ use retroflux_core::graphics::{
 use retroflux_graphics::gles::{GlesContext, GlesFrame, glow};
 use retroflux_libretro_export::{VideoGeometry, export_core, sys};
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, GraphicsError, Output,
-    PixelFormat, Renderer, Renderers, Step, Video,
+    AvInfo, CoreError, CoreInfo, Emulator, FrameContext, Geometry, GraphicsError, LoadConfig,
+    LoadContent, Output, PixelFormat, Renderer, Renderers, Step, Video,
 };
 
 struct Machine;
@@ -111,7 +111,7 @@ impl Emulator for Machine {
         supports_no_content: true,
     };
     const VIDEO: Video = DISPLAY.video();
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self)
     }
     fn av_info(&self) -> AvInfo {

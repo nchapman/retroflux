@@ -4,7 +4,7 @@ Render directly with **GL Core or Vulkan on macOS and Linux**, or
 **OpenGL ES 2.0–3.2 on Linux**.
 The host selects among the renderers you register. The base [SDK](../CORE_SDK.md)
 and [host contract](../crates/retroflux-core/src/graphics.rs) have no driver
-dependencies. Existing software cores don't need to change.
+dependencies. Software-only cores need no hardware renderer.
 See the [GLES design](sdk-gles-plan.md) for the wire format and upstream sources.
 
 **Share the lifecycle, not a drawing language.** The SDK arranges a usable
@@ -43,7 +43,7 @@ const VIDEO: Video = DISPLAY.video();
 let bar = Bar { column: self.column, reverse };
 match frame.output() {
     Output::Hardware => frame.render(&DISPLAY, &bar)?,
-    Output::Pixels => bar.present_rgb565(frame),
+    Output::Pixels => bar.present_rgb565(frame)?,
 }
 // Generate audio and advance the machine once, regardless of renderer.
 ```
@@ -289,8 +289,8 @@ submission callback to `VkContext::new`. The provider publishes a fresh
 hardware image or repeat only after the emulator, observer and AV checks
 succeed. Errors suppress publication, not GPU writes: GL may already have
 modified the frontend's framebuffer. Software submissions keep their existing
-synchronous behavior. A wrong output or format is terminal, even if the core
-ignores it.
+synchronous behavior. A wrong output, declared format or raster is terminal,
+even if the core ignores it.
 
 Native hosts can pass an owned GPU lease to
 [`FramePublisher`](../crates/retroflux-video/src/software/channel.rs) via

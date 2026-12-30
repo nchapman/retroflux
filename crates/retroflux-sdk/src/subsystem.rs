@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use crate::{CoreError, PathContent};
+use crate::{CoreError, PathContent, valid_label};
 
 /// An ordered, multi-component load mode. The first slot is the primary image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,23 +115,12 @@ impl Subsystem {
     }
 }
 
-fn valid_label(text: &str) -> bool {
-    !text.trim().is_empty() && !text.contains('\0')
-}
-
 impl SubsystemSlot {
     fn validate(&self, ids: &mut HashSet<u32>) -> Result<(), CoreError> {
         if !valid_label(self.description) {
             return Err("description must be nonblank and NUL-free".into());
         }
-        for ext in self.extensions {
-            if !valid_label(ext) || ext.contains('|') {
-                return Err(format!(
-                    "content extension {ext:?} must be nonblank and contain neither NUL nor '|'"
-                )
-                .into());
-            }
-        }
+        crate::validate_extensions(self.extensions)?;
         if self.memory.len() > 32 {
             return Err(format!(
                 "expected at most 32 memory regions, got {}",

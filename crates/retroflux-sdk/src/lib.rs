@@ -8,6 +8,7 @@ mod frame;
 #[cfg(feature = "inspection")]
 pub mod inspection;
 mod live_memory;
+mod load;
 mod memory;
 mod options;
 mod session;
@@ -17,31 +18,77 @@ pub use content::PathContent;
 pub use execution::{
     Execution, ExecutionPhase, StateContext, StatePortability, StateSupport, Throttle, ThrottleMode,
 };
-pub use firmware::{Firmware, FirmwareRequirement, MAX_FIRMWARE_BYTES, valid_firmware_name};
+pub use firmware::{FirmwareRequirement, MAX_FIRMWARE_BYTES, valid_firmware_name};
 pub use frame::{FrameContext, Pixels, RendererAccess};
 pub use live_memory::{
     LiveMemory, MemoryDescriptor, MemoryFlags, MemoryLayout, MemoryMap, MemorySource, MemoryView,
     MemoryWidth, RamView,
 };
+pub use load::{Load, LoadConfig, LoadContent};
 pub use memory::{BankWindow, InspectMemory, LogicalAddress, MemoryRegion};
-pub use options::{CoreOption, InputDescriptor, OptionCategory, OptionMetadata};
+pub use options::{CoreOption, InputDescriptor, OptionCategory};
 pub use retroflux_core::{
-    AvInfo, Button, Control, Device, Geometry, Joypad, Location, RumbleMotor, Step, StereoSample,
+    AnalogAxis, AnalogStick, AvInfo, Button, Control, Device, Geometry, Joypad, Location,
+    RumbleMotor, Step, StereoSample,
 };
 pub use retroflux_core::{PixelFormat, graphics::*};
 pub use session::NativeSession;
 pub use session::discs::{DiscContent, DiscControl, DiscDrive, DiscImage};
 pub use subsystem::{Subsystem, SubsystemContent, SubsystemInput, SubsystemMemory, SubsystemSlot};
 
+/// Synchronous services and optional persistence contracts for embedders.
+/// Generic hosts can use the same traits with native and imported sessions.
+pub mod host {
+    pub use retroflux_core::{
+        AudioSink, AvSink, Host, InputSource, Rtc, SaveRam, SaveState, Session, VideoFrame,
+        VideoSink,
+    };
+}
+
 /// Core-specific errors can be propagated with `?` without a shared error enum.
 pub type CoreError = Box<dyn std::error::Error + Send + Sync>;
+
+fn valid_label(text: &str) -> bool {
+    !text.trim().is_empty() && !text.contains('\0')
+}
+
+fn validate_extensions(extensions: &[&str]) -> Result<(), CoreError> {
+    for ext in extensions {
+        if !valid_label(ext) || ext.contains('|') {
+            return Err(format!(
+                "content extension {ext:?} must be nonblank and contain neither NUL nor '|'"
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CoreInfo {
     pub name: &'static str,
     pub version: &'static str,
+    /// An empty list is allowed. Entries must be nonblank and contain neither NUL nor `|`.
     pub extensions: &'static [&'static str],
     pub supports_no_content: bool,
+}
+
+impl CoreInfo {
+    pub fn validate(&self) -> Result<(), CoreError> {
+        if !valid_label(self.name) || !valid_label(self.version) {
+            return Err("core name and version must be nonblank and NUL-free".into());
+        }
+        validate_extensions(self.extensions)
+    }
+}
+
+/// Check the static tables before advertising any capabilities or constructing a machine.
+pub fn validate_declarations<E: Emulator>() -> Result<(), CoreError> {
+    E::INFO.validate()?;
+    E::VIDEO.validate()?;
+    Subsystem::validate_all(E::SUBSYSTEMS)?;
+    FirmwareRequirement::validate_all(E::FIRMWARE)?;
+    options::validate_definitions::<E>()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +132,8 @@ pub trait Cheats {
 /// One loaded machine. The SDK owns polling and host negotiation, not the machine state.
 pub trait Emulator: Sized {
     const INFO: CoreInfo;
-    /// Optional direct renderers. Existing software cores need not declare a format.
+    /// Use [`Video::software`] for a fixed pixel format or [`Renderers`] for GPU output.
+    /// The default leaves the native format open and requires a format at export.
     const VIDEO: Video = Video::SOFTWARE;
     /// Fixed battery storage exposed through [`FrameContext::save_ram`], at most 16 MiB.
     const SAVE_RAM_BYTES: usize = 0;
@@ -108,8 +156,7 @@ pub trait Emulator: Sized {
     fn load_subsystem(
         _id: u32,
         _content: Vec<SubsystemContent<'_>>,
-        _options: &[(&str, &str)],
-        _firmware: Firmware<'_>,
+        _config: LoadConfig<'_>,
     ) -> Result<Self, CoreError> {
         Err("core does not implement load_subsystem".into())
     }
@@ -128,22 +175,13 @@ pub trait Emulator: Sized {
     /// [`CoreInfo::extensions`], even if the archive's own extension is listed.
     /// Native sessions never extract, so hosts using them decide.
     const BLOCK_EXTRACT: bool = false;
-    /// Optional BLAKE3 pins by exact declared firmware filename. A pin does
-    /// not make an optional file required, but is enforced whenever supplied.
-    const FIRMWARE_BLAKE3: &'static [(&'static str, [u8; 32])] = &[];
-    /// Named files for [`Self::load_with_firmware`] or [`Self::load_path`]. Names must be unique even
+    /// Named files for construction. Names must be unique even
     /// ignoring ASCII case. Hosts supply bytes explicitly; there is no SDK search path.
     const FIRMWARE: &'static [FirmwareRequirement] = &[];
-    /// Startup choices for [`Self::load_configured`]. Unspecified choices use their defaults.
+    /// Startup choices for [`Self::load`]. Unspecified choices use their defaults.
     const OPTIONS: &'static [CoreOption] = &[];
 
-    /// Keys applied only during construction. Native live updates reject them
-    /// without ending the session; the exporter reads them again on the next load.
-    /// Mention the reload requirement in the option description for frontends.
-    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &[];
-
     const OPTION_CATEGORIES: &'static [OptionCategory] = &[];
-    const OPTION_METADATA: &'static [OptionMetadata] = &[];
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[];
 
     /// Advertise disc callbacks before loading. Return the loaded drive from
@@ -165,51 +203,10 @@ pub trait Emulator: Sized {
     /// Preserve AV mode and storage sizes. The host still polls ordinary buttons.
     fn set_joypad_subclass(&mut self, _port: u32, _subclass: Option<u8>) {}
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError>;
-
-    /// Construct a full-path machine with resolved options and validated firmware.
-    /// Override this for [`Self::NEED_FULLPATH`].
-    /// Check required media pins and validate the format before booting.
-    fn load_path(
-        _content: PathContent,
-        _options: &[(&str, &str)],
-        _firmware: Firmware<'_>,
-    ) -> Result<Self, CoreError> {
-        Err("core does not implement load_path".into())
-    }
-
-    /// Configured construction with all required firmware present and all supplied
-    /// lengths checked. Options are resolved as for [`Self::load_configured`].
-    /// Override to consume [`Firmware::get`] or reject an unrecognized revision.
-    /// Cores loading bytes or no content with firmware must override this; the default refuses
-    /// to silently ignore a declaration. Firmware-free cores continue through
-    /// their existing configured load hook.
-    fn load_with_firmware(
-        content: Content<'_>,
-        options: &[(&str, &str)],
-        _firmware: Firmware<'_>,
-    ) -> Result<Self, CoreError> {
-        if !Self::FIRMWARE.is_empty() {
-            return Err("core declares firmware but does not implement load_with_firmware".into());
-        }
-        Self::load_configured(content, options)
-    }
-
-    /// Construct the machine before the session samples AV and storage sizes.
-    /// `options` contains one validated choice per declaration, in declaration order.
-    /// Override this to select a different initial mode or handle startup-only options.
-    /// The default applies the resolved choices to [`Self::load`] without changing AV.
-    fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
-        let mut emulator = Self::load(content)?;
-        let mode = emulator.av_info();
-        for &(key, value) in options {
-            emulator.set_option(key, value)?;
-            if emulator.av_info() != mode {
-                return Err("core changed the loaded AV mode".into());
-            }
-        }
-        Ok(emulator)
-    }
+    /// Construct one machine with resolved startup choices and validated firmware.
+    /// Consume the choices here, before the session samples AV and storage sizes.
+    /// The SDK calls [`Self::set_option`] only for subsequent live updates.
+    fn load(content: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError>;
 
     /// After a frame, must reflect the last mode accepted by [`FrameContext::configure`].
     fn av_info(&self) -> AvInfo;

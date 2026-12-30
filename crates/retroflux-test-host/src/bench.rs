@@ -16,9 +16,9 @@ use std::cell::RefCell;
 use std::io::{self, Write};
 use std::time::Instant;
 
-use retroflux_core::{AvInfo, AvSink, Host, Session};
+use retroflux_core::{AvInfo, AvSink, Host};
 use retroflux_recording::Frame;
-use retroflux_sdk::{Content, CoreError, Emulator, NativeSession, Step};
+use retroflux_sdk::{CoreError, Emulator, Load, NativeSession, Step};
 use serde::Serialize;
 
 use crate::{
@@ -56,10 +56,19 @@ impl Report {
     }
 }
 
-/// Measure native SDK steps, then independently replay and digest the whole case.
-pub fn run<E: Emulator>(
+fn benchmark_load(load: Load<'_>) -> Result<Load<'_>, CoreError> {
+    if load.is_subsystem() {
+        return Err("benchmark digest does not cover subsystem memory".into());
+    }
+    Ok(load)
+}
+
+/// Measure native SDK steps, then load the same recipe on a fresh machine
+/// to replay and digest the whole case. Subsystems are unsupported
+/// because the digest does not include component saves.
+pub fn run<'a, E: Emulator>(
     name: &str,
-    content: Content<'_>,
+    load: impl Into<Load<'a>>,
     inputs: Inputs<'_>,
 ) -> Result<Report, CoreError> {
     let (warmup, frames) = match inputs {
@@ -69,6 +78,7 @@ pub fn run<E: Emulator>(
     if name.trim().is_empty() || frames == 0 {
         return Err("benchmark requires a name and at least one timed frame".into());
     }
+    let load = benchmark_load(load.into())?;
     let total = warmup
         .checked_add(frames)
         .ok_or("benchmark frame count overflow")?;
@@ -79,7 +89,7 @@ pub fn run<E: Emulator>(
     let mut times = Vec::new();
     times.try_reserve_exact(frames)?;
     {
-        let mut session = NativeSession::<E>::load(content)?;
+        let mut session = NativeSession::<E>::load(load)?;
         let mut video = VideoCount::default();
         let mut audio = AudioCount::default();
         let mut av = LatestAv::default();
@@ -104,32 +114,34 @@ pub fn run<E: Emulator>(
         }
     }
 
-    let digest = verify::<E>(name, content, (0..total).map(input))?;
+    let digest = verify::<E>(name, load, (0..total).map(input))?;
     Ok(summarize(name, &mut times, digest))
 }
 
 /// Digest a full replay on a fresh machine, without running a timing trial.
 /// This is the same verification pass used by [`run`], for callers that
 /// already measured a custom window or collected work counters.
-pub fn replay_digest<E: Emulator>(
+/// As in [`run`], subsystem loads are unsupported.
+pub fn replay_digest<'a, E: Emulator>(
     name: &str,
-    content: Content<'_>,
+    load: impl Into<Load<'a>>,
     frames: &[Frame],
 ) -> Result<String, CoreError> {
     if name.trim().is_empty() || frames.is_empty() {
         return Err("verification requires a name and at least one frame".into());
     }
-    Ok(verify::<E>(name, content, frames.iter().copied())?
+    let load = benchmark_load(load.into())?;
+    Ok(verify::<E>(name, load, frames.iter().copied())?
         .to_hex()
         .to_string())
 }
 
 fn verify<E: Emulator>(
     name: &str,
-    content: Content<'_>,
+    load: Load<'_>,
     inputs: impl Iterator<Item = Frame>,
 ) -> Result<blake3::Hash, CoreError> {
-    let mut session = NativeSession::<E>::load(content)?;
+    let mut session = NativeSession::<E>::load(load)?;
     let hash = RefCell::new(blake3::Hasher::new());
     hash.borrow_mut().update(b"retroflux.native-bench.v1");
     for (i, mut frame) in inputs.enumerate() {
@@ -258,7 +270,9 @@ impl AvSink for Output<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use retroflux_sdk::{Control, CoreInfo, Device, FrameContext, Geometry};
+    use retroflux_sdk::{
+        Content, Control, CoreInfo, Device, FrameContext, Geometry, LoadConfig, LoadContent,
+    };
 
     #[test]
     fn distribution_uses_nearest_rank_and_overlapping_windows_in_original_order() {
@@ -284,10 +298,11 @@ mod tests {
         const SAVE_RAM_BYTES: usize = 1;
         const RTC_BYTES: usize = 1;
 
-        fn load(content: Content<'_>) -> Result<Self, CoreError> {
+        fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
             Ok(Self(match content {
-                Content::None => 0,
-                Content::Bytes(bytes) => bytes[0],
+                LoadContent::Path(_) => unreachable!(),
+                LoadContent::None => 0,
+                LoadContent::Bytes(bytes) => bytes[0],
             }))
         }
         fn state_bytes(&self) -> usize {
@@ -363,6 +378,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.digest, replay.digest);
+        assert_eq!(
+            report.digest,
+            "c5a4d1f116f48797eb3e74a22799f7cdea47ff411b04cfdd5961d1b78bd3e3dc"
+        );
         assert_eq!(
             replay_digest::<Probe>("replay", Content::None, &[Frame::default(); 2]).unwrap(),
             replay.digest

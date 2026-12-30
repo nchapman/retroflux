@@ -5,13 +5,19 @@
 //! [`TestHost::load_streaming`]. These bounds cover capture, not the emulator
 //! or the input script you enqueue.
 //!
+//! Each loader accepts [`retroflux_sdk::Content`] or a configured [`Load`].
+//! For a freshly loaded [`NativeSession`], attach the same sinks with
+//! [`TestHost::recording`], [`TestHost::counting`] or [`TestHost::streaming`].
+//!
 //! ```
 //! use retroflux_sdk::{Content, CoreError, Emulator};
 //! use retroflux_test_host::TestHost;
 //!
 //! fn counts<E: Emulator>(content: Content<'_>) -> Result<(u64, u64), CoreError> {
 //!     let mut host = TestHost::<E>::load_counting(content)?;
-//!     host.run_frames(100_000)?;
+//!     if host.run_frames(100_000)? == retroflux_sdk::Step::Shutdown {
+//!         return Err("shutdown during counting".into());
+//!     }
 //!     Ok((host.video.presentations(), host.audio.samples()))
 //! }
 //! ```
@@ -29,7 +35,7 @@ use retroflux_audio::AudioRecorder;
 use retroflux_core::{AvSink, Host, Rtc, SaveRam, SaveState};
 use retroflux_input::ScriptedInput;
 use retroflux_runtime::{AvHistory, run_steps};
-use retroflux_sdk::{Content, CoreError, Emulator, NativeSession, Step};
+use retroflux_sdk::{CoreError, Emulator, Load, NativeSession, Step};
 use retroflux_video::FrameRecorder;
 
 /// One machine, its scripted input and the sinks used across frame budgets.
@@ -43,39 +49,31 @@ pub struct TestHost<E, V = FrameRecorder, A = AudioRecorder, M = AvHistory> {
 
 impl<E: Emulator> TestHost<E> {
     /// Retain the last frame, all stereo samples and the full AV history.
-    pub fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        Self::load_with_options(content, &[])
+    pub fn load<'a>(load: impl Into<Load<'a>>) -> Result<Self, CoreError> {
+        Ok(Self::recording(NativeSession::load(load)?))
     }
 
-    /// Record a machine constructed with validated startup choices.
-    pub fn load_with_options(
-        content: Content<'_>,
-        choices: &[(&str, &str)],
-    ) -> Result<Self, CoreError> {
-        Self::load_with_firmware(content, choices, &[])
-    }
-
-    /// Record a machine with explicit startup choices and firmware. For custom
-    /// sinks, pass [`NativeSession::load_with_firmware`]'s result to [`Self::from_session`].
-    pub fn load_with_firmware(
-        content: Content<'_>,
-        choices: &[(&str, &str)],
-        files: &[(&str, &[u8])],
-    ) -> Result<Self, CoreError> {
-        Ok(Self::from_session(
-            NativeSession::load_with_firmware(content, choices, files)?,
+    /// Attach the standard recorders, including rumble history, before the first step.
+    pub fn recording(session: NativeSession<E>) -> Self {
+        Self::from_session(
+            session,
             FrameRecorder::default(),
             AudioRecorder::default(),
             AvHistory::with_rumble(),
-        ))
+        )
     }
 
     /// Count presentations and stereo samples without retaining pixels or audio.
     /// Only the latest accepted AV mode is kept.
-    pub fn load_counting(
-        content: Content<'_>,
+    pub fn load_counting<'a>(
+        load: impl Into<Load<'a>>,
     ) -> Result<TestHost<E, VideoCount, AudioCount, LatestAv>, CoreError> {
-        Self::load_streaming(content, VideoCount::default(), AudioCount::default())
+        Ok(Self::counting(NativeSession::load(load)?))
+    }
+
+    /// Attach bounded counters before the first step, without rumble or AV history.
+    pub fn counting(session: NativeSession<E>) -> TestHost<E, VideoCount, AudioCount, LatestAv> {
+        Self::streaming(session, VideoCount::default(), AudioCount::default())
     }
 
     /// Deliver borrowed frames and stereo batches directly to caller-provided sinks.
@@ -105,27 +103,33 @@ impl<E: Emulator> TestHost<E> {
     ///
     /// fn digest<E: Emulator>(content: Content<'_>, hash: impl Hasher) -> Result<u64, CoreError> {
     ///     let mut host = TestHost::<E>::load_streaming(content, VideoCount::default(), AudioHash(hash))?;
-    ///     host.run_frames(10_000)?;
+    ///     if host.run_frames(10_000)? == retroflux_sdk::Step::Shutdown {
+    ///         return Err("shutdown during hashing".into());
+    ///     }
     ///     Ok(host.audio.0.finish())
     /// }
     /// ```
-    pub fn load_streaming<V: VideoSink, A: AudioSink>(
-        content: Content<'_>,
+    pub fn load_streaming<'a, V: VideoSink, A: AudioSink>(
+        load: impl Into<Load<'a>>,
         video: V,
         audio: A,
     ) -> Result<TestHost<E, V, A, LatestAv>, CoreError> {
-        Ok(TestHost::from_session(
-            NativeSession::load(content)?,
-            video,
-            audio,
-            LatestAv::default(),
-        ))
+        Ok(Self::streaming(NativeSession::load(load)?, video, audio))
+    }
+
+    /// Attach caller-provided sinks before the first step. As with [`Self::counting`],
+    /// keep only the latest AV mode and do not advertise rumble.
+    pub fn streaming<V: VideoSink, A: AudioSink>(
+        session: NativeSession<E>,
+        video: V,
+        audio: A,
+    ) -> TestHost<E, V, A, LatestAv> {
+        TestHost::from_session(session, video, audio, LatestAv::default())
     }
 }
 
 impl<E: Emulator, V: VideoSink, A: AudioSink, M: AvSink> TestHost<E, V, A, M> {
-    /// Attach sinks to a freshly loaded session, e.g. to combine
-    /// [`NativeSession::load_with_options`] with counters or streaming hashes.
+    /// Attach custom video, audio and AV sinks to a freshly loaded session.
     /// Pass it before stepping so the AV sink receives initial configuration.
     pub fn from_session(session: NativeSession<E>, video: V, audio: A, av: M) -> Self {
         Self {
@@ -137,12 +141,19 @@ impl<E: Emulator, V: VideoSink, A: AudioSink, M: AvSink> TestHost<E, V, A, M> {
         }
     }
 
-    /// Access the same machine for optional capabilities between frame budgets.
-    pub fn session(&mut self) -> &mut NativeSession<E> {
+    /// Inspect the machine between frame budgets.
+    pub fn session(&self) -> &NativeSession<E> {
+        &self.session
+    }
+
+    /// Change machine settings between frame budgets.
+    pub fn session_mut(&mut self) -> &mut NativeSession<E> {
         &mut self.session
     }
 
-    fn parts(&mut self) -> (&mut NativeSession<E>, Host<'_>) {
+    /// Borrow the session and its scripted input and sinks together, for example
+    /// to call [`NativeSession::step_in`] or [`NativeSession::step_observed`].
+    pub fn parts(&mut self) -> (&mut NativeSession<E>, Host<'_>) {
         let host = Host {
             input: &mut self.input,
             video: &mut self.video,

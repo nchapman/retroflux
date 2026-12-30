@@ -7,9 +7,10 @@ pub mod parity;
 
 use std::borrow::Cow;
 
-use retroflux_core::Session;
 use retroflux_recording::{Frame, Replay, content_id};
-use retroflux_sdk::{Content, CoreError, Emulator, MemoryMap, MemoryView, NativeSession, RamView};
+use retroflux_sdk::{
+    Content, CoreError, Emulator, Load, MemoryMap, MemoryView, NativeSession, RamView,
+};
 
 use capture::{Capture, Output};
 pub use difference::{ByteDifference, Difference, difference};
@@ -94,7 +95,7 @@ pub fn compare<A: Emulator, B: Emulator>(
 }
 
 /// Like [`compare`], with independent named firmware bytes for each side.
-/// Each [`NativeSession::load_with_firmware`] validates only its own files.
+/// Each [`NativeSession::load`] validates only its own files.
 /// Replay content identity does not cover firmware.
 pub fn compare_with_firmware<A: Emulator, B: Emulator>(
     mut replay: Replay,
@@ -183,7 +184,8 @@ impl<E: Emulator> Machine<E> {
             source,
         };
         let session =
-            NativeSession::<E>::load_with_firmware(content, options, firmware).map_err(fail)?;
+            NativeSession::<E>::load(Load::content(content).options(options).firmware(firmware))
+                .map_err(fail)?;
         // NativeSession defers negotiation until the first step. Observe the
         // loaded mode now too, before that step can change it.
         let mut capture = Capture::default();

@@ -3,10 +3,9 @@
 use super::persistence::{copy, equal_subsystem};
 use super::{Channel, View, check_rejection, equal};
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, CoreOption, Emulator, Firmware, FirmwareRequirement,
-    FrameContext, InputDescriptor, MemoryLayout, ObservedEmulator, OptionCategory, OptionMetadata,
-    PathContent, StateContext, StatePortability, StateSupport, Step, Subsystem, SubsystemContent,
-    Video,
+    AvInfo, CoreError, CoreInfo, CoreOption, Emulator, FirmwareRequirement, FrameContext,
+    InputDescriptor, LoadConfig, LoadContent, MemoryLayout, ObservedEmulator, OptionCategory,
+    StateContext, StatePortability, StateSupport, Step, Subsystem, SubsystemContent, Video,
 };
 
 pub(super) struct Probe<E>(E);
@@ -75,41 +74,21 @@ impl<E: Emulator> Emulator for Probe<E> {
     const SUBSYSTEMS: &'static [Subsystem] = E::SUBSYSTEMS;
     const NEED_FULLPATH: bool = E::NEED_FULLPATH;
     const BLOCK_EXTRACT: bool = E::BLOCK_EXTRACT;
-    const FIRMWARE_BLAKE3: &'static [(&'static str, [u8; 32])] = E::FIRMWARE_BLAKE3;
     const FIRMWARE: &'static [FirmwareRequirement] = E::FIRMWARE;
     const OPTIONS: &'static [CoreOption] = E::OPTIONS;
-    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = E::STARTUP_ONLY_OPTIONS;
     const OPTION_CATEGORIES: &'static [OptionCategory] = E::OPTION_CATEGORIES;
-    const OPTION_METADATA: &'static [OptionMetadata] = E::OPTION_METADATA;
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = E::INPUT_DESCRIPTORS;
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        E::load(content).map(Self)
-    }
-
-    fn load_with_firmware(
-        content: Content<'_>,
-        options: &[(&str, &str)],
-        firmware: Firmware<'_>,
-    ) -> Result<Self, CoreError> {
-        E::load_with_firmware(content, options, firmware).map(Self)
-    }
-
-    fn load_path(
-        content: PathContent,
-        options: &[(&str, &str)],
-        firmware: Firmware<'_>,
-    ) -> Result<Self, CoreError> {
-        E::load_path(content, options, firmware).map(Self)
+    fn load(content: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        E::load(content, config).map(Self)
     }
 
     fn load_subsystem(
         id: u32,
         content: Vec<SubsystemContent<'_>>,
-        options: &[(&str, &str)],
-        firmware: Firmware<'_>,
+        config: LoadConfig<'_>,
     ) -> Result<Self, CoreError> {
-        E::load_subsystem(id, content, options, firmware).map(Self)
+        E::load_subsystem(id, content, config).map(Self)
     }
 
     fn subsystem_memory_bytes(&self, id: u32) -> usize {

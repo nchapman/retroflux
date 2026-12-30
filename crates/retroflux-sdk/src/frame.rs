@@ -343,6 +343,10 @@ impl FrameContext<'_> {
             .and_then(|offset| offset.checked_add(width as usize))
             .ok_or("frame size overflow")?;
         let visible = pixels.get(..required).ok_or("frame buffer is too short")?;
+        let geometry = self.mode.geometry;
+        if width != geometry.width || height != geometry.height {
+            return self.reject("pixel dimensions do not match the accepted AV mode");
+        }
         if !self.execution.video {
             return Ok(());
         }
@@ -357,36 +361,23 @@ impl FrameContext<'_> {
         Ok(())
     }
 
-    /// Submit a packed pixel array. A format or output mismatch fails the
-    /// session step at commit, even though this method returns no result.
-    /// For an immediate error, use the format-specific slice methods.
-    pub fn present<const W: usize, const H: usize>(&mut self, pixels: Pixels<'_, W, H>) {
+    /// Submit packed rows in the exact raster accepted by [`Self::configure`]
+    /// or the initial mode. Multiple software presentations per step are allowed.
+    ///
+    /// All pixel methods validate even when video is suppressed. A wrong output,
+    /// declared format or raster fails the step even if the error is ignored.
+    /// Invalid slice layouts (empty, short, bad stride or overflow) can be retried.
+    pub fn present<const W: usize, const H: usize>(
+        &mut self,
+        pixels: Pixels<'_, W, H>,
+    ) -> Result<(), CoreError> {
         const { assert!(W > 0 && H > 0 && W <= u32::MAX as usize && H <= u32::MAX as usize) };
-        let (format, data): (_, &[u8]) = match pixels {
-            Pixels::Rgb565(rows) => (
-                PixelFormat::Rgb565,
-                bytemuck::cast_slice(rows.as_flattened()),
-            ),
-            Pixels::Xrgb1555(rows) => (
-                PixelFormat::Xrgb1555,
-                bytemuck::cast_slice(rows.as_flattened()),
-            ),
-            Pixels::Xrgb8888(rows) => (
-                PixelFormat::Xrgb8888,
-                bytemuck::cast_slice(rows.as_flattened()),
-            ),
-        };
-        if self.check_pixels(format).is_err() || !self.execution.video {
-            return;
+        let (width, height) = (W as u32, H as u32);
+        match pixels {
+            Pixels::Rgb565(rows) => self.present_rgb565(rows.as_flattened(), width, height, W),
+            Pixels::Xrgb1555(rows) => self.present_xrgb1555(rows.as_flattened(), width, height, W),
+            Pixels::Xrgb8888(rows) => self.present_xrgb8888(rows.as_flattened(), width, height, W),
         }
-        *self.can_repeat = true;
-        self.video.submit_frame(VideoFrame {
-            data,
-            width: W as u32,
-            height: H as u32,
-            pitch: data.len() / H,
-            format,
-        });
     }
 }
 

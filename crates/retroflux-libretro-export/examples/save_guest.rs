@@ -1,5 +1,7 @@
 //! A machine counter plus two independent SDK-owned battery counters.
-use retroflux_sdk::{AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, Step};
+use retroflux_sdk::{
+    AvInfo, CoreError, CoreInfo, Emulator, FrameContext, Geometry, LoadConfig, LoadContent, Step,
+};
 
 struct Guest {
     counter: u8,
@@ -17,10 +19,10 @@ impl Emulator for Guest {
     const RTC_BYTES: usize = 1;
     const STATE_BYTES: usize = 1;
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+    fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         let outcome = match content {
-            Content::Bytes(b"fail") => Err("save guest step error"),
-            Content::Bytes(b"shutdown") => Ok(Step::Shutdown),
+            LoadContent::Bytes(b"fail") => Err("save guest step error"),
+            LoadContent::Bytes(b"shutdown") => Ok(Step::Shutdown),
             _ => Ok(Step::Continue),
         };
         Ok(Self {

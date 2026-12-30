@@ -5,8 +5,8 @@ mod fixture;
 mod support;
 
 use fixture::Changer;
-use retroflux_core::{AudioSink, AvSink, Host, InputSource, Session, VideoFrame, VideoSink};
-use retroflux_sdk::{AvInfo, Content, Control, NativeSession, Step, StereoSample};
+use retroflux_core::{AudioSink, AvSink, Host, InputSource, VideoFrame, VideoSink};
+use retroflux_sdk::{AvInfo, Content, Control, Load, NativeSession, Step, StereoSample};
 
 type Player = NativeSession<Changer<false, true>>;
 struct Sink;
@@ -155,7 +155,7 @@ fn file_playlist_uses_original_path_for_metadata() {
     let dir = support::TestDir::new("playlist");
     let path = dir.0.join("set.m3u");
     std::fs::write(&path, "start.bin\nfinish.bin\n").unwrap();
-    let mut s = NativeSession::<Changer<true>>::load_path(&path, &[], &[]).unwrap();
+    let mut s = NativeSession::<Changer<true>>::load(Load::path(&path)).unwrap();
     let saved = dir.0.join("finish.bin");
     assert_eq!(
         s.disc_drive().unwrap().image(1).unwrap().path,

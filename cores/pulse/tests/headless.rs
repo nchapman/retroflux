@@ -1,5 +1,5 @@
 use retroflux_pulse::{Pulse, REVERSE};
-use retroflux_sdk::{Content, Step, StereoSample};
+use retroflux_sdk::{Content, Load, Step, StereoSample};
 use retroflux_test_host::TestHost;
 
 #[test]
@@ -66,18 +66,9 @@ fn one_poll_per_frame_drives_video_direction_and_audio() {
 
 #[test]
 fn configured_recording_and_counting_start_with_the_same_stride() {
-    use retroflux_sdk::NativeSession;
-    use retroflux_test_host::{AudioCount, LatestAv, VideoCount};
-
-    let options = &[("pulse_stride", "2")];
-    let mut recording = TestHost::<Pulse>::load_with_options(Content::None, options).unwrap();
-    let session = NativeSession::<Pulse>::load_with_options(Content::None, options).unwrap();
-    let mut counting = TestHost::from_session(
-        session,
-        VideoCount::default(),
-        AudioCount::default(),
-        LatestAv::default(),
-    );
+    let load = Load::content(Content::None).options(&[("pulse_stride", "2")]);
+    let mut recording = TestHost::<Pulse>::load(load).unwrap();
+    let mut counting = TestHost::<Pulse>::load_counting(load).unwrap();
     recording.run_frames(2).unwrap();
     counting.run_frames(2).unwrap();
     assert_bar(&recording, 2, 0x07e0);
@@ -115,7 +106,7 @@ fn restoring_a_checkpoint_replays_video_and_audio_but_not_the_battery() {
     host.run_frames(2).unwrap();
     let checkpoint = host.capture_state().unwrap();
     assert_eq!(checkpoint, [15]);
-    host.session().set_option("pulse_stride", "2").unwrap();
+    host.session_mut().set_option("pulse_stride", "2").unwrap();
 
     let mut replay = |battery| {
         let start = host.audio.samples().len();

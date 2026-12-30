@@ -32,17 +32,19 @@ Run `mise run sdk:graphics` on macOS or Linux with matching devices.
    [Pulse's manifest](cores/pulse/Cargo.toml), changing the package name. Depend
    on `retroflux-sdk` normally and `retroflux-test-host` only for tests/examples.
 2. Implement [`Emulator`](crates/retroflux-sdk/src/lib.rs) on the machine state.
-   Describe the core in `INFO`. Load from `Content::Bytes` or opt into
-   `Content::None`. Copy anything needed beyond that call. Empty bytes are not
-   the same as no content. Return a descriptive error for invalid input.
-3. Report geometry and timing in `av_info`. Advance one frame in `run_frame`.
-   Query `frame.input(port, control)`, submit packed native-endian rows via
-   `frame.present(Pixels::Rgb565(&rows))` and send stereo frames with
-   `frame.write_audio(&samples)?`. `Xrgb1555` also takes `u16` words;
-   `Xrgb8888` takes `u32`. Dimensions and pitch come from the array type.
-   A mismatch with the negotiated output fails the session step. Use the
-   format-specific slice methods (such as `present_rgb565`) to handle the
-   error at the call site.
+   Describe it in `INFO`. Implement `fn load(content: LoadContent<'_>,
+   config: LoadConfig<'_>) -> Result<Self, CoreError>`. Match on
+   `LoadContent::Bytes(image)`, `LoadContent::None` or an open
+   [file](#full-path-content-and-firmware). Empty bytes are not no content.
+   Copy any borrowed data needed after construction. Use `config.option(key)`
+   and `config.firmware(name)` before choosing hardware and memory sizes.
+3. Report geometry and timing in `av_info`. For fixed-format software output,
+   declare `const VIDEO: Video = Video::software(PixelFormat::Rgb565);`.
+   Advance one frame in `run_frame`. Query `frame.input(port, control)`,
+   submit packed native-endian rows via `frame.present(Pixels::Rgb565(&rows))?`
+   and send stereo frames with `frame.write_audio(&samples)?`. `Xrgb1555`
+   also takes `u16` words; `Xrgb8888` takes `u32`. Dimensions and pitch
+   come from the array type.
 4. Implement `reset` to restore machine state with the same content. Test with
    a bounded number of frames. Run `mise exec -- cargo test -p <package>` once
    to update the lockfile after adding a package, then `mise run check`.
@@ -84,7 +86,10 @@ frame.write_audio(&samples)?;
 
 Push `[((0, Button::A.control()), 1)].into()` into `host.input` to test
 a press; the next empty poll releases it. The same button identifiers work
-for `INPUT_DESCRIPTORS` and scripted input.
+for `INPUT_DESCRIPTORS` and scripted input. For example, declare
+`InputDescriptor::button(0, Button::A, "Jump")` or
+`InputDescriptor::analog(0, AnalogStick::Right, AnalogAxis::X, "Aim")`.
+Query the latter with `Control::analog(AnalogStick::Right, AnalogAxis::X)`.
 
 For instruction-level debugging of a Game Boy port, the optional
 [trace writer](docs/traces.md#emit-a-native-rust-trace) works as a dev-dependency.
@@ -92,18 +97,40 @@ It adds no hooks or dependencies to the SDK or the exported core.
 
 ## Lifecycle and boundaries
 
-`NativeSession<E>` implements `retroflux_core::Session`. It configures the host
-before the first frame and again after reset. Reset must preserve the AV mode;
-a change ends the session immediately. A zero-frame budget does not configure the host.
-Use the same host services for the lifetime of the session. Each frame polls
-input once before calling the core. `FrameContext` borrows those services only
-for that call. The SDK treats rejected initial configuration, short audio writes
-propagated by the core, and errors from the core's frame step as terminal.
+A [`Load`](crates/retroflux-sdk/src/load.rs) describes a boot, not a running
+machine. Pass `Content` directly for defaults. For example, with a custom host:
 
-After `Step::Shutdown`, stop stepping. You can still read battery RAM and RTC
-and capture a final state before unloading. A failed session does **not**
-permit these final reads. Neither reset nor restore can restart an ended
-session; load a new machine instead.
+```rust
+use retroflux_pulse::Pulse;
+use retroflux_sdk::{Content, CoreError, Load, NativeSession, Step, host::Host};
+use retroflux_test_host::TestHost;
+
+fn first_step(host: &mut Host<'_>) -> Result<Step, CoreError> {
+    let load = Load::content(Content::None).options(&[("pulse_stride", "2")]);
+    let mut session = NativeSession::<Pulse>::load(load)?;
+    let mut check = TestHost::<Pulse>::load_counting(load)?; // independent boot
+    assert_eq!(check.run_frames(1)?, Step::Continue);
+    session.step(host)
+}
+```
+
+Each boot validates the declarations, resolves choices and checks firmware
+before calling the core. A successful session load guarantees valid initial
+AV. The host can still reject it. A zero-frame budget makes no host callbacks.
+Use the same services throughout the session. The SDK configures them before
+the first step and after reset, polls input once per step and lends them to
+the core through `FrameContext`. Generic hosts can use the `Session` trait
+and persistence contracts re-exported under `retroflux_sdk::host`.
+
+| Result | What the host can do |
+| --- | --- |
+| Invalid or startup-only live choice | Correct the request or reload. The machine hasn't changed. |
+| `Step::Continue` | Keep stepping. Reset must preserve the AV mode. |
+| `Step::Shutdown` | Stop. Read battery RAM and RTC or capture a final state before unloading. |
+| Failed session (`is_failed()`) | Discard it. This includes rejected initial configuration, option hook errors and failed steps. Checked transfers reject final reads. Never persist the raw storage cells even though they remain addressable. |
+
+Neither reset nor restore can restart an ended session. For a machine-level
+test without session storage or host negotiation, use `load.build::<Core>()?`.
 
 `TestHost<E>` wires the session to `run_steps`, scripted input, last-frame
 capture, accumulated stereo samples and AV history. Reset retains observations
@@ -111,7 +138,13 @@ and queued input. For long runs, `TestHost::<E>::load_counting(content)?`
 counts presentations and stereo frames and keeps only the last AV mode.
 Use `load_streaming(content, video, audio)` for custom sinks such as incremental
 hashes. See the [examples](crates/retroflux-test-host/src/lib.rs). The caller
-controls how much the sinks and input queue retain.
+controls how much the sinks and input queue retain. Check the returned `Step`:
+clean shutdown can stop a budget early. For an already loaded session, attach
+`TestHost::recording(session)`, `TestHost::counting(session)` or
+`TestHost::streaming(session, video, audio)` before stepping. Only the standard
+recorder enables rumble history. Use `host.session()` for inspection,
+`host.session_mut()` for updates and `let (session, mut services) = host.parts();`
+for observed or explicitly configured steps.
 The SDK itself never depends on the test host or platform crates.
 
 ## Archives
@@ -120,20 +153,21 @@ Libretro frontends extract ZIP, 7z and `.zst` content, then pass the core a file
 that matches `INFO.extensions`. A core that reads archives itself, such as an
 arcade set in a ZIP, must list the archive's extension **and** set
 `Emulator::BLOCK_EXTRACT = true`. Listing `zip` alone isn't enough in RetroArch or
-Retroflux. `NativeSession` never extracts: its host supplies the final bytes.
+Retroflux. `NativeSession` never extracts: its host supplies the final bytes or path.
 
 ## Full-path content and firmware
 
 For a large, self-contained image, set `Emulator::NEED_FULLPATH = true`,
-list accepted extensions in `INFO` (for example `&["chd"]`) and implement
-`load_path(content: PathContent, options: &[(&str, &str)], firmware: Firmware<'_>)`.
-Use `content.source` only for [playlist metadata](docs/sdk-discs.md#keep-paths-for-startup-selection)
-or other descriptive information. Never reopen
-the file by name. Keep `load` for no-content startup or return an error. The
-SDK rejects byte loads for these cores and path loads for byte-backed cores.
+list accepted extensions in `INFO` (for example `&["chd"]`) and match
+`LoadContent::Path(content)` in `load`. Use `content.source` only for
+[playlist metadata](docs/sdk-discs.md#keep-paths-for-startup-selection)
+or other descriptive information. Never reopen the file by name. No-content
+startup is independent. The SDK rejects byte loads for these cores and path
+loads for byte-backed cores.
 
-Call `NativeSession::<E>::load_path(&absolute_path, &choices, &files)` with
-`(filename, bytes)` firmware pairs. The libretro export requests `need_fullpath`
+Pass `Load::path(&absolute_path).options(&choices).firmware(&files)` to
+`NativeSession::<E>::load` or a test host. Files are `(filename, bytes)`
+pairs. The libretro export requests `need_fullpath`
 and ignores `data` and `size`. Both adapters require a stable nonempty regular
 file and match declared extensions ignoring ASCII case. `content.file` is a
 read-only handle at zero and `content.size` is in bytes. `content.content_id()`
@@ -145,18 +179,18 @@ identity, and bind states to the image and firmware identities. The host must
 not modify the underlying file during the session; opening it read-only does
 not freeze it.
 
-Declare exact names, sizes and required flags in `Emulator::FIRMWARE`. For a
-specific revision, add `(filename, [u8; 32])` entries to `FIRMWARE_BLAKE3`
-using the raw file digest (no prefix). Both load modes check supplied pins
-before construction. The export reads only declared files from the frontend's
-absolute system directory. Consume the bytes via `firmware.get(name)` and
+Declare `FirmwareRequirement::required("boot.bin", 4096)` or
+`FirmwareRequirement::optional("clock.bin", 256)` in `Emulator::FIRMWARE`.
+Chain `.blake3(digest)` to pin the raw file digest (no prefix). A pin on an
+optional file is checked only when supplied. The export reads only declared
+files from the frontend's absolute system directory. Use `config.firmware(name)` and
 copy what the machine needs after load. See the
 [synthetic native/export parity test](crates/retroflux-libretro-export/tests/fullpath.rs).
 
 ### Mount a disc image
 
 Add [retroflux-disc](crates/retroflux-disc/README.md) at the same revision as
-the SDK. Native and exported cores can share the same `Emulator::load_path`:
+the SDK. Native and exported cores can share the same `Emulator::load`:
 
 1. For CHD, pass `content.file` directly to `Chd::from_reader`. Do not reopen
    by name. Check `tracks()` against the system's layout, then read and validate
@@ -168,7 +202,7 @@ the SDK. Native and exported cores can share the same `Emulator::load_path`:
 3. For [CUE or playlists](crates/retroflux-disc/README.md#sets-and-cue),
    resolve companions through `RelativeFile`, not by joining unchecked paths.
    A native host can query a save key covering all mounted tracks with
-   [`NativeSession::load_path_with_metadata`](crates/retroflux-sdk/src/session.rs).
+   [`NativeSession::load_with_metadata(load, query)`](crates/retroflux-sdk/src/session.rs).
    A sampled save key is not a recording ID. To switch images at runtime,
    expose the mounted playlist through [disc control](docs/sdk-discs.md).
 
@@ -250,23 +284,33 @@ in an emulator.
   `set_option` for live changes. Supply a
   unique nonempty key, a description without `;`, distinct nonempty values
   without `|`, and a default from that list. Use NUL-free strings. Hosts can
-  change a selection between steps. Declare up to 128 choices. Use
-  `OPTION_CATEGORIES` and `OPTION_METADATA` for groups, explanations and
-  display labels in value order. The exporter negotiates v2, v1 or legacy
-  definitions and polls for updates. If a frontend returns a stale or
-  non-UTF-8 choice, the exporter uses the declared default. A missing response
-  leaves the selection alone. Direct native requests still reject invalid values.
+  change a selection between steps. Use at most **127** choices. The
+  [header](crates/retroflux-libretro-sys/libretro.h#L8907-L8914) allows
+  frontends to accept all 128 slots, as our importer does. We reserve the last
+  slot for a terminator because RetroArch
+  [v1 conversion](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/core_option_manager.c#L117-L130)
+  and [option construction](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/core_option_manager.c#L971-L979)
+  scan for one without checking the array bound.
 
-  `NativeSession::load_with_options(content, &[("model", "color")])` and
-  `TestHost::load_with_options` validate overrides before construction. The
-  exporter also reads startup choices before construction. Implement
-  `Emulator::load_configured` when options determine initial AV, memory layout
-  or hardware. It receives every key once, in declaration order, with defaults
-  filled in. The default hook calls `load` then applies each resolved value
-  through `set_option` without allowing AV changes. List keys that require
-  reloading in `STARTUP_ONLY_OPTIONS` and say so in their descriptions. Live
-  native changes to those keys return an error without ending the session;
-  the exporter ignores them until the next load.
+  ```rust
+  const OPTIONS: &'static [CoreOption] = &[
+      CoreOption::new("model", "Model (reload)", "auto", &["auto", "color"])
+          .labels(&["Automatic", "Color"])
+          .startup_only(),
+  ];
+  ```
+
+  Add `.info(text)` or `.category(key)` for a group in `OPTION_CATEGORIES`.
+  Set overrides with `Load::content(content).options(&[("model", "color")])`.
+  Inside `load`, `config.options()` contains every key once, in declaration
+  order, including defaults. The SDK **does not** replay choices after load.
+  If startup and live settings have the same effect, call `set_option` yourself
+  for each pair as [Pulse](cores/pulse/src/lib.rs) does.
+
+  The exporter negotiates v2, v1 or legacy definitions and polls for changes.
+  It substitutes the default for a stale or non-UTF-8 response and leaves the
+  selection alone for a missing response. Startup-only changes wait for the
+  next load. Direct native requests reject invalid values.
 
 - **Input and region.** Declare `INPUT_DESCRIPTORS` for control labels. The
   default `region()` is `Region::Ntsc`; override it for PAL machines. Timing
@@ -277,8 +321,10 @@ in an emulator.
   exported batch callback can consume the same storage without repacking.
 - **Software video.** For runtime buffers, use `present_rgb565`,
   `present_xrgb1555` or `present_xrgb8888` with a typed slice, width, height
-  and stride in **pixels**. Final-row padding is optional. Keep dimensions
-  aligned with the negotiated mode. To change geometry, timing or sample rate
+  and stride in **pixels**. Final-row padding is optional. A bad slice
+  layout can be retried. Both packed rows and slices must match the accepted
+  raster exactly. A wrong raster, declared format or output type fails the step
+  even if the error is ignored or video is suppressed. To change geometry, timing or sample rate
   during a frame, call `frame.configure(next)` **before** new output. Update
   your machine's `av_info()` only on success. Rejection leaves the old mode
   usable. An unannounced change is terminal. Reset, restore and option hooks
@@ -303,7 +349,7 @@ use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 
 let mut host = TestHost::<Pulse>::load(Content::None).unwrap();
-host.session().set_option("pulse_stride", "2").unwrap();
+host.session_mut().set_option("pulse_stride", "2").unwrap();
 host.run_frames(3).unwrap();
 let state = host.capture_state().unwrap();
 assert_eq!(state, [6]);
@@ -325,11 +371,9 @@ Keep the emulator as a normal Rust library. Put the C entry points in a separate
 [Pulse wrapper manifest](cores/pulse-libretro/Cargo.toml), changing the package
 name and emulator dependency. Its [entire adapter](cores/pulse-libretro/src/lib.rs)
 inherits `Emulator::VIDEO` with `export_core!(retroflux_pulse::Pulse)`.
-For a software-only core without a declaration, specify its pixel format:
-
-```rust
-retroflux_libretro_export::export_core!(retroflux_pulse::Pulse, Rgb565);
-```
+For fixed-format software, use `Video::software` and the same one-argument
+macro. If the native format is undeclared, specify it in the wrapper as in
+[the RAM-view example](crates/retroflux-libretro-export/examples/ram_views.rs).
 
 Invoke it **once** in a dedicated library that owns all 25 libretro symbols.
 The format (`Rgb565`, `Xrgb8888` or `Xrgb1555`) must match every submitted

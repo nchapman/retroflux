@@ -1,6 +1,6 @@
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, NativeSession, Step,
-    inspection::*,
+    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, LoadConfig,
+    LoadContent, NativeSession, Step, inspection::*,
 };
 use serde_json::Value as Json;
 use std::process::Command;
@@ -13,7 +13,7 @@ impl Emulator for Board {
         extensions: &[],
         supports_no_content: true,
     };
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self)
     }
     fn reset(&mut self) {}

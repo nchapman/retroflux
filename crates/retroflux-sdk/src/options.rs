@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::{Control, CoreError, Emulator};
+use crate::{AnalogAxis, AnalogStick, Button, Control, CoreError, Emulator};
 
 /// A static core preference representable by the legacy libretro option format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9,6 +9,59 @@ pub struct CoreOption {
     pub description: &'static str,
     pub default: &'static str,
     pub values: &'static [&'static str],
+    /// Live changes require a reload; mention this in the description.
+    pub startup_only: bool,
+    /// Empty when no additional explanation is available.
+    pub info: &'static str,
+    /// A category key, or empty for an uncategorized option.
+    pub category: &'static str,
+    /// Empty, or one label per value in declaration order. Empty labels use the value.
+    pub labels: &'static [&'static str],
+}
+
+impl CoreOption {
+    /// Declare 1–127 distinct values, including the default.
+    pub const fn new(
+        key: &'static str,
+        description: &'static str,
+        default: &'static str,
+        values: &'static [&'static str],
+    ) -> Self {
+        Self {
+            key,
+            description,
+            default,
+            values,
+            startup_only: false,
+            info: "",
+            category: "",
+            labels: &[],
+        }
+    }
+
+    #[must_use]
+    pub const fn startup_only(mut self) -> Self {
+        self.startup_only = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn labels(mut self, labels: &'static [&'static str]) -> Self {
+        self.labels = labels;
+        self
+    }
+
+    #[must_use]
+    pub const fn category(mut self, category: &'static str) -> Self {
+        self.category = category;
+        self
+    }
+
+    #[must_use]
+    pub const fn info(mut self, info: &'static str) -> Self {
+        self.info = info;
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,17 +72,6 @@ pub struct OptionCategory {
     pub info: &'static str,
 }
 
-/// Optional presentation details for a declared [`CoreOption`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OptionMetadata {
-    pub key: &'static str,
-    pub info: &'static str,
-    /// A category key, or empty for an uncategorized option.
-    pub category: &'static str,
-    /// Empty, or one label per value in declaration order.
-    pub labels: &'static [&'static str],
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputDescriptor {
     pub port: u32,
@@ -37,15 +79,40 @@ pub struct InputDescriptor {
     pub description: &'static str,
 }
 
-pub(crate) fn validate_definitions<E: Emulator>() -> Result<(), CoreError> {
-    validate(E::OPTIONS)?;
-    let mut seen = HashSet::new();
-    for &key in E::STARTUP_ONLY_OPTIONS {
-        if !seen.insert(key) || !E::OPTIONS.iter().any(|option| option.key == key) {
-            return Err(format!("unknown or duplicate startup-only option {key:?}").into());
+impl InputDescriptor {
+    pub const fn button(port: u32, button: Button, description: &'static str) -> Self {
+        Self {
+            port,
+            control: button.control(),
+            description,
         }
     }
-    validate_metadata(E::OPTIONS, E::OPTION_CATEGORIES, E::OPTION_METADATA)?;
+
+    pub const fn analog(
+        port: u32,
+        stick: AnalogStick,
+        axis: AnalogAxis,
+        description: &'static str,
+    ) -> Self {
+        Self {
+            port,
+            control: Control::analog(stick, axis),
+            description,
+        }
+    }
+
+    pub const fn analog_button(port: u32, button: Button, description: &'static str) -> Self {
+        Self {
+            port,
+            control: Control::analog_button(button),
+            description,
+        }
+    }
+}
+
+pub(crate) fn validate_definitions<E: Emulator>() -> Result<(), CoreError> {
+    validate(E::OPTIONS)?;
+    validate_metadata(E::OPTIONS, E::OPTION_CATEGORIES)?;
     validate_inputs(E::INPUT_DESCRIPTORS)
 }
 
@@ -91,7 +158,6 @@ fn validate_inputs(inputs: &[InputDescriptor]) -> Result<(), CoreError> {
 fn validate_metadata(
     options: &[CoreOption],
     categories: &[OptionCategory],
-    metadata: &[OptionMetadata],
 ) -> Result<(), CoreError> {
     let mut keys = HashSet::new();
     for category in categories {
@@ -105,18 +171,13 @@ fn validate_metadata(
             return Err(format!("invalid or duplicate option category {:?}", category.key).into());
         }
     }
-    let mut seen = HashSet::new();
-    for entry in metadata {
-        let Some(option) = options.iter().find(|option| option.key == entry.key) else {
-            return Err(format!("metadata for unknown option {:?}", entry.key).into());
-        };
-        if !seen.insert(entry.key)
-            || entry.info.contains('\0')
+    for entry in options {
+        if entry.info.contains('\0')
             || !entry.category.is_empty() && !keys.contains(entry.category)
-            || !entry.labels.is_empty() && entry.labels.len() != option.values.len()
+            || !entry.labels.is_empty() && entry.labels.len() != entry.values.len()
             || entry.labels.iter().any(|label| label.contains('\0'))
         {
-            return Err(format!("invalid or duplicate metadata for option {:?}", entry.key).into());
+            return Err(format!("invalid metadata for option {:?}", entry.key).into());
         }
     }
     Ok(())
@@ -132,8 +193,10 @@ fn validate(options: &[CoreOption]) -> Result<(), CoreError> {
         if option.description.is_empty() || option.description.contains(['\0', ';']) {
             return Err(format!("invalid description for option {key:?}").into());
         }
-        if option.values.len() > 128 {
-            return Err(format!("option {key:?} exceeds 128 choices").into());
+        // libretro.h permits a full array, but RetroArch 69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576
+        // core_option_manager.c scans for a terminator in both v1 conversion and v2 setup.
+        if option.values.len() > 127 {
+            return Err(format!("option {key:?} exceeds 127 choices").into());
         }
         let mut values = HashSet::new();
         for &value in option.values {
@@ -156,12 +219,7 @@ mod tests {
 
     #[test]
     fn invalid_or_ambiguous_legacy_definitions_are_rejected() {
-        let valid = CoreOption {
-            key: "speed",
-            description: "Speed",
-            values: &["1", "2"],
-            default: "2",
-        };
+        let valid = CoreOption::new("speed", "Speed", "2", &["1", "2"]);
         validate(&[valid]).unwrap();
         assert!(validate(&[valid, valid]).is_err());
         for key in ["", "a\0b"] {
@@ -190,37 +248,19 @@ mod tests {
 
     #[test]
     fn metadata_references_unique_options_categories_and_aligned_labels() {
-        let options = [CoreOption {
-            key: "filter",
-            description: "Filter",
-            values: &["0", "1"],
-            default: "0",
-        }];
+        let option = CoreOption::new("filter", "Filter", "0", &["0", "1"]);
         let category = OptionCategory {
             key: "video",
             description: "Video",
             info: "",
         };
-        let entry = OptionMetadata {
-            key: "filter",
-            info: "Select a filter",
-            category: "video",
-            labels: &["Off", "On"],
-        };
-        validate_metadata(&options, &[category], &[entry]).unwrap();
-        validate_metadata(
-            &options,
-            &[],
-            &[OptionMetadata {
-                category: "",
-                info: "",
-                labels: &[],
-                ..entry
-            }],
-        )
-        .unwrap();
-        assert!(validate_metadata(&options, &[category, category], &[]).is_err());
-        assert!(validate_metadata(&options, &[category], &[entry, entry]).is_err());
+        let entry = option
+            .category("video")
+            .info("Select a filter")
+            .labels(&["Off", "On"]);
+        validate_metadata(&[entry], &[category]).unwrap();
+        validate_metadata(&[option], &[]).unwrap();
+        assert!(validate_metadata(&[entry], &[category, category]).is_err());
         for invalid in [
             OptionCategory {
                 key: "",
@@ -235,56 +275,54 @@ mod tests {
                 ..category
             },
         ] {
-            assert!(validate_metadata(&options, &[invalid], &[]).is_err());
+            assert!(validate_metadata(&[entry], &[invalid]).is_err());
         }
         for invalid in [
-            OptionMetadata {
-                key: "other",
-                ..entry
-            },
-            OptionMetadata {
-                category: "missing",
-                ..entry
-            },
-            OptionMetadata {
-                info: "bad\0info",
-                ..entry
-            },
-            OptionMetadata {
-                labels: &["Only"],
-                ..entry
-            },
-            OptionMetadata {
-                labels: &["Off", "O\0n"],
-                ..entry
-            },
+            entry.category("missing"),
+            entry.info("bad\0info"),
+            entry.labels(&["Only"]),
+            entry.labels(&["Off", "O\0n"]),
         ] {
-            assert!(validate_metadata(&options, &[category], &[invalid]).is_err());
+            assert!(validate_metadata(&[invalid], &[category]).is_err());
         }
     }
 
     #[test]
-    fn choices_must_fit_the_abi_array() {
-        let option = CoreOption {
-            key: "speed",
-            description: "Speed",
-            values: &["1"; 129],
-            default: "1",
-        };
-        assert!(validate(&[option]).unwrap_err().to_string().contains("128"));
+    fn typed_controls_match_device_indices() {
+        use crate::Device;
+        for (control, device, index, id) in [
+            (
+                InputDescriptor::button(0, Button::A, "Jump").control,
+                Device::Joypad,
+                0,
+                8,
+            ),
+            (
+                InputDescriptor::analog(0, AnalogStick::Left, AnalogAxis::Y, "Aim").control,
+                Device::Analog,
+                0,
+                1,
+            ),
+            (
+                Control::analog(AnalogStick::Right, AnalogAxis::X),
+                Device::Analog,
+                1,
+                0,
+            ),
+            (
+                InputDescriptor::analog_button(0, Button::R2, "Gas").control,
+                Device::Analog,
+                2,
+                13,
+            ),
+        ] {
+            assert_eq!(control, Control { device, index, id });
+        }
     }
 
     #[test]
     fn inputs_are_unique_by_port_and_control_and_have_c_string_descriptions() {
-        let input = InputDescriptor {
-            port: 0,
-            control: Control {
-                device: crate::Device::Joypad,
-                index: 0,
-                id: 1,
-            },
-            description: "Jump",
-        };
+        let input = InputDescriptor::button(0, Button::Y, "Jump");
         validate_inputs(&[input, InputDescriptor { port: 1, ..input }]).unwrap();
         assert!(
             validate_inputs(&[

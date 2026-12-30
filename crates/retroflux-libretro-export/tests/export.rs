@@ -8,8 +8,8 @@ use std::sync::Mutex;
 
 use retroflux_libretro_export::{export_core, sys};
 use retroflux_sdk::{
-    AvInfo, Content, Control, CoreError, CoreInfo, Device, Emulator, FrameContext, Geometry,
-    Pixels, RumbleMotor, Step, StereoSample,
+    AvInfo, Control, CoreError, CoreInfo, Device, Emulator, FrameContext, Geometry, LoadConfig,
+    LoadContent, Pixels, RumbleMotor, Step, StereoSample,
 };
 
 static PAIRS: [[i16; 2]; 3] = [[i16::MIN, i16::MAX], [5, -7], [-8, 0]];
@@ -36,11 +36,11 @@ impl Emulator for Probe {
         Ok(())
     }
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+    fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self(match content {
-            Content::None => 0,
-            Content::Bytes([]) => 1,
-            Content::Bytes([mode]) => *mode,
+            LoadContent::None => 0,
+            LoadContent::Bytes([]) => 1,
+            LoadContent::Bytes([mode]) => *mode,
             _ => return Err("invalid".into()),
         }))
     }
@@ -71,13 +71,13 @@ impl Emulator for Probe {
             2 => panic!("frame panic"),
             3 => return Ok(Step::Shutdown),
             4 => return Err("frame error".into()),
-            5 => frame.present(Pixels::Rgb565(&[[42]])),
+            5 => frame.present(Pixels::Rgb565(&[[42]]))?,
             8 => {
                 frame.write_audio_pairs(&[])?;
                 frame.write_audio_pairs(&PAIRS)?;
                 return Ok(Step::Continue);
             }
-            _ => frame.present(Pixels::Xrgb8888(&[[self.0.into()]])),
+            _ => frame.present(Pixels::Xrgb8888(&[[self.0.into()]]))?,
         }
         let left = frame.input(
             2,
@@ -305,6 +305,10 @@ fn negotiation_empty_content_reset_and_disconnected_joypad() {
     unsafe {
         assert!(!retro_load_game(ptr::null()));
         assert!(!load(&[]));
+        assert_eq!(
+            LOG.take().commands.last(),
+            Some(&sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE)
+        );
         retro_deinit();
         start(false);
         assert!(retro_load_game(ptr::null()));
@@ -322,7 +326,10 @@ fn negotiation_empty_content_reset_and_disconnected_joypad() {
     }
     let log = LOG.take();
     let mut expected = vec![sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME];
-    for _ in 0..2 {
+    for i in 0..2 {
+        if i == 1 {
+            expected.push(sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE);
+        }
         expected.extend([
             sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
             sys::RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS,

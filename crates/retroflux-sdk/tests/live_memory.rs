@@ -1,6 +1,6 @@
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, LiveMemory,
-    MemoryDescriptor, MemoryLayout, MemorySource, NativeSession, Step,
+    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, LiveMemory, LoadConfig,
+    LoadContent, MemoryDescriptor, MemoryLayout, MemorySource, NativeSession, Step,
 };
 
 struct Machine {
@@ -26,10 +26,11 @@ impl Emulator for Machine {
     const RTC_BYTES: usize = 1;
     const STATE_BYTES: usize = 9;
     const ATOMIC_RESTORE: bool = true;
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+    fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         let mode = match content {
-            Content::Bytes(bytes) => std::str::from_utf8(bytes)?.to_owned(),
-            Content::None => String::new(),
+            LoadContent::Bytes(bytes) => std::str::from_utf8(bytes)?.to_owned(),
+            LoadContent::Path(_) => unreachable!(),
+            LoadContent::None => String::new(),
         };
         Ok(Self {
             ram: LiveMemory::new(8),

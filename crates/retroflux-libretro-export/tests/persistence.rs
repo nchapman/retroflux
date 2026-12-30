@@ -8,7 +8,8 @@ use std::sync::Mutex;
 
 use retroflux_libretro_export::{export_core, sys};
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry, Step,
+    AvInfo, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry, LoadConfig,
+    LoadContent, Step,
 };
 
 struct Counter {
@@ -26,18 +27,22 @@ impl Emulator for Counter {
     const SAVE_RAM_BYTES: usize = 2;
     const STATE_BYTES: usize = 2;
     const ATOMIC_RESTORE: bool = true;
-    const OPTIONS: &'static [CoreOption] = &[CoreOption {
-        key: "counter_step",
-        description: "Increment",
-        default: "1",
-        values: &["2", "1", "3"],
-    }];
+    const OPTIONS: &'static [CoreOption] = &[CoreOption::new(
+        "counter_step",
+        "Increment",
+        "1",
+        &["2", "1", "3"],
+    )];
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
-        Ok(Self {
+    fn load(_: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let mut machine = Self {
             value: [0; 2],
             increment: 0,
-        })
+        };
+        for &(key, value) in config.options() {
+            machine.set_option(key, value)?;
+        }
+        Ok(machine)
     }
 
     fn av_info(&self) -> AvInfo {

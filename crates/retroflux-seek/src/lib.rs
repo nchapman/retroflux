@@ -7,9 +7,11 @@ use std::marker::PhantomData;
 use std::path::Path;
 
 use observe::Transcript;
-use retroflux_core::{AvInfo, Rtc, SaveRam, SaveState, Session, Step};
+use retroflux_core::{AvInfo, Rtc, SaveRam, SaveState, Step};
 use retroflux_recording::{Frame, MAGIC, Replay, content_id};
-use retroflux_sdk::{Content, CoreError, Emulator, MemoryMap, NativeSession, StatePortability};
+use retroflux_sdk::{
+    Content, CoreError, Emulator, Load, MemoryMap, NativeSession, StatePortability,
+};
 
 /// Bounds retained inputs, observations, checkpoint records and payloads together.
 #[derive(Clone, Copy, Debug)]
@@ -121,9 +123,7 @@ impl Checkpoint {
 /// Bound to one emulator type, loaded content, startup choices and immutable input timeline.
 /// Drop and rebuild to change any of them. No external states are accepted.
 pub struct SeekIndex<'a, E> {
-    content: Content<'a>,
-    options: &'a [(&'a str, &'a str)],
-    firmware: &'a [(&'a str, &'a [u8])],
+    load: Load<'a>,
     entries: Vec<Entry>,
     checkpoints: Vec<Checkpoint>,
     stats: BuildStats,
@@ -165,7 +165,8 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
             Content::Bytes(bytes) => Some(bytes),
         })?)?;
         let steps = usize::try_from(replay.frames())?;
-        let mut session = NativeSession::<E>::load_with_firmware(content, options, firmware)?;
+        let load = Load::content(content).options(options).firmware(firmware);
+        let mut session = NativeSession::<E>::load(load)?;
         if session.state_bytes() == 0 {
             return Err("save states are unsupported".into());
         }
@@ -218,9 +219,7 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
             return Err("recording changed during indexing".into());
         }
         Ok(Self {
-            content,
-            options,
-            firmware,
+            load,
             entries,
             checkpoints,
             stats: BuildStats {
@@ -277,8 +276,7 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
             return Err("frame outside recording".into());
         }
         self.invalid = true;
-        let mut session =
-            NativeSession::<E>::load_with_firmware(self.content, self.options, self.firmware)?;
+        let mut session = NativeSession::<E>::load(self.load)?;
         let map = session.memory_map()?;
         // Strictly earlier: even a checkpoint boundary must pass live playback.
         let count = self.checkpoints.partition_point(|c| c.after < first);

@@ -42,15 +42,8 @@ Leave it at the default `DiscControl::None` for cores without disc support.
 
 ## Keep paths for startup selection
 
-For `NEED_FULLPATH` loads, both adapters call this `Emulator` hook:
-
-```rust
-fn load_path(
-    content: PathContent,
-    options: &[(&str, &str)],
-    firmware: Firmware<'_>,
-) -> Result<Self, CoreError>;
-```
+For `NEED_FULLPATH` loads, both adapters pass `LoadContent::Path(content)`
+to `Emulator::load` alongside the resolved `LoadConfig`.
 
 Read the descriptor from `content.file`. Use the original absolute path in
 `content.source` only for metadata, for example to name each validated

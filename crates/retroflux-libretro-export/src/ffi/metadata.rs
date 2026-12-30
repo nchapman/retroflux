@@ -4,9 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_char};
 use std::ptr;
 
-use retroflux_sdk::{
-    Button, CoreOption, Device, Emulator, InputDescriptor, OptionCategory, OptionMetadata,
-};
+use retroflux_sdk::{Button, CoreOption, Device, Emulator, InputDescriptor, OptionCategory};
 
 use crate::sys;
 
@@ -19,12 +17,8 @@ thread_local! {
 
 fn descriptors(inputs: &[InputDescriptor]) -> Option<Vec<sys::retro_input_descriptor>> {
     let mut table = Vec::with_capacity(inputs.len() + 1);
-    let mut controls = HashSet::new();
     for input in inputs {
         let control = input.control;
-        if input.description.is_empty() || !controls.insert((input.port, control)) {
-            return None;
-        }
         let description = DESCRIPTIONS.with_borrow_mut(|strings| {
             let text = input.description;
             let string = match strings.entry(text) {
@@ -148,19 +142,10 @@ impl Options {
         Some(p)
     }
 
-    // Registration precedes NativeSession::load and its SDK validation. Never
-    // submit a partial table or silently truncate a fixed-size values array.
-    fn build(
-        options: &[CoreOption],
-        categories: &[OptionCategory],
-        metadata: &[OptionMetadata],
-    ) -> Option<Self> {
+    // All tables have passed the SDK's declaration checks before registration.
+    fn build(options: &[CoreOption], categories: &[OptionCategory]) -> Option<Self> {
         let mut out = Self::default();
-        let mut groups = HashSet::new();
         for group in categories {
-            if group.key.is_empty() || group.description.is_empty() || !groups.insert(group.key) {
-                return None;
-            }
             let category = sys::retro_core_option_v2_category {
                 key: out.string(group.key)?,
                 desc: out.string(group.description)?,
@@ -171,44 +156,18 @@ impl Options {
         // SAFETY: category terminator consists entirely of null pointers.
         out.categories.push(unsafe { std::mem::zeroed() });
 
-        let mut by_key = HashMap::new();
-        for meta in metadata {
-            if (!meta.category.is_empty() && !groups.contains(meta.category))
-                || by_key.insert(meta.key, meta).is_some()
-            {
-                return None;
-            }
-        }
-        let mut keys = HashSet::new();
         for option in options {
-            let meta = by_key.remove(option.key);
-            let labels = meta.map_or(&[][..], |m| m.labels);
             // SAFETY: only pointers and arrays of pointer pairs; zero also
             // supplies the optional categorized overrides and value terminator.
             let mut def: sys::retro_core_option_v2_definition = unsafe { std::mem::zeroed() };
-            if option.key.is_empty()
-                || !keys.insert(option.key)
-                || option.description.is_empty()
-                || option.description.contains(';')
-                || option.values.len() > def.values.len()
-                || (!labels.is_empty() && labels.len() != option.values.len())
-                || !option.values.contains(&option.default)
-            {
-                return None;
-            }
             def.key = out.string(option.key)?;
             def.desc = out.string(option.description)?;
-            if let Some(m) = meta {
-                def.info = out.string(m.info)?;
-                def.category_key = out.string(m.category)?;
-            }
-            let mut seen = HashSet::new();
+            def.info = out.string(option.info)?;
+            def.category_key = out.string(option.category)?;
             for (i, &value) in option.values.iter().enumerate() {
-                if value.is_empty() || value.contains('|') || !seen.insert(value) {
-                    return None;
-                }
                 def.values[i].value = out.string(value)?;
-                def.values[i].label = out.string(labels.get(i).copied().unwrap_or_default())?;
+                def.values[i].label =
+                    out.string(option.labels.get(i).copied().unwrap_or_default())?;
                 if value == option.default {
                     def.default_value = def.values[i].value;
                 }
@@ -217,7 +176,7 @@ impl Options {
         }
         // SAFETY: the definition terminator has only null pointer fields and pairs.
         out.definitions.push(unsafe { std::mem::zeroed() });
-        by_key.is_empty().then_some(out)
+        Some(out)
     }
 }
 
@@ -247,10 +206,7 @@ pub(super) fn register<E: Emulator>(env: sys::retro_environment_t) -> Registrati
     if E::OPTIONS.is_empty() {
         return Registration::Skip;
     }
-    // Validate once before choosing either encoding. In particular, never
-    // fall back to a delimiter-based table after rejecting malformed options.
-    let Some(mut options) = Options::build(E::OPTIONS, E::OPTION_CATEGORIES, E::OPTION_METADATA)
-    else {
+    let Some(mut options) = Options::build(E::OPTIONS, E::OPTION_CATEGORIES) else {
         return Registration::Skip;
     };
     let mut version = 0u32;
@@ -309,64 +265,100 @@ pub(super) fn register<E: Emulator>(env: sys::retro_environment_t) -> Registrati
 mod tests {
     use std::ffi::{CStr, c_void};
 
-    use retroflux_sdk::{AvInfo, Content, Control, CoreError, CoreInfo, FrameContext, Step};
+    use retroflux_sdk::{
+        AnalogAxis, AnalogStick, AvInfo, Content, Control, CoreError, CoreInfo,
+        FirmwareRequirement, FrameContext, LoadConfig, LoadContent, NativeSession, Step, Subsystem,
+    };
 
     use super::*;
     use sys::{
         RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION as PROBE,
         RETRO_ENVIRONMENT_SET_CORE_OPTIONS as V1, RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 as V2,
         RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS as INPUT,
+        RETRO_ENVIRONMENT_SET_VARIABLES as LEGACY,
     };
 
-    const SPEED: CoreOption = CoreOption {
-        key: "speed",
-        description: "Speed",
-        default: "2",
-        values: &["1", "2"],
-    };
+    const SPEED: CoreOption = CoreOption::new("speed", "Speed", "2", &["1", "2"])
+        .labels(&["", "Fast"])
+        .category("game")
+        .info("Game speed");
     const GROUP: OptionCategory = OptionCategory {
         key: "game",
         description: "Gameplay",
         info: "Game settings",
     };
-    const META: OptionMetadata = OptionMetadata {
-        key: "speed",
-        category: "game",
-        info: "Game speed",
-        labels: &["", "Fast"],
-    };
-    const INPUT_DESC: InputDescriptor = InputDescriptor {
-        port: 2,
-        control: Control {
-            device: Device::Analog,
-            index: 1,
-            id: 0,
-        },
-        description: "Aim",
-    };
+    const INPUT_DESC: InputDescriptor =
+        InputDescriptor::analog(2, AnalogStick::Right, AnalogAxis::X, "Aim");
 
-    struct Core<const OPTIONS: bool, const INVALID: bool = false>;
-    impl<const OPTIONS: bool, const INVALID: bool> Emulator for Core<OPTIONS, INVALID> {
+    const VALUES: [&str; 128] = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+        "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
+        "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46",
+        "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61",
+        "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76",
+        "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91",
+        "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105",
+        "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118",
+        "119", "120", "121", "122", "123", "124", "125", "126", "127",
+    ];
+
+    const BAD_OPTION: u8 = 1;
+    const BAD_EXTENSION: u8 = 2;
+    const BAD_SUBSYSTEM: u8 = 3;
+    const BAD_FIRMWARE: u8 = 4;
+    const BAD_INPUT: u8 = 5;
+    const BAD_LABELS: u8 = 6;
+
+    struct Core<const COUNT: usize, const INVALID: u8 = 0>;
+    impl<const COUNT: usize, const INVALID: u8> Emulator for Core<COUNT, INVALID> {
         const INFO: CoreInfo = CoreInfo {
             name: "Test",
             version: "1",
-            extensions: &[],
+            extensions: if INVALID == BAD_EXTENSION {
+                &["rom|bin"]
+            } else {
+                &[]
+            },
             supports_no_content: true,
         };
-        const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[INPUT_DESC];
-        const OPTIONS: &'static [CoreOption] = if INVALID {
-            &[CoreOption {
-                description: "bad; spec",
-                ..SPEED
+        const SUBSYSTEMS: &'static [Subsystem] = if INVALID == BAD_SUBSYSTEM {
+            &[Subsystem {
+                id: 5,
+                ident: "pair",
+                description: "Pair",
+                slots: &[],
             }]
-        } else if OPTIONS {
-            &[SPEED]
         } else {
             &[]
         };
-        const OPTION_METADATA: &'static [OptionMetadata] = if OPTIONS { &[META] } else { &[] };
-        const OPTION_CATEGORIES: &'static [OptionCategory] = if OPTIONS { &[GROUP] } else { &[] };
-        fn load(_: Content<'_>) -> Result<Self, CoreError> {
+        const FIRMWARE: &'static [FirmwareRequirement] = if INVALID == BAD_FIRMWARE {
+            &[FirmwareRequirement::optional("../boot", 1)]
+        } else {
+            &[]
+        };
+        const INPUT_DESCRIPTORS: &'static [InputDescriptor] = if INVALID == BAD_INPUT {
+            &[INPUT_DESC, INPUT_DESC]
+        } else {
+            &[INPUT_DESC]
+        };
+        const OPTIONS: &'static [CoreOption] = match (COUNT, INVALID) {
+            (_, BAD_OPTION) => &[CoreOption {
+                description: "bad; spec",
+                ..SPEED
+            }],
+            (_, BAD_LABELS) => &[SPEED.labels(&["one"])],
+            (0, _) => &[],
+            (2, _) => &[SPEED],
+            _ => &[CoreOption::new(
+                "speed",
+                "Speed",
+                "2",
+                VALUES.first_chunk::<COUNT>().unwrap(),
+            )],
+        };
+        const OPTION_CATEGORIES: &'static [OptionCategory] =
+            if COUNT == 2 { &[GROUP] } else { &[] };
+        fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
             unreachable!()
         }
         fn av_info(&self) -> AvInfo {
@@ -416,6 +408,12 @@ mod tests {
                         data.cast::<u32>().write(VERSION);
                         return VERSION != u32::MAX;
                     }
+                    LEGACY => {
+                        let vars = data.cast::<sys::retro_variable>();
+                        f.valid = (*vars.add(1)).key.is_null()
+                            && matches((*vars).key, c"speed")
+                            && matches((*vars).value, c"Speed; 2|1");
+                    }
                     V1 => {
                         let defs = data.cast::<sys::retro_core_option_definition>();
                         let d = *defs;
@@ -438,6 +436,13 @@ mod tests {
                             && matches(group.key, c"game")
                             && matches(group.desc, c"Gameplay")
                             && matches(group.info, c"Game settings")
+                            && matches(d.key, c"speed")
+                            && matches(d.desc, c"Speed")
+                            && matches(d.default_value, c"2")
+                            && matches(d.values[0].value, c"1")
+                            && d.values[0].label.is_null()
+                            && matches(d.values[1].value, c"2")
+                            && d.values[2].value.is_null()
                             && matches(d.category_key, c"game")
                             && matches(d.info, c"Game speed")
                             && matches(d.values[1].label, c"Fast");
@@ -454,12 +459,93 @@ mod tests {
     }
 
     #[test]
+    fn portable_choice_limit_reserves_a_terminator() {
+        unsafe extern "C" fn check<const VERSION: u32>(cmd: u32, data: *mut c_void) -> bool {
+            FRONTEND.with_borrow_mut(|f| {
+                f.calls.push(cmd);
+                // SAFETY: registration supplies a live payload for the command.
+                unsafe {
+                    let (values, default) = match cmd {
+                        PROBE => {
+                            data.cast::<u32>().write(VERSION);
+                            return true;
+                        }
+                        LEGACY => {
+                            let d = *data.cast::<sys::retro_variable>();
+                            let choices = VALUES[..127]
+                                .iter()
+                                .copied()
+                                .filter(|&v| v != "2")
+                                .collect::<Vec<_>>()
+                                .join("|");
+                            f.valid = !d.value.is_null()
+                                && CStr::from_ptr(d.value).to_bytes()
+                                    == format!("Speed; 2|{choices}").as_bytes();
+                            return true;
+                        }
+                        V1 => {
+                            let d = *data.cast::<sys::retro_core_option_definition>();
+                            (d.values, d.default_value)
+                        }
+                        V2 => {
+                            let d = *(*data.cast::<sys::retro_core_options_v2>()).definitions;
+                            (d.values, d.default_value)
+                        }
+                        _ => return false,
+                    };
+                    f.valid = !default.is_null()
+                        && CStr::from_ptr(default) == c"2"
+                        && values[..127].iter().zip(VALUES).all(|(v, text)| {
+                            !v.value.is_null()
+                                && CStr::from_ptr(v.value).to_bytes() == text.as_bytes()
+                        })
+                        && values[127].value.is_null()
+                        && values[127].label.is_null();
+                }
+                true
+            })
+        }
+        type Fits = Core<127>;
+        type Full = Core<128>;
+        thread_local! {
+            static FITS: RefCell<crate::State<Fits>> = RefCell::default();
+            static FULL: RefCell<crate::State<Full>> = RefCell::default();
+        }
+        retroflux_sdk::validate_declarations::<Fits>().unwrap();
+        let error = NativeSession::<Full>::load(Content::None).err().unwrap();
+        assert!(error.to_string().contains("127"));
+        for env in [
+            check::<0> as unsafe extern "C" fn(_, _) -> _,
+            check::<1>,
+            check::<2>,
+        ] {
+            advertise(&FITS, env);
+            assert!(calls().valid);
+            advertise(&FULL, env);
+            assert_no_registration();
+        }
+    }
+
+    fn advertise<E: Emulator>(
+        state: &'static std::thread::LocalKey<RefCell<crate::State<E>>>,
+        env: unsafe extern "C" fn(u32, *mut c_void) -> bool,
+    ) {
+        extern "C" fn noop() {}
+        // SAFETY: Each fixture supplies a private TLS slot and static owner-thread callback.
+        unsafe {
+            let export = crate::Export::new(state, Some(crate::PixelFormat::Xrgb1555), noop, noop);
+            export.register(crate::Callback::Environment(Some(env)));
+            export.deinit();
+        }
+    }
+
+    fn assert_no_registration() {
+        assert_eq!(calls().calls, [sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE]);
+    }
+
+    #[test]
     fn only_dense_standard_joypad_declarations_imply_controller_choices() {
-        let pad = InputDescriptor {
-            port: 0,
-            control: Button::B.control(),
-            description: "Jump",
-        };
+        let pad = InputDescriptor::button(0, Button::B, "Jump");
         assert_eq!(joypad_ports(&[pad]), Some(1));
         assert_eq!(joypad_ports(&[]), None);
         let custom = |index, id| InputDescriptor {
@@ -492,14 +578,14 @@ mod tests {
     #[test]
     fn descriptors_outlive_registration_without_probing_empty_options() {
         assert_eq!(
-            register::<Core<false>>(Some(environment::<2, true>)),
+            register::<Core<0>>(Some(environment::<2, true>)),
             Registration::Skip
         );
         let f = calls();
         assert_eq!(f.calls, [INPUT]);
         assert!(!f.description.is_null());
         assert_eq!(
-            register::<Core<false>>(Some(environment::<2, true>)),
+            register::<Core<0>>(Some(environment::<2, true>)),
             Registration::Skip
         );
         assert_eq!(calls().description, f.description);
@@ -510,14 +596,14 @@ mod tests {
     #[test]
     fn v2_category_rejection_does_not_request_legacy_fallback() {
         assert_eq!(
-            register::<Core<true>>(Some(environment::<2, false>)),
+            register::<Core<2>>(Some(environment::<2, false>)),
             Registration::Modern
         );
         let f = calls();
         assert_eq!(f.calls, [INPUT, PROBE, V2]);
         assert!(f.valid);
         assert_eq!(
-            register::<Core<true>>(Some(environment::<3, true>)),
+            register::<Core<2>>(Some(environment::<3, true>)),
             Registration::Modern
         );
         let f = calls();
@@ -528,93 +614,83 @@ mod tests {
     #[test]
     fn v1_preserves_labels_and_default_and_allows_fallback() {
         assert_eq!(
-            register::<Core<true>>(Some(environment::<1, true>)),
+            register::<Core<2>>(Some(environment::<1, true>)),
             Registration::Modern
         );
         let f = calls();
         assert_eq!(f.calls, [INPUT, PROBE, V1]);
         assert!(f.valid);
         assert_eq!(
-            register::<Core<true>>(Some(environment::<1, false>)),
+            register::<Core<2>>(Some(environment::<1, false>)),
             Registration::Legacy
         );
         assert_eq!(calls().calls, [INPUT, PROBE, V1]);
         assert_eq!(
-            register::<Core<true>>(Some(environment::<0, true>)),
+            register::<Core<2>>(Some(environment::<0, true>)),
             Registration::Legacy
         );
         assert_eq!(calls().calls, [INPUT, PROBE]);
         assert_eq!(
-            register::<Core<true>>(Some(environment::<{ u32::MAX }, true>)),
+            register::<Core<2>>(Some(environment::<{ u32::MAX }, true>)),
             Registration::Legacy
         );
         assert_eq!(calls().calls, [INPUT, PROBE]);
     }
 
     #[test]
-    fn malformed_options_do_not_leak_through_legacy_fallback() {
+    fn legacy_registration_moves_the_default_first_without_labels() {
         thread_local! {
-            static STATE: RefCell<crate::State<Core<true, true>>> = RefCell::default();
+            static STATE: RefCell<crate::State<Core<2>>> = RefCell::default();
         }
-        extern "C" fn noop() {}
-        // SAFETY: This export has exclusive access to its own TLS slot.
-        let export =
-            unsafe { crate::Export::new(&STATE, Some(crate::PixelFormat::Xrgb1555), noop, noop) };
         for env in [
-            environment::<0, false> as unsafe extern "C" fn(_, _) -> _,
-            environment::<2, true>,
+            environment::<0, true> as unsafe extern "C" fn(_, _) -> _,
+            environment::<1, false>,
         ] {
-            // SAFETY: Static owner-thread callback, no content loaded.
-            unsafe { export.register(crate::Callback::Environment(Some(env))) };
-            export.deinit();
-            assert!(
-                !calls()
-                    .calls
-                    .contains(&sys::RETRO_ENVIRONMENT_SET_VARIABLES)
-            );
+            advertise(&STATE, env);
+            let f = calls();
+            assert_eq!(f.calls.last(), Some(&LEGACY));
+            assert!(f.valid);
         }
     }
 
     #[test]
-    fn invalid_static_tables_are_rejected_before_submission() {
-        for option in [
-            CoreOption {
-                values: &["2"; 129],
-                ..SPEED
-            },
-            CoreOption {
-                default: "3",
-                ..SPEED
-            },
-            CoreOption {
-                key: "a\0b",
-                ..SPEED
-            },
-        ] {
-            assert!(Options::build(&[option], &[], &[]).is_none());
+    fn invalid_extensions_are_not_published_as_two_valid_entries() {
+        type Invalid = Core<2, BAD_EXTENSION>;
+        thread_local! {
+            static STATE: RefCell<crate::State<Invalid>> = RefCell::default();
         }
-        for meta in [
-            OptionMetadata {
-                labels: &["one"],
-                ..META
-            },
-            OptionMetadata {
-                category: "missing",
-                ..META
-            },
-            OptionMetadata {
-                info: "a\0b",
-                ..META
-            },
-        ] {
-            assert!(Options::build(&[SPEED], &[GROUP], &[meta]).is_none());
+        extern "C" fn noop() {}
+        // SAFETY: private TLS slot dedicated to this export.
+        static EXPORT: crate::Export<Invalid> =
+            unsafe { crate::Export::new(&STATE, Some(crate::PixelFormat::Xrgb1555), noop, noop) };
+        let mut info = std::mem::MaybeUninit::uninit();
+        // SAFETY: system_info writes the whole struct and owns the strings for static lifetime.
+        unsafe {
+            EXPORT.system_info(info.as_mut_ptr());
+            let info = info.assume_init();
+            assert_eq!(CStr::from_ptr(info.valid_extensions), c"");
         }
-        assert!(
-            descriptors(&[InputDescriptor {
-                description: "a\0b",
-                ..INPUT_DESC
-            }])
-            .is_none()
-        );
+    }
+
+    #[test]
+    fn invalid_tables_block_all_registration_and_native_construction() {
+        macro_rules! rejected {
+            ($invalid:ident) => {{
+                thread_local! {
+                    static STATE: RefCell<crate::State<Core<2, $invalid>>> = RefCell::default();
+                }
+                assert!(NativeSession::<Core<2, $invalid>>::load(Content::None).is_err());
+                advertise(&STATE, environment::<0, false>);
+                assert_no_registration();
+                advertise(&STATE, environment::<2, true>);
+                assert_no_registration();
+            }};
+        }
+        rejected!(BAD_OPTION);
+        rejected!(BAD_EXTENSION);
+        rejected!(BAD_SUBSYSTEM);
+        rejected!(BAD_FIRMWARE);
+        rejected!(BAD_INPUT);
+        rejected!(BAD_LABELS);
     }
 }

@@ -1,4 +1,7 @@
-use retroflux_sdk::{AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, Step};
+use retroflux_sdk::{
+    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, LoadConfig,
+    LoadContent, Step,
+};
 use retroflux_test_host::TestHost;
 
 struct Counter(u8);
@@ -14,7 +17,7 @@ impl Emulator for Counter {
     const RTC_BYTES: usize = 2;
     const STATE_BYTES: usize = 1;
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self(0))
     }
 

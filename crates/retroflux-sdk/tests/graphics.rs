@@ -3,7 +3,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use retroflux_core::{AudioSink, AvSink, Host, InputSource, Session, VideoFrame, VideoSink};
+use retroflux_core::{AudioSink, AvSink, Host, InputSource, VideoFrame, VideoSink};
 use retroflux_sdk::*;
 
 type Events = Rc<RefCell<Vec<&'static str>>>;
@@ -116,8 +116,8 @@ impl<const FALLBACK: bool> Emulator for Machine<FALLBACK> {
     } else {
         DISPLAY.video()
     };
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        let Content::Bytes([n]) = content else {
+    fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let LoadContent::Bytes([n]) = content else {
             return Err("one byte required".into());
         };
         Ok(Self((*n).into()))
@@ -142,7 +142,7 @@ impl<const FALLBACK: bool> Emulator for Machine<FALLBACK> {
             Output::Pixels if self.0 == 5 => {
                 let _ = frame.present_xrgb8888(&[], 1, 1, 1);
             }
-            Output::Pixels => frame.present(Pixels::Rgb565(&[[1]])),
+            Output::Pixels => frame.present(Pixels::Rgb565(&[[1]]))?,
             Output::Hardware if self.0 == 1 && frame.repeat_frame() => (),
             Output::Hardware if self.0 == 8 => {
                 for expected in 1..=2 {
@@ -196,7 +196,7 @@ impl<const FALLBACK: bool> Emulator for Machine<FALLBACK> {
                     let _ = frame.render(&DISPLAY, &self.0);
                 }
                 if self.0 == 3 {
-                    frame.present(Pixels::Rgb565(&[[1]]));
+                    assert!(frame.present(Pixels::Rgb565(&[[1]])).is_err());
                 }
                 if self.0 == 4 {
                     let _ = frame.present_rgb565(&[], 1, 1, 1);

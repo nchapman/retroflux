@@ -4,15 +4,15 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use retroflux_sdk::{CoreError, Emulator, FirmwareRequirement, NativeSession};
+use retroflux_sdk::{CoreError, Emulator, FirmwareRequirement, Load, NativeSession};
 
-use super::{Callbacks, Load};
+use super::{Callbacks, Game};
 use crate::sys;
 
 impl Callbacks {
     pub(super) fn load_session<E: Emulator>(
         &self,
-        content: Load<'_>,
+        content: Game<'_>,
         choices: &[(&str, &str)],
     ) -> Option<NativeSession<E>> {
         let files = if E::FIRMWARE.is_empty() {
@@ -26,15 +26,14 @@ impl Callbacks {
             .iter()
             .map(|(name, bytes)| (*name, bytes.as_slice()))
             .collect();
-        let session = match content {
-            Load::Memory(content) => NativeSession::load_with_firmware(content, choices, &borrowed),
-            Load::Path(path) => NativeSession::load_path(&path, choices, &borrowed),
-            Load::Subsystem(id, inputs) => {
-                NativeSession::load_subsystem(id, &inputs, choices, &borrowed)
-            }
+        let load = match &content {
+            Game::Memory(content) => Load::content(*content),
+            Game::Path(path) => Load::path(path),
+            Game::Subsystem(id, inputs) => Load::subsystem(*id, inputs),
         };
-        // Core errors can contain arbitrary user data. Only report our own diagnostics.
-        if session.is_err() && !E::FIRMWARE.is_empty() {
+        // Never log an arbitrary core error: it may contain private content.
+        let session = NativeSession::load(load.options(choices).firmware(&borrowed));
+        if session.is_err() {
             self.report("machine or firmware validation failed");
         }
         session.ok()
@@ -178,11 +177,7 @@ mod tests {
     #[test]
     fn unavailable_system_directory_only_allows_optional_absence() {
         let callbacks = Callbacks::default();
-        let mut file = FirmwareRequirement {
-            name: "boot.bin",
-            size: 2,
-            required: false,
-        };
+        let mut file = FirmwareRequirement::optional("boot.bin", 2);
         assert!(callbacks.resolve(&[file]).unwrap().is_empty());
         file.required = true;
         let error = callbacks.resolve(&[file]).unwrap_err();

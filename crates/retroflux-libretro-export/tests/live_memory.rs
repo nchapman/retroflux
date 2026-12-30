@@ -7,8 +7,8 @@ use std::ptr;
 
 use retroflux_libretro_export::{export_core, sys};
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, LiveMemory,
-    MemoryDescriptor, MemoryFlags, MemoryLayout, MemorySource, MemoryWidth, Step,
+    AvInfo, CoreError, CoreInfo, Emulator, FrameContext, Geometry, LiveMemory, LoadConfig,
+    LoadContent, MemoryDescriptor, MemoryFlags, MemoryLayout, MemorySource, MemoryWidth, Step,
 };
 
 struct Machine {
@@ -31,7 +31,7 @@ impl Emulator for Machine {
     };
     const SAVE_RAM_BYTES: usize = 2;
     const STATE_BYTES: usize = 1;
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self {
             ram: LiveMemory::new(8),
             video: LiveMemory::new(1),
@@ -182,6 +182,7 @@ fn retained_bytes_and_per_load_declarations() {
         assert!(!retro_load_game(ptr::null()));
         assert!(MAP.get().is_none());
         assert_eq!(RECEIVED.get(), None);
+        assert_eq!(LOG_QUERIES.take(), 1, "diagnose invalid machine");
         INVALID.set(false);
         for declaration in [Some(true), Some(false), None] {
             DECLARATION.set(declaration);
@@ -250,6 +251,7 @@ fn retained_bytes_and_per_load_declarations() {
             LEGACY.set(Some(id));
             DECLARATION.set(Some(true));
             assert!(!retro_load_game(ptr::null()));
+            assert_eq!(LOG_QUERIES.take(), 1, "diagnose conflicting views");
             assert_eq!(RECEIVED.get(), None);
             DECLARATION.set(Some(false));
             assert!(retro_load_game(ptr::null()));

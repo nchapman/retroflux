@@ -1,8 +1,8 @@
 //! One synthetic instruction per refresh toggles a divider. An independent
 //! sampler updates a different byte during the instruction.
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, Location,
-    ObservedEmulator, Step,
+    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, LoadConfig,
+    LoadContent, Location, ObservedEmulator, Step,
 };
 use retroflux_test_host::conformance::{Channel, Checks, Frame};
 use retroflux_trace::{
@@ -88,7 +88,7 @@ impl Emulator for Board {
         extensions: &[],
         supports_no_content: true,
     };
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self([0; 2]))
     }
     fn av_info(&self) -> AvInfo {

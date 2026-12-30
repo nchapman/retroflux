@@ -119,7 +119,12 @@ acceptance suites. Neither task is part of `check` or CI.
 
 On Unix, `mise run test` (also part of `mise run check`) generates a temporary
 workspace and replaces the Git dependencies with crates from this checkout.
-It runs Cargo offline to catch SDK drift: check formatting, generate a lockfile,
+The public pin still uses the previous `Emulator::load` signature. The checkout
+test also substitutes the matching [SDK hooks](../templates/sdk/checkout.rs.in).
+When the new SDK is public, pin it, inline those hooks in the starter and
+remove the substitution. The published-pin check uses unmodified output.
+
+The checkout test runs Cargo offline to catch SDK drift: check formatting, generate a lockfile,
 run Clippy on all targets and features with warnings denied, build docs with
 warnings and missing documentation denied, then build and test the workspace
 and verify both debug and release libretro libraries exist. It also checks

@@ -135,7 +135,7 @@ impl Callbacks {
 
     pub fn read_options<E: Emulator>(
         &self,
-        mut apply: impl FnMut(&'static str, &'static str) -> Result<(), CoreError>,
+        mut apply: impl FnMut(&CoreOption, &'static str) -> Result<(), CoreError>,
     ) -> Result<(), CoreError> {
         let Some(env) = self.environment else {
             return Ok(());
@@ -161,7 +161,7 @@ impl Callbacks {
                     .copied()
                     .find(|choice| choice.as_bytes() == value.to_bytes())
                     .unwrap_or(option.default);
-                apply(option.key, selection)?;
+                apply(option, selection)?;
             }
         }
         Ok(())

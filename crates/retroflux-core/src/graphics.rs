@@ -214,10 +214,18 @@ impl Video {
         pixels: None,
     };
 
+    /// Software-only output with a fixed format for both native and exported sessions.
+    pub const fn software(format: PixelFormat) -> Self {
+        Self {
+            pixels: Some(format),
+            ..Self::SOFTWARE
+        }
+    }
+
     pub const fn hardware(self) -> bool {
         self.implementations[0].is_some()
     }
-    /// An explicit fallback for a hardware-enabled core.
+    /// Declared software format, including the fallback for a hardware-enabled core.
     pub const fn pixels(self) -> Option<PixelFormat> {
         self.pixels
     }

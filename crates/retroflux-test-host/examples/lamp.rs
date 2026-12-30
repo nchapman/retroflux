@@ -1,8 +1,8 @@
 //! A pulse divider drives a one-pixel lamp and a battery-backed usage meter.
 //! Write a native inspection report after checking replay and observation.
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, ObservedEmulator, Step,
-    inspection::*,
+    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, Load, LoadConfig,
+    LoadContent, ObservedEmulator, Step, inspection::*,
 };
 use retroflux_test_host::{
     TestHost,
@@ -46,7 +46,7 @@ impl Emulator for Lamp {
     };
     const STATE_BYTES: usize = 24;
     const SAVE_RAM_BYTES: usize = 2;
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self {
             ticks: 0,
             divider: Converter::new(Rate::hz(60)?, Rate::hz(150)?),
@@ -133,9 +133,10 @@ fn run() -> Result<Report, CoreError> {
     checks.cold()?;
     // A half-edge at tick zero cannot occur at a refresh boundary. Flip the
     // first byte of the carry and verify rejection leaves the machine intact.
-    retroflux_test_host::conformance::rejects_corruption(Lamp::load(Content::None)?, |bytes| {
-        bytes[8] ^= 1
-    })?;
+    retroflux_test_host::conformance::rejects_corruption(
+        Load::content(Content::None).build::<Lamp>()?,
+        |bytes| bytes[8] ^= 1,
+    )?;
     checks.restore(3)?;
     checks.reset(3, Reset::KeepPersistence)?;
     let mut trace = Vec::new();

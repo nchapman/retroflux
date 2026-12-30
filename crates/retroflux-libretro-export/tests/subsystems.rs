@@ -10,8 +10,8 @@ use std::ptr;
 
 use retroflux_libretro_export::{export_core, sys};
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, CoreOption, Emulator, Firmware, FirmwareRequirement,
-    FrameContext, Geometry, Step, Subsystem, SubsystemContent, SubsystemMemory, SubsystemSlot,
+    AvInfo, CoreError, CoreInfo, CoreOption, Emulator, FirmwareRequirement, FrameContext, Geometry,
+    LoadConfig, LoadContent, Step, Subsystem, SubsystemContent, SubsystemMemory, SubsystemSlot,
 };
 
 struct Pair;
@@ -57,27 +57,22 @@ impl Emulator for Pair {
             },
         ],
     }];
-    const OPTIONS: &'static [CoreOption] = &[CoreOption {
-        key: "link",
-        description: "Link",
-        values: &["off", "on"],
-        default: "off",
-    }];
-    const FIRMWARE: &'static [FirmwareRequirement] = &[FirmwareRequirement {
-        name: "boot.bin",
-        size: 1,
-        required: true,
-    }];
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    const OPTIONS: &'static [CoreOption] =
+        &[CoreOption::new("link", "Link", "off", &["off", "on"])];
+    const FIRMWARE: &'static [FirmwareRequirement] =
+        &[FirmwareRequirement::required("boot.bin", 1)];
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Err("ordinary load".into())
     }
     fn load_subsystem(
         id: u32,
         content: Vec<SubsystemContent<'_>>,
-        options: &[(&str, &str)],
-        firmware: Firmware<'_>,
+        config: LoadConfig<'_>,
     ) -> Result<Self, CoreError> {
-        if id != 42 || options != [("link", "on")] || firmware.get("boot.bin") != Some(&[9][..]) {
+        if id != 42
+            || config.option("link") != Some("on")
+            || config.firmware("boot.bin") != Some(&[9][..])
+        {
             return Err("wrong startup".into());
         }
         match content.as_slice() {

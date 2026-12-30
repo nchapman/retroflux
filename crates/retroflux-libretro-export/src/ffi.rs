@@ -73,7 +73,7 @@ impl Observation {
     }
 }
 
-enum Load<'a> {
+enum Game<'a> {
     Memory(Content<'a>),
     Path(PathBuf),
     Subsystem(u32, Vec<retroflux_sdk::SubsystemInput<'a>>),
@@ -94,18 +94,22 @@ struct Machine<E> {
 }
 
 impl<E: Emulator> Machine<E> {
-    fn load(content: Load<'_>, callbacks: &Callbacks, geometry: VideoGeometry) -> Option<Self> {
+    fn load(content: Game<'_>, callbacks: &Callbacks, geometry: VideoGeometry) -> Option<Self> {
         let mut choices = Vec::new();
         callbacks
-            .read_options::<E>(|key, value| {
-                choices.push((key, value));
+            .read_options::<E>(|option, value| {
+                choices.push((option.key, value));
                 Ok(())
             })
             .ok()?;
         let session = callbacks.load_session::<E>(content, &choices)?;
         let av = session.av_info();
-        let geometry = geometry.scaled(session.video_scale())?;
+        let Some(geometry) = geometry.scaled(session.video_scale()) else {
+            callbacks.report("video scale exceeds export limits");
+            return None;
+        };
         if !geometry.accepts(av) {
+            callbacks.report("initial AV mode exceeds exported geometry");
             return None;
         }
         let memory_map = memory::RegisteredMap::new(&session)?;
@@ -291,6 +295,9 @@ impl<E: Emulator> Export<E> {
             trace!("metadata");
             self.metadata.get_or_init(|| {
                 let info = E::INFO;
+                if info.validate().is_err() {
+                    return std::array::from_fn(|_| CString::default());
+                }
                 [
                     CString::new(info.name).expect("NUL in core name"),
                     CString::new(info.version).expect("NUL in core version"),
@@ -367,6 +374,10 @@ impl<E: Emulator> Export<E> {
                     cb.release_rumble();
                     cb.environment = env;
                     cb.bitmasks.take();
+                    if let Err(error) = retroflux_sdk::validate_declarations::<E>() {
+                        cb.report(&error.to_string());
+                        return;
+                    }
                     state.no_content =
                         E::INFO.supports_no_content && Callbacks::support_no_game(env);
                     state.subsystems.register(cb, E::SUBSYSTEMS);
@@ -405,6 +416,9 @@ impl<E: Emulator> Export<E> {
     pub fn init<D: DiscExport<Core = E>>(&self) {
         self.call(Operation::Register, |state| {
             trace!("init");
+            if retroflux_sdk::validate_declarations::<E>().is_err() {
+                return;
+            }
             state.initialized = true;
             if let Some(level) = E::PERFORMANCE_LEVEL {
                 state.callbacks.performance_level(level);
@@ -449,7 +463,7 @@ impl<E: Emulator> Export<E> {
             } else {
                 // SAFETY: game info is readable for this call if non-null.
                 match unsafe { game.as_ref() } {
-                    None if state.no_content => Load::Memory(Content::None),
+                    None if state.no_content => Game::Memory(Content::None),
                     Some(game) if E::NEED_FULLPATH => {
                         // Libretro leaves data and size invalid in this mode. Copy
                         // the path before making any further frontend callbacks.
@@ -460,13 +474,13 @@ impl<E: Emulator> Export<E> {
                         let Ok(path) = unsafe { CStr::from_ptr(game.path) }.to_str() else {
                             return false;
                         };
-                        Load::Path(path.into())
+                        Game::Path(path.into())
                     }
-                    Some(game) if game.size == 0 => Load::Memory(Content::Bytes(&[])),
+                    Some(game) if game.size == 0 => Game::Memory(Content::Bytes(&[])),
                     Some(game) if !game.data.is_null() && game.size <= isize::MAX as usize => {
                         // SAFETY: validated length and nullability; allocation and
                         // immutability guaranteed by the frontend through load.
-                        Load::Memory(Content::Bytes(unsafe {
+                        Game::Memory(Content::Bytes(unsafe {
                             std::slice::from_raw_parts(game.data.cast(), game.size)
                         }))
                     }
@@ -484,6 +498,9 @@ impl<E: Emulator> Export<E> {
             }
             let hardware = machine.session.wants_hardware();
             if !hardware && !self.format.is_some_and(|f| state.callbacks.negotiate(f)) {
+                state
+                    .callbacks
+                    .report("frontend rejected the software pixel format");
                 return false;
             }
             if self.failed.load(Relaxed) {
@@ -840,11 +857,11 @@ impl<E: Emulator> Export<E> {
             if state.callbacks.options_updated()
                 && state
                     .callbacks
-                    .read_options::<E>(|key, value| {
-                        if E::STARTUP_ONLY_OPTIONS.contains(&key) {
+                    .read_options::<E>(|option, value| {
+                        if option.startup_only {
                             return Ok(());
                         }
-                        machine.session.set_option(key, value)
+                        machine.session.set_option(option.key, value)
                     })
                     .is_err()
             {

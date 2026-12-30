@@ -1,14 +1,13 @@
 pub(crate) mod discs;
 
 use std::cell::Cell;
-use std::path::Path;
 
 use retroflux_core::{AvInfo, Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session};
 
 use crate::frame::Submission;
 use crate::{
-    Content, CoreError, Emulator, Firmware, FrameContext, InspectMemory, Location, LogicalAddress,
-    MemoryRegion, Region, Step,
+    CoreError, Emulator, FrameContext, InspectMemory, Load, Location, LogicalAddress, MemoryRegion,
+    Region, Step,
 };
 use crate::{Execution, Generation, SessionId, StateContext, StatePortability, StateSupport};
 
@@ -100,116 +99,52 @@ impl<E: Emulator + InspectMemory> InspectMemory for NativeSession<E> {
 }
 
 impl<E: Emulator> NativeSession<E> {
-    pub fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        Self::load_with_options(content, &[])
-    }
-
-    /// Load with declared option overrides. Unknown keys, duplicate keys and
-    /// undeclared values are rejected before constructing the machine.
-    pub fn load_with_options(
-        content: Content<'_>,
-        choices: &[(&str, &str)],
-    ) -> Result<Self, CoreError> {
-        Self::load_with_firmware(content, choices, &[])
-    }
-
-    /// Supply startup overrides and borrowed `(filename, bytes)` pairs in any order.
-    /// Reject unknown, repeated, incorrectly sized or missing required files before
-    /// calling the emulator. Other load methods supply no firmware.
+    /// Boot a fresh machine. A successful load guarantees valid initial AV;
+    /// the host is consulted only on the first step, not during construction.
     ///
     /// ```
-    /// use retroflux_sdk::{Content, CoreError, Emulator, NativeSession};
+    /// use retroflux_sdk::{Content, CoreError, Emulator, Load, NativeSession};
+    /// use retroflux_sdk::host::Host;
     ///
-    /// fn boot<E: Emulator>(game: &[u8], boot: &[u8]) -> Result<NativeSession<E>, CoreError> {
-    ///     NativeSession::load_with_firmware(Content::Bytes(game), &[], &[("boot.bin", boot)])
+    /// fn play<E: Emulator>(game: &[u8], boot: &[u8], host: &mut Host<'_>) -> Result<(), CoreError> {
+    ///     let files = [("boot.bin", boot)];
+    ///     let load = Load::content(Content::Bytes(game)).firmware(&files);
+    ///     let mut session = NativeSession::<E>::load(load)?;
+    ///     let _step = session.step(host)?;
+    ///     Ok(())
     /// }
     /// ```
-    pub fn load_with_firmware(
-        content: Content<'_>,
-        choices: &[(&str, &str)],
-        files: &[(&str, &[u8])],
-    ) -> Result<Self, CoreError> {
-        if matches!(content, Content::None) && !E::INFO.supports_no_content {
-            return Err(format!("{} requires content", E::INFO.name).into());
-        }
-        if E::NEED_FULLPATH && matches!(content, Content::Bytes(_)) {
-            return Err("core requires full-path content".into());
-        }
-        Self::construct(choices, files, |options, firmware| {
-            E::load_with_firmware(content, options, firmware)
-        })
-    }
-
-    /// Load a stable, nonempty regular file by absolute path. Supply options
-    /// and firmware as for [`Self::load_with_firmware`]. The SDK passes the open
-    /// handle and path to [`Emulator::load_path`] without reading the image.
-    pub fn load_path(
-        path: &Path,
-        choices: &[(&str, &str)],
-        files: &[(&str, &[u8])],
-    ) -> Result<Self, CoreError> {
-        if !E::NEED_FULLPATH {
-            return Err("core does not accept full-path content".into());
-        }
-        Self::construct(choices, files, |options, firmware| {
-            let content = crate::PathContent::open(path, E::INFO.extensions)?;
-            E::load_path(content, options, firmware)
-        })
-    }
-
-    /// Load as in [`Self::load_path`] and query the mounted machine once,
-    /// before it can advance. A multi-file core can supply a save identity
-    /// covering its tracks, not just the bytes of the selected descriptor.
-    pub fn load_path_with_metadata<T>(
-        path: &Path,
-        choices: &[(&str, &str)],
-        files: &[(&str, &[u8])],
-        metadata: impl FnOnce(&E) -> T,
-    ) -> Result<(Self, T), CoreError> {
-        let session = Self::load_path(path, choices, files)?;
-        let value = metadata(&session.emulator);
-        Ok((session, value))
-    }
-
-    /// Load one of the declared modes, supplying options and firmware exactly
-    /// as for [`Self::load_with_firmware`]. Omitted slots retain their positions.
-    pub fn load_subsystem(
-        id: u32,
-        inputs: &[crate::SubsystemInput<'_>],
-        choices: &[(&str, &str)],
-        files: &[(&str, &[u8])],
-    ) -> Result<Self, CoreError> {
-        crate::Subsystem::validate_all(E::SUBSYSTEMS)?;
-        let mode = E::SUBSYSTEMS
-            .iter()
-            .find(|mode| mode.id == id)
-            .ok_or("unknown subsystem")?;
-        let mut session = Self::construct(choices, files, |options, firmware| {
-            E::load_subsystem(id, mode.prepare(inputs)?, options, firmware)
-        })?;
+    pub fn load<'a>(load: impl Into<Load<'a>>) -> Result<Self, CoreError> {
+        let (emulator, regions) = load.into().mount::<E>()?;
+        let mut session = Self::construct(emulator)?;
         let mut remaining = 16 * 1024 * 1024;
-        for (slot, input) in mode.slots.iter().zip(inputs) {
-            if matches!(input, crate::SubsystemInput::Missing) {
-                continue;
+        for id in regions {
+            let size = session.emulator.subsystem_memory_bytes(id);
+            if size > remaining {
+                return Err("subsystem memory exceeds 16 MiB".into());
             }
-            for region in slot.memory {
-                let id = region.id;
-                let size = session.emulator.subsystem_memory_bytes(id);
-                if size > remaining {
-                    return Err("subsystem memory exceeds 16 MiB".into());
-                }
-                remaining -= size;
-                if size != 0 {
-                    let bytes = power_on_memory(size, |bytes| {
-                        session.emulator.init_subsystem_memory(id, bytes)
-                    });
-                    session
-                        .subsystem
-                        .push(crate::subsystem::Storage { id, bytes });
-                }
+            remaining -= size;
+            if size != 0 {
+                let bytes = power_on_memory(size, |bytes| {
+                    session.emulator.init_subsystem_memory(id, bytes)
+                });
+                session
+                    .subsystem
+                    .push(crate::subsystem::Storage { id, bytes });
             }
         }
         Ok(session)
+    }
+
+    /// Query the mounted machine once before it can advance, e.g. for a
+    /// multi-file save identity covering all tracks of a disc.
+    pub fn load_with_metadata<'a, T>(
+        load: impl Into<Load<'a>>,
+        metadata: impl FnOnce(&E) -> T,
+    ) -> Result<(Self, T), CoreError> {
+        let session = Self::load(load)?;
+        let value = metadata(&session.emulator);
+        Ok((session, value))
     }
 
     /// Active nonempty storage in slot then region declaration order, with
@@ -220,17 +155,11 @@ impl<E: Emulator> NativeSession<E> {
             .map(|region| (region.id, region.bytes.as_ref()))
     }
 
-    fn construct(
-        choices: &[(&str, &str)],
-        files: &[(&str, &[u8])],
-        load: impl FnOnce(&[(&str, &str)], Firmware<'_>) -> Result<E, CoreError>,
-    ) -> Result<Self, CoreError> {
-        E::VIDEO.validate()?;
-        crate::options::validate_definitions::<E>()?;
-        let options = crate::options::resolve::<E>(choices)?;
-        let firmware = Firmware::validate(E::FIRMWARE, E::FIRMWARE_BLAKE3, files)?;
-        let emulator = load(&options, firmware)?;
+    fn construct(emulator: E) -> Result<Self, CoreError> {
         let mode = emulator.av_info();
+        if !mode.is_valid() {
+            return Err("invalid initial AV mode".into());
+        }
         let video_scale = emulator.video_scale();
         if video_scale == 0 {
             return Err("video scale must be positive".into());
@@ -331,6 +260,8 @@ impl<E: Emulator> NativeSession<E> {
 
     /// Fixed storage valid until unload. A frontend may retain the cell pointer
     /// and access it between synchronous calls, never concurrently with the core.
+    /// This low-level view remains addressable after failure; never persist
+    /// those bytes. Prefer the checked [`SaveRam`] and [`Rtc`] transfers.
     pub fn battery(&self) -> &[Cell<u8>] {
         &self.battery
     }
@@ -404,10 +335,12 @@ impl<E: Emulator> NativeSession<E> {
         })
     }
 
+    /// Unknown, invalid or startup-only choices are recoverable. Once the
+    /// emulator is called, a hook failure or AV change ends the session.
     pub fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
         self.require_active()?;
-        crate::options::validate_choice::<E>(key, value)?;
-        if E::STARTUP_ONLY_OPTIONS.contains(&key) {
+        let index = crate::options::validate_choice::<E>(key, value)?;
+        if E::OPTIONS[index].startup_only {
             return Err(format!("option {key:?} requires a reload").into());
         }
         self.with_fixed_av(|emulator| emulator.set_option(key, value))
@@ -491,7 +424,7 @@ impl<E: Emulator> NativeSession<E> {
     }
 
     fn configure(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
-        if !self.mode.is_valid() || !host.av.configure(self.mode) {
+        if !host.av.configure(self.mode) {
             self.state = State::Failed;
             return Err("host rejected the emulator AV configuration".into());
         }
@@ -515,11 +448,16 @@ impl<E: Emulator> Session for NativeSession<E> {
     type Error = CoreError;
 
     fn step(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
-        self.step_in(host, Execution::default())
+        NativeSession::step(self, host)
     }
 }
 
 impl<E: Emulator> NativeSession<E> {
+    /// Run one ordinary step. Shutdown permits final reads; failure does not.
+    pub fn step(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
+        self.step_in(host, Execution::default())
+    }
+
     /// Step with explicit output and replay intent. The host owns checkpointing
     /// and must restore speculative state before continuing ordinary playback.
     pub fn step_in(

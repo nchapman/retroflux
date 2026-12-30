@@ -35,8 +35,21 @@ bench::run::<Core>(&name, Content::Bytes(&rom), Inputs::Replay(&frames))?.print(
 
 `Replay` borrows a slice of `retroflux_recording::Frame` and times it from the
 first step, including all four joypads and both analog sticks per player. Both
-modes use default core options and fresh power-on storage. Reject unsupported
-workload options rather than silently benchmarking defaults. Use unique, stable
+modes use fresh power-on storage. Passing `Content` selects default options.
+To apply verified candidate settings, pass the same `Load` to `bench::run` and
+`bench::replay_digest`:
+
+```rust
+let load = retroflux_sdk::Load::content(Content::Bytes(&rom)).options(&choices);
+let report = bench::run::<Core>(&name, load, Inputs::Replay(&frames))?;
+assert_eq!(report.digest, bench::replay_digest::<Core>(&name, load, &frames)?);
+```
+
+For a path-only core use `Load::path(path).options(&choices).firmware(&files)`.
+Keep files stable across boots. This does not extend Lab workload v1's verified
+byte input to multi-file games or firmware. Subsystem benchmarks are rejected:
+the digest doesn't cover component saves. Reject unsupported workload options
+rather than silently benchmarking defaults. Use unique, stable
 public names, never local paths. Keep diagnostics on stderr and propagate
 errors: an empty case, SDK error, shutdown or failed snapshot isn't a result.
 

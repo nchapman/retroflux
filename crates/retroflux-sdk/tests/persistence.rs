@@ -1,10 +1,10 @@
 use retroflux_core::{
-    AudioSink, AvSink, Host, InputSource, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session,
-    VideoFrame, VideoSink,
+    AudioSink, AvSink, Host, InputSource, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, VideoFrame,
+    VideoSink,
 };
 use retroflux_sdk::{
     AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry,
-    NativeSession, Region, Step, StereoSample,
+    Load, LoadConfig, LoadContent, NativeSession, Region, Step, StereoSample,
 };
 
 #[derive(Default)]
@@ -82,15 +82,19 @@ impl Emulator for Machine {
         assert_eq!(bytes, [0; 3]);
         bytes[0] = self.increment + 1;
     }
-    const OPTIONS: &'static [CoreOption] = &[CoreOption {
-        key: "increment",
-        description: "Increment",
-        values: &["one", "two", "resize"],
-        default: "two",
-    }];
+    const OPTIONS: &'static [CoreOption] = &[CoreOption::new(
+        "increment",
+        "Increment",
+        "two",
+        &["one", "two", "resize"],
+    )];
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
-        Ok(Self::default())
+    fn load(_: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let mut machine = Self::default();
+        for &(key, value) in config.options() {
+            machine.set_option(key, value)?;
+        }
+        Ok(machine)
     }
     fn reset(&mut self) {
         self.changed_mode = self.count == 253;
@@ -126,7 +130,10 @@ impl Emulator for Machine {
         match value {
             "one" => self.increment = 1,
             "two" => self.increment = 2,
-            "resize" => self.changed_mode = true,
+            "resize" => {
+                self.increment = 2;
+                self.changed_mode = true;
+            }
             _ => panic!("undeclared value"),
         }
         Ok(())
@@ -319,7 +326,7 @@ impl<const RAM: usize, const STATE: usize, const RTC: usize> Emulator for Minima
     fn init_rtc(&self, _: &mut [u8]) {
         panic!("absent or oversized regions must not be initialized")
     }
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self)
     }
     fn reset(&mut self) {}
@@ -358,22 +365,14 @@ struct Configured(usize);
 
 impl Emulator for Configured {
     const INFO: CoreInfo = Machine::INFO;
-    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &["width"];
     const OPTIONS: &'static [CoreOption] = &[
-        CoreOption {
-            key: "width",
-            description: "Width",
-            values: &["4", "2"],
-            default: "2",
-        },
+        CoreOption::new("width", "Width", "2", &["4", "2"]).startup_only(),
         Machine::OPTIONS[0],
     ];
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
-        panic!("configured construction replaces load")
-    }
-    fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
-        assert!(matches!(content, Content::Bytes([7])));
+    fn load(content: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        assert!(matches!(content, LoadContent::Bytes([7])));
+        let options = config.options();
         let [("width", width), ("increment", "two")] = options else {
             panic!("expected both choices in declaration order: {options:?}");
         };
@@ -405,7 +404,8 @@ fn configured_construction_precedes_av_and_storage_and_does_not_enable_live_chan
     let defaults = NativeSession::<Configured>::load(content).unwrap();
     assert_eq!(defaults.av_info().geometry.width, 2);
     let mut session =
-        NativeSession::<Configured>::load_with_options(content, &[("width", "4")]).unwrap();
+        NativeSession::<Configured>::load(Load::content(content).options(&[("width", "4")]))
+            .unwrap();
     assert_eq!(session.av_info().geometry.width, 4);
     assert_eq!(session.battery().len(), 4);
     assert_eq!(session.rtc().len(), 5);
@@ -425,16 +425,21 @@ fn malformed_choices_fail_before_construction() {
         &[("width", "2"), ("width", "2")],
     ] {
         // Configured panics if called without the expected content.
-        assert!(NativeSession::<Configured>::load_with_options(Content::None, choices).is_err());
+        assert!(
+            NativeSession::<Configured>::load(Load::content(Content::None).options(choices))
+                .is_err()
+        );
     }
 }
 
 #[test]
-fn legacy_construction_still_rejects_av_changes() {
-    assert!(
-        NativeSession::<Machine>::load_with_options(Content::None, &[("increment", "resize")])
-            .is_err()
-    );
+fn initial_choice_can_select_a_mode_but_live_updates_cannot_resize() {
+    let load = Load::content(Content::None).options(&[("increment", "resize")]);
+    let session = NativeSession::<Machine>::load(load).unwrap();
+    assert_eq!(session.av_info().geometry.width, 2);
+    let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
+    assert!(session.set_option("increment", "resize").is_err());
+    assert!(session.is_failed());
 }
 
 struct LocalState(u8);
@@ -446,7 +451,7 @@ impl Emulator for LocalState {
         retroflux_sdk::StatePortability::SameSession;
     const STATE_SUPPORT: retroflux_sdk::StateSupport = retroflux_sdk::StateSupport::Serialized;
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self(1))
     }
     fn reset(&mut self) {}
@@ -504,7 +509,7 @@ impl Emulator for Transfer {
     const SAVE_RAM_BYTES: usize = 2;
     const RTC_BYTES: usize = 3;
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self)
     }
     fn reset(&mut self) {}

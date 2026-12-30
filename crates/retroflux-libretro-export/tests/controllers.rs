@@ -7,8 +7,8 @@ use std::ptr;
 
 use retroflux_libretro_export::{export_core, sys};
 use retroflux_sdk::{
-    AvInfo, Button, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry,
-    InputDescriptor, Step,
+    AvInfo, Button, CoreError, CoreInfo, Emulator, FrameContext, Geometry, InputDescriptor,
+    LoadConfig, LoadContent, Step,
 };
 
 #[derive(Default)]
@@ -22,24 +22,12 @@ impl Emulator for Pads {
         supports_no_content: true,
     };
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[
-        InputDescriptor {
-            port: 1,
-            control: Button::R3.control(),
-            description: "Boost",
-        },
-        InputDescriptor {
-            port: 0,
-            control: Button::B.control(),
-            description: "Jump",
-        },
-        InputDescriptor {
-            port: 1,
-            control: Button::B.control(),
-            description: "Jump",
-        },
+        InputDescriptor::button(1, Button::R3, "Boost"),
+        InputDescriptor::button(0, Button::B, "Jump"),
+        InputDescriptor::button(1, Button::B, "Jump"),
     ];
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self::default())
     }
     fn joypad_subclasses(&self) -> &'static [&'static str] {

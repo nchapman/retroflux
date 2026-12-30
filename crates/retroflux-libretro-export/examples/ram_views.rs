@@ -1,8 +1,8 @@
 //! A no-content diagnostic core. Hold A to change a counter and its tile.
 
 use retroflux_sdk::{
-    AvInfo, Button, Content, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry,
-    Step,
+    AvInfo, Button, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry, LoadConfig,
+    LoadContent, Step,
 };
 
 struct Counter {
@@ -18,19 +18,23 @@ impl Emulator for Counter {
         extensions: &[],
         supports_no_content: true,
     };
-    const OPTIONS: &'static [CoreOption] = &[CoreOption {
-        key: "ram_increment",
-        description: "Counter increment",
-        default: "1",
-        values: &["1", "2"],
-    }];
+    const OPTIONS: &'static [CoreOption] = &[CoreOption::new(
+        "ram_increment",
+        "Counter increment",
+        "1",
+        &["1", "2"],
+    )];
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
-        Ok(Self {
+    fn load(_: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let mut machine = Self {
             work: [0; 4],
             tiles: [0; 2],
             increment: 1,
-        })
+        };
+        for &(key, value) in config.options() {
+            machine.set_option(key, value)?;
+        }
+        Ok(machine)
     }
 
     fn set_option(&mut self, _: &str, value: &str) -> Result<(), CoreError> {

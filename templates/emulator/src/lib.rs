@@ -7,8 +7,8 @@ pub mod profile;
 
 use machine::{HEIGHT, Machine, WIDTH};
 use retroflux_sdk::{
-    AvInfo, Button, Content, Control, CoreError, CoreInfo, Emulator, FrameContext, Geometry,
-    Pixels, Step, StereoSample,
+    AvInfo, Button, Control, CoreError, CoreInfo, Emulator, FrameContext, Geometry, PixelFormat,
+    Step, StereoSample, Video,
 };
 
 const FPS: usize = 60;
@@ -21,6 +21,7 @@ pub const REVERSE: Control = Button::B.control();
 pub struct Core(Machine);
 
 impl Emulator for Core {
+{{sdk_hooks}}
     const STATE_BYTES: usize = 1;
 
     fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
@@ -43,13 +44,6 @@ impl Emulator for Core {
         supports_no_content: true,
     };
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        match content {
-            Content::None => Ok(Self(Machine::default())),
-            Content::Bytes(_) => Err("the synthetic fixture takes no content".into()),
-        }
-    }
-
     fn av_info(&self) -> AvInfo {
         AvInfo {
             geometry: Geometry {
@@ -64,7 +58,7 @@ impl Emulator for Core {
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         let pixels = self.0.step(frame.input(0, REVERSE) != 0);
-        frame.present(Pixels::Rgb565(&pixels));
+        frame.present_rgb565(pixels.as_flattened(), WIDTH as u32, HEIGHT as u32, WIDTH)?;
         let samples: [_; SAMPLE_RATE / FPS] = std::array::from_fn(|i| {
             let left = if i % 100 < 50 { 2048 } else { -2048 };
             StereoSample { left, right: -left }

@@ -239,8 +239,10 @@ The same `Emulator` implementation takes two paths:
   contracts and raw ABI, not the loader or runtime. Any compatible frontend
   can load the result, including Retroflux through `retroflux-libretro`.
 
-The [SDK](../CORE_SDK.md) accepts bytes or explicitly supported no-content
-loads. It polls once per frame and lends the machine a `FrameContext` for
+The [SDK](../CORE_SDK.md) accepts a borrowed `Load` for bytes, no content,
+an absolute path or a [subsystem](sdk-subsystems.md). Each native or exported
+boot resolves options and validates firmware before construction. The machine
+receives borrowed bytes or owned file handles. The SDK polls once per frame and lends the machine a `FrameContext` for
 input, video, stereo audio and AV changes. Native and exported cores
 can opt into options, battery RAM, RTC, snapshots and system/video RAM views.
 For [hardware video](sdk-video.md) the host owns the graphics device and

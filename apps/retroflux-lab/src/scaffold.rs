@@ -111,6 +111,10 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
     create(root, FILES, |template| {
         template
             .replace("{{retroflux_rev}}", RETROFLUX_REV)
+            .replace(
+                "{{sdk_hooks}}",
+                include_str!("../../../templates/sdk/published.rs.in").trim_end(),
+            )
             .replace("{{name}}", name)
             .replace("{{crate}}", &ident)
             .replace("{{system}}", system)

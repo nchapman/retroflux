@@ -1,4 +1,4 @@
-//! Nominal display geometry and exact software frames through the generated ABI.
+//! Nominal display geometry and exact software frames in native sessions and the generated ABI.
 #![allow(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
@@ -6,8 +6,12 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::Mutex;
 
+use retroflux_core::{AudioSink, AvSink, Host, StereoSample, VideoFrame, VideoSink};
 use retroflux_libretro_export::{VideoGeometry, export_core, sys};
-use retroflux_sdk::{AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, Step};
+use retroflux_sdk::{
+    AvInfo, Content, CoreError, CoreInfo, Emulator, Execution, FrameContext, Geometry, LoadConfig,
+    LoadContent, NativeSession, PixelFormat, Step, Video,
+};
 
 const fn mode(width: u32, height: u32) -> AvInfo {
     AvInfo {
@@ -24,6 +28,7 @@ const fn mode(width: u32, height: u32) -> AvInfo {
 struct Raster(AvInfo);
 
 impl Emulator for Raster {
+    const VIDEO: Video = Video::software(PixelFormat::Rgb565);
     const INFO: CoreInfo = CoreInfo {
         name: "Raster",
         version: "1",
@@ -31,7 +36,7 @@ impl Emulator for Raster {
         supports_no_content: true,
     };
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self(INITIAL.get()))
     }
 
@@ -66,7 +71,6 @@ impl Emulator for Raster {
 
 export_core!(
     Raster,
-    Rgb565,
     geometry = VideoGeometry::bounded(512, 239).with_base_width(256),
 );
 
@@ -95,6 +99,7 @@ thread_local! {
     static VIEWPORTS: RefCell<Vec<sys::retro_game_geometry>> = RefCell::default();
     static VIDEO: RefCell<Vec<(bool, u32, u32, usize)>> = RefCell::default();
     static PROBED_NO_GAME: Cell<bool> = const { Cell::new(false) };
+    static REPORTS: Cell<u32> = const { Cell::new(0) };
     static SHUTDOWN: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -109,6 +114,10 @@ unsafe extern "C" fn probe(cmd: u32, data: *mut c_void) -> bool {
 
 unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
     match cmd {
+        sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE => {
+            REPORTS.set(REPORTS.get() + 1);
+            false
+        }
         sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME | sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => {
             true
         }
@@ -215,6 +224,70 @@ fn current() -> sys::retro_system_av_info {
 }
 
 #[test]
+fn native_raster_tracks_accepted_width_even_when_overscan_is_rejected() {
+    struct Sink;
+    impl AvSink for Sink {
+        fn configure(&mut self, info: AvInfo) -> bool {
+            info.geometry.height == 224
+        }
+    }
+    impl AudioSink for Sink {
+        fn write_samples(&mut self, samples: &[StereoSample]) -> usize {
+            samples.len()
+        }
+    }
+    impl VideoSink for Sink {
+        fn submit_frame(&mut self, frame: VideoFrame<'_>) {
+            assert_eq!(frame.format, PixelFormat::Rgb565);
+            video(
+                frame.data.as_ptr().cast(),
+                frame.width,
+                frame.height,
+                frame.pitch,
+            );
+        }
+    }
+
+    let mut session = NativeSession::<Raster>::load(Content::None).unwrap();
+    let mut host = Host {
+        av: &mut Sink,
+        input: &mut retroflux_recording::Frame::default(),
+        audio: &mut Sink,
+        video: &mut Sink,
+    };
+    session.step(&mut host).unwrap();
+    REQUESTS.set(vec![mode(512, 224), mode(512, 239)]);
+    session.step(&mut host).unwrap();
+    assert_eq!(RESULTS.take(), [true, false]);
+    assert_eq!(session.av_info(), mode(512, 224));
+    REQUESTS.set(vec![mode(256, 224)]);
+    session.step(&mut host).unwrap();
+    assert_eq!(RESULTS.take(), [true]);
+    assert_eq!(session.av_info(), mode(256, 224));
+    assert_eq!(
+        VIDEO.take(),
+        [
+            (false, 256, 224, 520),
+            (false, 512, 224, 1032),
+            (false, 256, 224, 520)
+        ]
+    );
+
+    // Even hidden pictures must use the accepted raster, not the rejected request.
+    let hidden = Execution {
+        video: false,
+        ..Execution::default()
+    };
+    session.step_in(&mut host, hidden).unwrap();
+    REQUESTS.set(vec![mode(256, 239)]);
+    OVERRIDE.set(Some((256, 239)));
+    assert!(session.step_in(&mut host, hidden).is_err());
+    assert_eq!(RESULTS.take(), [false]);
+    assert!(session.is_failed());
+    assert!(VIDEO.take().is_empty());
+}
+
+#[test]
 fn width_changes_are_local_even_when_the_frontend_rejects_overscan() {
     let _guard = SERIAL.lock().unwrap();
     init();
@@ -292,6 +365,7 @@ fn bounds_apply_at_load_and_before_local_or_frontend_negotiation() {
     for initial in invalid {
         INITIAL.set(initial);
         assert!(!load());
+        assert_eq!(REPORTS.take(), 1, "diagnose invalid initial geometry");
         let g = current().geometry;
         assert_eq!(
             (g.base_width, g.base_height, g.max_width, g.max_height),

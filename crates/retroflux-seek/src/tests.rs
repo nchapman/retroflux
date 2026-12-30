@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 use retroflux_recording::Recording;
 use retroflux_sdk::{
-    Control, CoreInfo, CoreOption, Device, FrameContext, Geometry, LiveMemory, MemoryLayout,
-    StatePortability,
+    Control, CoreInfo, CoreOption, Device, FrameContext, Geometry, LiveMemory, LoadConfig,
+    LoadContent, MemoryLayout, StatePortability,
 };
 use tempfile::TempDir;
 
@@ -49,39 +49,27 @@ impl<const FAULT: u8> Emulator for Machine<FAULT> {
     const SAVE_RAM_BYTES: usize = 1;
     const RTC_BYTES: usize = 1;
     const STATE_BYTES: usize = if FAULT == NO_STATES { 0 } else { 3 };
-    const OPTIONS: &'static [CoreOption] = &[CoreOption {
-        key: "stride",
-        description: "Counter stride",
-        default: "1",
-        values: &["1", "2"],
-    }];
+    const OPTIONS: &'static [CoreOption] = &[CoreOption::new(
+        "stride",
+        "Counter stride",
+        "1",
+        &["1", "2"],
+    )];
 
     const FIRMWARE: &'static [retroflux_sdk::FirmwareRequirement] = if FAULT == NEEDS_BOOT {
-        &[retroflux_sdk::FirmwareRequirement {
-            name: "boot.bin",
-            size: 1,
-            required: true,
-        }]
+        &[retroflux_sdk::FirmwareRequirement::required("boot.bin", 1)]
     } else {
         &[]
     };
 
-    fn load_with_firmware(
-        content: Content<'_>,
-        options: &[(&str, &str)],
-        firmware: retroflux_sdk::Firmware<'_>,
-    ) -> Result<Self, CoreError> {
-        let mut machine = Self::load_configured(content, options)?;
+    fn load(_: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let mut stride: u8 = config.option("stride").unwrap().parse()?;
         if FAULT == NEEDS_BOOT {
-            machine.stride += firmware.get("boot.bin").unwrap()[0];
+            stride += config.firmware("boot.bin").unwrap()[0];
         }
-        Ok(machine)
-    }
-
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
         Ok(Self {
             ram: [0; 2],
-            stride: 1,
+            stride,
             phase: 0,
             restored: false,
         })
@@ -456,7 +444,7 @@ impl<const FAULT: bool> Emulator for Live<FAULT> {
     const INFO: CoreInfo = Machine::<NORMAL>::INFO;
     const STATE_BYTES: usize = 1;
 
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+    fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         Ok(Self {
             system: LiveMemory::new(1),
             video: LiveMemory::new(4097),
