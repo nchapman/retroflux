@@ -75,6 +75,41 @@ fn cursor_overflow_does_not_advance_the_reader() -> Result<()> {
 }
 
 #[test]
+fn explicit_padding_overwrites_only_the_reserved_bytes() -> Result<()> {
+    let mut bytes = vec![0xff; 16_386];
+    let mut w = Writer::new(&mut bytes);
+    w.write(&1u8)?;
+    w.zeros(16_384)?;
+    w.write(&2u8)?;
+    w.zeros(0)?;
+    w.finish()?;
+    assert_eq!(bytes[0], 1);
+    assert!(bytes[1..16_385].iter().all(|&b| b == 0));
+    assert_eq!(bytes[16_385], 2);
+    Ok(())
+}
+
+#[test]
+fn rejected_padding_does_not_write_or_advance_inside_a_section() -> Result<()> {
+    let mut bytes = [0xff; 5];
+    let mut w = Writer::new(&mut bytes);
+    w.write(&1u8)?;
+    let err = w
+        .section("audio", 3, |w| {
+            w.write(&2u8)?;
+            assert_eq!(w.zeros(usize::MAX).unwrap_err().kind, Kind::Overflow);
+            assert_eq!(w.position(), 2);
+            let result = w.zeros(3);
+            assert_eq!(w.position(), 2);
+            result
+        })
+        .unwrap_err();
+    assert_eq!(err.to_string(), "audio: byte 2: need 3 bytes, 2 left");
+    assert_eq!(bytes, [1, 2, 0xff, 0xff, 0xff]);
+    Ok(())
+}
+
+#[test]
 fn a_bad_component_cannot_consume_its_neighbor() {
     #[derive(Debug)]
     struct Bad;

@@ -31,6 +31,11 @@ bounded by the record's declared width and must use every byte.
 - `[T; N]` stores consecutive elements with no count (`T: State + Default`).
   For large memory blocks use `w.bytes(slice)?` and `r.bytes(len)?` instead of
   constructing large arrays on the stack. The reader borrows the input.
+- `w.zeros(n)?` writes exactly `n` zero bytes, even on a reused buffer. It
+  checks the whole range before writing. For fixed-capacity queues, validate
+  the count and write the live elements before padding the unused slots.
+  Keep the read policy local: GB skips unused PCM slots with `r.bytes(n)?`,
+  PSX checks those bytes are zero, and Dreamcast's AICA queue has no padding.
 - `section(name, width, ...)` bounds a group and adds error context, **not**
   bytes. Errors report absolute offsets, e.g. `voice: byte 3: invalid bool: 2`.
   Use `Error::new(r.position(), Kind::Invariant(...))` at a field boundary for

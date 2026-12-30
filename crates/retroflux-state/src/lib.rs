@@ -204,10 +204,22 @@ impl<'a> Reader<'a> {
 }
 
 impl Writer<'_> {
-    pub fn bytes(&mut self, bytes: &[u8]) -> Result<()> {
-        let end = self.end(bytes.len())?;
-        self.bytes[self.pos..end].copy_from_slice(bytes);
+    fn take(&mut self, size: usize) -> Result<&mut [u8]> {
+        let end = self.end(size)?;
+        let start = self.pos;
         self.pos = end;
+        Ok(&mut self.bytes[start..end])
+    }
+
+    pub fn bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        self.take(bytes.len())?.copy_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Write exactly `size` zero bytes without a length prefix. If they don't
+    /// fit, leave the buffer and cursor unchanged.
+    pub fn zeros(&mut self, size: usize) -> Result<()> {
+        self.take(size)?.fill(0);
         Ok(())
     }
 
@@ -216,13 +228,11 @@ impl Writer<'_> {
         size: usize,
         write: impl FnOnce(&mut Writer<'_>) -> Result<()>,
     ) -> Result<()> {
-        let end = self.end(size)?;
         let base = self.position();
         let mut child = Cursor {
             base,
-            ..Writer::new(&mut self.bytes[self.pos..end])
+            ..Writer::new(self.take(size)?)
         };
-        self.pos = end;
         write(&mut child)?;
         child.finish()
     }
