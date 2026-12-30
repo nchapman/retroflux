@@ -32,6 +32,12 @@ The first pilot is marked `fast` there, so a standalone lock is not a drop-in
 replacement. That selection flag changes neither the review ID nor the
 per-frame reference observations.
 
+**PICO-8 is separate.** In the P8 port, follow `docs/official-capture.md`
+and `suites/gameplay/README.md`, then run `mise run doctor` and `mise run verify`.
+Its library routes compare SDK video and PCM to licensed desktop PICO-8 0.2.7.
+Lab reads the recordings; there is no libretro reference or `shared-pico8`
+suite. These private trials are not part of the 920 recordings above.
+
 ## Run against a port
 
 Use Unix, Python 3.11+, and trusted libretro builds. Set `LIBRARY` to the system
