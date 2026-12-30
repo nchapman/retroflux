@@ -38,9 +38,26 @@ impl Emulator for Machine {
         })
     }
     fn system_ram(&self) -> &[u8] {
-        panic!("a live view must bypass the snapshot hook")
+        if LEGACY.get() == Some(sys::RETRO_MEMORY_SYSTEM_RAM) {
+            return &[1];
+        }
+        panic!("a live system view must bypass the snapshot hook")
+    }
+    fn video_ram(&self) -> &[u8] {
+        if LEGACY.get() == Some(sys::RETRO_MEMORY_VIDEO_RAM) {
+            return &[1];
+        }
+        panic!("a live video view must bypass the snapshot hook")
     }
     fn memory_layout(&self) -> MemoryLayout {
+        if let Some(id) = LEGACY.get() {
+            return MemoryLayout {
+                system: (id != sys::RETRO_MEMORY_SYSTEM_RAM).then(|| self.ram.clone()),
+                video: (id != sys::RETRO_MEMORY_VIDEO_RAM).then(|| self.video.clone()),
+                achievements: DECLARATION.get(),
+                ..Default::default()
+            };
+        }
         let chip = MemoryDescriptor {
             source: MemorySource::Live(self.ram.clone()),
             space: "CPU",
@@ -51,11 +68,16 @@ impl Emulator for Machine {
             len: 4,
             flags: MemoryFlags {
                 big_endian: true,
-                system_ram: true,
+                system_ram: CHEAT_SEARCH.get(),
                 alignment: MemoryWidth::Two,
                 minimum_size: MemoryWidth::Four,
                 ..Default::default()
             },
+        };
+        let alias = MemoryDescriptor {
+            start: 0x90,
+            offset: 1,
+            ..chip.clone()
         };
         let save = MemoryDescriptor {
             source: MemorySource::SaveRam,
@@ -71,7 +93,7 @@ impl Emulator for Machine {
         MemoryLayout {
             system: Some(self.ram.clone()),
             video: Some(self.video.clone()),
-            descriptors: vec![chip, save, hole],
+            descriptors: vec![chip, save, hole, alias],
             achievements: DECLARATION.get(),
         }
     }
@@ -121,15 +143,19 @@ unsafe extern "C" {
 }
 
 thread_local! {
+    static LEGACY: Cell<Option<u32>> = const { Cell::new(None) };
+    static CHEAT_SEARCH: Cell<bool> = const { Cell::new(true) };
     static INVALID: Cell<bool> = const { Cell::new(true) };
     static DECLARATION: Cell<Option<bool>> = const { Cell::new(None) };
     static RECEIVED: Cell<Option<bool>> = const { Cell::new(None) };
+    static LOG_QUERIES: Cell<usize> = const { Cell::new(0) };
     static MAP: Cell<Option<sys::retro_memory_map>> = const { Cell::new(None) };
 }
 unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
     // SAFETY: read the corresponding ABI input only during the command.
     unsafe {
         match cmd {
+            sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE => LOG_QUERIES.set(LOG_QUERIES.get() + 1),
             sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => return true,
             sys::RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS => {
                 RECEIVED.set(Some(*data.cast::<bool>()))
@@ -161,8 +187,9 @@ fn retained_bytes_and_per_load_declarations() {
             DECLARATION.set(declaration);
             assert!(retro_load_game(ptr::null()));
             assert_eq!(RECEIVED.take(), declaration);
+            assert_eq!(LOG_QUERIES.take(), 1, "warn about SYSTEM_RAM offsets");
             let map = MAP.take().unwrap();
-            assert_eq!(map.num_descriptors, 3);
+            assert_eq!(map.num_descriptors, 4);
             let system = retro_get_memory_data(sys::RETRO_MEMORY_SYSTEM_RAM);
             let video = retro_get_memory_data(sys::RETRO_MEMORY_VIDEO_RAM);
             assert_eq!(retro_get_memory_size(sys::RETRO_MEMORY_SYSTEM_RAM), 8);
@@ -170,6 +197,9 @@ fn retained_bytes_and_per_load_declarations() {
             assert!(!system.is_null() && !video.is_null());
             let chip = *map.descriptors;
             assert_eq!(chip.ptr, system);
+            let alias = *map.descriptors.add(3);
+            assert_eq!(alias.ptr, chip.ptr);
+            assert_eq!(alias.offset, 1);
             assert_eq!(
                 (
                     chip.start,
@@ -208,6 +238,26 @@ fn retained_bytes_and_per_load_declarations() {
             retro_unload_game();
             assert!(retro_get_memory_data(sys::RETRO_MEMORY_SYSTEM_RAM).is_null());
         }
+        // Non-system descriptors can also use offsets, without triggering
+        // the cheat-search warning.
+        CHEAT_SEARCH.set(false);
+        assert!(retro_load_game(ptr::null()));
+        assert_eq!(MAP.take().unwrap().num_descriptors, 4);
+        assert_eq!(LOG_QUERIES.get(), 0);
+        retro_unload_game();
+
+        for id in [sys::RETRO_MEMORY_SYSTEM_RAM, sys::RETRO_MEMORY_VIDEO_RAM] {
+            LEGACY.set(Some(id));
+            DECLARATION.set(Some(true));
+            assert!(!retro_load_game(ptr::null()));
+            assert_eq!(RECEIVED.get(), None);
+            DECLARATION.set(Some(false));
+            assert!(retro_load_game(ptr::null()));
+            assert_eq!(RECEIVED.take(), Some(false));
+            assert_eq!(retro_get_memory_size(id), 1);
+            retro_unload_game();
+        }
+        assert_eq!(LOG_QUERIES.get(), 0);
         retro_deinit();
     }
 }

@@ -260,7 +260,7 @@ impl<E: Emulator> NativeSession<E> {
             return Err("machine state exceeds MAX_STATE_BYTES".into());
         }
         let mut memory = emulator.memory_layout();
-        memory.validate(save_ram_bytes, rtc_bytes)?;
+        memory.validate(&emulator, save_ram_bytes, rtc_bytes)?;
         let battery = power_on_memory(save_ram_bytes, |bytes| emulator.init_save_ram(bytes));
         let rtc = power_on_memory(rtc_bytes, |bytes| emulator.init_rtc(bytes));
         Ok(Self {
@@ -313,7 +313,7 @@ impl<E: Emulator> NativeSession<E> {
     pub fn memory_layout(&self) -> Result<crate::MemoryLayout, CoreError> {
         self.require_readable()?;
         let mut layout = self.emulator.memory_layout();
-        layout.validate(self.battery.len(), self.rtc.len())?;
+        layout.validate(&self.emulator, self.battery.len(), self.rtc.len())?;
         Ok(layout)
     }
 

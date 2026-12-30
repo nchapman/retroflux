@@ -6,6 +6,7 @@ use retroflux_sdk::{
 struct Machine {
     ram: LiveMemory,
     mode: String,
+    bank: u8,
 }
 
 impl Emulator for Machine {
@@ -23,7 +24,8 @@ impl Emulator for Machine {
         }
     }
     const RTC_BYTES: usize = 1;
-    const STATE_BYTES: usize = 8;
+    const STATE_BYTES: usize = 9;
+    const ATOMIC_RESTORE: bool = true;
     fn load(content: Content<'_>) -> Result<Self, CoreError> {
         let mode = match content {
             Content::Bytes(bytes) => std::str::from_utf8(bytes)?.to_owned(),
@@ -32,7 +34,22 @@ impl Emulator for Machine {
         Ok(Self {
             ram: LiveMemory::new(8),
             mode,
+            bank: 0,
         })
+    }
+    fn system_ram(&self) -> &[u8] {
+        match self.mode.as_str() {
+            "legacy system" => &[1],
+            "legacy video" | "no accessible memory" => &[],
+            _ => panic!("live system view supplied"),
+        }
+    }
+    fn video_ram(&self) -> &[u8] {
+        match self.mode.as_str() {
+            "legacy video" => &[1],
+            "live views" => panic!("live video view supplied"),
+            _ => &[],
+        }
     }
     fn memory_layout(&self) -> MemoryLayout {
         let mut chip = MemoryDescriptor {
@@ -65,7 +82,15 @@ impl Emulator for Machine {
                 save.source = MemorySource::Unmapped;
                 save.flags.save_ram = true;
             }
-            "no accessible memory" => {
+            "live views" => {
+                return MemoryLayout {
+                    system: Some(self.ram.clone()),
+                    video: Some(self.ram.clone()),
+                    achievements: Some(true),
+                    ..Default::default()
+                };
+            }
+            "legacy system" | "legacy video" | "no accessible memory" => {
                 return MemoryLayout {
                     achievements: Some(true),
                     ..Default::default()
@@ -97,15 +122,19 @@ impl Emulator for Machine {
         self.ram.cells()[6].set(42)
     }
     fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
-        for (byte, cell) in bytes.iter_mut().zip(self.ram.cells()) {
-            *byte = cell.get();
-        }
+        bytes[..8].copy_from_slice(&self.ram.snapshot());
+        bytes[8] = self.bank;
         Ok(())
     }
     fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
-        for (cell, &byte) in self.ram.cells().iter().zip(bytes) {
-            cell.set(byte);
+        let staged = self.ram.detached_copy();
+        staged.copy_from_slice(&bytes[..8])?;
+        let bank = bytes[8];
+        if bank > 1 {
+            return Err("invalid bank".into());
         }
+        self.ram.copy_from_slice(&staged.snapshot())?;
+        self.bank = bank;
         Ok(())
     }
     fn av_info(&self) -> AvInfo {
@@ -137,7 +166,7 @@ fn live_views_share_bytes_mirrors_and_ordered_holes() {
     assert_eq!(layout.read(&session, "cpu", 0x84), None);
     assert_eq!(layout.read(&session, "CPU", 0x94), None);
     assert_eq!(layout.read(&session, "CPU", 0x184), None);
-    let mut state = [0; 8];
+    let mut state = [0; 9];
     session.serialize(&mut state).unwrap();
     session.reset().unwrap();
     assert_eq!(memory.cells()[6].get(), 42);
@@ -191,4 +220,62 @@ fn inferred_spans_and_non_power_of_two_chips() {
             .1,
         5
     );
+}
+
+#[test]
+fn restore_stages_ram_until_the_trailing_bank_is_valid() {
+    let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
+    let ram = session.memory_layout().unwrap().system.unwrap();
+    let mut state = [7; 9];
+    assert!(session.unserialize(&state).is_err());
+    let mut unchanged = [1; 9];
+    session.serialize(&mut unchanged).unwrap();
+    assert_eq!(unchanged, [0; 9]);
+    assert_eq!(ram.cells()[6].get(), 0);
+
+    state[8] = 1;
+    session.unserialize(&state).unwrap();
+    assert_eq!(ram.cells()[6].get(), 7);
+    assert!(std::ptr::eq(
+        ram.cells(),
+        session.memory_layout().unwrap().system.unwrap().cells()
+    ));
+    session.serialize(&mut unchanged).unwrap();
+    assert_eq!(unchanged, state);
+}
+
+#[test]
+fn unmapped_live_views_bypass_legacy_hooks_during_achievement_validation() {
+    let session = NativeSession::<Machine>::load(Content::Bytes(b"live views")).unwrap();
+    assert_eq!(session.memory_layout().unwrap().achievements, Some(true));
+}
+
+#[test]
+fn live_battery_does_not_make_unmapped_snapshots_safe_for_achievements() {
+    for mode in ["legacy system", "legacy video"] {
+        let error = NativeSession::<Machine>::load(Content::Bytes(mode.as_bytes()))
+            .err()
+            .expect("stale RAM must fail load");
+        assert!(error.to_string().contains("achievement"));
+        assert!(error.to_string().contains(mode));
+    }
+}
+
+#[test]
+fn snapshots_and_detached_copies_do_not_alias_live_handles() {
+    let ram = LiveMemory::new(3);
+    let shared = ram.clone();
+    ram.copy_from_slice(&[1, 2, 3]).unwrap();
+    let snapshot = ram.snapshot();
+    let staged = ram.detached_copy();
+    assert_eq!(staged.snapshot(), snapshot);
+    staged.cells()[0].set(4);
+    assert_eq!(shared.snapshot(), [1, 2, 3]);
+    for invalid in [&[9, 8][..], &[9, 8, 7, 6]] {
+        assert!(ram.copy_from_slice(invalid).is_err());
+        assert_eq!(shared.snapshot(), [1, 2, 3]);
+    }
+    ram.copy_from_slice(&staged.snapshot()).unwrap();
+    assert_eq!(shared.snapshot(), [4, 2, 3]);
+    assert_eq!(snapshot, [1, 2, 3]);
 }

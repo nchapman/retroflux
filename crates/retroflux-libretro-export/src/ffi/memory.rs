@@ -27,6 +27,7 @@ impl MemoryMap {
                 names.push(name);
                 address
             };
+            // Keep the allocation base even for offset aliases (libretro.h).
             let ptr = session
                 .memory_source(&d.source)
                 .map_or(ptr::null_mut(), |cells| cells.as_ptr().cast_mut().cast());
@@ -53,6 +54,29 @@ impl MemoryMap {
             return;
         };
         if !self.descriptors.is_empty() {
+            // RetroArch 69a4f0e cheat_manager.c scans [ptr, ptr + len),
+            // unlike rcheevos, which applies offset. Warn once, don't rebase.
+            if self
+                .layout
+                .descriptors
+                .iter()
+                .any(|d| d.flags.system_ram && d.offset != 0)
+            {
+                let mut logger = sys::retro_log_callback { log: None };
+                // SAFETY: synchronous output struct and a static format with no arguments.
+                unsafe {
+                    if env(
+                        sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE,
+                        ptr::from_mut(&mut logger).cast(),
+                    ) && let Some(log) = logger.log
+                    {
+                        log(
+                            sys::RETRO_LOG_WARN,
+                            c"RetroArch cheat search ignores SYSTEM_RAM offsets; use zero-offset buffers.\n".as_ptr(),
+                        );
+                    }
+                }
+            }
             let mut map = sys::retro_memory_map {
                 descriptors: self.descriptors.as_ptr(),
                 // Count checked at native load.

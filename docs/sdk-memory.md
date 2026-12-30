@@ -39,6 +39,39 @@ handle leaves the host holding a valid but stale allocation. The same rules
 apply to `video`. A live view takes precedence over its legacy snapshot for
 libretro; the native borrowed-slice methods still call the legacy hooks.
 
+## Restoring without invalidating a host pointer
+
+`ram.snapshot()` returns independent bytes (`Vec<u8>`). `ram.detached_copy()`
+returns an independent `LiveMemory` for a decoder that works with cells. A
+normal `clone()` **shares** RAM, so decoding into a cloned machine can corrupt
+live state even if the decoder later returns an error.
+
+For a state containing RAM followed by a bank number, stage the bytes, validate
+all fields, then commit into the original allocation:
+
+```rust
+fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+    let (&bank, ram) = bytes.split_last().ok_or("missing bank")?;
+    let staged = self.ram.detached_copy();
+    staged.copy_from_slice(ram)?;
+    if bank > 1 {
+        return Err("invalid bank".into());
+    }
+    self.ram.copy_from_slice(&staged.snapshot())?;
+    self.bank = bank;
+    Ok(())
+}
+```
+
+`copy_from_slice` checks the exact length before writing any cells. If your
+state already contains raw bytes, skip the staging allocation: validate the
+bank first and use `self.ram.copy_from_slice(ram)?` directly. For multiple
+buffers, check **all** lengths before the first write. Set `ATOMIC_RESTORE`
+only if every rejection leaves the whole machine unchanged. The
+[native fixture](../crates/retroflux-sdk/tests/live_memory.rs) checks that a
+bad trailing bank leaves retained RAM and serialized state untouched, then
+restores a valid state through the same handle.
+
 ## Reading and describing the bus
 
 Keep `let layout = session.memory_layout()?;` for the loaded session. For the example,
@@ -73,6 +106,12 @@ Before the first frame the exporter sends `SET_MEMORY_MAPS` for a nonempty
 map. `achievements: None` sends **no** support command. `Some(false)` opts out;
 `Some(true)` explicitly opts in and requires live memory. Neither declaration
 is inferred from the map. Unsupported optional commands do not fail load.
+With no descriptors, `Some(true)` rejects nonempty legacy system or video RAM
+unless the corresponding live view is supplied. A live battery cannot keep a
+separate observation snapshot current. Supply `MemoryLayout::system` or
+`video`, provide a suitable map, or explicitly opt out. A live view bypasses
+the corresponding observation hook during validation and export.
+
 Advertise support only if the game really exposes the addresses the host needs.
 Copy the map header during the callback. The descriptor array, names and live
 buffers last until unload or deinit. Read only within bounds, on the owner
@@ -82,10 +121,27 @@ The [vendored ABI](../crates/retroflux-libretro-sys/libretro.h) defines the
 commands, flags and descriptor contract. In RetroArch
 `69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576`, `runloop.c` shallow-copies the
 map and infers masks. `cheevos/cheevos.c` passes descriptors to
-`deps/rcheevos/src/rc_libretro.c`, which retains regions and may fall back to
-standard memory IDs. Its selected-region lookup checks the reduced index
-against length rather than folding arbitrary non-power-of-two tails. Prefer
-explicit disconnected pins and power-of-two chips for portable mirrors.
+`deps/rcheevos/src/rc_libretro.c`, which retains regions:
+
+- For a console with known regions, **any nonempty map replaces standard
+  memory IDs**. Missing ranges get null filler, not a fallback to live system
+  or save RAM. If the log says `Could not map region starting at`, check the
+  console's real addresses and cover all required regions, or omit the map
+  and provide live standard views. The SDK cannot validate console coverage.
+- Without a map, known regions use system, video and save IDs. Without known
+  regions, rcheevos uses system followed by save RAM even if a map exists.
+  Keep the standard system view live for these hosts too.
+- Selected-region lookup checks the reduced index against length rather than
+  folding arbitrary non-power-of-two tails. Prefer explicit disconnected pins
+  and power-of-two chips for portable mirrors.
+
+At that same revision `cheat_manager.c` scans `len` bytes from `ptr` for each
+`SYSTEM_RAM` descriptor, **ignoring `offset`**. A search can therefore inspect
+or modify the wrong bytes even when achievements read correctly. The exporter
+warns through the optional frontend logger. For cheat search, prefer a separate
+zero-offset allocation or flag only the whole buffer. Do not rebase individual
+pointers: the ABI requires descriptors sharing a byte to share a base pointer.
+Nonzero offsets are valid and exported unchanged.
 
 Run the native and generated-ABI fixtures with:
 

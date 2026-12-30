@@ -13,6 +13,32 @@ impl LiveMemory {
         Self((0..len).map(|_| Cell::new(0)).collect())
     }
 
+    /// Capture independent bytes for serialization or inspection.
+    pub fn snapshot(&self) -> Vec<u8> {
+        self.cells().iter().map(Cell::get).collect()
+    }
+
+    /// Copy the current contents into independent storage for staging changes.
+    /// Unlike `clone`, writes to this copy cannot affect retained views.
+    #[must_use]
+    pub fn detached_copy(&self) -> Self {
+        Self(self.cells().iter().cloned().collect())
+    }
+
+    /// Update every shared view in place. A length mismatch changes no bytes.
+    pub fn copy_from_slice(&self, bytes: &[u8]) -> Result<(), CoreError> {
+        let expected = self.cells().len();
+        if bytes.len() != expected {
+            return Err(
+                format!("live memory expects {expected} bytes, got {}", bytes.len()).into(),
+            );
+        }
+        for (cell, &byte) in self.cells().iter().zip(bytes) {
+            cell.set(byte);
+        }
+        Ok(())
+    }
+
     pub fn cells(&self) -> &[Cell<u8>] {
         &self.0
     }
@@ -26,6 +52,7 @@ pub struct MemoryLayout {
     pub video: Option<LiveMemory>,
     pub descriptors: Vec<MemoryDescriptor>,
     /// None leaves policy to the host. Some(true) requires accessible live memory.
+    /// Without a map, any exposed system and video RAM must be live, not snapshots.
     pub achievements: Option<bool>,
 }
 
@@ -66,6 +93,8 @@ pub struct MemoryDescriptor {
     pub source: MemorySource,
     pub flags: MemoryFlags,
     pub space: &'static str,
+    /// Byte offset from the shared allocation base. RetroArch's cheat manager
+    /// ignores this field for system RAM; prefer zero for cheat search buffers.
     pub offset: usize,
     pub start: usize,
     /// Bits required to match start. Zero requires a naturally aligned power-of-two range.
@@ -140,7 +169,12 @@ impl MemoryLayout {
         Ok(low_bits(max))
     }
 
-    pub(crate) fn validate(&mut self, save: usize, rtc: usize) -> Result<(), CoreError> {
+    pub(crate) fn validate(
+        &mut self,
+        emulator: &impl Emulator,
+        save: usize,
+        rtc: usize,
+    ) -> Result<(), CoreError> {
         for view in [&self.system, &self.video].into_iter().flatten() {
             if view.cells().is_empty() {
                 return Err("empty live RAM view".into());
@@ -188,8 +222,25 @@ impl MemoryLayout {
                 return Err("ambiguous memory address space names".into());
             }
         }
-        if self.achievements == Some(true) && !accessible {
-            return Err("achievement support requires live memory".into());
+        if self.achievements == Some(true) {
+            // Without a map, rcheevos retains standard RAM pointers, not snapshots.
+            if self.descriptors.is_empty() {
+                if self.system.is_none() && !emulator.system_ram().is_empty() {
+                    return Err(
+                        "achievements cannot use legacy system RAM; supply MemoryLayout::system"
+                            .into(),
+                    );
+                }
+                if self.video.is_none() && !emulator.video_ram().is_empty() {
+                    return Err(
+                        "achievements cannot use legacy video RAM; supply MemoryLayout::video"
+                            .into(),
+                    );
+                }
+            }
+            if !accessible {
+                return Err("achievement support requires live memory".into());
+            }
         }
         Ok(())
     }
