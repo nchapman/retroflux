@@ -13,7 +13,7 @@ use std::ptr;
 
 use retroflux_libretro_export::{export_core, sys};
 
-export_core!(fixture::Changer<true>, Xrgb1555);
+export_core!(fixture::Changer<true, true>, Xrgb1555);
 
 // SAFETY: these signatures match the generated exports.
 unsafe extern "C" {
@@ -47,8 +47,12 @@ unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
 }
 
 #[test]
-fn append_by_path_ignores_data_and_size() {
+fn restore_playlist_and_append_by_path_ignore_data_and_size() {
     let dir = support::TestDir::new("append");
+    let playlist = dir.0.join("set.m3u");
+    std::fs::write(&playlist, "start.bin\nfinish.bin\n").unwrap();
+    let playlist_name = CString::new(playlist.to_str().unwrap()).unwrap();
+    let saved = CString::new(dir.0.join("finish.bin").to_str().unwrap()).unwrap();
     let path = dir.0.join("three.bin");
     std::fs::write(&path, b"third").unwrap();
     let name = CString::new(path.to_str().unwrap()).unwrap();
@@ -59,12 +63,31 @@ fn append_by_path_ignores_data_and_size() {
         meta: ptr::null(),
     };
     // SAFETY: one owner; game info and paths live through each call, data
-    // and size are unused for need_fullpath, output has six writable bytes.
+    // and size are unused for need_fullpath, outputs are writable for their stated lengths.
     unsafe {
         retro_set_environment(Some(environment));
         retro_init();
         let table = TABLE.take().unwrap();
-        assert!(retro_load_game(ptr::null()));
+        assert!(table.set_initial_image.unwrap()(1, saved.as_ptr()));
+        info.path = playlist_name.as_ptr();
+        assert!(retro_load_game(&info));
+        assert_eq!(table.get_num_images.unwrap()(), 2);
+        assert_eq!(table.get_image_index.unwrap()(), 1);
+        let mut out = vec![0u8; saved.as_bytes_with_nul().len()];
+        assert!(table.get_image_path.unwrap()(
+            1,
+            out.as_mut_ptr().cast(),
+            out.len()
+        ));
+        assert_eq!(out, saved.as_bytes_with_nul());
+        let mut label = [0u8; 11];
+        assert!(table.get_image_label.unwrap()(
+            1,
+            label.as_mut_ptr().cast(),
+            label.len()
+        ));
+        assert_eq!(&label, b"finish.bin\0");
+        info.path = ptr::null();
         assert!(table.set_eject_state.unwrap()(true));
         assert!(table.add_image_index.unwrap()());
         let index = table.get_num_images.unwrap()() - 1;

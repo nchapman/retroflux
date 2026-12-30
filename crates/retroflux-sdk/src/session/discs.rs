@@ -105,9 +105,16 @@ impl<E: Emulator> NativeSession<E> {
         self.edit_drive(|drive| drive.select(index))
     }
 
+    fn editable_drive(&mut self) -> Result<&dyn DiscDrive, CoreError> {
+        if !E::DISC_EDITS {
+            return Err("fixed playlist".into());
+        }
+        self.drive()
+    }
+
     /// Reserve an empty playlist slot and return its index.
     pub fn add_disc(&mut self) -> Result<u32, CoreError> {
-        let index = self.drive()?.count();
+        let index = self.editable_drive()?.count();
         if index == u32::MAX {
             return Err("playlist full".into());
         }
@@ -116,7 +123,7 @@ impl<E: Emulator> NativeSession<E> {
     }
 
     fn check_slot(&mut self, index: u32) -> Result<(), CoreError> {
-        let drive = self.drive()?;
+        let drive = self.editable_drive()?;
         if !drive.ejected() || index >= drive.count() {
             return Err("open tray and valid playlist slot required".into());
         }

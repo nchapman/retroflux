@@ -142,7 +142,7 @@ impl<E: Emulator> NativeSession<E> {
 
     /// Load a stable, nonempty regular file by absolute path. Supply options
     /// and firmware as for [`Self::load_with_firmware`]. The SDK passes the open
-    /// handle to [`Emulator::load_path`], and reads none of the image itself.
+    /// handle and path to [`Emulator::load_path_with_source`] without reading the image.
     pub fn load_path(
         path: &Path,
         choices: &[(&str, &str)],
@@ -153,7 +153,7 @@ impl<E: Emulator> NativeSession<E> {
         }
         Self::construct(choices, files, |options, firmware| {
             let content = crate::PathContent::open(path, E::INFO.extensions)?;
-            E::load_path(content, options, firmware)
+            E::load_path_with_source(content, path, options, firmware)
         })
     }
 

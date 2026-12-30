@@ -1,11 +1,11 @@
 use std::io::Read;
 
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, DiscContent, DiscDrive, DiscImage, Emulator,
-    FrameContext, Geometry, Step,
+    AvInfo, Content, CoreError, CoreInfo, DiscContent, DiscDrive, DiscImage, Emulator, Firmware,
+    FrameContext, Geometry, PathContent, Step,
 };
 
-pub struct Changer<const FILE: bool> {
+pub struct Changer<const FILE: bool, const EDITABLE: bool = false> {
     slots: Vec<Option<(String, String)>>,
     selected: Option<u32>,
     open: bool,
@@ -13,15 +13,16 @@ pub struct Changer<const FILE: bool> {
     bad_av: bool,
 }
 
-impl<const FILE: bool> Emulator for Changer<FILE> {
+impl<const FILE: bool, const EDITABLE: bool> Emulator for Changer<FILE, EDITABLE> {
     const INFO: CoreInfo = CoreInfo {
         name: "Changer",
         version: "1",
-        extensions: &["bin"],
+        extensions: &["bin", "m3u"],
         supports_no_content: true,
     };
     const NEED_FULLPATH: bool = FILE;
     const DISC_CONTROL: bool = true;
+    const DISC_EDITS: bool = EDITABLE;
     const SAVE_RAM_BYTES: usize = 1;
 
     fn load(content: Content<'_>) -> Result<Self, CoreError> {
@@ -35,6 +36,24 @@ impl<const FILE: bool> Emulator for Changer<FILE> {
             enabled: matches!(content, Content::None),
             bad_av: false,
         })
+    }
+    fn load_path_with_source(
+        mut content: PathContent,
+        source: &std::path::Path,
+        _options: &[(&str, &str)],
+        _firmware: Firmware<'_>,
+    ) -> Result<Self, CoreError> {
+        // Synthetic playlist: each line names a slot, not a file to open.
+        let mut list = String::new();
+        content.file.read_to_string(&mut list)?;
+        let mut changer = Self::load(Content::None)?;
+        changer.slots.clear();
+        for label in list.lines() {
+            let path = source.with_file_name(label);
+            let path = path.to_str().ok_or("non-UTF-8 image path")?;
+            changer.slots.push(Some((path.into(), label.into())));
+        }
+        Ok(changer)
     }
     fn disc_drive(&mut self) -> Option<&mut dyn DiscDrive> {
         self.enabled.then_some(self)
@@ -61,7 +80,7 @@ impl<const FILE: bool> Emulator for Changer<FILE> {
     }
 }
 
-impl<const FILE: bool> DiscDrive for Changer<FILE> {
+impl<const FILE: bool, const EDITABLE: bool> DiscDrive for Changer<FILE, EDITABLE> {
     fn count(&self) -> u32 {
         self.slots.len() as u32
     }
@@ -108,6 +127,7 @@ impl<const FILE: bool> DiscDrive for Changer<FILE> {
     fn replace(&mut self, index: u32, content: DiscContent<'_>) -> Result<(), CoreError> {
         assert!(self.open);
         let (path, label) = match content {
+            DiscContent::Bytes { data: [], .. } => return Err("missing disc bytes".into()),
             DiscContent::Bytes { data, path } => (
                 path.unwrap_or_default(),
                 std::str::from_utf8(data)?.to_owned(),

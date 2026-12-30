@@ -8,7 +8,7 @@ use fixture::Changer;
 use retroflux_core::{AudioSink, AvSink, Host, InputSource, Session, VideoFrame, VideoSink};
 use retroflux_sdk::{AvInfo, Content, Control, NativeSession, Step, StereoSample};
 
-type Player = NativeSession<Changer<false>>;
+type Player = NativeSession<Changer<false, true>>;
 struct Sink;
 impl AvSink for Sink {
     fn configure(&mut self, _: AvInfo) -> bool {
@@ -74,6 +74,8 @@ fn open_selection_empty_and_playlist_are_independent() {
     assert!(s.select_disc(Some(2)).is_err());
     assert!(s.select_disc(Some(3)).is_err());
     assert!(s.remove_disc(3).is_err());
+    assert!(s.replace_disc(2, &[], Some("third.bin")).is_err());
+    assert!(s.select_disc(Some(2)).is_err());
     assert!(s.replace_disc(2, &[255], None).is_err());
     assert!(s.disc_drive().unwrap().image(2).is_none());
     s.replace_disc(2, b"busy", Some("third.bin")).unwrap();
@@ -101,7 +103,7 @@ fn open_selection_empty_and_playlist_are_independent() {
 fn file_replacements_require_validated_content() {
     let dir = support::TestDir::new("disc");
     let path = dir.0.join("extra.bin");
-    let mut s = NativeSession::<Changer<true>>::load(Content::None).unwrap();
+    let mut s = NativeSession::<Changer<true, true>>::load(Content::None).unwrap();
     s.set_disc_ejected(true).unwrap();
     assert!(s.replace_disc(0, b"data", None).is_err());
     assert!(s.replace_disc_path(0, "relative.bin").is_err());
@@ -126,4 +128,30 @@ fn absent_drive_and_av_contract_violation() {
     assert!(s.is_failed());
     assert!(s.disc_drive().is_none());
     assert!(s.remove_disc(0).is_err());
+}
+
+#[test]
+fn fixed_playlist_can_switch_but_not_edit() {
+    let mut s = NativeSession::<Changer<false>>::load(Content::None).unwrap();
+    s.set_disc_ejected(true).unwrap();
+    s.select_disc(Some(1)).unwrap();
+    assert!(s.add_disc().is_err());
+    assert!(s.replace_disc(0, b"new", None).is_err());
+    assert!(s.remove_disc(0).is_err());
+    assert_eq!(s.disc_drive().unwrap().count(), 2);
+}
+
+#[test]
+fn file_playlist_uses_original_path_for_metadata() {
+    let dir = support::TestDir::new("playlist");
+    let path = dir.0.join("set.m3u");
+    std::fs::write(&path, "start.bin\nfinish.bin\n").unwrap();
+    let mut s = NativeSession::<Changer<true>>::load_path(&path, &[], &[]).unwrap();
+    let saved = dir.0.join("finish.bin");
+    assert_eq!(
+        s.disc_drive().unwrap().image(1).unwrap().path,
+        saved.to_str()
+    );
+    s.set_initial_disc(1, saved.to_str().unwrap()).unwrap();
+    assert_eq!(s.disc_drive().unwrap().selected(), Some(1));
 }

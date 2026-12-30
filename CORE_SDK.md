@@ -127,8 +127,10 @@ Retroflux. `NativeSession` never extracts: its host supplies the final bytes.
 For a large, self-contained image, set `Emulator::NEED_FULLPATH = true`,
 list accepted extensions in `INFO` (for example `&["chd"]`) and implement
 `load_path(content: PathContent, options: &[(&str, &str)], firmware: Firmware<'_>)`.
-Keep `load` for no-content startup or return an error. The SDK rejects byte
-loads for these cores and rejects path loads for ordinary byte-backed cores.
+For playlist metadata, override [load_path_with_source](docs/sdk-discs.md#keep-paths-for-startup-selection)
+instead. It receives the same handle plus the original path. Never reopen
+the file by name. Keep `load` for no-content startup or return an error. The
+SDK rejects byte loads for these cores and path loads for byte-backed cores.
 
 Call `NativeSession::<E>::load_path(&absolute_path, &choices, &files)` with
 `(filename, bytes)` firmware pairs. The libretro export requests `need_fullpath`
@@ -199,8 +201,8 @@ in an emulator.
   names the files and `GameFiles::claim` confirms which game owns them. The exporter exposes
   stable pointers for each nonempty region until unload.
 - **Discs.** Set `DISC_CONTROL` and implement `disc_drive()` for loads with
-  media. The [drive contract](docs/sdk-discs.md) keeps selection, tray state,
-  initial insertion and optional playlist edits separate.
+  media. Fixed playlists support switching and initial insertion. Also set
+  `DISC_EDITS` to expose [playlist edits](docs/sdk-discs.md).
 - **Multiple components.** Declare `SUBSYSTEMS` and implement `load_subsystem`
   for [simultaneous slots](docs/sdk-subsystems.md), not a playlist. Each slot
   can have its own content mode, requirements and persistent memory IDs.

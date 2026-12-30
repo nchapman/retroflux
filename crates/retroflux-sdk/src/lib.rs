@@ -149,6 +149,10 @@ pub trait Emulator: Sized {
     /// [`Self::disc_drive`] for content that supports switching.
     const DISC_CONTROL: bool = false;
 
+    /// Opt into playlist edits in addition to [`Self::DISC_CONTROL`]. Implement
+    /// [`DiscDrive::add`], [`DiscDrive::replace`] and [`DiscDrive::remove`].
+    const DISC_EDITS: bool = false;
+
     fn disc_drive(&mut self) -> Option<&mut dyn DiscDrive> {
         None
     }
@@ -166,14 +170,26 @@ pub trait Emulator: Sized {
     fn load(content: Content<'_>) -> Result<Self, CoreError>;
 
     /// Construct a full-path machine with resolved options and validated firmware.
-    /// Override when [`Self::NEED_FULLPATH`] is true. Check any required media
-    /// pins and validate the image format before booting.
+    /// Override this or [`Self::load_path_with_source`] for [`Self::NEED_FULLPATH`].
+    /// Check required media pins and validate the format before booting.
     fn load_path(
         _content: PathContent,
         _options: &[(&str, &str)],
         _firmware: Firmware<'_>,
     ) -> Result<Self, CoreError> {
         Err("core does not implement load_path".into())
+    }
+
+    /// Like [`Self::load_path`], with the original absolute host path for
+    /// metadata such as playlist image names. Read from `content`, never
+    /// reopen `source` or use it as authority to open companion files.
+    fn load_path_with_source(
+        content: PathContent,
+        _source: &std::path::Path,
+        options: &[(&str, &str)],
+        firmware: Firmware<'_>,
+    ) -> Result<Self, CoreError> {
+        Self::load_path(content, options, firmware)
     }
 
     /// Configured construction with all required firmware present and all supplied

@@ -22,6 +22,8 @@ pub(super) fn register<D: DiscExport>(environment: sys::retro_environment_t) {
         get_image_index: Some(index::<D>),
         set_image_index: Some(select::<D>),
         get_num_images: Some(count::<D>),
+        // Required by both tables. Fixed playlists return false from these
+        // callbacks rather than exposing a null function pointer to hosts.
         add_image_index: Some(add::<D>),
         replace_image_index: Some(replace::<D>),
         set_initial_image: Some(initial::<D>),

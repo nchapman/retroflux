@@ -10,7 +10,7 @@ use std::ptr;
 
 use retroflux_libretro_export::{export_core, sys};
 
-export_core!(fixture::Changer<false>, Xrgb1555);
+export_core!(fixture::Changer<false, true>, Xrgb1555);
 
 // SAFETY: declarations match the generated exports.
 unsafe extern "C" {
@@ -117,12 +117,18 @@ fn generated_drive_callbacks() {
         assert_eq!(count(), 3);
         assert!(!select(2));
         assert!(!label(2, out, 9));
+        // RetroArch append supplies only the path, not the image bytes.
         let mut game = sys::retro_game_info {
             path: c"new.bin".as_ptr(),
             data: ptr::null(),
-            size: 4,
+            size: 0,
             meta: ptr::null(),
         };
+        assert!(!replace(2, &game));
+        assert_eq!(count(), 3);
+        assert!(!select(2));
+        assert!(!path(2, out, 9));
+        game.size = 4;
         assert!(!replace(2, &game));
         game.data = b"busy".as_ptr().cast();
         game.size = usize::MAX;
@@ -182,6 +188,8 @@ fn generated_drive_callbacks() {
             assert!(t.set_eject_state.unwrap()(true));
             assert!(t.get_eject_state.unwrap()());
             assert!(t.add_image_index.unwrap()());
+            game.data = b"ok".as_ptr().cast();
+            game.size = 2;
             assert!(t.replace_image_index.unwrap()(2, &game));
             assert!(t.set_image_index.unwrap()(2));
             assert_eq!(t.get_image_index.unwrap()(), 2);
