@@ -119,6 +119,14 @@ matching scope. The merge adds counts and unions masks without consuming the
 route. Counts saturate at `u64::MAX`. `report` returns just the JSON array;
 the caller supplies the report schema, scope and route identities.
 
+For synchronous bus hooks without a rows argument, GBA, NES and SNES each
+keep their own thread-local [`registers::Capture`](../crates/retroflux-trace/src/registers.rs).
+Call `run` around one machine's replay and send selected bytes to that
+instance's `read` and `write`. Calls outside the scope are ignored. Don't
+nest runs on the same instance. Unwinding clears the capture; on a returned
+error discard the rows. Check `active()` before using any shortcut that
+would skip accesses the report promises to count.
+
 ## Read the report
 
 Success writes one compact JSON object with `schema` set to

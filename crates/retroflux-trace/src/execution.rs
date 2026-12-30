@@ -4,41 +4,6 @@
 use crate::timeline::Physical;
 use serde::{Deserialize, Serialize};
 
-/// Optional disassembly support for tools. The caller provides already captured
-/// bytes (not live reads) and port-specific mode/flags. A partial capture or
-/// insufficient context can make decoding impossible.
-pub trait Decoder {
-    type Context: ?Sized;
-    /// Return `None` for incomplete bytes or context. The returned instruction
-    /// length must not exceed `bytes.len()`.
-    fn decode(
-        &self,
-        space: &str,
-        pc: u64,
-        bytes: &[u8],
-        context: &Self::Context,
-    ) -> Option<Decoded>;
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Decoded {
-    pub length: std::num::NonZeroUsize,
-    pub mnemonic: String,
-    pub operands: String,
-    pub flow: Flow,
-}
-
-/// Static classification, not evidence that a branch actually transferred.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Flow {
-    Sequential,
-    Branch,
-    Call,
-    Return,
-    Trap,
-    Unknown,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {

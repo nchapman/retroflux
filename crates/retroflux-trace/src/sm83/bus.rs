@@ -34,7 +34,7 @@ impl Event {
         out.write_all(&[self.data, self.kind as u8, 0])
     }
 
-    pub fn read_from(mut input: impl Read) -> io::Result<Self> {
+    pub(super) fn read_from(mut input: impl Read) -> io::Result<Self> {
         let mut bytes = [0; RECORD_BYTES];
         input.read_exact(&mut bytes)?;
         if bytes[12] != 0 {

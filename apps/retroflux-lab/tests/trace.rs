@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 use retroflux_trace::sm83::bus::{self, Event, Kind};
-use retroflux_trace::sm83::{Header, Instruction, Model, Reader, Writer};
+use retroflux_trace::sm83::{Format, Instruction, Model, Record, TraceHeader, TraceReader, Writer};
 #[path = "trace/investigate.rs"]
 mod investigate;
 #[path = "trace/replay.rs"]
@@ -115,14 +115,14 @@ fn instruction_reader_and_writer_keep_the_original_v1_layout() {
     let bytes = trace(Model::Dmg, &rom(), &rows);
     assert_eq!(&bytes[..13], b"RFXSM83\x01\x00\x06\x00\x00\x00");
     assert_eq!(bytes.len(), 45 + 6 * 22);
-    let header = Header::new(Model::Dmg, &rom(), 6);
+    let header = TraceHeader::new(Format::Instructions, Model::Dmg, &rom(), 6);
     let mut encoded = Vec::new();
     header.write_to(&mut encoded).unwrap();
     assert_eq!(encoded, &bytes[..45]);
-    let mut reader = Reader::new(bytes.as_slice(), header.file_size()).unwrap();
+    let mut reader = TraceReader::new(bytes.as_slice(), header.file_size()).unwrap();
     assert_eq!(reader.header(), header);
     for row in rows {
-        assert_eq!(reader.read().unwrap(), Some(row));
+        assert_eq!(reader.read().unwrap(), Some(Record::Instruction(row)));
     }
     assert_eq!(reader.read().unwrap(), None);
 }
@@ -147,6 +147,39 @@ fn native_writer_rejects_bad_budgets_and_incomplete_cb_fetches() {
     let mut writer = Writer::new(Vec::new(), Model::Dmg, &rom(), 1).unwrap();
     writer.push(start).unwrap();
     assert!(writer.push(Instruction { ticks: 4, ..start }).is_err());
+}
+
+#[test]
+fn partial_record_write_cannot_be_retried_into_a_successful_trace() {
+    use std::io::{self, Write};
+
+    struct FailOnce(usize);
+    impl Write for FailOnce {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.0 == 0 {
+                self.0 = usize::MAX;
+                return Err(io::Error::other("interrupted capture"));
+            }
+            let n = self.0.min(bytes.len());
+            self.0 -= n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // The v1 header and only the first three bytes of the tick count fit.
+    let mut writer = Writer::new(FailOnce(45 + 3), Model::Dmg, &rom(), 1).unwrap();
+    let rows = expected(Model::Dmg);
+    assert_eq!(
+        writer.push(rows[0]).unwrap_err().to_string(),
+        "interrupted capture"
+    );
+    let retry = writer.push(rows[1]);
+    assert!(writer.finish().is_err());
+    assert!(retry.is_err());
 }
 
 #[test]
@@ -326,7 +359,8 @@ fn bus_format_rejects_mixed_and_invalid_traces() {
         &a[45 + 9 * 13..45 + 10 * 13],
         &[36, 0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0xf0, 2, 0]
     );
-    assert!(Reader::new(a.as_slice(), a.len() as u64).is_err());
+    let reader = TraceReader::new(a.as_slice(), a.len() as u64).unwrap();
+    assert_eq!(reader.header().format, Format::Bus);
     let instructions = trace(Model::Dmg, &bus_rom(), &expected(Model::Dmg));
     assert!(diff(&a, &instructions, &[], 2).contains("instruction and bus traces"));
     let prefix = bus_trace(Model::Dmg, &events()[..7]);

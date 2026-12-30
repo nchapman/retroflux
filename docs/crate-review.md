@@ -41,10 +41,21 @@ boundaries; this page records what to challenge and why.
    Keep replay identities, state bytes, AV and timing evidence distinct.
    Never use a synthetic demo as proof of gameplay or make a private run
    without authorization.
-5. **Close the row** with the disposition, evidence, affected consumers and
-   any limits. Record unfinished work explicitly. Review the diff, rerun
-   checks after fixes and follow [release pinning](releases.md). Don't commit
-   local overrides, unpublished pins, private paths, assets or captures.
+5. **Review each project.** Run the standard `review` tool separately in
+   every project with code changes. Include adapter, example, test and build
+   changes. Use the pass's starting revision in each repository so earlier
+   commits aren't missed. Follow [release pinning](releases.md): verify and
+   publish the SDK before pinning consumers. Never commit local overrides,
+   unpublished pins, private paths, assets or captures.
+6. **Review the whole crate pass.** Before closing each row, give a fresh
+   read-only agent the starting revisions, final diffs, intended behavior and
+   verification results across projects. Have it trace the contract from
+   producer to consumers, including unchanged callers, feature gates, pins
+   and unsupported paths. Ask what the individual reviews and tests missed.
+   This is in addition to the per-project reviews, not a substitute.
+7. **Close the row.** Triage both sets of findings, explain dismissals and
+   rerun affected checks after fixes. Record the decision, evidence, affected
+   consumers and any limits or unfinished work before moving on.
 
 ## Baseline and decisions
 
@@ -59,7 +70,7 @@ This is a source and dependency review, not a claim about all external users.
 | `seek` | Fold [verified native seeks](seeking.md) into `test-host`, which already owns the necessary dependencies. No direct port users, but a [GB investigation](investigate.md) used checkpoints to skip 1,200 steps. Use the same optional fixed clock at indexing, fresh load and after restore. Don't add an SDK dependency to `trace` or use checkpoints for cold benchmarks. |
 | `profile` | Fold [analysis and rendering](../apps/retroflux-lab/src/profile/analysis.rs) into Lab, the only application using them. Remove unused library wrappers; keep the profile CLI, capture budgets, JSON schemas and report assets. Core workers use `test-host::profile`, not the analyzer. |
 | `recording` | Keep the independent, verified file format. Lab, desktop, native tools, trace and export share it without depending on a test harness. `Replay::open` validates the file; the consumer still checks the expected content, controller layout and whether playback must start at step zero. |
-| `trace` | Keep optional core instrumentation and Lab readers together, independent of the SDK. GB uses SM83 observations, GB and NES use watches and GBA, NES and SNES use register reports. Don't import a checkpoint executor into those builds. |
+| `trace` | Keep optional core instrumentation and Lab readers together, independent of the SDK. GB uses SM83 observations. Four ports share register reports and seven have physical watches, including two fixture-only implementations. Keep checkpoint execution in `test-host`. |
 | `archive` | Keep decoding independent of the ABI loader. Remove the unused ZIP-only readers, not the exact-member resolver. The latter takes a verified name and size budget; GB also checks unselected ZIP names, so retain that stricter port policy. |
 | `test-host` | Keep the dev-only harness used by all nine. Remove the unconsumed timing shortcut tester and the two path-only route callbacks that discarded the expected member name and size budget. Keep v1 and positional sampling: existing workers still call them. |
 | `compare` | Keep normalization shared between native tools and Lab. Capture rumble only when selected, alongside AV timing; compare the first differing port and motor at a step boundary. No device mapping or output. [Lab](diff.md) still checks libretro negotiation; [native comparison](native-comparison.md) observes writes directly. |
@@ -90,6 +101,38 @@ the selected archive member, not the container, determines its identity.
 Boot probes require default controllers. GB's direct register replay now
 rejects both single-pad and explicit pins, like its workload reader.
 
+### Trace pass
+
+Keep `trace` independent of the SDK. All nine ports opt in; none includes it
+in the default normal/build graph. The core implements `ObservedEmulator`
+and a native caller supplies a watch to `NativeSession::step_observed`.
+This isn't a libretro import or export callback. Lab reads SM83 captures and
+timelines; the [actors example](../crates/retroflux-test-host/examples/actors.rs)
+exercises the timeline producer, not a port or an ABI adapter.
+
+| Port | Evidence and boundary |
+| --- | --- |
+| GB | SM83 instruction and bus streams, register rows and physical WRAM watches. A bank switch doesn't move a previously observed store. |
+| NES | CPU RAM mirrors share a watch. Register capture disables folded polling and bulk OAM DMA to preserve individual accesses. |
+| GBA, SNES | Register rows, not watches. GBA selects aligned byte lanes within its explicit I/O window; SNES folds banks and records DMA ports. |
+| Genesis, PSX, PICO-8 | System RAM watches on Genesis and PSX; a 16-bit RAM offset on PICO-8. Genesis also supports its display fixture. |
+| Dreamcast, Neo Geo | Display-byte watches on synthetic fixtures only, not game RAM coverage. |
+
+GBA, NES and SNES now share [scoped collection](execution-coverage.md#collect-register-evidence-in-a-diagnostic-build),
+not one global collector. GB and Lab pass rows directly. Removed the unused
+`execution::{Decoder, Decoded, Flow}` extension and the instruction-only
+`sm83::{Header, Reader}` wrappers. Use `TraceHeader` and `TraceReader` for
+validated records instead of reading individual raw records. No file layout
+changed. A partial SM83 output error now prevents subsequent publication
+through `finish`; a rejected record that wrote nothing can still be corrected.
+
+**Keep watches cold.** Run the GB and NES [watch tests](timelines.md#physical-byte-watch)
+with the two-step synthetic fixtures. Queries for steps 2, 1, 2 matched
+cold reports only when observing the full prefix. That's five observed
+steps plus two to build the index versus five cold. Starting at step 2
+instead lost both GB stores and restarted the NES store count even with
+the right final NES byte. A checkpoint doesn't contain observer history.
+
 ## Retained packages and follow-ups
 
 The source review covers all 42 original packages. The last column below
@@ -100,8 +143,6 @@ replacement can demonstrate the same coverage.
 
 ### Follow-ups for retained verification tools
 
-- `trace`: compare repeated GB and NES watch queries against cold replay
-  before adopting seeks.
 - `test-host`: compare profile windows in GB, NES, GBA, SNES, Genesis, PSX and
   PICO-8. Can one runner preserve fresh machines, pre-roll exclusion, sample
   symbols and shutdown behavior?

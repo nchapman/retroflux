@@ -1,6 +1,7 @@
 //! Sparse byte-register coverage. Callers bound the address space, resolve
 //! aliases and byte lanes, and decide which bus accesses to count. No events
 //! are retained. Counts saturate at `u64::MAX`; masks continue to accumulate.
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use serde::Serialize;
@@ -49,6 +50,58 @@ pub fn write<A: Ord>(rows: &mut Rows<A>, address: A, value: u8) {
     rows.entry(address).or_default().writes.observe(value);
 }
 
+/// Synchronous capture for bus hooks that don't take an explicit `Rows`.
+/// Keep a separate thread-local instance in each port, outside machine state.
+/// The port still decides which addresses and byte lanes to report.
+#[derive(Default)]
+pub struct Capture {
+    rows: RefCell<Option<Rows<u32>>>,
+}
+
+impl Capture {
+    pub const fn new() -> Self {
+        Self {
+            rows: RefCell::new(None),
+        }
+    }
+
+    /// Collect accesses during `run` only. Unwinding discards partial evidence.
+    ///
+    /// # Panics
+    /// Panics if another capture is already active on this instance.
+    pub fn run<T>(&self, run: impl FnOnce() -> T) -> (T, Rows<u32>) {
+        struct Reset<'a>(&'a Capture);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.rows.take();
+            }
+        }
+
+        assert!(!self.active(), "nested register capture");
+        self.rows.replace(Some(Rows::new()));
+        let _reset = Reset(self);
+        let result = run();
+        (result, self.rows.take().expect("capture active"))
+    }
+
+    /// Check before using a fast path that skips individual bus transactions.
+    pub fn active(&self) -> bool {
+        self.rows.borrow().is_some()
+    }
+
+    pub fn read(&self, address: u32, value: u8) {
+        if let Some(rows) = self.rows.borrow_mut().as_mut() {
+            read(rows, address, value);
+        }
+    }
+
+    pub fn write(&self, address: u32, value: u8) {
+        if let Some(rows) = self.rows.borrow_mut().as_mut() {
+            write(rows, address, value);
+        }
+    }
+}
+
 /// Add a capture to the total. Merging the same capture twice counts it twice.
 pub fn merge<A: Copy + Ord>(total: &mut Rows<A>, capture: &Rows<A>) {
     for (&address, row) in capture {
@@ -73,6 +126,49 @@ pub fn report<A: Copy + Into<u64>>(rows: &Rows<A>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captures_are_isolated_and_inactive_outside_the_scope() {
+        let a = Capture::new();
+        let b = Capture::new();
+        a.read(1, 0);
+        let ((result, other), rows) = a.run(|| {
+            assert!(a.active());
+            assert!(!b.active());
+            b.run(|| {
+                a.read(3, 0x81);
+                a.read(3, 0x01);
+                b.write(3, 0xff);
+                42
+            })
+        });
+        assert_eq!(result, 42);
+        assert_eq!(rows.len(), 1);
+        let access = rows[&3].reads;
+        assert_eq!(
+            (access.count, access.seen_zero, access.seen_one),
+            (2, 254, 129)
+        );
+        assert_eq!(rows[&3].writes.count, 0);
+        assert_eq!(other[&3].reads.count, 0);
+        assert_eq!(other[&3].writes.count, 1);
+        assert!(!a.active());
+        assert!(!b.active());
+    }
+
+    #[test]
+    fn nested_capture_panics_and_unwinding_discards_the_partial_run() {
+        let capture = Capture::new();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            capture.run(|| {
+                capture.write(1, 0xff);
+                capture.run(|| ());
+            })
+        }));
+        assert!(failed.is_err());
+        assert!(!capture.active());
+        assert!(capture.run(|| ()).1.is_empty());
+    }
 
     #[test]
     fn report_orders_observed_addresses_and_separates_directions() {

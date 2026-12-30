@@ -88,9 +88,9 @@ but not the unrelated DMA transfer. IDs are unique per component within
 the stream; keep them stable across compared runs. Windows may start or end
 mid-operation. The reader validates shape, not hardware truth or pairing.
 An instruction may supply 1–128 captured bytes at retirement or omit them.
-The optional [Decoder](../crates/retroflux-trace/src/execution.rs) takes
-captured bytes and port-specific context; don't guess the processor mode
-or use a live bus read to fill gaps. Static control flow isn't a taken branch.
+Disassemble only captured bytes with known processor context. Don't guess
+the mode or use a live bus read to fill gaps. Static control flow isn't a
+taken branch.
 
 `write` reports disposition (accepted, blocked, redirected, deferred or
 unknown), not storage. A `mutation` requires distinct observed bytes at the
@@ -113,8 +113,7 @@ Allocate an ID when the actor starts work. Retain it across yields until
 retirement, including any known storage effects. Don't reuse it after reset.
 Assign independent activity to autonomous devices even if their local ID
 happens to match. Emit the rate change at the switch on the common clock.
-Drop the activity filter to see rate and hardware events. A decoder is an
-optional native extension point, not a disassembler invoked by Lab.
+Drop the activity filter to see rate and hardware events.
 
 ## Physical byte watch
 
@@ -144,6 +143,21 @@ selected by Lab, pipe its JSON directly into the matching command:
 mise exec -- cargo run --release --locked --features trace --example watch -- 0 120
 # NES
 mise exec -- cargo run --release --locked --features watch --example watch -- 0 120
+```
+
+A [seek](seeking.md) verifies machine observations, not the history of a
+watch. Observing just the last step can miss an earlier change or restart
+the store index. For several increasing limits on one byte, keep observing
+from power-on and take a report at each limit. Don't reuse that watch
+after restoring a checkpoint or changing targets.
+
+Compare the full prefix and a one-step window with the ROM-free probes:
+
+```sh
+# GB
+cargo test --locked --features trace --example watch repeated_queries
+# NES
+cargo test --locked --features watch --example watch repeated_queries
 ```
 
 ## Native integration

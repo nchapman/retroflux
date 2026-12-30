@@ -52,7 +52,7 @@ impl Instruction {
     }
 
     /// Read one raw adapter record. An incomplete record is an error.
-    pub fn read_from(mut input: impl Read) -> io::Result<Self> {
+    fn read_from(mut input: impl Read) -> io::Result<Self> {
         let mut bytes = [0; INSTRUCTION_BYTES];
         input.read_exact(&mut bytes)?;
         let word = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
@@ -116,71 +116,6 @@ impl<W: Write> Writer<W> {
 
     pub fn finish(self) -> io::Result<W> {
         self.0.finish()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Header {
-    pub model: Model,
-    pub instructions: u32,
-    pub rom_hash: [u8; 32],
-}
-
-impl Header {
-    pub fn new(model: Model, rom: &[u8], instructions: u32) -> Self {
-        Self {
-            model,
-            instructions,
-            rom_hash: *blake3::hash(rom).as_bytes(),
-        }
-    }
-
-    fn trace_header(&self) -> TraceHeader {
-        TraceHeader {
-            format: Format::Instructions,
-            model: self.model,
-            count: self.instructions,
-            recording: None,
-            rom_hash: self.rom_hash,
-        }
-    }
-
-    pub fn file_size(&self) -> u64 {
-        self.trace_header().file_size()
-    }
-
-    pub fn write_to(&self, out: impl Write) -> io::Result<()> {
-        self.trace_header().write_to(out)
-    }
-}
-
-/// Instruction-only reader. Use [`TraceReader`] to accept either format.
-pub struct Reader<R>(TraceReader<R>);
-
-impl<R: Read> Reader<R> {
-    pub fn new(input: R, file_size: u64) -> io::Result<Self> {
-        let reader = TraceReader::new(input, file_size)?;
-        if reader.header.format != Format::Instructions || reader.header.recording.is_some() {
-            return Err(invalid("not an SM83 v1 instruction trace"));
-        }
-        Ok(Self(reader))
-    }
-
-    pub fn header(&self) -> Header {
-        let header = self.0.header;
-        Header {
-            model: header.model,
-            instructions: header.count,
-            rom_hash: header.rom_hash,
-        }
-    }
-
-    pub fn read(&mut self) -> io::Result<Option<Instruction>> {
-        match self.0.read()? {
-            Some(Record::Instruction(instruction)) => Ok(Some(instruction)),
-            Some(Record::Bus(_)) => unreachable!("checked instruction header"),
-            None => Ok(None),
-        }
     }
 }
 
@@ -341,6 +276,7 @@ impl Position {
 
 struct TraceWriter<W> {
     out: W,
+    failed: bool,
     header: TraceHeader,
     remaining: u32,
     position: Position,
@@ -351,6 +287,7 @@ impl<W: Write> TraceWriter<W> {
         header.write_to(&mut out)?;
         Ok(Self {
             out,
+            failed: false,
             header,
             remaining: header.count,
             position: Position::default(),
@@ -362,10 +299,16 @@ impl<W: Write> TraceWriter<W> {
     }
 
     fn push_frame(&mut self, frame: Option<u32>, record: Record) -> io::Result<()> {
+        if self.failed {
+            return Err(io::Error::other("previous trace write failed"));
+        }
         if self.remaining == 0 {
             return Err(invalid("trace budget exceeded"));
         }
         self.position.advance(&self.header, frame, record)?;
+        // Validation errors are recoverable, but a short write can leave a
+        // partial frame number or record in the stream.
+        self.failed = true;
         if let Some(step) = frame {
             self.out.write_all(&step.to_le_bytes())?;
         }
@@ -373,6 +316,7 @@ impl<W: Write> TraceWriter<W> {
             Record::Instruction(i) => i.write_to(&mut self.out)?,
             Record::Bus(e) => e.write_to(&mut self.out)?,
         }
+        self.failed = false;
         self.remaining -= 1;
         Ok(())
     }
