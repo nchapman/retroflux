@@ -56,7 +56,7 @@ A zero `state_bytes()` always means unsupported.
 | `StateSupport` | Native contexts | Contract |
 |---|---|---|
 | `Basic` (default) | `Normal` | Disk saves only. Export signals incomplete frame-sensitive state. |
-| `Serialized` | Also `SameInstance` and `SameBinary` | Complete local rewind/runahead snapshots. |
+| `Serialized` | Also `SameInstance` and `SameBinary` | Complete snapshots when the host requests a temporary context. |
 | `Deterministic` | Also `Rollback` | Corrected input replay across peers. Portable, pointer-free, big-endian integers on the wire. |
 
 `STATE_PORTABILITY` defaults to `Portable`. Declare `SameEndian`, `SamePlatform`
@@ -81,10 +81,32 @@ zero for unavailable contexts. Do not feed temporary states to normal restore.
 
 The [libretro ABI](../crates/retroflux-libretro-sys/libretro.h#L10013-L10043)
 forbids growing `retro_serialize_size` after load. The exporter reserves the
-largest layout throughout the load, zero-pads ordinary captures and accepts
-older unpadded normal snapshots. It queries the context for each save and
-restore. RetroArch [requests special contexts](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L7958-L8017)
-for [netplay checkpoints](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/network/netplay/netplay_frontend.c#L7758-L7770).
+largest layout throughout the load. For loads with temporary states it adds
+a versioned header identifying the context, machine size and storage layout.
+Ordinary captures zero-fill unused space. The exporter rejects a mismatched
+header before calling the core. Native snapshots don't have this wrapper.
+The 256 MiB export limit includes the header; if it won't fit, only ordinary
+states are available. Ordinary-only exports retain the raw machine format.
+Older unpadded machine states are accepted only as ordinary saves, unless
+indistinguishable from a truncated header for this layout. Untagged
+padded snapshots from the initial experimental format are ambiguous and
+must be regenerated.
+
+### RetroArch compatibility
+
+RetroArch 1.22.2 [normally requires Serialized for rewind and Deterministic
+for runahead](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/core_info.c#L2831-L2876).
+Eligibility does not tell you which context it actually requests:
+
+- [Rewind capture](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_save.c#L425-L469)
+  and [restore](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_save.c#L877)
+  use [ordinary states](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3149-L3179).
+  They rewind the machine but leave SDK-managed storage at its newer values.
+  Don't promise frame-exact rewind if gameplay depends on those bytes.
+- RetroArch [requests special contexts](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L7958-L8017)
+  for netplay checkpoints, but can also [forward an ordinary loaded state](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/network/netplay/netplay_frontend.c#L7799-L7840).
+  Loading disk saves during netplay is unsupported: the exporter rejects
+  those bytes as rollback states instead of restoring padding into saves.
 
 Before advertising deterministic support, run the native
 [corrected-input check](conformance.md#replay-corrected-inputs) on meaningful

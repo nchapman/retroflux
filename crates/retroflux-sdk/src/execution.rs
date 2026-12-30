@@ -65,7 +65,8 @@ pub enum StateSupport {
     /// Ordinary saves only. No promise of frame-exact replay.
     #[default]
     Basic,
-    /// Complete snapshots for local rewind and runahead.
+    /// Complete local snapshots in temporary contexts. A host that uses
+    /// `Normal` for rewind still leaves persistent storage untouched.
     Serialized,
     /// Also safe to replay across peers. Requires portable, deterministic states
     /// and big-endian integers in the rollback encoding. Verify before opting in.

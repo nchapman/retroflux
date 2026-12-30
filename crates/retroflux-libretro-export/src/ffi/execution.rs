@@ -4,7 +4,7 @@ use retroflux_sdk::{
     StateSupport, Throttle, ThrottleMode,
 };
 
-use super::{Callbacks, sys};
+use super::{Callbacks, states::StateFormat, sys};
 
 #[derive(Default)]
 pub(super) struct Queries {
@@ -141,10 +141,10 @@ impl Queries {
 impl Callbacks {
     /// libretro.h forbids retro_serialize_size from growing during a load.
     /// Reserve the complete temporary layout even for disk saves (zero padding).
-    pub fn register_states<E: Emulator>(&self, session: &NativeSession<E>) -> usize {
-        let size = session.state_bytes();
-        if size == 0 {
-            return 0;
+    pub fn register_states<E: Emulator>(&self, session: &NativeSession<E>) -> StateFormat {
+        let format = StateFormat::new(session);
+        if format.capacity == 0 {
+            return format;
         }
         let mut restrictions = match E::STATE_PORTABILITY {
             StatePortability::Portable => 0,
@@ -152,8 +152,7 @@ impl Callbacks {
             StatePortability::SameEndian => sys::RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT,
             StatePortability::SamePlatform => sys::RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT,
         };
-        let complete = session.state_bytes_for(StateContext::SameInstance);
-        if complete == 0 {
+        if !format.temporary() {
             restrictions |= sys::RETRO_SERIALIZATION_QUIRK_INCOMPLETE;
         }
         if restrictions != 0 {
@@ -172,10 +171,10 @@ impl Callbacks {
                 && (!accepted
                     || flags & u64::from(sys::RETRO_SERIALIZATION_QUIRK_SINGLE_SESSION) == 0)
             {
-                return 0;
+                return StateFormat::default();
             }
         }
-        size.max(complete)
+        format
     }
 
     pub fn performance_level(&self, mut level: u32) {

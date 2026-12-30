@@ -153,14 +153,19 @@ extern "C" fn sample(_: i16, _: i16) {
     AUDIO.set(AUDIO.get() + 1);
 }
 
-fn capture() -> [u8; 4] {
-    let mut bytes = [0xff; 4];
+fn capture() -> Vec<u8> {
+    // SAFETY: owner-thread query on the loaded machine.
+    let mut bytes = vec![0xff; unsafe { retro_serialize_size() }];
     // SAFETY: owner-thread query and disjoint output sized exactly as advertised.
     unsafe {
         assert_eq!(retro_serialize_size(), bytes.len());
         assert!(retro_serialize(bytes.as_mut_ptr().cast(), bytes.len()));
     }
     bytes
+}
+
+fn payload(state: &[u8]) -> &[u8] {
+    &state[state.len() - 4..]
 }
 
 #[test]
@@ -194,21 +199,70 @@ fn rollback_restores_storage_but_disk_saves_leave_it_alone() {
         retro_init();
         assert!(retro_load_game(ptr::null()));
         assert_eq!(LEVEL.get(), 3);
-        let disk = capture();
-        assert_eq!(disk, [0x34, 0x12, 0, 0]);
+        let contexts = [
+            sys::RETRO_SAVESTATE_CONTEXT_NORMAL,
+            sys::RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE,
+            sys::RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY,
+            sys::RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY,
+        ];
+        let states = contexts.map(|context| {
+            CONTEXT.set(context);
+            capture()
+        });
+        CONTEXT.set(contexts[0]);
+        let disk = &states[0];
+        assert!(states.iter().all(|bytes| bytes.len() == disk.len()));
         retro_run();
-        assert_eq!(capture(), [0x35, 0x12, 0, 0]);
+        for (source, snapshot) in contexts.iter().zip(&states) {
+            for dest in contexts {
+                if dest != *source {
+                    CONTEXT.set(dest);
+                    assert!(
+                        !retro_unserialize(snapshot.as_ptr().cast(), snapshot.len()),
+                        "accepted context {source} as {dest}"
+                    );
+                    CONTEXT.set(contexts[3]);
+                    assert_eq!(payload(&capture()), [0x12, 0x35, 0x35, 1]);
+                }
+            }
+        }
+        CONTEXT.set(contexts[0]);
+        assert_eq!(payload(&capture()), [0x35, 0x12, 0, 0]);
+        assert_eq!(payload(disk), [0x34, 0x12, 0, 0]);
+        assert!(!retro_unserialize(disk.as_ptr().cast(), Clock::STATE_BYTES));
+        let legacy = [0x34_u8, 0x12];
+        assert!(retro_unserialize(legacy.as_ptr().cast(), legacy.len()));
+        // Returning to the same point via a temporary restore also rolls
+        // back storage. Ordinary rewind, as in RetroArch 1.22.2, does not.
+        CONTEXT.set(contexts[1]);
+        assert!(retro_unserialize(
+            states[1].as_ptr().cast(),
+            states[1].len()
+        ));
+        assert_eq!(capture(), states[1]);
+        retro_run();
+        CONTEXT.set(contexts[0]);
         assert!(retro_unserialize(disk.as_ptr().cast(), disk.len()));
         CONTEXT.set(sys::RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY);
-        assert_eq!(capture(), [0x34, 0x12, 0x35, 1]);
+        assert_eq!(payload(&capture()), [0x34, 0x12, 0x35, 1]);
         CONTEXT.set(sys::RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY);
-        assert_eq!(capture(), [0x12, 0x34, 0x35, 1]);
+        assert_eq!(payload(&capture()), [0x12, 0x34, 0x35, 1]);
+        assert!(!retro_unserialize(legacy.as_ptr().cast(), legacy.len()));
+        assert!(!retro_unserialize(original.as_ptr().cast(), original.len()));
+        let original = &states[3];
+        let mut invalid = original.clone();
+        invalid[8] ^= 1; // version
+        assert!(!retro_unserialize(invalid.as_ptr().cast(), invalid.len()));
+        invalid.clone_from(original);
+        invalid[12] ^= 1; // machine size
+        assert!(!retro_unserialize(invalid.as_ptr().cast(), invalid.len()));
+        assert_eq!(payload(&capture()), [0x12, 0x34, 0x35, 1]);
         assert!(retro_unserialize(original.as_ptr().cast(), original.len()));
-        assert_eq!(capture(), original);
+        assert_eq!(&capture(), original);
         PHASE.set(sys::RETRO_EXECUTION_PHASE_REPLAY);
         MASK.set(0);
         retro_run();
-        assert_eq!(capture(), [0x12, 0x35, 0x35, 1]);
+        assert_eq!(payload(&capture()), [0x12, 0x35, 0x35, 1]);
         assert_eq!(
             LAST.get(),
             Execution {
@@ -223,13 +277,13 @@ fn rollback_restores_storage_but_disk_saves_leave_it_alone() {
                 netplay_client: Some(0),
             }
         );
-        assert_eq!((VIDEO.get(), AUDIO.get(), MESSAGES.get()), (1, 1, 1));
+        assert_eq!((VIDEO.get(), AUDIO.get(), MESSAGES.get()), (2, 2, 2));
         PHASE.set(sys::RETRO_EXECUTION_PHASE_SPECULATIVE);
         MASK.set(sys::RETRO_AV_ENABLE_VIDEO);
         STOP.set(true);
         retro_run();
         assert!(!SHUTDOWN.get());
-        assert_eq!((VIDEO.get(), AUDIO.get(), MESSAGES.get()), (2, 1, 1));
+        assert_eq!((VIDEO.get(), AUDIO.get(), MESSAGES.get()), (3, 2, 2));
         assert!(retro_unserialize(original.as_ptr().cast(), original.len()));
         retro_unload_game();
 
@@ -241,7 +295,7 @@ fn rollback_restores_storage_but_disk_saves_leave_it_alone() {
         MASK.set(0);
         assert!(retro_load_game(ptr::null()));
         retro_run();
-        assert_eq!((VIDEO.get(), AUDIO.get()), (3, 2));
+        assert_eq!((VIDEO.get(), AUDIO.get()), (4, 3));
         retro_run();
         assert_eq!(CLIENT_QUERIES.get(), 1);
         retro_unload_game();

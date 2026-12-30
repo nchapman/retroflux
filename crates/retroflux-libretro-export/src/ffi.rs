@@ -31,6 +31,7 @@ mod firmware;
 mod hardware;
 mod memory;
 mod metadata;
+mod states;
 mod subsystem;
 use callbacks::Callbacks;
 
@@ -80,7 +81,7 @@ enum Load<'a> {
 
 struct Machine<E> {
     queries: execution::Queries,
-    state_capacity: usize,
+    states: states::StateFormat,
     memory_map: memory::MemoryMap,
     system: Observation,
     video: Observation,
@@ -116,7 +117,7 @@ impl<E: Emulator> Machine<E> {
             geometry,
             memory_map,
             queries: execution::Queries::default(),
-            state_capacity: 0,
+            states: states::StateFormat::default(),
             last_pitch: Cell::new(None),
             session,
             #[cfg(feature = "oracle")]
@@ -505,7 +506,7 @@ impl<E: Emulator> Export<E> {
             if self.failed.load(Relaxed) {
                 return false;
             }
-            machine.state_capacity = state.callbacks.register_states(&machine.session);
+            machine.states = state.callbacks.register_states(&machine.session);
             state.callbacks.negotiate_rumble();
             if self.failed.load(Relaxed) {
                 state.callbacks.release_rumble();
@@ -699,7 +700,7 @@ impl<E: Emulator> Export<E> {
             state
                 .machine
                 .as_ref()
-                .map_or(0, |machine| machine.state_capacity)
+                .map_or(0, |machine| machine.states.capacity)
         })
     }
 
@@ -711,7 +712,7 @@ impl<E: Emulator> Export<E> {
             let Some(machine) = &mut state.machine else {
                 return false;
             };
-            let size = machine.state_capacity;
+            let size = machine.states.capacity;
             if data.is_null() || size == 0 || len < size || len > isize::MAX as usize {
                 return false;
             }
@@ -723,10 +724,13 @@ impl<E: Emulator> Export<E> {
             };
             let context = machine.queries.state_context(&state.callbacks);
             let used = machine.session.state_bytes_for(context);
+            let Some(payload) = machine.states.output(context, bytes) else {
+                return false;
+            };
             used != 0
                 && machine
                     .session
-                    .serialize_for(context, &mut bytes[..used])
+                    .serialize_for(context, &mut payload[..used])
                     .is_ok()
         })
     }
@@ -739,18 +743,24 @@ impl<E: Emulator> Export<E> {
             let Some(machine) = &mut state.machine else {
                 return false;
             };
-            if data.is_null() || machine.state_capacity == 0 || machine.session.is_shutdown() {
+            if data.is_null() || machine.states.capacity == 0 || machine.session.is_shutdown() {
                 return false;
             }
             let context = machine.queries.state_context(&state.callbacks);
             let used = machine.session.state_bytes_for(context);
-            // Also accept ordinary saves written before opting into temporary states.
-            if used == 0 || (len != machine.state_capacity && len != used) {
+            if used == 0 || !machine.states.accepts_size(len) {
                 return false;
             }
             // SAFETY: checked length, byte alignment, immutable per contract.
-            let bytes = unsafe { std::slice::from_raw_parts(data.cast(), used) };
-            if machine.session.unserialize_for(context, bytes).is_err() {
+            let bytes = unsafe { std::slice::from_raw_parts(data.cast(), len) };
+            let Some(payload) = machine.states.input(context, bytes) else {
+                return false;
+            };
+            if machine
+                .session
+                .unserialize_for(context, &payload[..used])
+                .is_err()
+            {
                 if machine.session.is_failed() {
                     self.failed.store(true, Relaxed);
                 }
