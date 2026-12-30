@@ -34,7 +34,8 @@ class RegressionTests(unittest.TestCase):
                 regressions.validate_split(gameplay, boot)
                 self.assertEqual(gameplay, regressions.portable(gameplay, True))
                 self.assertEqual(boot, regressions.portable(boot, False))
-                self.assertEqual(boot['frames'], 900 if system == 'ng' else 600)
+                frames = {'ng': 900, 'psx': 900, 'dc': 1200}.get(system, 600)
+                self.assertEqual(boot['frames'], frames)
                 if system == 'ng':
                     self.assertEqual(len(boot['cases']), 112)
                     self.assertEqual(set(boot['firmware']), {'neogeo.zip'})
@@ -49,6 +50,23 @@ class RegressionTests(unittest.TestCase):
                     hashes[row['id']] = regressions.checksum(source / row['recording'])
                 self.assertEqual(hashes, pins['recordings_sha256'])
                 self.assertEqual(len(set(hashes.values())), len(picks))
+
+    def test_disc_samples_cover_distinct_titles_with_the_expected_bios_and_cpu(self):
+        for system, firmware in [('psx', {'scph5501.bin'}), ('dc', set())]:
+            with self.subTest(system=system):
+                source = ROOT / 'regressions' / system
+                gameplay = regressions.read(source / 'gameplay.json')
+                boot = regressions.read(source / 'boot.json')
+                self.assertEqual(len(gameplay['cases']), 40)
+                self.assertEqual(len(boot['cases']), 60)
+                self.assertEqual(set(boot.get('firmware', {})), firmware)
+                titles = set()
+                for row in gameplay['cases'] + boot['cases']:
+                    disc = Path(row['content'])
+                    self.assertEqual(disc.suffix, '.chd')
+                    titles.add(disc.stem.split(' (')[0].casefold())
+                self.assertEqual(len(titles), 100)
+                self.assertEqual(regressions.CANDIDATE_OPTIONS[system], (f'retroflux_{system}_cpu=interpreter',))
 
     def test_boot_only_promotion_and_restore_never_launch_gameplay(self):
         with TemporaryDirectory() as temp:

@@ -1,0 +1,202 @@
+[
+  {
+    "id": "crash-bandicoot",
+    "game": "Crash Bandicoot (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "ridge-racer",
+    "game": "Ridge Racer (USA)",
+    "genre": "Racing"
+  },
+  {
+    "id": "metal-slug-x",
+    "game": "Metal Slug X (USA)",
+    "genre": "Action"
+  },
+  {
+    "id": "tony-hawk-2",
+    "game": "Tony Hawk's Pro Skater 2 (USA)",
+    "genre": "Sports"
+  },
+  {
+    "id": "spyro-the-dragon",
+    "game": "Spyro the Dragon (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "doom",
+    "game": "Doom (USA) (Rev 1)",
+    "genre": "First-person shooter"
+  },
+  {
+    "id": "twisted-metal-2",
+    "game": "Twisted Metal 2 (USA)",
+    "genre": "Vehicular combat"
+  },
+  {
+    "id": "rayman",
+    "game": "Rayman (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "einhander",
+    "game": "Einhander (USA)",
+    "genre": "Shoot em up"
+  },
+  {
+    "id": "frogger",
+    "game": "Frogger (USA)",
+    "genre": "Arcade"
+  },
+  {
+    "id": "wipeout-xl",
+    "game": "Wipeout XL (USA)",
+    "genre": "Racing"
+  },
+  {
+    "id": "mortal-kombat-trilogy",
+    "game": "Mortal Kombat Trilogy (USA) (Rev 1)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "mega-man-x4",
+    "game": "Mega Man X4 (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "marvel-vs-capcom",
+    "game": "Marvel vs. Capcom - Clash of Super Heroes (USA)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "crash-bandicoot-2",
+    "game": "Crash Bandicoot 2 - Cortex Strikes Back (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "bust-a-move-2",
+    "game": "Bust-A-Move 2 - Arcade Edition (USA)",
+    "genre": "Puzzle"
+  },
+  {
+    "id": "bloody-roar-2",
+    "game": "Bloody Roar II (USA)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "rampage-world-tour",
+    "game": "Rampage - World Tour (USA)",
+    "genre": "Arcade"
+  },
+  {
+    "id": "quake-2",
+    "game": "Quake II (USA)",
+    "genre": "First-person shooter"
+  },
+  {
+    "id": "tekken-2",
+    "game": "Tekken 2 (USA) (Rev 1)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "fighting-force",
+    "game": "Fighting Force (USA) (Rev 2)",
+    "genre": "Beat em up"
+  },
+  {
+    "id": "pac-man-world",
+    "game": "Pac-Man World - 20th Anniversary (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "darkstalkers-3",
+    "game": "Darkstalkers 3 (USA)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "hydro-thunder",
+    "game": "Hydro Thunder (USA)",
+    "genre": "Racing"
+  },
+  {
+    "id": "jumping-flash",
+    "game": "Jumping Flash! (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "intelligent-qube",
+    "game": "I.Q - Intelligent Qube (USA)",
+    "genre": "Puzzle"
+  },
+  {
+    "id": "duke-nukem-total-meltdown",
+    "game": "Duke Nukem - Total Meltdown (USA)",
+    "genre": "First-person shooter"
+  },
+  {
+    "id": "croc",
+    "game": "Croc - Legend of the Gobbos (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "mega-man-8",
+    "game": "Mega Man 8 (USA)",
+    "genre": "Platformer"
+  },
+  {
+    "id": "guilty-gear",
+    "game": "Guilty Gear (USA) (Rev 1)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "mr-driller",
+    "game": "Mr. Driller (USA)",
+    "genre": "Puzzle"
+  },
+  {
+    "id": "rollcage",
+    "game": "Rollcage (USA)",
+    "genre": "Racing"
+  },
+  {
+    "id": "battle-arena-toshinden",
+    "game": "Battle Arena Toshinden (USA)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "x-men-vs-street-fighter",
+    "game": "X-Men vs. Street Fighter (USA)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "thunder-force-5",
+    "game": "Thunder Force V - Perfect System (USA)",
+    "genre": "Shoot em up"
+  },
+  {
+    "id": "twisted-metal",
+    "game": "Twisted Metal (USA)",
+    "genre": "Vehicular combat"
+  },
+  {
+    "id": "tetris-plus",
+    "game": "Tetris Plus (USA)",
+    "genre": "Puzzle"
+  },
+  {
+    "id": "wwf-wrestlemania-arcade",
+    "game": "WWF WrestleMania - The Arcade Game (USA)",
+    "genre": "Sports"
+  },
+  {
+    "id": "darkstalkers",
+    "game": "Darkstalkers - The Night Warriors (USA)",
+    "genre": "Fighting"
+  },
+  {
+    "id": "r-types",
+    "game": "R-Types (USA)",
+    "genre": "Shoot em up"
+  }
+]

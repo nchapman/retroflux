@@ -2,10 +2,10 @@
 
 Use a Git checkout of Retroflux, not a release archive. Under `regressions/`,
 we keep fresh AI gameplay recordings with reviewed events, neutral boot plans
-for the remaining titles, and compact reference fingerprints. A boot-only set
+for other titles, and compact reference fingerprints. A boot-only set
 has just `boot.json` and `baseline.json`; it makes no gameplay claim.
-No model, previous workspace or emulator project checkout is required. These are compatibility tests, not a requirement that a port already
-matches every game.
+No model, previous workspace or emulator project checkout is required. These
+are compatibility tests, not a requirement that a port already matches every game.
 
 ## Run against a port
 
@@ -18,6 +18,8 @@ builds were macOS arm64:
 | System | Reference | SHA-256 |
 | --- | --- | --- |
 | ng | FBNeo-RTC-20180601 88e7f4a5 | `f3f431af71d1b5146498ea911cac12df4b09d6975c3b3f9e4915b890d9dd9b64` |
+| psx | Beetle PSX 0.9.44.1 0e58788 | `534feef47358eeff193f8c257c0140b306120b52f9f5a5633af40e1ca4f98986` |
+| dc | Flycast 6c979875 (HLE) | `cef171b09dc5e45f9780a05b89efbd8640058bbd408a7779fbfdfc9c2af915b6` |
 | nes | FCEUmm (SVN) fb919fb | `f6a5441013fe5a807e8ad97273e3d980660f44aa632bd6af2079dfd392521fe8` |
 | snes | Snes9x 1.63 af870e0 | `f8176c8eb3df1a3bf7a537413e16f13d812227af4bfc8107f7868e427330293a` |
 | gb, gbc | Gambatte c0d68b5 | `fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1` |
@@ -40,6 +42,27 @@ The candidate must advertise `block_extract = true` to receive whole ZIPs.
 The export at SDK revision `b849c518` always sets it to false, so builds using
 that export can stop before frame zero with `no matching archive member`.
 This is a blocked comparison, not a gameplay difference.
+
+For **large disc systems**, use a sample of 40 reviewed games and 60 other
+boot titles for now. Do not scan the whole library or infer a compatibility
+rate from the sample. Only the CHDs named in `gameplay.json` and `boot.json`
+are needed. A fast local copy avoids repeated reads over the network.
+
+- PlayStation (`psx`): US discs, 900-frame boots. Pass
+  `--firmware "scph5501.bin=$BIOS"` on both commands below. The recordings
+  pin P1 device 1 and P2 device 0 explicitly. A candidate that only labels
+  digital buttons without advertising those ports blocks at controller
+  selection, even if its default pad is digital. This does not affect boots.
+  For new campaigns that need descriptor-only cores, use the `psx` default
+  (`--single-pad`) rather than explicit controller IDs.
+- Dreamcast (`dc`): 1,200-frame boots. The pinned Flycast build uses its
+  built-in BIOS. Do not supply external firmware.
+
+Both comparisons use the port's interpreter. The boot samples use ascending
+boot IDs (derived from the filename hash) among the discs already scanned,
+skipping gameplay titles, repeated titles and later discs. Candidate outcomes
+are not selection criteria. These samples are not random across the library:
+the scans reached F on PlayStation and M on Dreamcast.
 
 Restore once per system into a new directory. This links the library as `roms/`,
 copies the inputs and replays the reference to reconstruct private per-frame
@@ -89,6 +112,8 @@ and four GBA cases. The Daigassou DS expansion cartridge failed at frame zero;
 Rockman EXE 4.5, Boktai 2 and Shin Bokura no Taiyou produced inconsistent
 results across cold reference runs. Five Neo Geo sets (`bakatono`, `irrmaze`,
 `janshin`, `mahretsu`, `minasan`) stopped at frame zero in the reference worker.
+Four sampled Dreamcast boots differed between cold reference runs: Chicken Run,
+Harusame Youbi, Heisei Mahjong-sou and Love Hina - Smile Again.
 Use the [diff tools](diff.md) to investigate a mismatch. Do not treat an
 existing candidate failure as the expected output.
 

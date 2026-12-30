@@ -195,6 +195,8 @@ _USA = 'retroflux_genesis_region=usa'
 CANDIDATE_OPTIONS = {
     'nes': ('retroflux_nes_audio=reference',),
     'ng': ('retroflux_ng_clock=verification',),
+    'psx': ('retroflux_psx_cpu=interpreter',),
+    'dc': ('retroflux_dc_cpu=interpreter',),
     'snes': (), 'gb': (), 'gbc': (), 'gba': (),
     'segapico': ('retroflux_genesis_system=pico', 'retroflux_genesis_audio_filter=disabled'),
     'genesis': (_USA, 'retroflux_genesis_audio_filter=disabled'),

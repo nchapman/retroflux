@@ -1,0 +1,313 @@
+{
+  "version": 1,
+  "frames": 900,
+  "reference_options": [
+    "beetle_psx_cpu_freq_scale=100%",
+    "beetle_psx_enable_8mb_ram=disabled",
+    "beetle_psx_gpu_overclock=1x(native)",
+    "beetle_psx_gte_overclock=disabled",
+    "beetle_psx_cd_access_method=sync",
+    "beetle_psx_cd_fastload=2x(native)",
+    "beetle_psx_skip_bios=disabled",
+    "beetle_psx_override_bios=disabled",
+    "beetle_psx_region=ntsc-u",
+    "beetle_psx_internal_resolution=1x(native)",
+    "beetle_psx_dither_mode=1x(native)",
+    "beetle_psx_pgxp_mode=disabled",
+    "beetle_psx_pgxp_2d_tol=disabled",
+    "beetle_psx_pgxp_nclip=disabled",
+    "beetle_psx_pgxp_texture=disabled",
+    "beetle_psx_pgxp_depth_buffer=disabled",
+    "beetle_psx_display_internal_fps=disabled",
+    "beetle_psx_display_osd=enabled",
+    "beetle_psx_analog_calibration=disabled",
+    "beetle_psx_analog_toggle=disabled",
+    "beetle_psx_analog_toggle_combo=l1+r1+select",
+    "beetle_psx_analog_toggle_hold=1",
+    "beetle_psx_enable_multitap_port1=disabled",
+    "beetle_psx_enable_multitap_port2=disabled",
+    "beetle_psx_gun_input_mode=lightgun",
+    "beetle_psx_gun_cursor=cross",
+    "beetle_psx_crosshair_color_p1=red",
+    "beetle_psx_crosshair_color_p2=blue",
+    "beetle_psx_mouse_sensitivity=100%",
+    "beetle_psx_negcon_response=linear",
+    "beetle_psx_negcon_deadzone=0%",
+    "beetle_psx_use_mednafen_memcard0_method=libretro",
+    "beetle_psx_enable_memcard1=disabled",
+    "beetle_psx_shared_memory_cards=disabled",
+    "beetle_psx_memcard_left_index=0",
+    "beetle_psx_memcard_right_index=1",
+    "beetle_psx_line_render=disabled",
+    "beetle_psx_widescreen_hint=disabled",
+    "beetle_psx_widescreen_mode_type=auto",
+    "beetle_psx_spu_silent_voice=disabled",
+    "beetle_psx_cpu_dynarec=disabled",
+    "beetle_psx_dynarec_invalidate=full",
+    "beetle_psx_dynarec_op_cycles=2",
+    "beetle_psx_dynarec_eventcycles=128",
+    "beetle_psx_dynarec_spu_samples=1",
+    "beetle_psx_dynarec_spgp_opt=disabled",
+    "beetle_psx_compatibility_settings=enabled",
+    "beetle_psx_core_timing_fps=auto_toggle",
+    "beetle_psx_deinterlacer=weave",
+    "beetle_psx_frame_duping=disabled",
+    "beetle_psx_pal_video_timing_override=disabled",
+    "beetle_psx_aspect_ratio=corrected",
+    "beetle_psx_crop_overscan=smart",
+    "beetle_psx_image_crop=disabled",
+    "beetle_psx_image_offset=disabled",
+    "beetle_psx_initial_scanline=0",
+    "beetle_psx_last_scanline=239",
+    "beetle_psx_initial_scanline_pal=0",
+    "beetle_psx_last_scanline_pal=287"
+  ],
+  "cases": [
+    {
+      "id": "boot-00b0acb317811204c54f",
+      "content": "roms/Ballblazer Champions (USA).chd"
+    },
+    {
+      "id": "boot-00e5bb3229eebbfb176a",
+      "content": "roms/Cool Boarders (USA).chd"
+    },
+    {
+      "id": "boot-01ea9257dee1cb4067d3",
+      "content": "roms/Casper (USA).chd"
+    },
+    {
+      "id": "boot-01fb744b67847be33dcb",
+      "content": "roms/E.T. the Extra-Terrestrial - Interplanetary Mission (USA).chd"
+    },
+    {
+      "id": "boot-028b62d7b1e5a93ceede",
+      "content": "roms/Descent Maximum (USA).chd"
+    },
+    {
+      "id": "boot-029a3014ae75ed8bf413",
+      "content": "roms/Beast Wars - Transformers (USA).chd"
+    },
+    {
+      "id": "boot-033d0b01ee4cee54d17d",
+      "content": "roms/Backyard Soccer (USA).chd"
+    },
+    {
+      "id": "boot-034392f0ec1510de5378",
+      "content": "roms/Ford Truck Mania (USA).chd"
+    },
+    {
+      "id": "boot-03eedf291ee2b4c0165d",
+      "content": "roms/Disney's Tarzan (USA).chd"
+    },
+    {
+      "id": "boot-0526e2e16d02d165986c",
+      "content": "roms/Arcade's Greatest Hits - The Atari Collection 2 (USA).chd"
+    },
+    {
+      "id": "boot-0644b5be65322cd1f091",
+      "content": "roms/Digimon World 3 (USA).chd"
+    },
+    {
+      "id": "boot-07767739da2084eae6d7",
+      "content": "roms/Chessmaster II (USA).chd"
+    },
+    {
+      "id": "boot-078f686eea644032d52d",
+      "content": "roms/Family Feud (USA).chd"
+    },
+    {
+      "id": "boot-07f7437d93a57c277ca9",
+      "content": "roms/Baldies (USA).chd"
+    },
+    {
+      "id": "boot-099d571490843196bdcd",
+      "content": "roms/Final Doom (USA).chd"
+    },
+    {
+      "id": "boot-0aa2e1443d0d86267fd7",
+      "content": "roms/Ballistic (USA).chd"
+    },
+    {
+      "id": "boot-0cab8923713cfe2ea427",
+      "content": "roms/Big League Slugger Baseball (USA).chd"
+    },
+    {
+      "id": "boot-0cb68987cc4bf5169250",
+      "content": "roms/BattleSport (USA).chd"
+    },
+    {
+      "id": "boot-0d3bd00e6c76ffa8ec18",
+      "content": "roms/American Pool (USA).chd"
+    },
+    {
+      "id": "boot-0db4cb0ad5ccff8bc38b",
+      "content": "roms/Barbie - Gotta Have Games (USA).chd"
+    },
+    {
+      "id": "boot-0e9d6b906bfa01ac2614",
+      "content": "roms/FIFA - Road to World Cup 98 (USA) (En,Fr,De,Es,Nl,Sv).chd"
+    },
+    {
+      "id": "boot-0eeac8060e677d100830",
+      "content": "roms/Dragon Ball Z - Ultimate Battle 22 (USA).chd"
+    },
+    {
+      "id": "boot-0f2752d4779a3fca306e",
+      "content": "roms/Bottom of the 9th (USA).chd"
+    },
+    {
+      "id": "boot-0f4d92e0e84f2764ade8",
+      "content": "roms/Extreme Pinball (USA).chd"
+    },
+    {
+      "id": "boot-105e72ccdcb6573ba7e5",
+      "content": "roms/Arc the Lad Collection - Arc the Lad (USA).chd"
+    },
+    {
+      "id": "boot-107d05f7eceafda0b10c",
+      "content": "roms/Broken Sword - The Shadow of the Templars (USA).chd"
+    },
+    {
+      "id": "boot-1171a0c2a34735fc2e29",
+      "content": "roms/Alone in the Dark - One-Eyed Jack's Revenge (USA).chd"
+    },
+    {
+      "id": "boot-1300f60a41f76aefeac2",
+      "content": "roms/Bust A Groove (USA).chd"
+    },
+    {
+      "id": "boot-1365c2f2f308527bf976",
+      "content": "roms/Broken Sword II - The Smoking Mirror (USA).chd"
+    },
+    {
+      "id": "boot-13cc407a048fbc7e3883",
+      "content": "roms/FIFA 2000 - Major League Soccer (USA) (En,De,Es,Nl,Sv).chd"
+    },
+    {
+      "id": "boot-13e3acd2bb8101704d4f",
+      "content": "roms/Dragon Valor (USA) (Disc 1).chd"
+    },
+    {
+      "id": "boot-15a79c6e626356ef1560",
+      "content": "roms/Aces of the Air (USA).chd"
+    },
+    {
+      "id": "boot-16765fee5495258a0bc6",
+      "content": "roms/Army Men - Air Attack 2 (USA, Canada).chd"
+    },
+    {
+      "id": "boot-1798b3935c396dd01ebc",
+      "content": "roms/All-Star Slammin' D-Ball (USA).chd"
+    },
+    {
+      "id": "boot-17e797b372f28a598c24",
+      "content": "roms/Chrono Cross (USA, Canada) (Disc 1).chd"
+    },
+    {
+      "id": "boot-18b1ea16d7c59ece68bb",
+      "content": "roms/Breakout (USA).chd"
+    },
+    {
+      "id": "boot-19ea21aa1279750061f5",
+      "content": "roms/Fisherman's Bait 2 - Big Ol' Bass (USA).chd"
+    },
+    {
+      "id": "boot-19fb53184755ec454214",
+      "content": "roms/Animaniacs - Ten Pin Alley (USA).chd"
+    },
+    {
+      "id": "boot-1a3c52baf33b5ba5c9c6",
+      "content": "roms/Army Men - Air Attack (USA).chd"
+    },
+    {
+      "id": "boot-1a7b786c95af17f6a087",
+      "content": "roms/Epidemic (USA).chd"
+    },
+    {
+      "id": "boot-1a972f6d100c67e04680",
+      "content": "roms/Digimon World 2 (USA).chd"
+    },
+    {
+      "id": "boot-1ac0b10d4258128e705f",
+      "content": "roms/Beyblade (USA).chd"
+    },
+    {
+      "id": "boot-1b3bd6e6ce501a33186d",
+      "content": "roms/Army Men - World War - Final Front (USA).chd"
+    },
+    {
+      "id": "boot-1c16e6f2b5fc1da36670",
+      "content": "roms/Floating Runner - Quest for the 7 Crystals (USA).chd"
+    },
+    {
+      "id": "boot-1c9dc821f912fccd919a",
+      "content": "roms/Bob the Builder - Can We Fix It (USA).chd"
+    },
+    {
+      "id": "boot-1cf36b936bd4c72ae8f9",
+      "content": "roms/Diablo (USA) (En,Fr,De,Sv).chd"
+    },
+    {
+      "id": "boot-1d00a0e86058c0936f26",
+      "content": "roms/Fox Hunt (USA) (Disc 1).chd"
+    },
+    {
+      "id": "boot-1d706ab8dbbd51a8597d",
+      "content": "roms/F1 Racing Championship (USA) (En,Fr).chd"
+    },
+    {
+      "id": "boot-1d8843f4f054b4a3b873",
+      "content": "roms/Formula 1 98 (USA, Canada) (En,Fr,De,Es,It,Fi).chd"
+    },
+    {
+      "id": "boot-1f3d47e21043fd0afc72",
+      "content": "roms/Bottom of the 9th '97 (USA).chd"
+    },
+    {
+      "id": "boot-20074d01fc434d9663ee",
+      "content": "roms/CyberSled (USA).chd"
+    },
+    {
+      "id": "boot-21562386e21f79a3aa97",
+      "content": "roms/Blasto (USA).chd"
+    },
+    {
+      "id": "boot-22585f7be3b33b125aad",
+      "content": "roms/Caesars Palace II (USA).chd"
+    },
+    {
+      "id": "boot-23a98e6d16503ccee0da",
+      "content": "roms/Dukes of Hazzard, The - Racing for Home (USA) (Rev 1).chd"
+    },
+    {
+      "id": "boot-25082d4c0b54967e4644",
+      "content": "roms/College Slam (USA).chd"
+    },
+    {
+      "id": "boot-2511a32d062485cbceca",
+      "content": "roms/David Beckham Soccer (USA).chd"
+    },
+    {
+      "id": "boot-25a2e47321b16f376616",
+      "content": "roms/Final Fantasy Chronicles - Chrono Trigger (USA) (Rev 1).chd"
+    },
+    {
+      "id": "boot-25b9190cd5478708d187",
+      "content": "roms/Destruction Derby 2 (USA, Canada).chd"
+    },
+    {
+      "id": "boot-2679148487e43f235afb",
+      "content": "roms/Dead in the Water (USA).chd"
+    },
+    {
+      "id": "boot-27cb862143dd6e7f86d7",
+      "content": "roms/Eternal Eyes (USA).chd"
+    }
+  ],
+  "firmware": {
+    "scph5501.bin": {
+      "size": 524288,
+      "blake3": "94a80b1cd85aee38cfbea069f5591cbf65b09374c0075d35dbc49580c01a1805"
+    }
+  }
+}

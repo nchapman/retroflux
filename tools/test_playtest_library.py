@@ -147,7 +147,7 @@ class LibraryTests(unittest.TestCase):
             ('gb', 100, 'super-mario-land'), ('gbc', 100, 'tetris-dx'),
             ('gba', 100, 'sonic-advance'), ('genesis', 100, 'sonic-md'),
             ('sms', 60, 'alex-kidd'), ('gg', 60, 'sonic-gg'), ('sg1000', 40, 'star-jacker'),
-            ('ng', 40, 'mslug'),
+            ('ng', 40, 'mslug'), ('psx', 40, 'crash-bandicoot'), ('dc', 40, 'gunbird-2'),
         ]:
             with self.subTest(system=system):
                 path = Path(__file__).with_name(f'{system}-playtests.json')
