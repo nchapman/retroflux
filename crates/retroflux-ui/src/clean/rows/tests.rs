@@ -135,16 +135,19 @@ fn only_the_destination_has_a_chevron_on_both_sides_of_the_accent() {
     for style in [Style::Pause, Style::Library] {
         let (moving, settled) = slide(style, |screen, state| {
             screen.list(state, 2, |i| {
-                let row = Row::new(["Resume", "Settings"][i], i);
-                if style == Style::Pause {
-                    row
-                } else {
-                    row.trailing(Trailing::Chevron)
-                }
+                Row::new(["Resume", "Settings"][i], i).trailing(Trailing::Chevron)
             });
         });
         assert_slices(&moving, &settled, [0, 1]);
     }
+}
+
+#[test]
+fn selecting_a_pause_action_does_not_add_a_navigation_chevron() {
+    let (moving, settled) = slide(Style::Pause, |screen, state| {
+        screen.list(state, 2, |i| Row::new(["Resume", "Reset"][i], i));
+    });
+    assert_slices(&moving, &settled, [0, 0]);
 }
 
 #[test]

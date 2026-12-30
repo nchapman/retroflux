@@ -204,6 +204,11 @@ impl<C: Control> GameScreen<C> {
             }
             self.slot = std::mem::take(&mut status.slot);
             self.undo = status.undo;
+            if let (Some(menu), Some(request)) = (&mut self.menu, status.menu_load)
+                && menu.finish_load(request, status.loaded)
+            {
+                self.resume();
+            }
             if let Some(menu) = &mut self.menu {
                 menu.slot = self.slot.clone();
                 menu.set_undo(self.undo);

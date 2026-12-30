@@ -2,7 +2,9 @@
 
 Open the pause menu and select **Frame Advance**. Each new press or tap runs
 one frame with neutral game input. Holding the confirm button does not repeat the
-action. The pause menu stays open over the latest game image. Use **Resume**
+action. The pause menu stays open over the latest game image. **Step 1**,
+**Step 2**, and so on count completed steps during this pause, even when the
+core repeats the picture. Use **Resume**
 or close the menu to play again. This is a shared menu action, not a new
 host-specific shortcut.
 
@@ -18,10 +20,11 @@ host-specific shortcut.
   for space in a retained stream. The core sees frame-stepping throttle at
   rate zero, not the fast-forward speed saved for resume. The negotiated
   device sample rate and the user's mute preference are independent of this.
-- Confirmed **Reset** and successful **Load State** retire the old live image
-  without running the core. The backdrop stays blank until a new frame is
-  available. The slot card rereads the saved thumbnail, not the backdrop;
-  advancing does not overwrite a save. Loading during play does not pause it.
+- Confirmed **Reset** queues a reset before resuming play. **Load State**
+  resumes play only after the worker reports success. On failure the menu
+  stays open so you can try another slot. Both operations retire the old
+  image on success; the next normal frame supplies the new picture.
+  Loading during play does not pause it.
 - A fast-forward toggle issued while paused has no effect. A toggle already
   active before pause survives resume. Pausing clears momentary fast-forward,
   and releases are accepted even if the menu or a focus change intervenes.
@@ -37,8 +40,9 @@ uses a press edge and can enter pause from play (`runloop.c:6583–6593`). It
 can also run a short burst for paused fast-forward (`runloop.c:6497–6507`)
 and count down runs before pausing again (`runloop.c:7522–7528`). Its paused
 load and reset paths request one and eight runs respectively
-(`retroarch.c:3397–3403,3456–3461`). Retroflux deliberately runs **zero**
-frames for these operations. Only an explicit advance or resume moves time.
+(`retroarch.c:3397–3403,3456–3461`). Its menu can request resume after
+load (`menu/cbs/menu_cbs_ok.c:4834–4842`). Retroflux resumes after a
+successful menu load or confirmed reset without hidden refresh steps.
 
 ## Verification
 

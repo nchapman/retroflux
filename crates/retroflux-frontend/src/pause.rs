@@ -128,6 +128,7 @@ pub struct Menu {
     settings: Option<Arc<Snapshot>>,
     player: usize,
     confirming: Option<Action>,
+    pending_load: Option<usize>,
     picker: Option<ListState>,
     pub slot: Slot,
     undo: Option<Undo>,
@@ -178,7 +179,6 @@ impl Action {
     fn confirmation(&self) -> Option<&'static str> {
         match self {
             Self::Reset => Some("Reset?"),
-            Self::Quit => Some("Quit Game?"),
             Self::Edit(Edit::Restore) => Some("Restore Defaults?"),
             _ => None,
         }
@@ -226,6 +226,7 @@ impl Menu {
             settings: None,
             player: 0,
             confirming: None,
+            pending_load: None,
             picker: None,
             slot: Slot::default(),
             undo: None,
@@ -439,7 +440,16 @@ impl Menu {
         None
     }
 
-    /// Only explicit resume returns control to gameplay.
+    /// A reply can arrive after a retry, another action or a new pause.
+    pub(crate) fn finish_load(&mut self, request: usize, loaded: bool) -> bool {
+        if self.pending_load != Some(request) {
+            return false;
+        }
+        self.pending_load = None;
+        loaded
+    }
+
+    /// Resume immediately for Resume and confirmed Reset. Load waits for the worker.
     pub fn dispatch(&mut self, code: Key, repeat: bool, mut command: impl FnMut(Command)) -> bool {
         self.invalidate_frame();
         let selecting = self.selecting_slot();
@@ -447,12 +457,25 @@ impl Menu {
             self.step_slot(code == Key::Right, &mut command);
             return false;
         }
-        match self.key(code, repeat) {
+        let action = self.key(code, repeat);
+        if action.is_some() {
+            self.pending_load = None;
+        }
+        match action {
             Some(Action::Resume) => return true,
             Some(Action::Advance) => command(Command::Advance),
-            Some(Action::Reset) => command(Command::Reset),
+            Some(Action::Reset) => {
+                command(Command::Reset);
+                return true;
+            }
             Some(Action::Save) => command(Command::Save),
-            Some(Action::Load) => command(Command::Load),
+            Some(Action::Load) => {
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                static NEXT_LOAD: AtomicUsize = AtomicUsize::new(0);
+                let request = NEXT_LOAD.fetch_add(1, Ordering::Relaxed);
+                self.pending_load = Some(request);
+                command(Command::LoadFromMenu(request));
+            }
             Some(Action::Undo) => command(Command::Undo),
             Some(Action::Quit) => command(Command::Quit),
             Some(Action::ChangeDisc(index)) => command(Command::ChangeDisc(index)),

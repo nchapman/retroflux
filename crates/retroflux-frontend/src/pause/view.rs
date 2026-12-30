@@ -7,17 +7,15 @@ impl Row {
     fn clean(&self, index: usize, selected: bool) -> CleanRow<'_, Hit> {
         let row = CleanRow::new(self.label.as_str(), Hit::Row(index));
         match &self.target {
-            Target::Run(Action::Resume) => row.icon(Icon::Play).trailing(Trailing::Chevron),
-            Target::Run(Action::Save) => row.icon(Icon::Save).trailing(Trailing::Chevron),
-            Target::Run(Action::Load) => row.icon(Icon::Load).trailing(Trailing::Chevron),
-            Target::Run(Action::Undo) => row.icon(Icon::Back).trailing(Trailing::Chevron),
-            Target::Run(Action::Advance) => row.icon(Icon::Clock).trailing(Trailing::Chevron),
-            Target::Run(Action::Reset) => row.icon(Icon::Reset).trailing(Trailing::Chevron),
-            Target::Run(Action::Quit) => row.icon(Icon::Quit).trailing(Trailing::Chevron),
+            Target::Run(Action::Resume) => row.icon(Icon::Play),
+            Target::Run(Action::Save) => row.icon(Icon::Save),
+            Target::Run(Action::Load) => row.icon(Icon::Load),
+            Target::Run(Action::Undo) => row.icon(Icon::Back),
+            Target::Run(Action::Advance) => row.icon(Icon::Clock),
+            Target::Run(Action::Reset) => row.icon(Icon::Reset),
+            Target::Run(Action::Quit) => row.icon(Icon::Quit),
             Target::Open(Page::Frontend) => row.icon(Icon::Settings).trailing(Trailing::Chevron),
-            Target::Open(_) | Target::Run(Action::Edit(_)) if selected => {
-                row.trailing(Trailing::Chevron)
-            }
+            Target::Open(_) if selected => row.trailing(Trailing::Chevron),
             Target::Empty if !self.value.is_empty() => {
                 row.trailing(Trailing::Value(self.value.as_str().into()))
             }

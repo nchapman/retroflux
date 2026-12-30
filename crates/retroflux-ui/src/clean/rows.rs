@@ -213,9 +213,6 @@ impl<M> Screen<'_, M> {
             (icon, bounds)
         });
         let (control, mut value) = match &row.trailing {
-            Trailing::None if selected && self.style == Style::Pause => {
-                (Control::Icon(Icon::Chevron, end - em), 1.45 * em)
-            }
             Trailing::Chevron if selected || self.style == Style::Settings => {
                 (Control::Icon(Icon::Chevron, end - em * 0.86), 1.45 * em)
             }

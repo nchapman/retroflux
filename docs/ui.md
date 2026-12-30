@@ -76,17 +76,19 @@ On Linux, Clean shows the same battery gauge in the library, pause menu and
 settings when the host reports a system battery through sysfs. A plus means
 charging. Hosts without a reading show only the clock.
 
-Choose **Frame Advance** in the pause menu to run one muted step and
-stay paused. [Paused reset and load](frontend-stepping.md) don't run extra
-frames to generate a picture.
+Choose **Frame Advance** to run one muted step and stay paused. The
+[step count](frontend-stepping.md) changes even when the picture doesn't.
+Confirm **Reset** to restart and resume play. **Quit Game** returns to
+the library without a confirmation prompt.
 
 While **Save State** or **Load State** is highlighted, use Left and Right
 to choose a slot. The preview shows the selected number.
 An empty slot and a save without a preview have different labels.
 With a pointer, tap a state row to select it, then use the arrows or tap a
 dot on the preview card to change slots. Tap the selected row or **Select**
-to save or load. The [undo row](library.md#launch-games) appears after either one. Swipe
-vertically on a long settings list to page through it.
+to save or load. A successful load resumes play. If you picked the wrong
+slot, reopen the menu for [Undo Load State](library.md#launch-games).
+Swipe vertically on a long settings list to page through it.
 
 ## In-game options
 

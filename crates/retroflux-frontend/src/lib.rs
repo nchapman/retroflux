@@ -73,6 +73,8 @@ pub enum Command {
     Reset,
     Save,
     Load,
+    /// Load and echo the request ID in `Status::menu_load`, even on refusal.
+    LoadFromMenu(usize),
     /// Take back the last save or load, or repeat it.
     Undo,
     Slot(bool),
@@ -95,6 +97,8 @@ pub struct Status {
     pub slot: preview::Slot,
     pub undo: Option<Undo>,
     pub loaded: bool,
+    /// Which menu load completed. `loaded` reports whether it succeeded.
+    pub menu_load: Option<usize>,
     pub indicator: Option<&'static str>,
     pub message: String,
 }

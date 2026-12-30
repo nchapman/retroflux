@@ -84,7 +84,7 @@ impl Portal {
         {
             let now = Instant::now();
             // Never resume a paused core just to animate an exit. Changing
-            // battery RAM after confirming quit would change what is saved.
+            // battery RAM after choosing quit would change what is saved.
             *self = Self::Moving {
                 effect,
                 direction: Direction::Quit,

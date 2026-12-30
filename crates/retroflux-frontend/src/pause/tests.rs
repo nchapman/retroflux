@@ -511,9 +511,7 @@ fn slot_commands_invalidate_stale_previews_and_reset_requires_confirmation() {
         (Right, Some(Command::Slot(true))),
         (Accept, Some(Command::Save)),
         (Down, None),
-        (Accept, Some(Command::Load)),
         (Last, None),
-        (Accept, None),
         (Accept, Some(Command::Quit)),
         (First, None),
         (Down, Some(Command::Preview)),
@@ -535,7 +533,7 @@ fn slot_commands_invalidate_stale_previews_and_reset_requires_confirmation() {
     enter(&mut menu, &[Last, Up]);
     assert!(!menu.dispatch(Accept, false, |c| commands.push(c)));
     assert!(commands.is_empty());
-    assert!(!menu.dispatch(Accept, false, |c| commands.push(c)));
+    assert!(menu.dispatch(Accept, false, |c| commands.push(c)));
     assert_eq!(commands, [Command::Reset]);
 }
 
@@ -556,23 +554,25 @@ fn sound_is_a_switch_but_scaling_opens_a_picker() {
 }
 
 #[test]
-fn quit_confirmation_owns_input_and_cancel_keeps_the_selected_action() {
+fn reset_confirmation_owns_input_and_cancel_keeps_the_selected_action() {
     let mut menu = options();
-    enter(&mut menu, &[Back, Last]);
+    enter(&mut menu, &[Back, Last, Up]);
     let (x, y) = point(&menu, Hit::Row(0));
     enter(&mut menu, &[Accept, Up, First, PageDown]);
-    assert_eq!(menu.confirming, Some(Action::Quit));
+    assert_eq!(menu.confirming, Some(Action::Reset));
     let frame = menu.frame.as_ref().unwrap();
     assert_eq!(frame.hit_test(x, y), None, "Resume must not be tappable");
     assert!(matches!(frame.confirm(), Some(Hit::Key(Back | Accept))));
     assert_eq!(menu.key(Accept, true), None);
     assert_eq!(tap(&mut menu, Hit::Key(Back)), (false, vec![]));
-    assert_eq!(menu.panel.selected().unwrap().label, "Quit Game");
-    assert_eq!(tap(&mut menu, Hit::Row(6)), (false, vec![]));
-    assert_eq!(
-        tap(&mut menu, Hit::Key(Accept)),
-        (false, vec![Command::Quit])
-    );
+    assert_eq!(menu.panel.selected().unwrap().label, "Reset");
+}
+
+#[test]
+fn tapping_quit_stops_without_confirmation_or_resume() {
+    let mut menu = options();
+    enter(&mut menu, &[Back]);
+    assert_eq!(tap(&mut menu, Hit::Row(6)), (false, vec![Command::Quit]));
 }
 
 #[test]
@@ -691,8 +691,30 @@ fn tapping_a_slot_previews_before_saving_and_changing_slots() {
     }
     assert_eq!(tap(&mut menu, Hit::Row(1)), (false, vec![Command::Save]));
     assert_eq!(tap(&mut menu, Hit::Row(2)), (false, vec![]));
-    assert_eq!(tap(&mut menu, Hit::Row(2)), (false, vec![Command::Load]));
+    let (resume, commands) = tap(&mut menu, Hit::Row(2));
+    assert!(!resume);
+    assert!(matches!(commands.as_slice(), [Command::LoadFromMenu(_)]));
     assert_eq!(tap(&mut menu, Hit::Key(Back)), (true, vec![]));
+}
+
+#[test]
+fn only_the_latest_load_can_resume_and_quit_cancels_it() {
+    let mut menu = options();
+    enter(&mut menu, &[Back, Up]);
+    let mut load = || {
+        let (false, commands) = tap(&mut menu, Hit::Row(2)) else {
+            panic!("resumed before the load completed");
+        };
+        let [Command::LoadFromMenu(request)] = commands[..] else {
+            panic!("expected a load request");
+        };
+        request
+    };
+    let first = load();
+    let second = load();
+    assert!(!menu.finish_load(first, true));
+    assert_eq!(tap(&mut menu, Hit::Row(6)), (false, vec![Command::Quit]));
+    assert!(!menu.finish_load(second, true));
 }
 
 #[test]
@@ -724,7 +746,7 @@ fn touch_reset_requires_confirmation_and_ignores_cancelled_presses() {
     assert_eq!(tap(&mut menu, Hit::Row(5)), (false, vec![]));
     assert_eq!(
         tap(&mut menu, Hit::Key(Accept)),
-        (false, vec![Command::Reset])
+        (true, vec![Command::Reset])
     );
 }
 

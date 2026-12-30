@@ -162,6 +162,7 @@ impl Actions {
         let paused = player.state() == State::Paused;
         let reset = action == Command::Reset;
         let mut loaded = false;
+        let mut menu_load = None;
         let number = self.slot.number;
         let message = match action {
             Command::Quit => unreachable!("quit is queued as stop"),
@@ -222,6 +223,10 @@ impl Actions {
                     format!("State slot {}", self.slot.number)
                 }
             }
+            Command::LoadFromMenu(request) => {
+                menu_load = Some(request);
+                self.state(Command::Load, session, player, input, &mut loaded)?
+            }
             Command::Preview | Command::Save | Command::Load | Command::Undo => {
                 self.state(action, session, player, input, &mut loaded)?
             }
@@ -240,6 +245,7 @@ impl Actions {
         Ok(Status {
             message,
             loaded,
+            menu_load,
             ..self.snapshot(paused)
         })
     }

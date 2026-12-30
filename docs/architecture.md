@@ -166,7 +166,7 @@ before returning to the same library selection.
 [Clean](ui.md#compose-a-clean-screen) supplies the default stock and pause
 components. During a library handoff, the frontend keeps a fixed menu display
 list and composites it over video. The [portal](../crates/retroflux-frontend/src/game/portal.rs)
-doesn't run the core. Launch takes new publications. Confirmed quit keeps the
+doesn't run the core. Launch takes new publications. **Quit Game** keeps the
 session paused until the transition ends or is interrupted, so it cannot
 advance battery RAM just to animate the return.
 

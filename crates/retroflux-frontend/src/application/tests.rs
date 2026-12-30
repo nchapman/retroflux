@@ -436,7 +436,7 @@ fn launch_composites_fresh_publications_and_quit_does_not_resume_or_flash_pause(
     app.input(Event::Back);
     app.draw(&mut surface, size, || {}).unwrap();
     let screen = app.game().unwrap();
-    for key in [Key::Up, Key::Accept, Key::Accept] {
+    for key in [Key::Up, Key::Accept] {
         screen.key(key, false)
     }
     app.draw(&mut surface, size, || {}).unwrap();
@@ -740,7 +740,64 @@ fn persistent_indicator_yields_to_the_pause_menu_and_returns_on_resume() {
 }
 
 #[test]
-fn paused_load_keeps_shortcuts_blocked_until_explicit_resume() {
+fn menu_load_resumes_only_after_success_on_every_host() {
+    for platform in [
+        Platform::Desktop,
+        Platform::Android,
+        Platform::TrimuiBrick,
+        Platform::Rg40xxV,
+        Platform::MiyooMini,
+    ] {
+        let (_video, frames) = frame_channel();
+        let mut screen =
+            GameScreen::new(platform, "Test".into(), frames, None, Recorder::default());
+        let mut surface = Surface::default();
+        let size = (640, 480);
+        screen.key(Key::Toggle, false);
+        screen.draw(&mut surface, size, || {}).unwrap();
+        for key in [Key::Down, Key::Down, Key::Accept] {
+            screen.key(key, false);
+        }
+        let [Command::Preview, Command::LoadFromMenu(first)] = screen.control.actions[..] else {
+            panic!("expected a preview and menu load");
+        };
+        screen.control.status = Some(Status {
+            menu_load: Some(first),
+            message: "Load failed slot 0".into(),
+            ..Status::default()
+        });
+        screen.draw(&mut surface, size, || {}).unwrap();
+        assert!(screen.menu_open());
+        assert_eq!(screen.control.paused, [true]);
+
+        // A later restore (such as Undo) isn't a successful retry.
+        screen.control.status = Some(Status {
+            loaded: true,
+            ..Status::default()
+        });
+        screen.draw(&mut surface, size, || {}).unwrap();
+        assert!(screen.menu_open());
+
+        screen.key(Key::Accept, false);
+        let Command::LoadFromMenu(retry) = screen.control.actions[2] else {
+            panic!("expected another menu load");
+        };
+        assert_ne!(first, retry);
+        assert!(screen.menu_open());
+        screen.control.status = Some(Status {
+            menu_load: Some(retry),
+            loaded: true,
+            undo: Some(crate::Undo::Load),
+            ..Status::default()
+        });
+        screen.draw(&mut surface, size, || {}).unwrap();
+        assert!(!screen.menu_open());
+        assert_eq!(screen.control.paused, [true, false]);
+    }
+}
+
+#[test]
+fn unrelated_load_notice_keeps_shortcuts_blocked_until_explicit_resume() {
     use pad::Input;
 
     let (mut app, _) = running_game();

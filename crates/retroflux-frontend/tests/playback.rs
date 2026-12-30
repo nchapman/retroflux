@@ -284,8 +284,13 @@ fn options_and_slots_survive_relaunch_and_battery_is_checkpointed_on_pause() {
         assert_eq!(settings.front.fast, 4);
         assert_eq!(settings.options[0].value, expected);
         // Games with identical content still keep separate slots.
-        game.screen().unwrap().control.command(Command::Load);
-        assert_eq!(next(&mut game, &wakes).loaded, saved);
+        game.screen()
+            .unwrap()
+            .control
+            .command(Command::LoadFromMenu(17));
+        let status = next(&mut game, &wakes);
+        assert_eq!(status.menu_load, Some(17));
+        assert_eq!(status.loaded, saved);
         game.finish().unwrap();
     }
 }
@@ -1274,9 +1279,11 @@ fn rapid_advances_use_the_stepping_clock_and_stop_on_failure() {
         assert!(game.finish().is_err());
         assert!(!files(&dir.0, &rom).ram_path().exists());
     } else {
-        // The second run repeats the image; it still gets its own acknowledgement.
-        for _ in 0..2 {
-            assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+        // The second run repeats the image; it still gets visible feedback.
+        for step in 1..=2 {
+            let status = next(&mut game, &wakes);
+            assert_eq!(status.indicator, Some("Paused"));
+            assert_eq!(status.message, format!("Step {step}"));
         }
         assert!(game.menu_open() && !game.running());
         game.finish().unwrap();
