@@ -19,16 +19,17 @@
 
 mod probe;
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::marker::PhantomData;
 
 pub use retroflux_compare::Channel;
 use retroflux_compare::{capture::Capture, difference};
-use retroflux_core::{Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session};
+use retroflux_core::{MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session};
 pub use retroflux_recording::Frame;
 use retroflux_sdk::{
-    Content, CoreError, Emulator, Execution, ExecutionPhase, NativeSession, ObservedEmulator,
-    StateContext, StateSupport, Step,
+    Content, CoreError, Emulator, Execution, ExecutionPhase, LiveMemory, MemoryLayout,
+    NativeSession, ObservedEmulator, StateContext, StateSupport, Step,
 };
 
 /// The expected machine immediately after reset, before replaying the suffix.
@@ -49,7 +50,7 @@ pub struct Checks<'a, E> {
     options: &'a [(&'a str, &'a str)],
     firmware: &'a [(&'a str, &'a [u8])],
     memory: &'a [Channel],
-    state: bool,
+    state: Option<StateContext>,
     emulator: PhantomData<E>,
 }
 
@@ -61,7 +62,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
             options: &[],
             firmware: &[],
             memory: &[],
-            state: false,
+            state: None,
             emulator: PhantomData,
         }
     }
@@ -90,13 +91,13 @@ impl<'a, E: Emulator> Checks<'a, E> {
     /// Additionally require identical serialized machine bytes at every boundary.
     /// Select only for formats with deterministic serialization.
     pub fn with_state(mut self) -> Self {
-        self.state = true;
+        self.state = Some(StateContext::Normal);
         self
     }
 
     /// Compare two independent power-on runs, including selected memory checks.
     pub fn cold(&self) -> Result<(), CoreError> {
-        self.run("cold", None, NativeSession::step)
+        self.run("cold", None, Machine::step)
     }
 
     /// Compare normal stepping against diagnostic execution with this observer.
@@ -105,24 +106,22 @@ impl<'a, E: Emulator> Checks<'a, E> {
     where
         E: ObservedEmulator<O>,
     {
-        self.run("observed", None, |session, host| {
-            session.step_observed(host, observer)
+        self.run("observed", None, |machine, input, _| {
+            machine
+                .session
+                .step_observed(&mut machine.capture.host(input), observer)
         })
     }
 
     /// Reset after `at` inputs and test the declared expectation and remaining route.
     pub fn reset(&self, at: usize, expected: Reset) -> Result<(), CoreError> {
-        self.run(
-            "reset",
-            Some((at, Change::Reset(expected))),
-            NativeSession::step,
-        )
+        self.run("reset", Some((at, Change::Reset(expected))), Machine::step)
     }
 
     /// Resume a fresh load from machine, battery and RTC snapshots taken after
     /// `at` inputs. Compare against uninterrupted execution through the suffix.
     pub fn restore(&self, at: usize) -> Result<(), CoreError> {
-        self.run("restore", Some((at, Change::Restore)), NativeSession::step)
+        self.run("restore", Some((at, Change::Restore)), Machine::step)
     }
 
     /// Run `predicted` after `at` inputs, then restore the other session's
@@ -145,7 +144,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
         self.run(
             "rollback",
             Some((at, Change::Rollback(predicted))),
-            NativeSession::step,
+            Machine::step,
         )
     }
 
@@ -159,7 +158,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
         self.run(
             "restore_with_newer_persistence",
             Some((at, Change::Rewind(newer))),
-            NativeSession::step,
+            Machine::step,
         )
     }
 
@@ -171,30 +170,47 @@ impl<'a, E: Emulator> Checks<'a, E> {
         at: usize,
         corrupt: impl FnOnce(&mut [u8]),
     ) -> Result<(), CoreError> {
+        self.rejects_corruption_for(at, StateContext::Normal, corrupt)
+    }
+
+    /// As [`Self::rejects_corruption`], using the selected encoding throughout.
+    /// The edit sees only machine bytes, not SDK-managed persistence.
+    pub fn rejects_corruption_for(
+        &self,
+        at: usize,
+        context: StateContext,
+        corrupt: impl FnOnce(&mut [u8]),
+    ) -> Result<(), CoreError> {
         if at >= self.frames.len() {
             return Err("rejects_corruption: need at least one input after the edit".into());
         }
-        let mut edit = probe::Edit {
-            at,
-            completed: 0,
-            corrupt: Some(corrupt),
-            memory: self.memory,
-        };
-        Checks::<probe::Probe<E>>::new(self.content, self.frames)
+        let mut checks = Checks::<probe::Probe<E>>::new(self.content, self.frames)
             .options(self.options)
             .firmware(self.firmware)
-            .memory(self.memory)
-            .with_state()
-            .run("rejects_corruption", None, |session, host| {
-                session.step_observed(host, &mut edit)
-            })
+            .memory(self.memory);
+        checks.state = Some(context);
+        let mut corrupt = Some(corrupt);
+        checks.run("rejects_corruption", None, |machine, input, completed| {
+            if completed != at {
+                return machine.step(input, completed);
+            }
+            let mut edit = probe::Edit {
+                context,
+                corrupt: corrupt.take(),
+                views: &machine.views,
+            };
+            machine
+                .session
+                .step_observed(&mut machine.capture.host(input), &mut edit)
+                .map_err(|e| format!("after frame {at}: {e}").into())
+        })
     }
 
     fn run(
         &self,
         name: &str,
         change: Option<(usize, Change<'_>)>,
-        mut step: impl FnMut(&mut NativeSession<E>, &mut Host<'_>) -> Result<Step, CoreError>,
+        mut step: impl FnMut(&mut Machine<E>, &mut Frame, usize) -> Result<Step, CoreError>,
     ) -> Result<(), CoreError> {
         if self.frames.is_empty() || change.is_some_and(|(at, _)| at >= self.frames.len()) {
             return Err(
@@ -228,20 +244,19 @@ impl<'a, E: Emulator> Checks<'a, E> {
                 left.session
                     .step(&mut left.capture.host(&mut input))
                     .map_err(|e| format!("{name} frame {frame} reference: {e}"))?;
-                let mut host = right.capture.host(&mut input);
                 if replay
                     .as_ref()
                     .is_some_and(|window| window.contains(&(frame - 1)))
                 {
                     right.session.step_in(
-                        &mut host,
+                        &mut right.capture.host(&mut input),
                         Execution {
                             phase: ExecutionPhase::Replay,
                             ..Execution::default()
                         },
                     )
                 } else {
-                    step(&mut right.session, &mut host)
+                    step(&mut right, &mut input, frame - 1)
                 }
                 .map_err(|e| format!("{name} frame {frame} candidate: {e}"))?;
             }
@@ -272,7 +287,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
     ) -> Result<(), CoreError> {
         match action {
             Change::Rollback(predicted) => {
-                let state = left.rollback_state()?;
+                let state = left.state_for(StateContext::Rollback)?;
                 // Discard predicted presentations, including the image a repeat would use.
                 let mut capture = right.capture.clone();
                 for (i, mut input) in predicted.iter().copied().enumerate() {
@@ -281,6 +296,9 @@ impl<'a, E: Emulator> Checks<'a, E> {
                     right
                         .session
                         .step(&mut capture.host(&mut input))
+                        .map_err(|e| format!("prediction frame {frame}: {e}"))?;
+                    right
+                        .verify_views()
                         .map_err(|e| format!("prediction frame {frame}: {e}"))?;
                     capture
                         .finish()
@@ -308,6 +326,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
                     right.capture.begin();
                     right.session.step(&mut right.capture.host(&mut input))?;
                     right.capture.finish()?;
+                    right.verify_views()?;
                     if right.session.is_shutdown() {
                         return Err(format!("shutdown advancing to frame {}", index + 1).into());
                     }
@@ -356,14 +375,13 @@ impl<'a, E: Emulator> Checks<'a, E> {
         )?;
         equal(Channel::Video, a.video, b.video)?;
         equal(Channel::Audio, a.audio, b.audio)?;
-        for &channel in self.memory {
-            if matches!(channel, Channel::System | Channel::Vram) {
-                let reference = left.view(channel)?;
-                let candidate = right.view(channel)?;
-                equal(channel, reference, candidate)?;
-                // An extra read on one side also tests for effects on later steps.
-                equal(channel, candidate, right.view(channel)?)?;
-            }
+        for (reference, candidate) in left.views.iter().zip(&right.views) {
+            let channel = reference.channel;
+            let a = reference.read(&left.session)?;
+            let b = candidate.read(&right.session)?;
+            equal(channel, &a, &b)?;
+            // An extra read on one side also tests for effects on later steps.
+            equal(channel, &b, &candidate.read(&right.session)?)?;
         }
         for (channel, a, b) in [
             (
@@ -381,10 +399,13 @@ impl<'a, E: Emulator> Checks<'a, E> {
             }
         }
         if rollback {
-            equal_state(&left.rollback_state()?, &right.rollback_state()?)?;
+            equal_state(
+                &left.state_for(StateContext::Rollback)?,
+                &right.state_for(StateContext::Rollback)?,
+            )?;
         }
-        if self.state {
-            equal_state(&left.state()?, &right.state()?)?;
+        if let Some(context) = self.state {
+            equal_state(&left.state_for(context)?, &right.state_for(context)?)?;
         }
         Ok(())
     }
@@ -401,7 +422,7 @@ enum Change<'a> {
 struct Machine<E> {
     session: NativeSession<E>,
     capture: Capture,
-    sizes: [usize; 2],
+    views: Vec<View>,
 }
 
 impl<E: Emulator> Machine<E> {
@@ -416,40 +437,28 @@ impl<E: Emulator> Machine<E> {
         if !mode.is_valid() || !capture.host(&mut Frame::default()).av.configure(mode) {
             return Err("invalid initial AV mode".into());
         }
-        let mut sizes = [0; 2];
-        if checks.memory.contains(&Channel::System) {
-            sizes[0] = session.system_ram().len();
-        }
-        if checks.memory.contains(&Channel::Vram) {
-            sizes[1] = session.video_ram().len();
+        let mut views = Vec::new();
+        for &channel in checks.memory {
+            if matches!(channel, Channel::System | Channel::Vram) {
+                views.push(View::load(&session, channel)?);
+            }
         }
         Ok(Self {
             session,
             capture,
-            sizes,
+            views,
         })
     }
 
-    fn view(&self, channel: Channel) -> Result<&[u8], CoreError> {
-        let (bytes, size) = match channel {
-            Channel::System => (self.session.system_ram(), self.sizes[0]),
-            Channel::Vram => (self.session.video_ram(), self.sizes[1]),
-            _ => unreachable!(),
-        };
-        if size == 0 {
-            return Err(format!("{channel:?} unavailable at load").into());
+    fn step(&mut self, input: &mut Frame, _: usize) -> Result<Step, CoreError> {
+        self.session.step(&mut self.capture.host(input))
+    }
+
+    fn verify_views(&self) -> Result<(), CoreError> {
+        for view in &self.views {
+            view.read(&self.session)?;
         }
-        if size > 16 * 1024 * 1024 {
-            return Err(format!("{channel:?} exceeds 16 MiB").into());
-        }
-        if bytes.len() != size {
-            return Err(format!(
-                "{channel:?} changed length ({size} at load, {} now)",
-                bytes.len()
-            )
-            .into());
-        }
-        Ok(bytes)
+        Ok(())
     }
 
     fn state(&mut self) -> Result<Vec<u8>, CoreError> {
@@ -457,14 +466,15 @@ impl<E: Emulator> Machine<E> {
             .capture_state(&mut self.capture.host(&mut Frame::default()))
     }
 
-    fn rollback_state(&self) -> Result<Vec<u8>, CoreError> {
-        let size = self.session.state_bytes_for(StateContext::Rollback);
-        if !(1..=MAX_STATE_BYTES).contains(&size) {
-            return Err("rollback state unavailable or oversized".into());
+    fn state_for(&self, context: StateContext) -> Result<Vec<u8>, CoreError> {
+        let size = self.session.state_bytes_for(context);
+        if size == 0 && context != StateContext::Normal {
+            return Err(format!("{context:?} state unavailable or oversized")
+                .to_lowercase()
+                .into());
         }
         let mut bytes = vec![0; size];
-        self.session
-            .serialize_for(StateContext::Rollback, &mut bytes)?;
+        self.session.serialize_for(context, &mut bytes)?;
         Ok(bytes)
     }
 
@@ -474,6 +484,86 @@ impl<E: Emulator> Machine<E> {
         self.session
             .restore_save_ram(&mut host, &copy(source.battery()))?;
         self.session.restore_rtc(&mut host, &copy(source.rtc()))
+    }
+}
+
+// Keep the original allocation alive per load, so even a same-size replacement
+// cannot reuse its address. Legacy observation slices have no address contract.
+struct View {
+    channel: Channel,
+    live: Option<LiveMemory>,
+    size: usize,
+}
+
+impl View {
+    fn load<E: Emulator>(session: &NativeSession<E>, channel: Channel) -> Result<Self, CoreError> {
+        let live = Self::select(session.memory_layout()?, channel);
+        let size = match &live {
+            Some(memory) => memory.cells().len(),
+            None => Self::legacy(session, channel).len(),
+        };
+        Ok(Self {
+            channel,
+            live,
+            size,
+        })
+    }
+
+    fn select(layout: MemoryLayout, channel: Channel) -> Option<LiveMemory> {
+        match channel {
+            Channel::System => layout.system,
+            Channel::Vram => layout.video,
+            _ => unreachable!(),
+        }
+    }
+
+    fn legacy<E: Emulator>(session: &NativeSession<E>, channel: Channel) -> &[u8] {
+        match channel {
+            Channel::System => session.system_ram(),
+            Channel::Vram => session.video_ram(),
+            _ => unreachable!(),
+        }
+    }
+
+    fn read<'a, E: Emulator>(
+        &self,
+        session: &'a NativeSession<E>,
+    ) -> Result<Cow<'a, [u8]>, CoreError> {
+        self.observe(session.memory_layout()?, || {
+            Self::legacy(session, self.channel)
+        })
+    }
+
+    fn observe<'a>(
+        &self,
+        layout: MemoryLayout,
+        legacy: impl FnOnce() -> &'a [u8],
+    ) -> Result<Cow<'a, [u8]>, CoreError> {
+        let channel = self.channel;
+        let size = self.size;
+        if size == 0 {
+            return Err(format!("{channel:?} unavailable at load").into());
+        }
+        if size > 16 * 1024 * 1024 {
+            return Err(format!("{channel:?} exceeds 16 MiB").into());
+        }
+        match (&self.live, Self::select(layout, channel)) {
+            (Some(original), Some(current)) if std::ptr::eq(original.cells(), current.cells()) => {
+                Ok(Cow::Owned(copy(original.cells())))
+            }
+            (None, None) => {
+                let bytes = legacy();
+                if bytes.len() != size {
+                    return Err(format!(
+                        "{channel:?} changed length ({size} at load, {} now)",
+                        bytes.len()
+                    )
+                    .into());
+                }
+                Ok(Cow::Borrowed(bytes))
+            }
+            _ => Err(format!("{channel:?} live allocation changed").into()),
+        }
     }
 }
 
@@ -501,42 +591,54 @@ fn equal(channel: Channel, a: &[u8], b: &[u8]) -> Result<(), CoreError> {
 /// Test one format-specific invalid payload on a disposable emulator, not a
 /// `NativeSession` (hook failures are terminal unless opted into atomic restore). Requires stable
 /// serialization. Checks AV and serialized bytes, not hidden or external state.
-/// Check [`Emulator::unserialize`] directly: session termination alone cannot establish atomicity.
+/// Check [`Emulator::unserialize_for`] directly: session termination alone cannot establish atomicity.
 pub fn rejects_corruption<E: Emulator>(
-    mut machine: E,
+    machine: E,
     corrupt: impl FnOnce(&mut [u8]),
 ) -> Result<(), CoreError> {
-    check_rejection(&mut machine, corrupt)
+    rejects_corruption_for(machine, StateContext::Normal, corrupt)
+}
+
+/// Test the selected machine encoding directly, without SDK-managed storage.
+pub fn rejects_corruption_for<E: Emulator>(
+    mut machine: E,
+    context: StateContext,
+    corrupt: impl FnOnce(&mut [u8]),
+) -> Result<(), CoreError> {
+    check_rejection(&mut machine, context, corrupt, |_| Ok(()))
 }
 
 fn check_rejection<E: Emulator>(
     machine: &mut E,
+    context: StateContext,
     corrupt: impl FnOnce(&mut [u8]),
+    verify: impl Fn(&E) -> Result<(), CoreError>,
 ) -> Result<(), CoreError> {
     let size = machine.state_bytes();
     if !(1..=MAX_STATE_BYTES).contains(&size) {
         return Err("state unavailable or oversized".into());
     }
     let mut original = vec![0; size];
-    machine.serialize(&mut original)?;
+    machine.serialize_for(context, &mut original)?;
     let mode = machine.av_info();
-    machine.unserialize(&original)?;
+    machine.unserialize_for(context, &original)?;
     let mut bytes = vec![0; size];
-    machine.serialize(&mut bytes)?;
+    machine.serialize_for(context, &mut bytes)?;
     if bytes != original || mode != machine.av_info() {
         return Err("valid state did not round-trip".into());
     }
+    verify(machine)?;
     corrupt(&mut bytes);
     if bytes == original {
         return Err("corruption did not change state bytes".into());
     }
-    if machine.unserialize(&bytes).is_ok() {
+    if machine.unserialize_for(context, &bytes).is_ok() {
         return Err("accepted corrupt state".into());
     }
     bytes.fill(0);
-    machine.serialize(&mut bytes)?;
+    machine.serialize_for(context, &mut bytes)?;
     if bytes != original || mode != machine.av_info() {
         return Err("rejected corrupt state but mutated machine".into());
     }
-    Ok(())
+    verify(machine)
 }

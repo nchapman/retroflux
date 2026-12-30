@@ -1,18 +1,18 @@
 //! Run a test hook immediately before a frame without exposing a failed session.
 
-use super::{Channel, check_rejection, copy, equal};
+use super::{Channel, View, check_rejection, copy, equal};
 use retroflux_sdk::{
     AvInfo, Content, CoreError, CoreInfo, CoreOption, Emulator, Firmware, FirmwareRequirement,
-    FrameContext, InputDescriptor, ObservedEmulator, OptionCategory, OptionMetadata, Step,
+    FrameContext, InputDescriptor, MemoryLayout, ObservedEmulator, OptionCategory, OptionMetadata,
+    StateContext, StatePortability, StateSupport, Step,
 };
 
 pub(super) struct Probe<E>(E);
 
 pub(super) struct Edit<'a, F> {
-    pub at: usize,
-    pub completed: usize,
+    pub context: StateContext,
     pub corrupt: Option<F>,
-    pub memory: &'a [Channel],
+    pub views: &'a [View],
 }
 
 impl<E: Emulator, F: FnOnce(&mut [u8])> ObservedEmulator<Edit<'_, F>> for Probe<E> {
@@ -21,38 +21,46 @@ impl<E: Emulator, F: FnOnce(&mut [u8])> ObservedEmulator<Edit<'_, F>> for Probe<
         frame: &mut FrameContext<'_>,
         edit: &mut Edit<'_, F>,
     ) -> Result<Step, CoreError> {
-        if edit.completed == edit.at {
-            // NativeSession::unserialize is terminal on error. Test the core
-            // hook directly, before it can consume the next input.
-            let save = copy(frame.save_ram());
-            let rtc = copy(frame.rtc());
-            let system = edit
-                .memory
-                .contains(&Channel::System)
-                .then(|| self.system_ram().to_vec());
-            let vram = edit
-                .memory
-                .contains(&Channel::Vram)
-                .then(|| self.video_ram().to_vec());
-            let corrupt = edit.corrupt.take().ok_or("edit already applied")?;
-            check_rejection(&mut self.0, corrupt)
-                .map_err(|e| format!("after frame {}: {e}", edit.at))?;
+        // Call the hook directly: a session restore error may be terminal.
+        let save = copy(frame.save_ram());
+        let rtc = copy(frame.rtc());
+        let mut snapshots = Vec::new();
+        for view in edit.views {
+            snapshots.push((view, view.read_core(&self.0)?.into_owned()));
+        }
+        let corrupt = edit.corrupt.take().ok_or("edit already applied")?;
+        check_rejection(&mut self.0, edit.context, corrupt, |machine| {
             equal(Channel::Save, &save, &copy(frame.save_ram()))?;
             equal(Channel::Rtc, &rtc, &copy(frame.rtc()))?;
-            if let Some(bytes) = system {
-                equal(Channel::System, &bytes, self.system_ram())?;
+            for (view, bytes) in &snapshots {
+                equal(view.channel, bytes, &view.read_core(machine)?)?;
             }
-            if let Some(bytes) = vram {
-                equal(Channel::Vram, &bytes, self.video_ram())?;
-            }
-        }
-        edit.completed += 1;
+            Ok(())
+        })?;
         self.run_frame(frame)
+    }
+}
+
+impl View {
+    // Inside the diagnostic step we only have the emulator. Compare against
+    // the validated handles retained by the surrounding session consumer.
+    fn read_core<'a, E: Emulator>(
+        &self,
+        machine: &'a E,
+    ) -> Result<std::borrow::Cow<'a, [u8]>, CoreError> {
+        self.observe(machine.memory_layout(), || match self.channel {
+            Channel::System => machine.system_ram(),
+            Channel::Vram => machine.video_ram(),
+            _ => unreachable!(),
+        })
     }
 }
 
 // Delegate the load, storage and observation hooks used by NativeSession and Checks.
 impl<E: Emulator> Emulator for Probe<E> {
+    const STATE_SUPPORT: StateSupport = E::STATE_SUPPORT;
+    const STATE_PORTABILITY: StatePortability = E::STATE_PORTABILITY;
+    const ATOMIC_RESTORE: bool = E::ATOMIC_RESTORE;
     const INFO: CoreInfo = E::INFO;
     const NEED_FULLPATH: bool = E::NEED_FULLPATH;
     const BLOCK_EXTRACT: bool = E::BLOCK_EXTRACT;
@@ -108,6 +116,10 @@ impl<E: Emulator> Emulator for Probe<E> {
         self.0.init_rtc(bytes);
     }
 
+    fn memory_layout(&self) -> MemoryLayout {
+        self.0.memory_layout()
+    }
+
     fn system_ram(&self) -> &[u8] {
         self.0.system_ram()
     }
@@ -120,7 +132,11 @@ impl<E: Emulator> Emulator for Probe<E> {
         self.0.state_bytes()
     }
 
-    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
-        self.0.serialize(bytes)
+    fn serialize_for(&self, context: StateContext, bytes: &mut [u8]) -> Result<(), CoreError> {
+        self.0.serialize_for(context, bytes)
+    }
+
+    fn unserialize_for(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), CoreError> {
+        self.0.unserialize_for(context, bytes)
     }
 }

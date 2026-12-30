@@ -77,6 +77,11 @@ Battery and RTC bytes are compared whenever present.
   example, both runs could see the same wall-clock second. Add `.memory(...)` to require specific
   views, including on other checks. `System` and `Vram` must be nonempty, at
   most 16 MiB and keep their loaded lengths across steps, reset and restore.
+  The checks prefer validated `MemoryLayout.system` and `.video` live buffers
+  over `system_ram()` and `video_ram()` slices, independently per channel.
+  Each load retains its own `LiveMemory` handles. Replacing a selected live
+  allocation fails even if its bytes match, including during prediction,
+  reset, restore and corruption checks. Legacy slices may move.
   The candidate gets an extra read at each boundary to catch unstable values
   and read side effects. Expose a non-latching view; keep read-sensitive
   bus operations inside execution. `Save` and `Rtc` require nonempty host storage. Byte
@@ -179,10 +184,26 @@ without requesting shutdown, so a frontend can continue playing. For example,
 propagates rejection as a failed load. A frontend cannot infer atomicity from
 `false` for arbitrary third-party cores.
 
-The test calls `Emulator::unserialize` directly inside a diagnostic step,
-before running the next frame. To test just a disposable
+Both rejection helpers use `Emulator::serialize_for` and `unserialize_for`
+with `StateContext::Normal`, just like ordinary saves. The route check invokes
+these hooks directly inside a diagnostic step, before running the next frame.
+For another encoding, select the context explicitly:
+
+```rust
+use retroflux_sdk::StateContext;
+
+checks.rejects_corruption_for(10, StateContext::Rollback, |bytes| bytes[0] ^= 1)?;
+```
+
+The route check requires session support for the selected context and compares
+that encoding throughout the route. The edit receives only the machine payload,
+never the SDK-managed persistence suffix. Pick an invalid edit for that format.
+
+To test just a disposable
 machine's valid round trip, rejection, serialized bytes and AV mode without
-host storage or a route, use the standalone helper:
+host storage or a route, use the standalone helper. Its context-selectable
+variant, `rejects_corruption_for(machine, context, corrupt)`, exercises the
+hooks directly without checking session support:
 
 ```rust
 use retroflux_test_host::conformance::rejects_corruption;

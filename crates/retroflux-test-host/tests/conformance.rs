@@ -3,15 +3,27 @@ use std::cell::Cell;
 use retroflux_recording::FRAME_BYTES;
 use retroflux_sdk::{
     AvInfo, Content, CoreError, CoreInfo, Emulator, ExecutionPhase, Firmware, FirmwareRequirement,
-    FrameContext, Geometry, ObservedEmulator, StateSupport, Step,
+    FrameContext, Geometry, LiveMemory, MemoryLayout, ObservedEmulator, StateContext, StateSupport,
+    Step,
 };
 use retroflux_test_host::conformance::{Channel, Checks, Frame, Reset, rejects_corruption};
+
+const MODE: AvInfo = AvInfo {
+    geometry: Geometry {
+        width: 1,
+        height: 1,
+        aspect_ratio: None,
+    },
+    frames_per_second: 60.,
+    sample_rate_hz: 48_000.,
+};
 
 // Choose faults through content so every load in a check runs the same implementation.
 type Counter = TestCounter<false>;
 struct TestCounter<const REQUIRED: bool, const DETERMINISTIC: bool = true> {
     fault: Vec<u8>,
     ticks: u8,
+    live: Option<LiveMemory>,
     reads: Cell<bool>,
     pending: bool,
 }
@@ -72,6 +84,7 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
             0
         };
         Ok(Self {
+            live: (fault == b"partial live").then(|| LiveMemory::new(1)),
             fault,
             ticks,
             reads: Cell::new(false),
@@ -80,15 +93,7 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
     }
 
     fn av_info(&self) -> AvInfo {
-        AvInfo {
-            geometry: Geometry {
-                width: 1,
-                height: 1,
-                aspect_ratio: None,
-            },
-            frames_per_second: 60.,
-            sample_rate_hz: 48_000.,
-        }
+        MODE
     }
 
     fn reset(&mut self) {
@@ -139,6 +144,13 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
         Ok(Step::Continue)
     }
 
+    fn memory_layout(&self) -> MemoryLayout {
+        MemoryLayout {
+            system: self.live.clone(),
+            ..MemoryLayout::default()
+        }
+    }
+
     fn system_ram(&self) -> &[u8] {
         if self.fault == b"partial view" && self.pending {
             return &[99];
@@ -161,8 +173,20 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
         Ok(())
     }
 
+    fn unserialize_for(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), CoreError> {
+        let result = self.unserialize(bytes);
+        if result.is_err() && context == StateContext::Normal && self.fault == b"broken normal hook"
+        {
+            self.ticks = 99;
+        }
+        result
+    }
+
     fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
         if bytes[0] != 42 && self.fault != b"accept invalid" {
+            if let Some(live) = &self.live {
+                live.cells()[0].set(99);
+            }
             if self.fault == b"partial load" {
                 self.ticks = 99;
             }
@@ -370,6 +394,13 @@ fn rejection_at_a_checkpoint_compares_the_entire_continuation() -> Result<(), Co
             .rejects_corruption(1, invalidate),
         "System: offset",
     );
+    // The legacy system slice is unchanged; the live allocation takes precedence.
+    fails(
+        checks(b"partial live")
+            .memory(&[Channel::System])
+            .rejects_corruption(1, invalidate),
+        "System: offset",
+    );
     fails(checks(b"").rejects_corruption(0, |_| {}), "did not change");
     fails(
         checks(b"").rejects_corruption(3, invalidate),
@@ -493,5 +524,183 @@ fn firmware_reaches_every_load_including_reset_and_restore() -> Result<(), CoreE
         invalid.restore(1).unwrap_err().to_string(),
         "restore frame 0 reference: firmware extra.bin: expected 1 bytes, got 6"
     );
+    Ok(())
+}
+
+#[test]
+fn legacy_rejection_cannot_mask_a_broken_normal_hook() -> Result<(), CoreError> {
+    let fault = b"broken normal hook";
+    let invalidate = |bytes: &mut [u8]| bytes[0] = 0;
+    fails(
+        rejects_corruption(Counter::load(Content::Bytes(fault))?, invalidate),
+        "mutated machine",
+    );
+    fails(
+        checks(fault).rejects_corruption(1, invalidate),
+        "mutated machine",
+    );
+    Ok(())
+}
+
+struct LiveCounter {
+    system: LiveMemory,
+    video: LiveMemory,
+    fault: Vec<u8>,
+}
+
+impl Emulator for LiveCounter {
+    const INFO: CoreInfo = Counter::INFO;
+    const STATE_BYTES: usize = 2;
+    const STATE_SUPPORT: StateSupport = StateSupport::Deterministic;
+
+    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+        Ok(Self {
+            system: LiveMemory::new(1),
+            video: LiveMemory::new(1),
+            fault: match content {
+                Content::Bytes(bytes) => bytes.to_vec(),
+                Content::None => vec![],
+            },
+        })
+    }
+
+    fn av_info(&self) -> AvInfo {
+        MODE
+    }
+
+    fn memory_layout(&self) -> MemoryLayout {
+        MemoryLayout {
+            system: Some(self.system.clone()),
+            video: Some(self.video.clone()),
+            ..MemoryLayout::default()
+        }
+    }
+
+    fn reset(&mut self) {
+        if self.fault == b"reset" {
+            self.system = LiveMemory::new(1);
+        }
+        self.system.cells()[0].set(0);
+        self.video.cells()[0].set(0);
+    }
+
+    fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        if self.fault == b"prediction" && frame.joypad(0).0 == 0 {
+            self.video = LiveMemory::new(1);
+        }
+        let value = self.system.cells()[0].get() + frame.joypad(0).0.to_le_bytes()[0];
+        self.system.cells()[0].set(value);
+        self.video.cells()[0].set(value);
+        if self.fault == b"invalid layout" {
+            self.system = LiveMemory::new(0);
+        }
+        Ok(Step::Continue)
+    }
+
+    fn serialize_for(&self, context: StateContext, bytes: &mut [u8]) -> Result<(), CoreError> {
+        bytes[0] = if context == StateContext::Rollback {
+            7
+        } else {
+            42
+        };
+        bytes[1] = self.system.cells()[0].get();
+        Ok(())
+    }
+
+    fn unserialize_for(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), CoreError> {
+        let rollback = context == StateContext::Rollback;
+        if bytes[0] != if rollback { 7 } else { 42 } {
+            match self.fault.as_slice() {
+                b"reject" => self.video = LiveMemory::new(1),
+                b"partial video" => self.video.cells()[0].set(99),
+                b"partial rollback" if rollback => self.system.cells()[0].set(99),
+                _ => (),
+            }
+            return Err("invalid header".into());
+        }
+        if self.fault == b"restore" || (rollback && self.fault == b"rollback") {
+            self.video = LiveMemory::new(1);
+        }
+        self.system.cells()[0].set(bytes[1]);
+        self.video.cells()[0].set(bytes[1]);
+        Ok(())
+    }
+}
+
+fn live_checks(fault: &[u8]) -> Checks<'_, LiveCounter> {
+    static ROUTE: [Frame; 3] = [Frame([1; FRAME_BYTES]); 3];
+    Checks::new(Content::Bytes(fault), &ROUTE).memory(&[Channel::System, Channel::Vram])
+}
+
+#[test]
+fn live_only_memory_and_context_only_states() -> Result<(), CoreError> {
+    let checks = live_checks(b"").with_state();
+    checks.cold()?;
+    checks.reset(1, Reset::KeepPersistence)?;
+    checks.restore(1)?;
+    checks.rollback(1, &[Frame::default()])?;
+    checks.rejects_corruption(1, |bytes| bytes[0] = 0)?;
+    rejects_corruption(LiveCounter::load(Content::None)?, |bytes| bytes[0] = 0)
+}
+
+#[test]
+fn live_allocations_must_survive_even_when_contents_match() {
+    fails(live_checks(b"invalid layout").cold(), "empty live RAM view");
+    fails(
+        live_checks(b"prediction").rollback(1, &[Frame::default()]),
+        "prediction frame 2: Vram live allocation changed",
+    );
+    fails(
+        live_checks(b"reset").reset(1, Reset::KeepPersistence),
+        "System live allocation changed",
+    );
+    fails(
+        live_checks(b"restore").restore(1),
+        "Vram live allocation changed",
+    );
+    fails(
+        live_checks(b"rollback").rollback(1, &[Frame::default()]),
+        "Vram live allocation changed",
+    );
+    fails(
+        live_checks(b"reject").rejects_corruption(0, |bytes| bytes[0] = 0),
+        "Vram live allocation changed",
+    );
+    fails(
+        live_checks(b"partial video").rejects_corruption(1, |bytes| bytes[0] = 0),
+        "Vram: offset",
+    );
+}
+
+#[test]
+fn rejection_uses_the_selected_machine_encoding() -> Result<(), CoreError> {
+    use retroflux_test_host::conformance::rejects_corruption_for;
+    let invalidate = |bytes: &mut [u8]| {
+        assert_eq!(bytes[0], 7);
+        bytes[0] = 0;
+    };
+    let rollback = StateContext::Rollback;
+    fails(
+        Checks::<TestCounter<false, false>>::new(Content::None, &[Frame::default()])
+            .rejects_corruption_for(0, rollback, invalidate),
+        "rollback state unavailable",
+    );
+    live_checks(b"").rejects_corruption_for(1, rollback, invalidate)?;
+    fails(
+        live_checks(b"partial rollback").rejects_corruption_for(1, rollback, invalidate),
+        "mutated machine",
+    );
+    fails(
+        rejects_corruption_for(
+            LiveCounter::load(Content::Bytes(b"partial rollback"))?,
+            rollback,
+            invalidate,
+        ),
+        "mutated machine",
+    );
+    checks(b"").rejects_corruption_for(1, rollback, |bytes| {
+        assert_eq!(bytes, [42, 1]); // No SDK persistence suffix in the hook.
+        bytes[0] = 0;
+    })?;
     Ok(())
 }
