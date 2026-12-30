@@ -165,9 +165,11 @@ there is no match summary on error.
   and persists until changed; zero stops it. Repeated writes and pulses that
   return to the previous value within a step don't differ. The first mismatch
   names the frame, player, motor and both strengths (JSON `port` is zero-based).
-  For ties, check players in order, weak before strong. See RetroArch
-  [input routing at 69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/input/input_driver.c#L4568-L4588)
-  for the downstream processing Lab deliberately excludes.
+  For ties, check players in order, weak before strong. This is the same
+  boundary as [native comparison](native-comparison.md#boundaries-and-results).
+  The [libretro interface](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/libretro-common/include/libretro.h#L8644-L8687)
+  defines independent motors, not a gain policy. Lab skips RetroArch's
+  [gain and device routing](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/input/input_driver.c#L10791-L10876).
 - Optional `system`, `vram`, `save`, `rtc` copy the corresponding standard
   libretro memory blocks (16 MiB maximum per block). Both cores must expose
   the requested regions from load onward. Offsets are relative to the block,

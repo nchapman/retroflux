@@ -1,4 +1,4 @@
-use retroflux_state::{Kind, Reader, Result, State, Writer, checked_size, decode, encode};
+use retroflux_state::{Kind, Reader, Result, State, Writer, decode, encode};
 
 #[test]
 fn portable_bits_no_implicit_headers() -> Result<()> {
@@ -67,16 +67,7 @@ fn malformed_fields_report_absolute_offsets_and_context() {
 }
 
 #[test]
-fn checked_dynamic_sizes_and_cursor_overflow() -> Result<()> {
-    assert_eq!(checked_size(3, 7, 2)?, 17);
-    assert_eq!(
-        checked_size(0, usize::MAX, 2).unwrap_err().kind,
-        Kind::Overflow
-    );
-    assert_eq!(
-        checked_size(1, usize::MAX, 1).unwrap_err().kind,
-        Kind::Overflow
-    );
+fn cursor_overflow_does_not_advance_the_reader() -> Result<()> {
     let mut r = Reader::new(&[0]);
     r.bytes(1)?;
     assert_eq!(r.bytes(usize::MAX).unwrap_err().kind, Kind::Overflow);

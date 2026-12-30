@@ -81,6 +81,13 @@ pin revisions separately and keep private files out of Git.
   compares signed stereo samples in order within the step regardless of batching.
   `Av` compares complete current geometry and rates. These use the same capture
   and detail code as Lab.
+- Select `Channel::Rumble` to accept `FrameContext::set_rumble` on ports 0–3.
+  Otherwise the host declines motor writes, as does export parity. No physical
+  devices are used. As in [Lab](diff.md), motors start at zero and hold the
+  last raw strength until changed. A pulse that ends at the previous level
+  within a step doesn't differ. `Difference.rumble` reports the first unequal
+  motor in port order (weak before strong) and both `u16` strengths. Native
+  cores need no interface handshake: a core that never writes stays silent.
 - `System`, `Vram`, `Save` and `Rtc` compare raw system RAM, video RAM, battery
   and clock bytes respectively. Select only comparable layouts. A missing,
   empty, oversized (over 16 MiB) or changing-size view on either side is an

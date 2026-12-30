@@ -135,12 +135,10 @@ rounding whether to flush a result, and processors after it.
 Tests compare random operations and random programs with a plain
 interpreter. Before trusting a new test, plant a mistake and see that it fails.
 
-For a timing shortcut, compare each charge using
-[`retroflux_test_host::cost::check`](../crates/retroflux-test-host/src/cost.rs).
-Keep independent, identically initialized state for the exact and fast paths.
-To reproduce a failure, reset both and the input generator, then rerun the
-first `difference.trial + 1` operations. A previous access may have changed
-the cost of the failing operand.
+For a timing shortcut, compare each operation's charge on independent,
+identically initialized exact and fast paths. To reproduce a failure, reset
+both and replay the same operands through the first mismatch. A previous
+access may have changed the cost of the failing operand.
 
 `mise run recompiler:bench -- --base <known-good>` shows what a change costs. It
 builds both versions with today's [cases](../crates/retroflux-recompiler/examples/recompiler_bench.rs),

@@ -248,19 +248,9 @@ impl Contrast {
     }
 }
 
-/// Report a single target capture with a separate disjoint sampled control.
-/// Only the target contributes to ordinary per-game rollups and timelines.
-pub fn render_windows(
-    input: &[u8],
-    control: &[u8],
-    json_name: &str,
-) -> Result<ReportFiles, String> {
-    render_repeats(&[(input, control)], None, None, json_name)
-}
-
 /// Compare independently sampled target/control pairs. The first pair
 /// defines the report and lead numbers; repeats add evidence only.
-pub fn render_repeats(
+pub(in crate::profile) fn render_repeats(
     pairs: &[(&[u8], &[u8])],
     counter: Option<&str>,
     lead: Option<usize>,

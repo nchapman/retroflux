@@ -2,7 +2,7 @@ use retroflux_compare::capture::Capture as OutputCapture;
 use retroflux_core::{Control, Device, Host, InputSource, Joypad};
 use retroflux_libretro::{CoreError, LibretroSession, MemoryRegion};
 
-use super::{AppResult, ByteDifference, Channel, Difference, Frame, rumble};
+use super::{AppResult, ByteDifference, Channel, Difference, Frame, RumbleDifference};
 
 // The coordinator advances this mask once per step, not once per poll. A
 // difference in polling frequency must not shift the rest of the input script.
@@ -50,18 +50,21 @@ pub(super) struct Capture {
     recording: Option<Frame>,
     output: OutputCapture,
     pub game_seconds: f64,
-    feedback: Option<rumble::Feedback>,
     probe: Option<super::audio_probe::Clock>,
 }
 
 impl Capture {
-    pub fn new(recording: bool, channels: &[Channel], audio_probe: bool) -> Self {
-        Self {
+    pub fn new(recording: bool, channels: &[Channel], audio_probe: bool) -> AppResult<Self> {
+        let rumble = channels.contains(&Channel::Rumble);
+        if audio_probe && rumble {
+            return Err("the audio probe replaces the AV sink and cannot capture rumble".into());
+        }
+        Ok(Self {
             recording: recording.then(Frame::default),
             probe: audio_probe.then(Default::default),
-            feedback: channels.contains(&Channel::Rumble).then(Default::default),
+            output: OutputCapture::with_rumble(rumble),
             ..Self::default()
-        }
+        })
     }
 
     pub fn host(&mut self) -> Host<'_> {
@@ -69,9 +72,7 @@ impl Capture {
             Some(frame) => frame,
             None => &mut self.input,
         });
-        if let Some(feedback) = &mut self.feedback {
-            host.av = feedback;
-        } else if let Some(clock) = &mut self.probe {
+        if let Some(clock) = &mut self.probe {
             host.av = clock;
         }
         host
@@ -119,12 +120,6 @@ impl Capture {
                 data.push(Cow::Borrowed(&[][..]));
             }
         }
-        // Use the shared AV encoder even when feedback owns the host AV sink.
-        if let Some(mode) = self.feedback.as_mut().and_then(|f| f.mode.take())
-            && !self.output.host(&mut self.input).av.configure(mode)
-        {
-            return Err("invalid AV mode".into());
-        }
         let output = self.output.finish()?;
         for (data_index, (&channel, value)) in channels.iter().zip(&mut data).enumerate() {
             *value = match channel {
@@ -138,7 +133,7 @@ impl Capture {
                     if !session.rumble_available() {
                         unavailable |= 1 << data_index;
                     }
-                    Cow::Borrowed(&self.feedback.as_ref().unwrap().levels)
+                    Cow::Borrowed(output.rumble.ok_or("rumble not enabled")?)
                 }
                 Channel::Memory(_) => continue,
             };
@@ -154,7 +149,7 @@ impl Capture {
 pub(super) fn difference(channel: Channel, a: &[u8], b: &[u8]) -> Difference {
     use retroflux_compare::Channel as Shared;
     let kind = match channel {
-        Channel::Rumble => return rumble::difference(a, b),
+        Channel::Rumble => Shared::Rumble,
         Channel::Video => Shared::Video,
         Channel::Audio => Shared::Audio,
         Channel::Av => Shared::Av,
@@ -171,7 +166,12 @@ pub(super) fn difference(channel: Channel, a: &[u8], b: &[u8]) -> Difference {
             reference: byte.reference,
             candidate: byte.candidate,
         }),
-        rumble: None,
+        rumble: diff.rumble.map(|change| RumbleDifference {
+            port: change.port,
+            motor: change.motor,
+            reference: change.reference,
+            candidate: change.candidate,
+        }),
         detail: diff.detail,
     }
 }
@@ -181,8 +181,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn audio_probe_cannot_silently_mask_motor_output() {
+        assert!(Capture::new(true, &[Channel::Audio, Channel::Av], true).is_ok());
+        assert!(Capture::new(true, &[Channel::Audio, Channel::Rumble], true).is_err());
+    }
+
+    #[test]
     fn game_time_follows_the_current_mode_across_rate_changes() {
-        let mut capture = Capture::default();
+        let mut capture = Capture::new(true, &[Channel::Av, Channel::Rumble], false).unwrap();
         for fps in [50.0, 60.0] {
             assert!(capture.host().av.configure(retroflux_core::AvInfo {
                 geometry: retroflux_core::Geometry {
@@ -197,7 +203,20 @@ mod tests {
                 capture.begin(Frame::default());
             }
         }
+        assert_eq!(capture.output.finish().unwrap().configurations, 2);
         assert!((capture.game_seconds - 2.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn rumble_json_reports_the_first_motor_from_a_worker_summary() {
+        let mut levels = [0; 32];
+        levels[6..8].copy_from_slice(&u16::MAX.to_le_bytes());
+        levels[8] = 1;
+        let diff = difference(Channel::Rumble, &levels, &[0; 32]);
+        assert_eq!(
+            serde_json::json!(diff),
+            serde_json::json!({"channel":"rumble", "port":1, "motor":"strong", "reference":65535, "candidate":0})
+        );
     }
 
     #[test]

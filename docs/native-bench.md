@@ -24,12 +24,12 @@ fn probe(rom: &[u8]) -> Result<(), CoreError> {
 
 Use `Content::None` for a contentless core. Synthetic steps see neutral input.
 For a verified [recording](recordings.md), preload all inputs before measuring.
-For example, with a validated `workload::Route` and the port's bounded ZIP
-resolver:
+For example, with a validated [workload route](native-workloads.md) and
+the bounded exact-member resolver:
 
 ```rust
 let name = format!("{}/{}", route.suite, route.id);
-let (rom, frames) = route.load(resolve_zip)?;
+let (rom, frames) = route.load_member(retroflux_archive::read_archive_member_exact)?;
 bench::run::<Core>(&name, Content::Bytes(&rom), Inputs::Replay(&frames))?.print()?;
 ```
 

@@ -1,4 +1,4 @@
-use crate::Channel;
+use crate::{Channel, capture::RUMBLE_BYTES};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ByteDifference {
@@ -8,10 +8,20 @@ pub struct ByteDifference {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RumbleDifference {
+    pub port: usize,
+    pub motor: &'static str,
+    pub reference: u16,
+    pub candidate: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Difference {
     pub channel: Channel,
     /// First unequal memory byte, absent for length-only and non-memory differences.
     pub byte: Option<ByteDifference>,
+    /// First unequal motor in port order, weak before strong.
+    pub rumble: Option<RumbleDifference>,
     pub detail: String,
 }
 
@@ -21,7 +31,40 @@ pub fn difference(channel: Channel, a: &[u8], b: &[u8]) -> Option<Difference> {
         return None;
     }
     let offset = a.iter().zip(b).position(|(x, y)| x != y);
+    if channel == Channel::Rumble {
+        // Lab transition summaries pad the levels to a digest slot.
+        let rumble = offset
+            .filter(|&i| i < RUMBLE_BYTES && a.len().min(b.len()) >= RUMBLE_BYTES)
+            .map(|i| {
+                let index = i / 2;
+                let strength = |bytes: &[u8]| u16::from_le_bytes(bytes.as_chunks::<2>().0[index]);
+                RumbleDifference {
+                    port: index / 2,
+                    motor: ["weak", "strong"][index % 2],
+                    reference: strength(a),
+                    candidate: strength(b),
+                }
+            });
+        let detail = match &rumble {
+            Some(r) => format!(
+                "port {} (P{}) {}: {} vs {}",
+                r.port,
+                r.port + 1,
+                r.motor,
+                r.reference,
+                r.candidate
+            ),
+            None => "invalid motor levels".into(),
+        };
+        return Some(Difference {
+            channel,
+            byte: None,
+            rumble,
+            detail,
+        });
+    }
     Some(Difference {
+        rumble: None,
         channel,
         byte: match channel {
             Channel::Video | Channel::Audio | Channel::Av => None,

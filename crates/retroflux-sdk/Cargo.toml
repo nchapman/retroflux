@@ -13,7 +13,6 @@ blake3.workspace = true
 serde = { workspace = true, optional = true }
 bytemuck.workspace = true
 retroflux-core.workspace = true
-retroflux-time = { workspace = true, features = ["host-clock"] }
 
 [lints]
 workspace = true

@@ -366,18 +366,10 @@ impl Route {
         Ok(())
     }
 
-    /// Verify content and the entire recording. The returned replay starts at
-    /// step zero. The resolver must safely select one member using Lab's policy
-    /// and bound decompression itself; we check its returned name and bytes.
-    pub fn open(
-        &self,
-        resolve_archive: impl FnOnce(&Path) -> io::Result<(String, Vec<u8>)>,
-    ) -> Result<(Vec<u8>, Replay), CoreError> {
-        self.open_member(|path, _, _| resolve_archive(path))
-    }
-
     /// Open a cartridge workload (v1), giving the resolver the verified name
-    /// and maximum expanded size. Plain images bypass the resolver.
+    /// and maximum expanded size. Bound decompression before returning bytes.
+    /// Plain images bypass the resolver. The content and entire recording are
+    /// verified before returning a replay positioned at step zero.
     pub fn open_member(
         &self,
         resolve: impl FnOnce(&Path, &str, u64) -> io::Result<(String, Vec<u8>)>,
@@ -424,15 +416,6 @@ impl Route {
             return Err("recording differs from workload".into());
         }
         Ok(replay)
-    }
-
-    /// Like [`Self::open`], but decode all players and analog axes into memory
-    /// before execution. Drop one route's inputs before loading the next.
-    pub fn load(
-        &self,
-        resolve_archive: impl FnOnce(&Path) -> io::Result<(String, Vec<u8>)>,
-    ) -> Result<(Vec<u8>, Vec<Frame>), CoreError> {
-        self.load_member(|path, _, _| resolve_archive(path))
     }
 
     /// Like [`Self::open_member`], but preload all controller frames.

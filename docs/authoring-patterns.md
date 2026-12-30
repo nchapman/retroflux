@@ -30,8 +30,7 @@ cargo run --locked -qp retroflux-lab -- inspect-state lamp.json --component lamp
 | CHD, CUE or playlists | [retroflux-disc](../CORE_SDK.md#mount-a-disc-image) | supported formats, guest addressing, drive timing and save identity |
 | Stable binary snapshots | [retroflux-state](state-codecs.md) | version policy, valid combinations, commit after validation |
 | Banked addresses or persistent transfers | [SDK storage](storage.md) | selection, side effects, ownership boundaries |
-| Fractional clocks, epoch, entropy or sampled input | [retroflux-time](time.md) | deadlines, rate changes and external input policy |
-| Stereo level transitions | [retroflux-signal](signal.md) | device, mixing law, gain and filtering |
+| External wall time | [SDK session clock](time.md) | emulated ticks, deadlines, rate changes and device behavior |
 | Fixed-point audio arithmetic or stereo staging | [retroflux-dsp](dsp.md) | quantization points, filter coefficients, history and overflow policy |
 | Self-consistency tests | [test-host conformance](conformance.md) | meaningful routes, reset expectations, required observations |
 | State and capability queries | SDK `inspection` feature below | selected fields, safe boundaries and supported operations |

@@ -13,7 +13,7 @@ any host. This evaluation adds tests, not a playback feature.
 whole trusted native recording first, budgets inputs and observations as well
 as checkpoints, then starts a fresh session for a query. It restores historical
 SRAM, RTC and state, replays through the target and checks the result. It
-returns a diagnostic, not a running game. The [seek tests](../crates/retroflux-seek/src/tests.rs)
+returns a diagnostic, not a running game. The [seek tests](../crates/retroflux-test-host/src/seek/tests.rs)
 reject a budget one byte short of a checkpoint; the exact budget fits one,
 skipping five of ten steps on the last query.
 
@@ -110,5 +110,5 @@ cargo test --locked --release -p retroflux-frontend --no-default-features --feat
 cargo test --locked --release -p retroflux-audio --no-default-features --features playback --lib sound::tests::rapid_pause_releases_pressure_and_ramps_only_fresh_audio
 cargo test --locked --release -p retroflux-audio --no-default-features --features playback --lib sound::tests::a_callback_on_an_earlier_timeline
 cargo test --locked --release -p retroflux-test-host --test conformance rewind_keeps_newer_host_storage_and_replays_from_the_old_boundary
-cargo test --locked --release -p retroflux-seek --lib
+cargo test --locked --release -p retroflux-test-host --lib seek::
 ```

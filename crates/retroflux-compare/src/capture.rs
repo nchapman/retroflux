@@ -1,5 +1,5 @@
 //! In-memory host sinks shared by native comparison and Lab workers.
-use retroflux_core::{AudioSink, AvInfo, AvSink, Host, InputSource, StereoSample};
+use retroflux_core::{AudioSink, AvInfo, AvSink, Host, InputSource, RumbleMotor, StereoSample};
 use retroflux_sdk::VideoGeometry;
 use retroflux_video::SoftwareVideo;
 
@@ -25,15 +25,37 @@ impl AudioSink for Audio {
     }
 }
 
+pub(crate) const RUMBLE_BYTES: usize = 4 * 2 * size_of::<u16>();
+
 #[derive(Clone, Default)]
 struct Mode {
     export_geometry: Option<VideoGeometry>,
     current: Option<Vec<u8>>,
     frame_seconds: f64,
     configurations: usize,
+    rumble: Option<[u8; RUMBLE_BYTES]>,
 }
 
 impl AvSink for Mode {
+    fn supports_rumble(&self) -> bool {
+        self.rumble.is_some()
+    }
+
+    fn set_rumble(&mut self, port: u32, motor: RumbleMotor, strength: u16) -> bool {
+        let Some(levels) = &mut self.rumble else {
+            return false;
+        };
+        let Some(pair) = levels.as_chunks_mut::<4>().0.get_mut(port as usize) else {
+            return false;
+        };
+        let slot = match motor {
+            RumbleMotor::Weak => &mut pair[..2],
+            RumbleMotor::Strong => &mut pair[2..],
+        };
+        slot.copy_from_slice(&strength.to_le_bytes());
+        true
+    }
+
     fn configure(&mut self, info: AvInfo) -> bool {
         let info = match self.export_geometry {
             Some(geometry) if !geometry.accepts(info) => return false,
@@ -47,7 +69,7 @@ impl AvSink for Mode {
     }
 }
 
-/// Retains the current AV mode and visible image between steps.
+/// Retains the current AV mode, visible image and any enabled motors between steps.
 #[derive(Clone, Default)]
 pub struct Capture {
     audio: Audio,
@@ -65,12 +87,21 @@ pub struct Output<'a> {
     pub screen: &'a [u8],
     /// Interleaved signed little-endian stereo samples.
     pub audio: &'a [u8],
+    /// Four ports in order, weak then strong as little-endian u16s. Held across steps.
+    pub rumble: Option<&'a [u8]>,
     pub av: Option<&'a [u8]>,
     /// Total AV configurations received, including the initial mode.
     pub configurations: usize,
 }
 
 impl Capture {
+    /// Advertise virtual motors only when requested. No device output is performed.
+    pub fn with_rumble(enabled: bool) -> Self {
+        let mut capture = Self::default();
+        capture.av.rumble = enabled.then_some([0; RUMBLE_BYTES]);
+        capture
+    }
+
     // Project only native metadata. Keep the actual video, and all observations
     // of the compiled export, independent of the expected viewport.
     pub(crate) fn for_export(geometry: VideoGeometry) -> Self {
@@ -130,6 +161,7 @@ impl Capture {
             screen: &self.image,
             audio: &self.audio.bytes,
             av: self.av.current.as_deref(),
+            rumble: self.av.rumble.as_ref().map(|levels| levels.as_slice()),
             configurations: self.av.configurations,
         })
     }
@@ -161,6 +193,43 @@ pub fn screenshot(screen: &[u8], turns: u32) -> Result<std::borrow::Cow<'_, [u8]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motors_are_opt_in_independent_and_held_in_checkpoints() {
+        use retroflux_core::RumbleMotor::{Strong, Weak};
+        let mut input = retroflux_recording::Frame::default();
+        let mut off = Capture::default();
+        assert!(!off.host(&mut input).av.supports_rumble());
+        assert!(!off.host(&mut input).av.set_rumble(0, Weak, 1));
+        assert!(off.finish().unwrap().rumble.is_none());
+
+        let mut capture = Capture::with_rumble(true);
+        assert_eq!(capture.finish().unwrap().rumble.unwrap(), [0; 16]);
+        let av = capture.host(&mut input).av;
+        assert!(av.supports_rumble());
+        assert!(av.set_rumble(3, Weak, 1234));
+        assert!(av.set_rumble(3, Strong, u16::MAX));
+        assert!(!av.set_rumble(4, Weak, 1));
+        assert!(!av.set_rumble(u32::MAX, Strong, 1));
+        let mut saved = capture.clone();
+        capture.begin();
+        let av = capture.host(&mut input).av;
+        assert!(av.set_rumble(3, Strong, 0));
+        assert!(av.set_rumble(3, Strong, u16::MAX));
+        let held = saved.finish().unwrap().rumble.unwrap();
+        assert_eq!(&held[12..], &[0xd2, 4, 255, 255]);
+        assert_eq!(capture.finish().unwrap().rumble.unwrap(), held);
+        capture.begin();
+        assert!(capture.host(&mut input).av.set_rumble(3, Strong, 0));
+        assert_eq!(
+            &capture.finish().unwrap().rumble.unwrap()[12..],
+            &[0xd2, 4, 0, 0]
+        );
+        assert_eq!(
+            &saved.finish().unwrap().rumble.unwrap()[12..],
+            &[0xd2, 4, 255, 255]
+        );
+    }
 
     #[test]
     fn screenshots_rotate_without_mutating_replay_pixels() {

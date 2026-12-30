@@ -242,7 +242,7 @@ fn initial_audio_rate(mode: AvInfo) -> f64 {
 
 #[cfg(feature = "device-audio")]
 pub(super) fn open_sound(mode: AvInfo, volume: u8) -> Option<Sound> {
-    match Output::open(None, initial_audio_rate(mode), 32, volume) {
+    match Output::open(initial_audio_rate(mode), 32, volume) {
         Ok(output) => Some(Sound::new(output, mode)),
         Err(error) => {
             retroflux_core::log!("Retroflux: audio unavailable, continuing muted: {error}");

@@ -73,7 +73,7 @@ The v1 schema alone does not guarantee only bus, hardware and point records;
 older readers reject unknown events. The common timeline scale never changes.
 A `rate` event marks a component clock change at this boundary (positive
 integer numerator and denominator in Hz). Integrate elapsed intervals at
-their own rates, not the final rate. See [clock conversions](time.md).
+their own rates, not the final rate. See [emulated time](time.md#track-emulated-time).
 
 ```jsonl
 {"frame":1,"ticks":8,"event":{"type":"rate","component":"dsp","hz_numerator":1000000,"hz_denominator":3}}
@@ -170,6 +170,6 @@ Call `NativeSession::step_observed` with the ordinary host and a sink, or
 &header)` supplies a streaming sink for a known event budget. Publish only
 after the step or seek **and** `writer.finish()` succeed. If the count is
 unknown, collect a bounded window first. Consume `timeline::Reader` through
-EOF for full validation. See the [banked seek test](../crates/retroflux-seek/src/tests.rs)
+EOF for full validation. See the [banked seek test](../crates/retroflux-test-host/src/seek/tests.rs)
 for a working Rust integration. Captures can contain private memory bytes;
 keep them local.

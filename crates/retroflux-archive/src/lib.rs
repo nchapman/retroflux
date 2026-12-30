@@ -403,29 +403,6 @@ fn read_member(name: &str, size: u64, reader: &mut dyn Read) -> io::Result<(Stri
     Ok((name.to_owned(), memory::read(reader, size)?))
 }
 
-/// Read the content member that playback would choose, using the loader's ZIP limits and
-/// safety checks, without loading a core or extracting anything to disk.
-/// An empty extension list requires exactly one regular file in the archive.
-pub fn read_zip_member(path: &Path, extensions: &[String]) -> io::Result<(String, Vec<u8>)> {
-    read_zip_member_checked(path, extensions, |_, _| Ok(()))
-}
-
-/// As in [`read_zip_member`], with a host check on the selected name and
-/// declared size before decompressing. The generic ZIP limits still apply.
-pub fn read_zip_member_checked(
-    path: &Path,
-    extensions: &[String],
-    check: impl FnOnce(&str, u64) -> io::Result<()>,
-) -> io::Result<(String, Vec<u8>)> {
-    with_zip_member(
-        File::open(path)?,
-        Pick::new(extensions),
-        matching(extensions),
-        |name, size| check(name, size).map(|()| size),
-        read_member,
-    )
-}
-
 fn select_member<R: Read + Seek>(
     archive: &ZipArchive<R>,
     pick: Pick,

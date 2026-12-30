@@ -275,13 +275,15 @@ fn replay(
         system: path("work").join("system"),
         save: path("work").join("save"),
     };
-    let mut feedback = crate::diff::rumble::Feedback::default();
+    let mut capture = retroflux_compare::capture::Capture::with_rumble(interval.rumble);
+    let mut input = Frame::default();
+    let output = capture.host(&mut input);
     let mut host = Host {
-        input: &mut Frame::default(),
+        input: output.input,
         video: &mut Video::default(),
         audio: &mut Discard,
         av: if interval.rumble {
-            &mut feedback
+            output.av
         } else {
             &mut Discard
         },

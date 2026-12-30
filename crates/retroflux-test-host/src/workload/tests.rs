@@ -153,10 +153,10 @@ fn streams_or_preloads_all_ports_and_rechecks_identity() {
         let (_root, data) = fixture(file);
         let routes = parse(&data).unwrap();
         let route = &routes[0];
-        let (cart, inputs) = route.load(|_| unreachable!()).unwrap();
+        let (cart, inputs) = route.load_member(|_, _, _| unreachable!()).unwrap();
         assert_eq!(cart, b"cart");
         assert_eq!(inputs, frames());
-        let (_, mut replay) = route.open(|_| unreachable!()).unwrap();
+        let (_, mut replay) = route.open_member(|_, _, _| unreachable!()).unwrap();
         assert_eq!(replay.read_frame().unwrap(), frames()[0].0);
         for (key, bad) in [
             ("encoding", json!(wrong)),
@@ -168,19 +168,19 @@ fn streams_or_preloads_all_ports_and_rechecks_identity() {
             changed["cases"][0][key] = bad;
             assert!(
                 parse(&changed).unwrap()[0]
-                    .load(|_| unreachable!())
+                    .load_member(|_, _, _| unreachable!())
                     .is_err(),
                 "{key}"
             );
         }
         fs::write(route.content.as_ref().unwrap(), b"fake").unwrap();
-        assert!(route.open(|_| unreachable!()).is_err());
+        assert!(route.open_member(|_, _, _| unreachable!()).is_err());
         let mut changed = data.clone();
         let id = content_id(Some(&b"fake"[..])).unwrap();
         changed["cases"][0]["content_id"] = json!(blake3::Hash::from(id).to_string());
         assert!(
             parse(&changed).unwrap()[0]
-                .open(|_| unreachable!())
+                .open_member(|_, _, _| unreachable!())
                 .is_err()
         );
     }
@@ -200,18 +200,18 @@ fn rejects_nonfiles_oversize_and_corrupt_recordings() {
         },
     ] {
         let routes = read(data.to_string().as_bytes(), "test", limits).unwrap();
-        assert!(routes[0].open(|_| unreachable!()).is_err());
+        assert!(routes[0].open_member(|_, _, _| unreachable!()).is_err());
     }
     let mut changed = data.clone();
     changed["cases"][0]["content"] = json!(root.0);
     assert!(
         parse(&changed).unwrap()[0]
-            .open(|_| unreachable!())
+            .open_member(|_, _, _| unreachable!())
             .is_err()
     );
     let routes = parse(&data).unwrap();
     fs::write(&routes[0].recording, b"corrupt").unwrap();
-    assert!(routes[0].open(|_| unreachable!()).is_err());
+    assert!(routes[0].open_member(|_, _, _| unreachable!()).is_err());
 }
 
 #[test]
@@ -243,13 +243,17 @@ fn archives_require_same_selected_member_and_bounded_expanded_bytes() {
         let small = read(data.to_string().as_bytes(), "test", limits).unwrap();
         assert!(
             small[0]
-                .open(|_| Ok(("dir/game".into(), b"cart".to_vec())))
+                .open_member(|_, _, _| Ok(("dir/game".into(), b"cart".to_vec())))
                 .is_err()
         );
         for (member, bytes) in [("other", "cart"), ("dir/game", "fake")] {
-            assert!(route.open(|_| Ok((member.into(), bytes.into()))).is_err());
+            assert!(
+                route
+                    .open_member(|_, _, _| Ok((member.into(), bytes.into())))
+                    .is_err()
+            );
         }
-        let Err(error) = route.open(|_| Err(io::Error::other("private path"))) else {
+        let Err(error) = route.open_member(|_, _, _| Err(io::Error::other("private path"))) else {
             panic!()
         };
         assert!(!error.to_string().contains("private path"));
@@ -293,7 +297,7 @@ fn v2_is_explicit_and_checks_content_kind_and_recorded_layout() {
     assert!(parse(&data).is_err());
     assert!(checked(&export()).is_err());
     let routes = checked(&data).unwrap();
-    assert!(routes[0].load(|_| unreachable!()).is_err());
+    assert!(routes[0].load_member(|_, _, _| unreachable!()).is_err());
     let (boot, inputs) = routes[0].load_checked(no_archive).unwrap();
     assert_eq!(inputs, frames());
     assert!(boot.single_pad);

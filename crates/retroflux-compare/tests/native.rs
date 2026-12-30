@@ -72,6 +72,8 @@ impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQU
             "mutate",
             "unsupported",
             "terminal",
+            "rumble",
+            "no rumble",
         ],
     )];
 
@@ -178,6 +180,11 @@ impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQU
             id: 1,
         };
         assert_eq!(frame.input(3, axis), -1000 * i16::from(n));
+        if matches!(self.behavior.as_str(), "rumble" | "no rumble") {
+            let strength = if PACKED { 513 } else { 257 };
+            let accepted = frame.set_rumble(1, retroflux_sdk::RumbleMotor::Weak, strength);
+            assert_eq!(accepted, self.behavior == "rumble");
+        }
         if self.behavior == "fail" {
             return Err("synthetic failure".into());
         }
@@ -313,6 +320,27 @@ fn run(
         &[("behavior", a)],
         &[("behavior", b)],
     )
+}
+
+#[test]
+fn rumble_requires_selection_and_reports_the_first_step() {
+    assert!(run("no rumble", "no rumble", &[Av]).unwrap().matched());
+    let result = run("rumble", "rumble", &[Av, Rumble]).unwrap();
+    assert_eq!(result.frame, 1);
+    assert_eq!(result.differences.len(), 1);
+    let diff = &result.differences[0];
+    assert_eq!(diff.channel, Rumble);
+    assert_eq!(diff.byte, None);
+    assert_eq!(
+        diff.rumble,
+        Some(retroflux_compare::RumbleDifference {
+            port: 1,
+            motor: "weak",
+            reference: 257,
+            candidate: 513,
+        })
+    );
+    assert_eq!(diff.detail, "port 1 (P2) weak: 257 vs 513");
 }
 
 #[test]

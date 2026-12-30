@@ -202,8 +202,8 @@ impl Suite {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{MAX_SAFE, insights, stats};
     use super::*;
-    use crate::{MAX_SAFE, insights, stats};
 
     fn inspect(suite: &mut Suite, name: &str, trials: Value, counters: Value, stacks: Value) {
         let case: Case = serde_json::from_value(json!({

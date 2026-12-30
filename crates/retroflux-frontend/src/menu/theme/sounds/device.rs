@@ -20,7 +20,7 @@ impl Sink for Output {
 }
 
 pub(super) fn open(stopped: &Arc<AtomicBool>) -> Option<Output> {
-    retroflux_audio::open_output_device(None, |device, config, format| match format {
+    retroflux_audio::open_output_device(|device, config, format| match format {
         SampleFormat::F32 => start::<f32>(device, stopped, config),
         SampleFormat::F64 => start::<f64>(device, stopped, config),
         SampleFormat::I16 => start::<i16>(device, stopped, config),

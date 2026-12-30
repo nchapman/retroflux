@@ -6,7 +6,6 @@ mod capture;
 mod controllers;
 mod peer;
 mod playtest;
-mod rumble;
 pub(super) mod suite;
 pub(super) use playtest::run as play;
 
@@ -267,12 +266,20 @@ struct ByteDifference {
 }
 
 #[derive(serde::Serialize)]
+struct RumbleDifference {
+    port: usize,
+    motor: &'static str,
+    reference: u16,
+    candidate: u16,
+}
+
+#[derive(serde::Serialize)]
 struct Difference {
     channel: &'static str,
     #[serde(flatten)]
     byte: Option<ByteDifference>,
     #[serde(flatten)]
-    rumble: Option<rumble::Change>,
+    rumble: Option<RumbleDifference>,
     #[serde(skip)]
     detail: String,
 }

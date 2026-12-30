@@ -66,8 +66,8 @@ first live mutation. Commit only infallible assignments or copies. Don't let
 restoring a snapshot replace loaded content, AV settings or SDK-managed RAM
 and RTC. On a codec error discard the cursor and any partial output.
 
-For a load-dependent layout, compute `checked_size(prefix, count, width)?`
-when loading, using trusted dimensions. Enforce the SDK limit (nonzero, at most
+For a load-dependent layout, compute the size once from trusted dimensions
+using checked multiplication and addition. Enforce the SDK limit (nonzero, at most
 256 MiB) and return that fixed length from `state_bytes()` throughout the load.
 
 Write a layout version first and change it whenever the state layout changes.

@@ -1,10 +1,27 @@
 use std::path::Path;
 use std::sync::Arc;
-
-use retroflux_time::{HostClock, UnixNanos, WallClock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::firmware::Firmware;
 use crate::{Content, CoreError, Emulator, PathContent, SubsystemInput};
+
+/// Signed nanoseconds relative to 1970-01-01 00:00:00 UTC, ignoring leap seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnixNanos(pub i128);
+
+/// Reading the clock never advances emulated time.
+pub trait WallClock {
+    fn now(&self) -> UnixNanos;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FixedClock(pub UnixNanos);
+
+impl WallClock for FixedClock {
+    fn now(&self) -> UnixNanos {
+        self.0
+    }
+}
 
 /// External clock shared by a load and its sessions. The default reads system
 /// time only when requested. Not guest state: reset and restore do not rewind it.
@@ -24,9 +41,14 @@ impl SessionClock {
 
 impl WallClock for SessionClock {
     fn now(&self) -> UnixNanos {
-        self.0
-            .as_deref()
-            .map_or_else(|| HostClock.now(), WallClock::now)
+        if let Some(source) = &self.0 {
+            return source.now();
+        }
+        // Duration's u64 seconds always fit in i128 nanoseconds.
+        UnixNanos(match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(after) => after.as_nanos() as i128,
+            Err(before) => -(before.duration().as_nanos() as i128),
+        })
     }
 }
 

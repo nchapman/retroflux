@@ -12,7 +12,7 @@ mod sound;
 #[cfg(feature = "playback")]
 pub use device::Output;
 #[cfg(feature = "device")]
-pub use device::{open_output_device, output_devices};
+pub use device::open_output_device;
 #[cfg(feature = "playback")]
 pub use queue::{Stats, StereoReader};
 #[cfg(feature = "playback")]

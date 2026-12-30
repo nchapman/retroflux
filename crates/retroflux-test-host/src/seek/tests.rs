@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use retroflux_recording::Recording;
 use retroflux_sdk::{
     Control, CoreInfo, CoreOption, Device, FrameContext, Geometry, LiveMemory, LoadConfig,
-    LoadContent, MemoryLayout, StatePortability,
+    LoadContent, MemoryLayout, StatePortability, UnixNanos,
 };
+
 use tempfile::TempDir;
 
 use super::*;
@@ -22,6 +23,7 @@ const EARLY_EXIT: u8 = 8;
 const STEP_ERROR: u8 = 9;
 const NEEDS_BOOT: u8 = 10;
 const SAME_SESSION: u8 = 11;
+const READ_CLOCK: u8 = 12;
 
 thread_local! {
     static CALLS: Cell<usize> = const { Cell::new(0) };
@@ -66,6 +68,9 @@ impl<const FAULT: u8> Emulator for Machine<FAULT> {
         let mut stride: u8 = config.option("stride").unwrap().parse()?;
         if FAULT == NEEDS_BOOT {
             stride += config.firmware("boot.bin").unwrap()[0];
+        }
+        if FAULT == READ_CLOCK {
+            stride += u8::try_from(config.clock().unix_seconds()?)?;
         }
         Ok(Self {
             ram: [0; 2],
@@ -128,7 +133,11 @@ impl<const FAULT: u8> Emulator for Machine<FAULT> {
         let battery = &frame.save_ram()[0];
         battery.set(battery.get() + frame.joypad(2).0 as u8);
         let rtc = &frame.rtc()[0];
-        rtc.set(rtc.get() + (-axis) as u8);
+        if FAULT == READ_CLOCK {
+            rtc.set(rtc.get() + u8::try_from(frame.clock().unix_seconds()?)?);
+        } else {
+            rtc.set(rtc.get() + (-axis) as u8);
+        }
         self.ram[1] = battery.get() + rtc.get() + self.stride;
         if FAULT == CHANGED_MODE && n == 2 {
             assert!(frame.configure(self.av_info()));
@@ -335,6 +344,28 @@ fn firmware_and_options_are_used_for_indexing_cold_and_restored_seeks() {
     let restored = index.seek(8).unwrap();
     assert_eq!(restored.skipped, 6);
     assert_eq!(restored.diagnostic.video_ram, [79]);
+}
+
+#[test]
+fn fixed_time_drives_load_and_rtc_steps_before_and_after_restore() {
+    let (_dir, path) = route("rfr");
+    let mut index = Index::<READ_CLOCK>::build_with_clock(
+        &path,
+        Content::None,
+        &[("stride", "2")],
+        &[],
+        Some(FixedClock(UnixNanos(7_000_000_000))),
+        limits(),
+    )
+    .unwrap();
+    for (frame, skipped) in [(1, 0), (8, 6)] {
+        let hit = index.seek(frame).unwrap();
+        assert_eq!(hit.skipped, skipped);
+        let rtc = 7 * frame as u8;
+        assert_eq!(hit.diagnostic.rtc, [rtc]);
+        let battery = hit.diagnostic.save_ram[0];
+        assert_eq!(hit.diagnostic.video_ram, [battery + rtc + 2 + 7]);
+    }
 }
 
 #[test]

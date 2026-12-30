@@ -127,7 +127,7 @@ impl Pair<'_> {
 /// windows starting at each case's first frame, even within the same case.
 /// Every selected mean must differ by at most `tolerance_pct` of the larger.
 /// Equal gaps retain the first pair in capture order; no contrast yields a null pair.
-pub fn contrast(
+pub(in crate::profile) fn contrast(
     inputs: &[&[u8]],
     counters: &[&str],
     frames: Option<usize>,
@@ -227,8 +227,8 @@ pub fn contrast(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{MAX_SAFE, explain};
     use super::*;
-    use crate::MAX_SAFE;
 
     fn capture(name: &str, trials: Value, counters: Value) -> Vec<u8> {
         serde_json::to_vec(&json!({
@@ -323,7 +323,7 @@ mod tests {
         assert_eq!(pair["drilldowns"].as_array().unwrap().len(), 2);
         let groups = &pair["distributions"];
         assert_eq!(groups.as_object().unwrap().len(), 2);
-        let explained = crate::explain(&a, None, Some(14), Some(2), Some("rows")).unwrap();
+        let explained = explain(&a, None, Some(14), Some(2), Some("rows")).unwrap();
         assert_eq!(
             groups["path"]["faster"],
             explained["insights"]["distributions"]["path"]

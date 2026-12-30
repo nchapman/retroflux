@@ -16,8 +16,8 @@ fn mixed_encodings_preserve_reports_and_investigations() {
     let dense = serde_json::to_vec(&p).unwrap();
     let encoded = serde_json::to_vec(&v2).unwrap();
     assert_eq!(
-        render(&encoded, None).unwrap(),
-        render(&dense, None).unwrap()
+        render_bundle(&[&encoded], None, None, "report.json").unwrap(),
+        render_bundle(&[&dense], None, None, "report.json").unwrap()
     );
     let window = |input: &[u8]| explain(input, None, Some(13), Some(1), Some("ppu.lines")).unwrap();
     assert_eq!(window(&dense), window(&encoded));
@@ -25,8 +25,8 @@ fn mixed_encodings_preserve_reports_and_investigations() {
     other["cases"][0]["name"] = json!("other");
     let other = serde_json::to_vec(&other).unwrap();
     assert_eq!(
-        render_inputs(&[&other, &encoded], None).unwrap(),
-        render_inputs(&[&other, &dense], None).unwrap()
+        render_bundle(&[&other, &encoded], None, None, "report.json").unwrap(),
+        render_bundle(&[&other, &dense], None, None, "report.json").unwrap()
     );
     assert_eq!(
         opportunities(&[&encoded, &other]).unwrap(),
@@ -91,7 +91,7 @@ fn cell_budget_counts_dense_and_compact_across_cases_and_inputs() {
     let mut cells = MAX_BYTES / 2;
     decode(&full, &mut cells).unwrap();
     assert_eq!(cells, 0);
-    let err = render_inputs(&[&full, &dense], None).unwrap_err();
+    let err = render_bundle(&[&full, &dense], None, None, "report.json").unwrap_err();
     assert!(err.contains("counter cells"), "{err}");
     large["cases"]
         .as_array_mut()

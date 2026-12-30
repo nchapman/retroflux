@@ -3098,7 +3098,6 @@ dependencies = [
  "retroflux-compare",
  "retroflux-core",
  "retroflux-libretro",
- "retroflux-profile",
  "retroflux-recording",
  "retroflux-sdk",
  "retroflux-trace",
@@ -3193,14 +3192,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "retroflux-profile"
-version = "0.2.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "retroflux-pulse"
 version = "0.2.0"
 dependencies = [
@@ -3261,25 +3252,8 @@ dependencies = [
  "blake3",
  "bytemuck",
  "retroflux-core",
- "retroflux-time",
  "serde",
 ]
-
-[[package]]
-name = "retroflux-seek"
-version = "0.2.0"
-dependencies = [
- "blake3",
- "retroflux-core",
- "retroflux-recording",
- "retroflux-sdk",
- "retroflux-trace",
- "tempfile",
-]
-
-[[package]]
-name = "retroflux-signal"
-version = "0.2.0"
 
 [[package]]
 name = "retroflux-state"
@@ -3302,11 +3276,11 @@ dependencies = [
  "retroflux-runtime",
  "retroflux-sdk",
  "retroflux-state",
- "retroflux-time",
  "retroflux-trace",
  "retroflux-video",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -3315,13 +3289,6 @@ version = "0.2.0"
 dependencies = [
  "roxmltree",
  "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "retroflux-time"
-version = "0.2.0"
-dependencies = [
  "thiserror 2.0.21",
 ]
 

@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize, de};
 use serde_json::Value;
 
 mod breakdown;
-pub use breakdown::breakdown;
+pub(super) use breakdown::breakdown;
 mod contrast;
-pub use contrast::contrast;
+pub(super) use contrast::contrast;
 mod drilldown;
 mod experiments;
 mod insights;
@@ -18,13 +18,13 @@ mod stats;
 #[cfg(test)]
 mod tests;
 mod window_contrast;
-pub use window_contrast::{render_repeats, render_windows};
+pub(super) use window_contrast::render_repeats;
 mod worklist;
 mod workload;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
 /// Maximum capture size per side, including counter and timing arrays.
-pub const MAX_BYTES: usize = 32 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,7 +172,29 @@ struct CaseReport {
     workload: workload::Workload,
 }
 
-/// Analyze a v1 profile (up to 32 MiB per revision). Compare only explicitly
+/// Three views of one validated analysis.
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(super) struct ReportFiles {
+    pub(super) json: String,
+    pub(super) html: String,
+    pub(super) markdown: String,
+}
+
+/// Produce the CLI artifacts in one pass over the captures.
+/// Pass just the JSON basename for the Markdown query examples.
+pub(super) fn render_bundle(
+    inputs: &[&[u8]],
+    base: Option<&[u8]>,
+    counter: Option<&str>,
+    json_name: &str,
+) -> Result<ReportFiles, String> {
+    if base.is_some() && inputs.len() != 1 {
+        return Err("comparison needs one capture per side".into());
+    }
+    render_report(prepare(inputs, base, counter)?, json_name)
+}
+
+/// Analyze a profile (up to 32 MiB per revision). Compare only explicitly
 /// paired captures with identical ordered workloads, toolchains and intervals.
 /// A matching digest verifies repeatability, not emulator correctness.
 ///
@@ -183,75 +205,6 @@ struct CaseReport {
 /// difference from the corresponding base trial total. A verdict requires
 /// the exact 95% sign-test interval entirely beyond ±2%. Below six pairs,
 /// bounds show the observed range only and the verdict is inconclusive.
-pub fn analyze(input: &[u8], base: Option<&[u8]>) -> Result<Value, String> {
-    serde_json::to_value(prepare(&[input], base, None)?).map_err(|err| err.to_string())
-}
-
-/// Produce both Lab artifacts without expanding each counter into a JSON
-/// value or serializing the same report twice.
-pub fn render(input: &[u8], base: Option<&[u8]>) -> Result<(String, String), String> {
-    render_inputs(&[input], base)
-}
-
-/// Combine independently sampled cases for one offline investigation.
-/// Paired comparisons must still use exactly one capture per side.
-pub fn render_inputs(inputs: &[&[u8]], base: Option<&[u8]>) -> Result<(String, String), String> {
-    let files = render_bundle(inputs, base, "report.json")?;
-    Ok((files.json, files.html))
-}
-
-/// Three views of one validated analysis.
-pub struct ReportFiles {
-    pub json: String,
-    pub html: String,
-    pub markdown: String,
-}
-
-/// Produce the CLI artifacts in one pass over the captures.
-/// Pass just the JSON basename for the Markdown query examples.
-pub fn render_bundle(
-    inputs: &[&[u8]],
-    base: Option<&[u8]>,
-    json_name: &str,
-) -> Result<ReportFiles, String> {
-    if base.is_some() && inputs.len() != 1 {
-        return Err("comparison needs one capture per side".into());
-    }
-    render_report(prepare(inputs, base, None)?, json_name)
-}
-
-/// Pin a counter for workload selection or a window volume comparison.
-pub fn render_investigation(
-    inputs: &[&[u8]],
-    control: Option<&[u8]>,
-    counter: Option<&str>,
-    json_name: &str,
-) -> Result<ReportFiles, String> {
-    render_investigation_with_lead(inputs, control, counter, None, json_name)
-}
-
-/// Optionally associate a work proxy with one 1-based sampled lead.
-/// The association is local to this report, not a mapping across captures.
-pub fn render_investigation_with_lead(
-    inputs: &[&[u8]],
-    control: Option<&[u8]>,
-    counter: Option<&str>,
-    lead: Option<usize>,
-    json_name: &str,
-) -> Result<ReportFiles, String> {
-    if lead.is_some() && (control.is_none() || counter.is_none()) {
-        return Err("--lead requires --control and --counter".into());
-    }
-    if let Some(other) = control {
-        let [target] = inputs else {
-            return Err("--control needs exactly one --input".into());
-        };
-        render_repeats(&[(target, other)], counter, lead, json_name)
-    } else {
-        render_report(prepare(inputs, None, counter)?, json_name)
-    }
-}
-
 fn prepare(inputs: &[&[u8]], base: Option<&[u8]>, counter: Option<&str>) -> Result<Report, String> {
     let mut report = build(parse_set(inputs)?, base)?;
     if base.is_none() {
@@ -423,7 +376,7 @@ fn build(profile: Profile, base: Option<&[u8]>) -> Result<Report, String> {
 
 /// Summarize shared patterns in a validated capture without emitting the
 /// per-frame matrices or requiring an HTML viewer.
-pub fn opportunities(inputs: &[&[u8]]) -> Result<Value, String> {
+pub(super) fn opportunities(inputs: &[&[u8]]) -> Result<Value, String> {
     let profile = parse_set(inputs)?;
     let mut suite = opportunities::Suite::default();
     for case in &profile.cases {
@@ -438,7 +391,7 @@ pub fn opportunities(inputs: &[&[u8]]) -> Result<Value, String> {
 /// Inspect one route or a subinterval. Frame numbers are absolute and
 /// one-based. Aggregate stacks have no frame labels, so never attribute
 /// them to a smaller interval.
-pub fn explain(
+pub(super) fn explain(
     input: &[u8],
     name: Option<&str>,
     first: Option<u64>,
@@ -492,15 +445,10 @@ pub fn explain(
     }))
 }
 
-/// Render a report returned by [`analyze`] for offline inspection.
-pub fn html(report: &Value) -> String {
-    embed(&report.to_string())
-}
-
 fn embed(json: &str) -> String {
     // Script elements use raw text even with application/json. Never let a
     // symbol, compiler string or case name close the inline data element.
-    let template = include_str!("report.html");
+    let template = include_str!("analysis/report.html");
     let (head, tail) = template.split_once("__PROFILE_DATA__").unwrap();
     let mut page = String::with_capacity(template.len() + json.len());
     page.push_str(head);
@@ -517,7 +465,7 @@ fn embed(json: &str) -> String {
     page.push_str(&json[start..]);
     let (before, after) = tail.split_once("__SELECTION_SCRIPT__").unwrap();
     page.push_str(before);
-    page.push_str(include_str!("selection.js"));
+    page.push_str(include_str!("analysis/selection.js"));
     page.push_str(after);
     page
 }

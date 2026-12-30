@@ -1,6 +1,6 @@
 //! Revisit the original hypotheses by symbol, never by a repeat's rank.
+use super::super::Profile;
 use super::{Contrast, Counts, MAX_BYTES, Serialize, parse_budgeted};
-use crate::Profile;
 
 pub(super) fn parse(inputs: &[(&[u8], &[u8])]) -> Result<Vec<(Profile, Profile)>, String> {
     if !(1..=8).contains(&inputs.len()) {
@@ -66,14 +66,14 @@ pub(super) fn parse(inputs: &[(&[u8], &[u8])]) -> Result<Vec<(Profile, Profile)>
 }
 
 #[derive(Serialize)]
-pub(crate) struct Study {
+pub(in crate::profile::analysis) struct Study {
     pub summary: String,
     pub runs: Vec<Run>,
     pub leads: Vec<Trace>,
 }
 
 #[derive(Serialize)]
-pub(crate) struct Run {
+pub(in crate::profile::analysis) struct Run {
     pub mean_ns: [f64; 2],
     pub delta_ns: f64,
     pub trials: [usize; 2],
@@ -82,7 +82,7 @@ pub(crate) struct Run {
 }
 
 #[derive(Serialize)]
-pub(crate) struct Trace {
+pub(in crate::profile::analysis) struct Trace {
     pub symbol: String,
     pub observations: Vec<Observation>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -91,7 +91,7 @@ pub(crate) struct Trace {
 }
 
 #[derive(Serialize)]
-pub(crate) struct Observation {
+pub(in crate::profile::analysis) struct Observation {
     pub rank: Option<usize>,
     pub hits: [u64; 2],
     pub delta_ns: Option<f64>,

@@ -8,7 +8,9 @@ use tempfile::NamedTempFile;
 
 use crate::AppResult;
 
-const MAX_BYTES: u64 = retroflux_profile::MAX_BYTES as u64;
+mod analysis;
+
+const MAX_BYTES: u64 = analysis::MAX_BYTES as u64;
 
 const PROFILE_HELP: &str = r#"Start with capture.json from a port's profiling task, not the generated report.json.
 Analysis is offline. Only profile capture (Unix) runs trusted native code.
@@ -184,7 +186,7 @@ fn investigation(
     captures: &[&[u8]],
     mut remaining: u64,
     name: &str,
-) -> AppResult<retroflux_profile::ReportFiles> {
+) -> AppResult<analysis::ReportFiles> {
     let counter = args.get_one::<String>("counter").map(String::as_str);
     let lead = args.get_one::<usize>("lead").copied();
     let paths = |key| {
@@ -202,9 +204,10 @@ fn investigation(
         if !targets.is_empty() {
             return Err("repeats require --control".into());
         }
-        return Ok(retroflux_profile::render_investigation_with_lead(
-            captures, None, counter, lead, name,
-        )?);
+        if lead.is_some() {
+            return Err("--lead requires --control and --counter".into());
+        }
+        return Ok(analysis::render_bundle(captures, None, counter, name)?);
     };
     let [target] = captures else {
         return Err("--control needs exactly one --input".into());
@@ -223,9 +226,7 @@ fn investigation(
     }
     let mut pairs = vec![(*target, control.as_slice())];
     pairs.extend(repeats.iter().map(|(t, c)| (t.as_slice(), c.as_slice())));
-    Ok(retroflux_profile::render_repeats(
-        &pairs, counter, lead, name,
-    )?)
+    Ok(analysis::render_repeats(&pairs, counter, lead, name)?)
 }
 
 pub fn run(args: &ArgMatches) -> AppResult<()> {
@@ -247,7 +248,7 @@ pub fn run(args: &ArgMatches) -> AppResult<()> {
     let captures: Vec<_> = inputs.iter().map(Vec::as_slice).collect();
     if matches!(mode, "explain" | "opportunities" | "breakdown" | "contrast") {
         let result = if mode == "explain" {
-            retroflux_profile::explain(
+            analysis::explain(
                 captures[0],
                 args.get_one::<String>("case").map(String::as_str),
                 args.get_one::<u64>("first").copied(),
@@ -260,16 +261,16 @@ pub fn run(args: &ArgMatches) -> AppResult<()> {
                 .unwrap()
                 .map(String::as_str)
                 .collect();
-            retroflux_profile::contrast(
+            analysis::contrast(
                 &captures,
                 &counters,
                 args.get_one::<usize>("frames").copied(),
                 *args.get_one::<u32>("tolerance-pct").unwrap(),
             )?
         } else if mode == "breakdown" {
-            retroflux_profile::breakdown(&captures, args.get_one::<String>("counter").unwrap())?
+            analysis::breakdown(&captures, args.get_one::<String>("counter").unwrap())?
         } else {
-            retroflux_profile::opportunities(&captures)?
+            analysis::opportunities(&captures)?
         };
         writeln!(std::io::stdout().lock(), "{result}")?;
         return Ok(());
@@ -285,7 +286,7 @@ pub fn run(args: &ArgMatches) -> AppResult<()> {
     let files = if mode == "report" {
         investigation(args, &captures, remaining, name)?
     } else {
-        retroflux_profile::render_bundle(&captures, base.as_deref(), name)?
+        analysis::render_bundle(&captures, base.as_deref(), None, name)?
     };
     let default_brief = output.with_extension("md");
     let brief = args

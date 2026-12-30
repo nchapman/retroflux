@@ -336,9 +336,9 @@ existing drain boundaries; a buffer does not decide what gets serialized.
 Do not merge Gaussian interpolation: SNES shifts individual products and
 narrows mid-sum, whereas PSX shifts the completed sum. A GB
 integrator instead emits **after** updating and limits feedback state on clip.
-Do not unify these by changing the ordering. Reuse `retroflux-time` for exact
-rational clocks and [retroflux-signal](signal.md) for box integration where
-appropriate; neither is a substitute for an existing band-limited kernel.
+Do not unify these by changing the ordering. Keep sample phase and filter
+history in the machine. Averaging a held level over each output sample is
+not a substitute for an existing band-limited kernel.
 
 Use the [DSP performance gate](#dsp-performance-gate) for ROM-free arithmetic
 and stereo staging probes. These measure primitives, not a whole sound chip.

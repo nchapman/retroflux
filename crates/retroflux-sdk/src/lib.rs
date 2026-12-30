@@ -26,7 +26,7 @@ pub use live_memory::{
     LiveMemory, MemoryDescriptor, MemoryFlags, MemoryLayout, MemoryMap, MemorySource, MemoryView,
     MemoryWidth, RamView,
 };
-pub use load::{Load, LoadConfig, LoadContent, SessionClock};
+pub use load::{FixedClock, Load, LoadConfig, LoadContent, SessionClock, UnixNanos, WallClock};
 pub use memory::{BankWindow, InspectMemory, LogicalAddress, MemoryRegion};
 pub use options::{CoreOption, InputDescriptor, JoypadPort, OptionCategory, OptionUpdate};
 pub use retroflux_core::{
@@ -34,7 +34,6 @@ pub use retroflux_core::{
     RumbleMotor, Step, StereoSample,
 };
 pub use retroflux_core::{PixelFormat, graphics::*};
-pub use retroflux_time::{FixedClock, UnixNanos, WallClock};
 pub use session::NativeSession;
 pub use session::discs::{DiscContent, DiscControl, DiscDrive, DiscImage};
 pub use subsystem::{Subsystem, SubsystemContent, SubsystemInput, SubsystemMemory, SubsystemSlot};

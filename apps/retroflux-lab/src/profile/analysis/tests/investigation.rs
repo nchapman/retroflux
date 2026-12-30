@@ -211,7 +211,14 @@ fn sampled_subsystems_charge_only_leaves_and_show_where_to_investigate() {
 
 #[test]
 fn report_separates_suite_and_selected_game_sample_scopes() {
-    let (_, page) = render(capture("a").to_string().as_bytes(), None).unwrap();
+    let page = render_bundle(
+        &[capture("a").to_string().as_bytes()],
+        None,
+        None,
+        "report.json",
+    )
+    .unwrap()
+    .html;
     assert_eq!(page.matches(r#"id="sampleScope""#).count(), 1);
     assert!(page.contains(r#"id="suiteSampleScope""#));
 }
@@ -237,12 +244,14 @@ fn repeated_patterns_use_games_not_frame_or_sample_volume() {
     assert_eq!(suite["common_buckets"][0]["measured_games"], 2);
     assert_eq!(suite["hotspots"][0]["mean_self_pct"], 50.);
     assert_eq!(suite["hotspots"][1]["mean_self_pct"], 50.);
-    let (report, _) = render_inputs(&inputs, None).unwrap();
+    let report = render_bundle(&inputs, None, None, "report.json")
+        .unwrap()
+        .json;
     assert_eq!(
         serde_json::from_str::<Value>(&report).unwrap()["opportunities"],
         *suite
     );
-    assert!(render_inputs(&inputs, Some(&[])).is_err());
+    assert!(render_bundle(&inputs, Some(&[]), None, "report.json").is_err());
 }
 
 #[test]

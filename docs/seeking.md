@@ -1,7 +1,7 @@
 # Seek inside a native replay
 
-Use [`retroflux-seek`](../crates/retroflux-seek) when investigating many frames
-of one [recording](recordings.md) with the same trusted Rust `Emulator`.
+Use [`retroflux_test_host::seek`](../crates/retroflux-test-host/src/seek.rs)
+when investigating many frames of one [recording](recordings.md) with the same trusted Rust `Emulator`.
 It runs the entire route once, then restores private in-memory checkpoints to
 avoid rerunning long prefixes. For a single observation, run from power-on.
 This optional library doesn't change the CLI, libretro or **cold acceptance**.
@@ -9,14 +9,14 @@ Always reproduce a finding from power-on before treating it as evidence.
 
 ## Inspect several frames
 
-Add `retroflux-seek` and `retroflux-sdk` as dependencies. Pass the actual
+Add `retroflux-test-host` and `retroflux-sdk` as dependencies. Pass the actual
 loaded content bytes (or `Content::None`) and the same startup choices you
 want for every query. For instance, in a native diagnostic tool:
 
 ```rust
 use std::path::Path;
 use retroflux_sdk::{Content, CoreError, Emulator};
-use retroflux_seek::{Limits, SeekIndex};
+use retroflux_test_host::seek::{Limits, SeekIndex};
 
 fn inspect<E: Emulator>(route: &Path, rom: &[u8]) -> Result<(), CoreError> {
     let mut index = SeekIndex::<E>::build(
@@ -39,6 +39,21 @@ For a firmware-dependent workload, use
 Pass the same slice of (name, bytes) pairs as for a native session. The index
 borrows those inputs for both the initial run and every fresh load; `build`
 supplies an empty slice. As with content, the cache budget excludes these bytes.
+
+If the machine reads wall time, pin it for the initial run and every fresh
+load, including steps after a checkpoint restore:
+
+```rust
+use retroflux_sdk::{FixedClock, UnixNanos};
+
+let clock = FixedClock(UnixNanos(1_700_000_000_000_000_000));
+let mut index = SeekIndex::<E>::build_with_clock(
+    route, content, options, firmware, Some(clock), limits,
+)?;
+```
+
+`None`, `build` and `build_with_firmware` use system time. The fixed clock
+never advances; the machine's RTC bytes are still captured and restored.
 
 Frames are **one-based**: the result for 901 shows the machine **after**
 input 901. `Diagnostic` owns the input, final AV mode and step status,

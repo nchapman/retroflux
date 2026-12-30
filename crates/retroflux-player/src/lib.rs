@@ -154,10 +154,6 @@ impl<F: AvSink, V: VideoSink + BorrowMut<FramePublisher>> Player<F, V> {
         &mut self.video
     }
 
-    pub fn feedback_mut(&mut self) -> &mut F {
-        &mut self.output.feedback
-    }
-
     /// Use the same video and AV services for load, reset, restore and close.
     pub fn host<'a>(
         &'a mut self,

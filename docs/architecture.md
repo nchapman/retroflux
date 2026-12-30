@@ -63,7 +63,9 @@ behavior is a reason to share frontend code, not to push policy down a layer.
 
 The [Cargo workspace](../Cargo.toml) uses Rust 2024, shared dependencies and
 lint policy, and a checked-in lockfile. The table lists the shared libraries;
-applications, SDK cores, fixtures and tools are described below.
+applications, SDK cores, fixtures and tools are described below. The
+[crate review](crate-review.md) tracks which of these boundaries still earn
+a separate package.
 
 | Library | Responsibility |
 | --- | --- |
@@ -74,18 +76,16 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Pinned public header and checked-in ABI declarations |
 | [retroflux-libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, content preparation, environment, callback routing and `LibretroSession` |
 | [retroflux-state](state-codecs.md) | Optional fixed-width state codecs |
-| [retroflux-time](time.md) | Clock conversion and external inputs |
-| [retroflux-signal](signal.md) | Emulator-side level integration |
 | [retroflux-cpu](../crates/retroflux-cpu/src/lib.rs) | Shared CPU implementation toolkit and [performance gate](cpu-performance.md) |
 | [retroflux-cpu-macros](../crates/retroflux-cpu-macros/src/lib.rs) | Compile-time expansion for CPU decoders |
 | [retroflux-recompiler](recompiler.md) | Shared machinery for dynamic recompilers: blocks, code generation, block discovery and lockstep tests |
 | [retroflux-worker](authoring-patterns.md#lend-work-to-a-thread) | Ordered, owned batches for core-internal work, with inline fallback and joined shutdown |
 | [retroflux-disc](../crates/retroflux-disc/README.md) | CHD storage and read-ahead, CUE, playlists and disc positions, independent of guest drive timing |
 | [retroflux-dsp](dsp.md) | Fixed-point audio arithmetic, Q16 low-pass filtering and bounded stereo staging |
-| [retroflux-sdk](../crates/retroflux-sdk/src/lib.rs) | Safe `Emulator` API and `NativeSession` |
+| [retroflux-sdk](../crates/retroflux-sdk/src/lib.rs) | Safe `Emulator` API, `NativeSession` and [session clocks](time.md) |
 | [retroflux-graphics](../crates/retroflux-graphics/src/lib.rs) | Optional GL Core, GLES and Vulkan context and frame bindings for [direct renderers](sdk-video.md) |
 | [retroflux-libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | SDK-to-C bridge and `export_core!` macro, independent of the loader |
-| [retroflux-test-host](../crates/retroflux-test-host/src/lib.rs) | Bounded native SDK harness with scripted input and capture |
+| [retroflux-test-host](../crates/retroflux-test-host/src/lib.rs) | Bounded native SDK harness with scripted input, capture and [verified diagnostic seeks](seeking.md) |
 | [retroflux-gpu](../crates/retroflux-gpu/src/lib.rs) | GPU frame transport between producers and presenters |
 | [retroflux-video](../crates/retroflux-video/src/lib.rs) | Capture, software conversion, latest-frame exchange and optional GPU presentation |
 | [retroflux-audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture, streaming resampling, bounded queue and device output |
@@ -98,9 +98,7 @@ applications, SDK cores, fixtures and tools are described below.
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
 | [retroflux-recording](../crates/retroflux-recording/src/lib.rs) | Shared [`.rfr` format](recordings.md), controller `Frame`, recording and replay |
 | [retroflux-trace](../crates/retroflux-trace/src/lib.rs) | [Ordered hardware, mapping and coverage events](timelines.md) and [SM83 instruction and CPU bus traces](traces.md) |
-| [retroflux-profile](profiling.md) | Native profile analysis for emulator development |
 | [retroflux-compare](../crates/retroflux-compare/src/lib.rs) | [Native differential tests](native-comparison.md) and shared Lab output normalization |
-| [retroflux-seek](../crates/retroflux-seek/src/lib.rs) | [Verified diagnostic seeks](seeking.md) in a native recording |
 
 `retroflux_core::Session` describes an **already initialized** machine. Its
 only operation is `step(&mut Host)`. Loading, reset and teardown are adapter
@@ -193,7 +191,8 @@ advance battery RAM just to animate the return.
   out of ordinary workspace builds.
 - **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
   [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace`, `investigate`,
-  [timeline](timelines.md), [coverage](execution-coverage.md) and [minimize](minimize.md). It
+  [timeline](timelines.md), [coverage](execution-coverage.md), [profile analysis](profiling.md)
+  and [minimize](minimize.md). It
   uses the recording and trace libraries without the desktop runtime, window,
   gamepad or audio stack. On Unix it also uses the loader, core contracts
   and software video via the shared comparison crate.

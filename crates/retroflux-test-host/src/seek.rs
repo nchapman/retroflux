@@ -10,7 +10,8 @@ use observe::Transcript;
 use retroflux_core::{AvInfo, Rtc, SaveRam, SaveState, Step};
 use retroflux_recording::{Frame, MAGIC, Replay, content_id};
 use retroflux_sdk::{
-    Content, CoreError, Emulator, Load, MemoryMap, NativeSession, StatePortability,
+    Content, CoreError, Emulator, FixedClock, Load, MemoryMap, NativeSession, SessionClock,
+    StatePortability,
 };
 
 /// Bounds retained inputs, observations, checkpoint records and payloads together.
@@ -124,6 +125,7 @@ impl Checkpoint {
 /// Drop and rebuild to change any of them. No external states are accepted.
 pub struct SeekIndex<'a, E> {
     load: Load<'a>,
+    clock: SessionClock,
     entries: Vec<Entry>,
     checkpoints: Vec<Checkpoint>,
     stats: BuildStats,
@@ -152,6 +154,19 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
         firmware: &'a [(&'a str, &'a [u8])],
         limits: Limits,
     ) -> Result<Self, CoreError> {
+        Self::build_with_clock(path, content, options, firmware, None, limits)
+    }
+
+    /// Pin the same wall time for indexing and every fresh replay, including
+    /// machine construction. `None` keeps the SDK's system clock.
+    pub fn build_with_clock(
+        path: &Path,
+        content: Content<'a>,
+        options: &'a [(&'a str, &'a str)],
+        firmware: &'a [(&'a str, &'a [u8])],
+        clock: Option<FixedClock>,
+        limits: Limits,
+    ) -> Result<Self, CoreError> {
         if limits.interval == 0 {
             return Err("checkpoint interval must be positive".into());
         }
@@ -166,7 +181,8 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
         })?)?;
         let steps = usize::try_from(replay.frames())?;
         let load = Load::content(content).options(options).firmware(firmware);
-        let mut session = NativeSession::<E>::load(load)?;
+        let clock = clock.map(SessionClock::new).unwrap_or_default();
+        let mut session = NativeSession::<E>::load(load.clock(&clock))?;
         if session.state_bytes() == 0 {
             return Err("save states are unsupported".into());
         }
@@ -220,6 +236,7 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
         }
         Ok(Self {
             load,
+            clock,
             entries,
             checkpoints,
             stats: BuildStats {
@@ -276,7 +293,7 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
             return Err("frame outside recording".into());
         }
         self.invalid = true;
-        let mut session = NativeSession::<E>::load(self.load)?;
+        let mut session = NativeSession::<E>::load(self.load.clock(&self.clock))?;
         let map = session.memory_map()?;
         // Strictly earlier: even a checkpoint boundary must pass live playback.
         let count = self.checkpoints.partition_point(|c| c.after < first);

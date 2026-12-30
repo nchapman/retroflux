@@ -122,7 +122,8 @@ impl Probe {
             .position(|(a, b)| a != b)
         {
             if channels[index] == Channel::Rumble {
-                self.difference = Some(super::super::rumble::difference(
+                self.difference = Some(super::super::capture::difference(
+                    Channel::Rumble,
                     &left.hashes[index],
                     &right.hashes[index],
                 ));

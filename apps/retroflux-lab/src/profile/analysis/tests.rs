@@ -6,16 +6,20 @@ mod worklist;
 use super::*;
 use serde_json::json;
 
+fn analyze(input: &[u8], base: Option<&[u8]>) -> Result<Value, String> {
+    serde_json::to_value(prepare(&[input], base, None)?).map_err(|err| err.to_string())
+}
+
 #[test]
-fn direct_render_matches_public_analysis_and_escapes_inline_data() {
+fn direct_render_matches_analysis_and_escapes_inline_data() {
     let mut input = profile();
     input["cases"][0]["stacks"][0]["frames"][0] = json!("λ<script>&");
     let bytes = serde_json::to_vec(&input).unwrap();
-    let (json, page) = render(&bytes, None).unwrap();
+    let files = render_bundle(&[&bytes], None, None, "report.json").unwrap();
     let report = analyze(&bytes, None).unwrap();
-    assert_eq!(json, report.to_string());
-    assert_eq!(page, html(&report));
-    assert!(page.contains(r"λ\u003cscript\u003e\u0026"));
+    assert_eq!(files.json, report.to_string());
+    assert_eq!(files.html, embed(&report.to_string()));
+    assert!(files.html.contains(r"λ\u003cscript\u003e\u0026"));
 }
 
 #[test]
@@ -30,9 +34,14 @@ fn markdown_protects_code_spans_and_limits_the_route_list() {
             case.clone()
         })
         .collect();
-    let brief = render_bundle(&[input.to_string().as_bytes()], None, "bad$(whoami).json")
-        .unwrap()
-        .markdown;
+    let brief = render_bundle(
+        &[input.to_string().as_bytes()],
+        None,
+        None,
+        "bad$(whoami).json",
+    )
+    .unwrap()
+    .markdown;
     assert!(brief.contains(r"`` apu::mix`\|<test> ``"));
     assert!(!brief.contains("whoami"));
     assert!(brief.contains("--arg game 'route-10'"));

@@ -497,10 +497,8 @@ sound are summarized: phase, fine detail and quiet voices can escape detection.
   pass or a match to some other index. Multiple matches are possible when a
   nudge has no observable effect in that window. This checks repeatability,
   not whether the controls cover every legitimate timing difference.
-- For native tests use `retroflux-test-host` as a dev-dependency. For each
-  operation use [`cost::check`](../crates/retroflux-test-host/src/cost.rs)
-  to compare the real exact and fast charges on a deterministic sequence of
-  operands. Use zero tolerance for fixed charges. Stateful callbacks can keep independent
+- For native tests, compare the real exact and fast charges on a deterministic
+  sequence of operands. Use zero tolerance for fixed charges. Keep independent
   fixtures; rerun from the same initial state through the first failing trial
   to reproduce its charges. Also test boundary operands directly. A wrong
   charge can be masked by another during gameplay.

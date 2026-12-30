@@ -1,0 +1,158 @@
+# Crate review
+
+Prefer fewer, useful packages. A public API needs an actual caller or a
+verified integration, not just an example written to demonstrate that API.
+A separate package also needs a reason to build, depend on, test or ship it
+independently. A single caller can justify an important boundary (a proc
+macro, a device backend or the independent ABI oracle, for example).
+
+This is a working list, not a commitment to add features. Start with the
+first open follow-up below. Names omit `retroflux-` except for the desktop app. The
+[architecture](architecture.md#workspace-boundaries) describes the current
+boundaries; this page records what to challenge and why.
+
+## How to work a row
+
+1. **Find the real users.** Start with `cargo metadata --locked --no-deps
+   --format-version=1` in the SDK and each port. Check `cargo tree --locked
+   --workspace -e normal,build` separately. Inspect source, feature gates,
+   examples, generated code, dynamic loading, scaffolds, release tools and
+   docs. A workspace declaration isn't a consumer. Absence from the frontend
+   doesn't mean absence from a core.
+2. **Split investigation, not ownership.** Give read-only agents the same
+   question across GB/GBA/NES/SNES, Genesis/PSX/Dreamcast, Neo Geo/PICO-8
+   and Pulse. Have another check hosts, Lab and shipping paths. Use the
+   migrated checkouts, not unrelated default branches. Record a call site,
+   workaround, upstream constraint and test for each real use. Reconcile
+   conflicting evidence before editing. Assign one writer per shared API;
+   port writers can then work in parallel in disjoint checkouts.
+3. **Decide.** Remove unused behavior. Fold a useful operation into its
+   natural owner if that doesn't add unrelated dependencies. Rewrite around
+   an existing caller when that eliminates duplicated or error-prone work.
+   Otherwise keep the boundary and say why. Don't move unused abstractions
+   into a bigger crate to improve the count. Don't merge guest timing,
+   licensing, hardware policy or state formats just because code looks alike.
+4. **Prove the change.** Follow the [capability trace](design.md#trace-a-capability-across-the-platform).
+   Check both author and embedder APIs, native, import, export and Lab paths;
+   label unsupported or irrelevant paths. Read pinned emulator source for
+   guest behavior and [RetroArch](clean-room.md) for frontend choices. Test
+   the old failure or invariant first, then check the real consumers. Run
+   `mise run check`, affected port checks and the applicable gates below.
+   Keep replay identities, state bytes, AV and timing evidence distinct.
+   Never use a synthetic demo as proof of gameplay or make a private run
+   without authorization.
+5. **Close the row** with the disposition, evidence, affected consumers and
+   any limits. Record unfinished work explicitly. Review the diff, rerun
+   checks after fixes and follow [release pinning](releases.md). Don't commit
+   local overrides, unpublished pins, private paths, assets or captures.
+
+## Baseline and decisions
+
+The starting inventory at `e75d6b7` was **42 workspace packages**, including
+applications, tools and fixtures. Nine port worktrees used that SDK revision.
+This is a source and dependency review, not a claim about all external users.
+
+| Package | Decision and evidence |
+| --- | --- |
+| `signal` | Remove. No caller outside its own tests and example. Its held-level averages cannot replace GB's band-limited resampler or GBA's impulse and filter history. Keep those in the machines; don't re-export the integrator from DSP. |
+| `time` | Fold the wall-clock contract into `sdk`. The ports use the SDK types, not this package. Only the Lamp example used the generic divider; its fixed ratio is 150/60. Remove the unused general clocks, entropy and input replay APIs. Preserve SDK clock injection, reset and restore semantics. |
+| `seek` | Fold [verified native seeks](seeking.md) into `test-host`, which already owns the necessary dependencies. No direct port users, but a [GB investigation](investigate.md) used checkpoints to skip 1,200 steps. Use the same optional fixed clock at indexing, fresh load and after restore. Don't add an SDK dependency to `trace` or use checkpoints for cold benchmarks. |
+| `profile` | Fold [analysis and rendering](../apps/retroflux-lab/src/profile/analysis.rs) into Lab, the only application using them. Remove unused library wrappers; keep the profile CLI, capture budgets, JSON schemas and report assets. Core workers use `test-host::profile`, not the analyzer. |
+| `recording` | Keep the independent, verified file format. Lab, desktop, native tools, trace and export share it without depending on a test harness. `Replay::open` validates the file; the consumer still checks the expected content, controller layout and whether playback must start at step zero. |
+| `trace` | Keep optional core instrumentation and Lab readers together, independent of the SDK. GB uses SM83 observations, GB and NES use watches and GBA, NES and SNES use register reports. Don't import a checkpoint executor into those builds. |
+| `archive` | Keep decoding independent of the ABI loader. Remove the unused ZIP-only readers, not the exact-member resolver. The latter takes a verified name and size budget; GB also checks unselected ZIP names, so retain that stricter port policy. |
+| `test-host` | Keep the dev-only harness used by all nine. Remove the unconsumed timing shortcut tester and the two path-only route callbacks that discarded the expected member name and size budget. Keep v1 and positional sampling: existing workers still call them. |
+| `compare` | Keep normalization shared between native tools and Lab. Capture rumble only when selected, alongside AV timing; compare the first differing port and motor at a step boundary. No device mapping or output. [Lab](diff.md) still checks libretro negotiation; [native comparison](native-comparison.md) observes writes directly. |
+
+### Compatibility and verification
+
+The first batch takes the workspace from **42 to 38 packages**. These are
+source changes for out-of-tree Rust users. Use the SDK's existing wall-clock
+exports, `retroflux_test_host::seek` for diagnostic indexing and Lab's
+[profile commands](profiling.md) for analysis. Use `open_member` or
+`load_member` with the [bounded resolver](native-workloads.md#open-one-route-at-a-time)
+for cartridge workloads. Older port revisions can still use the APIs at
+their original pins. Keep exhaustive native channel matches up to date with
+`Channel::Rumble`. No recording, guest snapshot or libretro ABI change.
+
+In addition to the workspace tests run `cargo test --locked -p retroflux-test-host
+--example lamp` for fractional phase, snapshot rejection and overflow. Check
+Lab's report selection script and profile CLI as well as Rust unit tests.
+Use disposable port copies with the candidate SDK and confirm Cargo resolves
+**every** Retroflux dependency locally before running the public checks.
+
+## Retained packages and follow-ups
+
+The source review covers all 42 original packages. The last column below
+lists open verification work, not completed tests or known failures. Start
+with the verification tools, then work through machine, playback and host
+rows in order. Preserve the separate build or test boundary unless the
+replacement can demonstrate the same coverage.
+
+### Follow-ups for retained verification tools
+
+- `recording` and `trace`: GB's register example gets layout checks through
+  `Route::open_member`; its direct `registers::replay` entry point only checks
+  content and freshness. Test direct use with pinned controllers. Compare
+  repeated GB and NES watch queries against cold replay before adopting seeks.
+- `test-host`: compare profile windows in GB, NES, GBA, SNES, Genesis, PSX and
+  PICO-8. Can one runner preserve fresh machines, pre-roll exclusion, sample
+  symbols and shutdown behavior?
+- `archive`: the five cartridge workers use the exact resolver through the
+  loader re-export. Check whether switching imports actually eliminates any
+  dependency given that parity tests still need the loader.
+- `compare`: native differential loads still use system time. Determine which
+  RTC-bearing cores can use fixed-time comparisons before adding more API.
+
+### Machine implementation
+
+| Package | Decision and evidence | Next proof before changing behavior |
+| --- | --- | --- |
+| `dsp` | Keep. All nine use it. GB, SNES, PSX and Dreamcast use the stereo queue. GBA and Genesis call `retroflux_dsp::low_pass_q16` directly; scanning imports misses them. | Dreamcast copies samples to retain a prefix. Check wrapped queues, partial drains and overflow policy against the other three before sharing an operation. Run the [DSP gate](dsp.md#dsp-performance-gate). |
+| `state` | Keep. Eight ports use fixed-width codecs or cursors. PICO-8's workspace declaration isn't an import. Remove unused `checked_size`, not cursor overflow checks. | Compare GB, Dreamcast and PSX bounded audio snapshots. Require identical lengths, padding, rejection and existing bytes. Don't impose a new format on PICO-8. |
+| `worker` | Keep. Dreamcast's TA, PSX's GPU and [disc read-ahead](../crates/retroflux-disc/src/cache.rs) recycle batches. The callers bound outstanding work; disc cancellation precedes the join. | Exercise inline and threaded order, outstanding work at restore and joined shutdown. |
+| `disc` | Keep. Genesis and PSX parse CUE and playlists; Dreamcast also uses shared media support. A sampled disc identity isn't a checksum of an entire set. | Cross-check CHD, malformed sets and cancellation without changing drive timing. |
+| `cpu` | Keep. All nine use arithmetic or decoding. PICO-8 uses word arithmetic for RNG. GB, NES, SNES, Genesis and Neo Geo exercise `byte_cases` in instruction tests. | The [matrix](../tools/cpu_gate/matrix.toml) freezes six older guests. Fix direct plus transitive substitution through the recompiler for PSX and Dreamcast first. Add actual SH-4/ARM7 and Neo Geo CPU probes, not no-content bars. Follow the [CPU gate](cpu-performance.md). |
+| `cpu-macros` | Keep. Rust requires a proc-macro target. GBA, SNES and Genesis use the decoder through the CPU re-export. | Compare generated and manual profiling, reserved encodings and full dispatch maps before expanding the DSL. |
+| `recompiler` | Keep. PSX and Dreamcast use the same IR and runtime. PSX shares instruction semantics; Dreamcast has separate maps. | Check exceptions, invalidation, interpreter lockstep and [guest performance](recompiler.md#checking-a-change). |
+
+### Contracts and playback
+
+| Package | Decision and evidence | Next proof before changing behavior |
+| --- | --- | --- |
+| `core` | Keep. Runtime, loader, Lab and frontend can handle host I/O and session traits without implementing an emulator. | Check optional capability rejection without adding SDK or OS policy. |
+| `sdk` | Keep. All nine implement `Emulator`. Genesis uses a fixed `DiscDrive`; PSX uses its own tray commands. Subsystem loads, cheats and editable disc lists have ABI tests, not demonstrated adoption by these ports. | Compare initial selection, eject, empty close, restore and legacy commands before sharing tray policy. Don't infer host controls from export support. |
+| `libretro-export` | Keep. Port cdylibs use the export macro, native builds need no exported symbols. [Special loads](../crates/retroflux-libretro-export/tests/subsystems.rs) and [cheats](../crates/retroflux-libretro-export/tests/cheats.rs) exercise the ABI lifecycle. | Check declined callbacks, unload and restart against a real port, not just fixture acceptance. |
+| `libretro` | Keep. Frontend sessions, Lab peers and port parity tests load dynamic cores. Offscreen hardware tests also use it. | Check negotiation, ownership and failure paths against the header, pinned RetroArch and a real export. |
+| `libretro-sys` | Keep. Loader and export share generated declarations and the export completeness table without depending on each other. | Run `mise run bindings:check` against the vendored header; retain an independent oracle. |
+| `runtime` | Keep. Desktop persistence and frontend saves share file ownership, recovery and rotation. [Interruption tests](../crates/retroflux-runtime/src/save/tests.rs) use disposable saves. | Compare bounded stepping and recovery across headless and interactive hosts. |
+| `player` | Keep. The frontend worker controls playback on the session thread, independently of devices and the event loop. Remove the unused mutable feedback accessor; the host still forwards feedback. | [Test pause, advance and resume](../crates/retroflux-player/tests/playback.rs) alongside redraw and shutdown across hosts. |
+| `input` | Keep. Hosts use physical sources; the test host uses scripts. Both answer device, port and control queries. | Compare disconnect, remap, analog normalization and motor routing; scripts don't establish physical behavior. |
+| `audio` | Keep. Playback, theme sounds and the handheld probe only open the default device. Remove unused CPAL enumeration and ID selection. Miyoo uses `StereoReader` with a different transport. | Check resampling, starvation and drift in simulation before device tests. Guest DSP stays independent. |
+| `graphics` | Keep. PSX enhanced rendering and Dreamcast's GPU use GL ES and Vulkan services in native and exported builds. | Exercise context negotiation, loss and recreation per backend. |
+| `gpu` | Keep. Loader and presenter share frame transport. Linux external images and macOS Metal sources are platform-specific. | Verify synchronization and explicit readback on each supported platform. |
+| `video` | Keep. Comparison and test-host consumers need software frames without a device. Desktop presentation also needs shaders. | Check duplicates, scaling, previews, menus and paused redraw. Apply the [presentation gate](hardware-bench.md#presentation-gate). |
+
+RetroArch [passes a configured device or null](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/audio/audio_driver.c#L9476-L9508)
+to its output driver. That's host policy, not a libretro requirement. Retroflux
+has no device picker. The two Rust open functions now omit the leading
+`None` argument; default-device negotiation and ALSA fallback are unchanged.
+
+### Applications and independent boundaries
+
+| Package | Decision and evidence | Next proof before changing behavior |
+| --- | --- | --- |
+| `library` | Keep. Browser, frontend and desktop use catalog or content operations independent of player and UI. | Check invalidation and large collections; the [ES-DE oracle](../crates/retroflux-library/tests/oracle.rs) requires a separate executable. |
+| `browser` | Keep. The frontend consumes asynchronous navigation, history and artwork. A headless test target exercises cancellation and stale reads without a window or GPU. | Check late results after navigation and bounded shutdown on blocked storage. |
+| `theme` | Keep despite one application caller. The [compiler suite](../crates/retroflux-theme/tests/compiler.rs) and ES-DE comparison run independently of frontend rendering. | Test traversal limits, unsupported elements and diagnostics. Compiling a theme doesn't establish visual parity. |
+| `ui` | Keep. Frontend and handheld share widgets with optional drawing backends. | Exercise focus, scrolling and large lists across layouts without OS or core policy. |
+| `frontend` | Keep. Desktop, Android and handheld use one application. [Dependency checks](../tools/check_frontend.py) keep host details outside it. | Test equivalent selection, launch, lifecycle and input facts with the application matrix. |
+| `window` | Keep. Desktop uses redraw deadlines, fullscreen and pending frames. Standalone examples exercise the event loop without the desktop launcher. | Check coalescing and redraw; don't move application decisions into the window. |
+| `retroflux` | Keep. The desktop binary also owns headless commands and native versus exported Pulse checks. | Compare interactive launch choices with the other hosts, not with headless policy. |
+| `android` | Keep. Native activity and JNI require a separately packaged cdylib. | Check trusted resources, lifecycle and packaging; an APK structure check isn't a device run. |
+| `handheld` | Keep. Two binary targets share launch and session code but use different device transports. | Verify packages, context ownership and suspend on hardware. |
+| `lab` | Keep. All nine wrappers install or select the standalone binary. Lab owns process isolation and loader negotiation; native tools share comparison, not the CLI. | Test worker rejection and diagnostics independently of in-process comparisons. |
+| `pulse` | Keep. Native player and desktop comparisons need the reference machine without exported symbols. | Check atomic restore and advertised timing against the same machine through the loader. |
+| `pulse-libretro` | Keep. The separate cdylib provides real loader, packaging and oracle inputs. | Check the requested hardware feature on both sides of the export. |
+| `test-core` | Keep. The raw ABI fixture can return invalid AV, short pitch and failed restores that a proper SDK export should prevent. | Run [Lab rejection tests](../apps/retroflux-lab/tests/conformance.rs) with isolated scenarios. |
+| `oracle` | Keep. The independent tool checks observations from both frontends and both test libraries. The export's trace feature isn't the judge. | Reproduce the six scenarios with the pinned binary before changing expected observations. |

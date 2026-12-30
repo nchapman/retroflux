@@ -13,13 +13,14 @@ use retroflux_sdk::{
 };
 
 use capture::{Capture, Output};
-pub use difference::{ByteDifference, Difference, difference};
+pub use difference::{ByteDifference, Difference, RumbleDifference, difference};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
     Video,
     Audio,
     Av,
+    Rumble,
     System,
     Vram,
     Save,
@@ -126,10 +127,21 @@ pub fn compare_with_firmware<A: Emulator, B: Emulator>(
         Content::None => None,
         Content::Bytes(bytes) => Some(bytes),
     })?)?;
-    let mut reference =
-        Machine::<A>::load("reference", content, reference_options, reference_firmware)?;
-    let mut candidate =
-        Machine::<B>::load("candidate", content, candidate_options, candidate_firmware)?;
+    let rumble = channels.contains(&Channel::Rumble);
+    let mut reference = Machine::<A>::load(
+        "reference",
+        content,
+        reference_options,
+        reference_firmware,
+        rumble,
+    )?;
+    let mut candidate = Machine::<B>::load(
+        "candidate",
+        content,
+        candidate_options,
+        candidate_firmware,
+        rumble,
+    )?;
     let mut frame = 0;
     let mut input = Frame::default();
     loop {
@@ -177,6 +189,7 @@ impl<E: Emulator> Machine<E> {
         content: Content<'_>,
         options: &[(&str, &str)],
         firmware: &[(&str, &[u8])],
+        rumble: bool,
     ) -> Result<Self, Error> {
         let fail = |source| Error::Machine {
             side,
@@ -188,7 +201,7 @@ impl<E: Emulator> Machine<E> {
                 .map_err(fail)?;
         // NativeSession defers negotiation until the first step. Observe the
         // loaded mode now too, before that step can change it.
-        let mut capture = Capture::default();
+        let mut capture = Capture::with_rumble(rumble);
         if !capture.initial_mode(session.av_info()) {
             return Err(fail("invalid initial AV mode".into()));
         }
@@ -238,6 +251,7 @@ impl<E: Emulator> Observation<'_, E> {
         match channel {
             Channel::Video => Ok(Cow::Borrowed(self.output.video)),
             Channel::Audio => Ok(Cow::Borrowed(self.output.audio)),
+            Channel::Rumble => Ok(Cow::Borrowed(self.output.rumble.expect("rumble selected"))),
             Channel::Av => Ok(Cow::Borrowed(self.output.av.expect("configured at load"))),
             _ => native_memory(self.session, &self.memory, channel, self.ram_sizes).map_err(
                 |reason| Error::Memory {

@@ -68,15 +68,11 @@ retroflux-cpu-macros = { path = "crates/retroflux-cpu-macros" }
 retroflux-recompiler = { path = "crates/retroflux-recompiler" }
 retroflux-recording = { path = "crates/retroflux-recording" }
 retroflux-trace = { path = "crates/retroflux-trace" }
-retroflux-profile = { path = "crates/retroflux-profile" }
 retroflux-compare = { path = "crates/retroflux-compare" }
-retroflux-seek = { path = "crates/retroflux-seek" }
 retroflux-sdk = { path = "crates/retroflux-sdk" }
 retroflux-state = { path = "crates/retroflux-state" }
 retroflux-disc = { path = "crates/retroflux-disc" }
 retroflux-worker = { path = "crates/retroflux-worker" }
-retroflux-time = { path = "crates/retroflux-time" }
-retroflux-signal = { path = "crates/retroflux-signal" }
 retroflux-test-host = { path = "crates/retroflux-test-host" }
 retroflux-gpu = { path = "crates/retroflux-gpu" }
 retroflux-graphics = { path = "crates/retroflux-graphics" }

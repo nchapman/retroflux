@@ -1,4 +1,4 @@
-// From this crate: (tail -n +1 -q src/selection.js src/tests/selection.js) | node
+// From the analysis directory: cat selection.js tests/selection.js | node
 function sample(n,count) {
   return {n,work:new Map(count == null ? [] : [['pixels',count]])};
 }

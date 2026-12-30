@@ -19,7 +19,7 @@ struct Volume<'a> {
 
 /// Compare one recorded counter across routes, ordered by events per frame.
 /// Shares use the recorded buckets of each case, never inferred zeroes.
-pub fn breakdown(inputs: &[&[u8]], counter: &str) -> Result<Value, String> {
+pub(in crate::profile) fn breakdown(inputs: &[&[u8]], counter: &str) -> Result<Value, String> {
     let profile = parse_set(inputs)?;
     let group = bucket(counter).map(|(group, _)| group);
     let mut missing = Vec::new();

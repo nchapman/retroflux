@@ -67,7 +67,14 @@ fn window_contrast_needs_independent_intervals_of_one_sampled_route() {
     let mut input = profile();
     input["cases"][0]["stacks"][0]["count"] = json!(100);
     let bytes = serde_json::to_vec(&input).unwrap();
-    let run = |other: &Value| render_windows(&bytes, other.to_string().as_bytes(), "report.json");
+    let run = |other: &Value| {
+        render_repeats(
+            &[(&bytes, other.to_string().as_bytes())],
+            None,
+            None,
+            "report.json",
+        )
+    };
     let mut control = input.clone();
     control["cases"][0]["first"] = json!(13);
     assert!(run(&control).is_err());
@@ -108,7 +115,7 @@ fn separate_volume_from_leaf_cost_and_identify_a_shift_in_callers() {
     ]);
     let a = serde_json::to_vec(&input).unwrap();
     let b = serde_json::to_vec(&control).unwrap();
-    let render = |counter| render_investigation(&[&a], Some(&b), Some(counter), "report.json");
+    let render = |counter| render_repeats(&[(&a, &b)], Some(counter), None, "report.json");
     assert!(render("unknown").is_err());
     let files = render("dots").unwrap();
     let report: Value = serde_json::from_str(&files.json).unwrap();
@@ -125,8 +132,7 @@ fn separate_volume_from_leaf_cost_and_identify_a_shift_in_callers() {
     assert_eq!(rates[0]["ratio"], 1.);
     assert!(!files.markdown.contains("× per event"));
     assert!(files.markdown.contains("2.00× volume"));
-    let focused =
-        |n| render_investigation_with_lead(&[&a], Some(&b), Some("dots"), Some(n), "report.json");
+    let focused = |n| render_repeats(&[(&a, &b)], Some("dots"), Some(n), "report.json");
     for n in [0, 3] {
         assert!(focused(n).is_err());
     }
@@ -179,7 +185,7 @@ fn explain_an_inactive_lead_with_local_work_not_the_full_route_trend() {
     let bytes = serde_json::to_vec(&input).unwrap();
     let out = explain(&bytes, None, Some(12), Some(60), None).unwrap();
     assert_eq!(out["workload"], slow["workload"]);
-    let files = render_bundle(&[&bytes], None, "a.json").unwrap();
+    let files = render_bundle(&[&bytes], None, None, "a.json").unwrap();
     assert!(files.markdown.contains("media.hunks_decoded: r +1.00"));
     assert!(files.markdown.contains("150 / 240"));
 }

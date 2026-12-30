@@ -23,7 +23,7 @@ mod content;
 pub use content::ReadSeek;
 pub use retroflux_archive::{
     is_archive_extension, read_archive_member, read_archive_member_checked,
-    read_archive_member_exact, read_zip_member, read_zip_member_checked,
+    read_archive_member_exact,
 };
 
 #[allow(unsafe_code)]

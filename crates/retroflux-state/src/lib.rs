@@ -72,14 +72,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Compute `prefix + count * width` for a load-dependent layout.
-pub fn checked_size(prefix: usize, count: usize, width: usize) -> Result<usize> {
-    count
-        .checked_mul(width)
-        .and_then(|n| prefix.checked_add(n))
-        .ok_or_else(|| Error::new(prefix, Kind::Overflow))
-}
-
 /// Reject wrong buffer lengths before writing. Discard output on codec errors.
 pub fn encode<T: State>(value: &T, bytes: &mut [u8]) -> Result<()> {
     let mut writer = Writer::new(bytes);

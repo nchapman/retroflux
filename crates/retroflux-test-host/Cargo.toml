@@ -19,9 +19,9 @@ retroflux-sdk.workspace = true
 retroflux-video.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 retroflux-sdk = { workspace = true, features = ["inspection"] }
 retroflux-state.workspace = true
-retroflux-time.workspace = true
 retroflux-trace.workspace = true
 
 [lints]

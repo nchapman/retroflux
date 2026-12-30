@@ -680,7 +680,7 @@ build to measure speed.
 
 ## Capture contract for ports
 
-`retroflux_profile::analyze` accepts UTF-8 JSON, at most 32 MiB per side.
+`retroflux-lab profile` accepts UTF-8 JSON, at most 32 MiB per side.
 See the [two-frame example](#try-it-without-a-rom) for the minimal shape.
 Its identifiers are illustrative; use the verified workload's full content
 and recording identities and actual [native digest](native-bench.md) in

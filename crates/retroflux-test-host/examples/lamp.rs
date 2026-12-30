@@ -8,13 +8,10 @@ use retroflux_test_host::{
     TestHost,
     conformance::{Channel, Checks, Frame, Reset},
 };
-use retroflux_time::{Converter, Rate, Ticks};
 
-struct Refresh;
-struct Oscillator;
 struct Lamp {
     ticks: u64,
-    divider: Converter<Refresh, Oscillator>,
+    carry: u64,
 }
 impl Lamp {
     fn step(
@@ -22,8 +19,10 @@ impl Lamp {
         frame: &mut FrameContext<'_>,
         observe: impl FnOnce(u64),
     ) -> Result<Step, CoreError> {
-        let edges = self.divider.advance(Ticks::new(1))?.count();
-        self.ticks = self.ticks.checked_add(edges).ok_or("clock overflow")?;
+        // 150 Hz / 60 Hz gives five half-edges per refresh.
+        let halves = self.carry + 5;
+        self.ticks = self.ticks.checked_add(halves / 2).ok_or("clock overflow")?;
+        self.carry = halves % 2;
         let mut meter = [0; 2];
         frame.copy_save_ram_into(&mut meter)?;
         frame.copy_save_ram_from(&u16::from_le_bytes(meter).wrapping_add(1).to_le_bytes())?;
@@ -47,10 +46,7 @@ impl Emulator for Lamp {
     const STATE_BYTES: usize = 24;
     const SAVE_RAM_BYTES: usize = 2;
     fn load(_: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
-        Ok(Self {
-            ticks: 0,
-            divider: Converter::new(Rate::hz(60)?, Rate::hz(150)?),
-        })
+        Ok(Self { ticks: 0, carry: 0 })
     }
     fn av_info(&self) -> AvInfo {
         AvInfo {
@@ -65,25 +61,24 @@ impl Emulator for Lamp {
     }
     fn reset(&mut self) -> Result<(), CoreError> {
         self.ticks = 0;
-        let (source, target) = self.divider.rates();
-        self.divider = Converter::new(source, target);
+        self.carry = 0;
         Ok(())
     }
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         self.step(frame, |_| {})
     }
     fn serialize(&self, out: &mut [u8]) -> Result<(), CoreError> {
-        let (carry, grid) = self.divider.phase();
-        Ok(retroflux_state::encode(&[self.ticks, carry, grid], out)?)
+        Ok(retroflux_state::encode(&[self.ticks, self.carry, 2], out)?)
     }
     fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
         let [ticks, carry, grid]: [u64; 3] = retroflux_state::decode(bytes)?;
-        let (source, target) = self.divider.rates();
-        let divider = Converter::resume(source, target, (carry, grid))?;
+        if grid != 2 || carry >= 2 {
+            return Err("fractional tick cannot be represented exactly".into());
+        }
         if !(u128::from(ticks) * 2 + u128::from(carry)).is_multiple_of(5) {
             return Err("partial refresh".into());
         }
-        self.divider = divider;
+        self.carry = carry;
         self.ticks = ticks;
         Ok(())
     }
@@ -158,4 +153,37 @@ fn main() -> Result<(), CoreError> {
 #[test]
 fn replay_and_inspect() {
     assert_eq!(run().unwrap().capabilities.clocks[0].ticks, 12);
+}
+
+#[test]
+fn snapshot_keeps_the_half_edge_and_rejects_invalid_phases() -> Result<(), CoreError> {
+    let mut host = TestHost::<Lamp>::load(Content::None)?;
+    host.run_frames(1)?;
+    let mut snapshot = [0; Lamp::STATE_BYTES];
+    host.session().serialize(&mut snapshot)?;
+    assert_eq!(retroflux_state::decode::<[u64; 3]>(&snapshot)?, [2, 1, 2]);
+
+    let mut lamp = Load::content(Content::None).build::<Lamp>()?;
+    lamp.unserialize(&snapshot)?;
+    for invalid in [[0_u64, 0, 3], [4, 2, 2], [0, 1, 2]] {
+        let mut bytes = [0; Lamp::STATE_BYTES];
+        retroflux_state::encode(&invalid, &mut bytes)?;
+        assert!(lamp.unserialize(&bytes).is_err());
+        lamp.serialize(&mut bytes)?;
+        assert_eq!(bytes, snapshot);
+    }
+    Ok(())
+}
+
+#[test]
+fn last_complete_refresh_rejects_tick_overflow() -> Result<(), CoreError> {
+    let mut host = TestHost::<Lamp>::load(Content::None)?;
+    let mut bytes = [0; Lamp::STATE_BYTES];
+    retroflux_state::encode(&[u64::MAX, 0, 2], &mut bytes)?;
+    host.session_mut().unserialize(&bytes)?;
+    assert_eq!(
+        host.run_frames(1).unwrap_err().to_string(),
+        "clock overflow"
+    );
+    Ok(())
 }

@@ -23,11 +23,10 @@ pub struct Output {
 }
 
 impl Output {
-    /// Use the system default or an exact CPAL device ID. Never change the
-    /// device's sample rate to follow a core.
+    /// Use the system default. Never change its sample rate to follow a core.
     #[cfg(feature = "device")]
-    pub fn open(id: Option<&str>, input_rate: f64, latency_ms: u32, volume: u8) -> Result<Self> {
-        open_output_device(id, |device, config, format| {
+    pub fn open(input_rate: f64, latency_ms: u32, volume: u8) -> Result<Self> {
+        open_output_device(|device, config, format| {
             Self::start(device, config, format, input_rate, latency_ms, volume)
         })
     }
@@ -166,24 +165,18 @@ impl Output {
     }
 }
 
-/// Open the requested device and negotiate its format. The callback may
+/// Open the default device and negotiate its format. The callback may
 /// be retried with the driver's preferred format after a CPAL stream error.
 #[cfg(feature = "device")]
 pub fn open_output_device<T>(
-    id: Option<&str>,
     mut start: impl FnMut(&Device, StreamConfig, SampleFormat) -> Result<T>,
 ) -> Result<T> {
     let host = cpal::default_host();
-    let device = match id {
-        Some(id) => host
-            .device_by_id(&id.parse()?)
-            .ok_or("unknown output device")?,
-        None => host
-            .default_output_device()
-            .ok_or("no default output device")?,
-    };
+    let device = host
+        .default_output_device()
+        .ok_or("no default output device")?;
     #[cfg(target_os = "linux")]
-    let default_alsa = id.is_none() && host.id() == cpal::HostId::Alsa;
+    let default_alsa = host.id() == cpal::HostId::Alsa;
     #[cfg(not(target_os = "linux"))]
     let default_alsa = false;
     negotiate(
@@ -191,23 +184,6 @@ pub fn open_output_device<T>(
         || device.default_output_config(),
         |config, format| start(&device, config, format),
     )
-}
-
-#[cfg(feature = "device")]
-pub fn output_devices() -> Result<Vec<(String, String)>> {
-    // An output can disappear during enumeration. Keep the selectable IDs
-    // even when the driver cannot provide a friendly name.
-    let devices = cpal::default_host().output_devices()?;
-    Ok(devices
-        .filter_map(|device| {
-            let id = device.id().ok()?.to_string();
-            let name = device
-                .description()
-                .map(|info| info.name().to_owned())
-                .unwrap_or_default();
-            Some((id, name))
-        })
-        .collect())
 }
 
 #[cfg(test)]

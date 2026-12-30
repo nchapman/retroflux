@@ -51,7 +51,7 @@ fn main() -> Result<()> {
 
 fn retroflux() -> Result<()> {
     let start = Instant::now();
-    let output = Output::open(None, 48_000.0, 32, 10)?;
+    let output = Output::open(48_000.0, 32, 10)?;
     let elapsed = start.elapsed();
     println!(
         "Retroflux Output::open {elapsed:.2?}, {} Hz",
