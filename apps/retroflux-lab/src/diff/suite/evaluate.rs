@@ -101,10 +101,7 @@ pub(crate) fn open_recording(
     let recording = Replay::open(path)?;
     recording.check_layout(case.single_pad, &case.layout()?)?;
     let frames = recording.frames();
-    let recording_checksum = blake3::Hash::from(recording.checksum()).to_string();
-    if let Some(pin) = expected
-        && (frames != pin.frames || recording_checksum != pin.recording_checksum)
-    {
+    if expected.is_some_and(|pin| !pin.matches_recording(&recording)) {
         return Err("recording differs from frozen lock".into());
     }
     if let Some((decisions, hold)) = case.decisions.zip(case.hold)
@@ -123,6 +120,33 @@ pub(crate) fn open_recording(
         .into());
     }
     Ok(recording)
+}
+
+#[test]
+fn frozen_recording_requires_its_own_content_pin_before_launch() -> AppResult<()> {
+    use retroflux_recording::{Frame, Recording};
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("input.rfr");
+    let mut writer = Recording::create(&path, [1; 32])?;
+    writer.push(Frame::default())?;
+    writer.publish(1, |_| Ok(()))?;
+    let case: Case = serde_json::from_value(serde_json::json!({
+        "id": "test", "recording": "input.rfr", "goal": "load"
+    }))?;
+    let replay = open_recording(&path, &case, None)?;
+    let mut pin = Pin {
+        recording_checksum: blake3::Hash::from(replay.checksum()).to_string(),
+        frames: replay.frames(),
+        content: blake3::Hash::from(replay.content()).to_string(),
+        options: Default::default(),
+        shutdown: false,
+        observations: vec![],
+    };
+    open_recording(&path, &case, Some(&pin))?;
+    pin.content = blake3::Hash::from([2; 32]).to_string();
+    assert!(open_recording(&path, &case, Some(&pin)).is_err());
+    Ok(())
 }
 
 pub(super) fn evaluate(

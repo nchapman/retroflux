@@ -221,6 +221,12 @@ struct LegacyPin<'a> {
 }
 
 impl Pin {
+    pub(super) fn matches_recording(&self, recording: &retroflux_recording::Replay) -> bool {
+        self.frames == recording.frames()
+            && self.recording_checksum == blake3::Hash::from(recording.checksum()).to_string()
+            && self.content == blake3::Hash::from(recording.content()).to_string()
+    }
+
     fn legacy(&self) -> LegacyPin<'_> {
         LegacyPin {
             movie_checksum: &self.recording_checksum,

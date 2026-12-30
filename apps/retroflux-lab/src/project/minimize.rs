@@ -207,12 +207,8 @@ fn minimize(args: &ArgMatches, out: &mut Value) -> Result<(), &'static str> {
         .find(|c| row["id"] == c.id)
         .ok_or(blocked)?;
     let pin = &lock.expected[&case.id];
-    let mut source = Replay::open(&root.join(&case.recording)).map_err(|_| blocked)?;
-    if source.frames() != pin.frames
-        || blake3::Hash::from(source.checksum()).to_string() != pin.recording_checksum
-    {
-        return Err(blocked);
-    }
+    let mut source =
+        suite::open_recording(&root.join(&case.recording), case, Some(pin)).map_err(|_| blocked)?;
     out["original"]["frames"] = json!(pin.frames);
     out["original"]["recording_checksum"] = json!(pin.recording_checksum);
     let frames = (0..frame)

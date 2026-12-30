@@ -81,6 +81,15 @@ Lab's report selection script and profile CLI as well as Rust unit tests.
 Use disposable port copies with the candidate SDK and confirm Cargo resolves
 **every** Retroflux dependency locally before running the public checks.
 
+### Recording pass
+
+Lab now checks frozen recording identity, length, content and controller
+pins through the same reader for evaluation, transition probes and
+minimization. A core's actual content is still checked after loading:
+the selected archive member, not the container, determines its identity.
+Boot probes require default controllers. GB's direct register replay now
+rejects both single-pad and explicit pins, like its workload reader.
+
 ## Retained packages and follow-ups
 
 The source review covers all 42 original packages. The last column below
@@ -91,10 +100,8 @@ replacement can demonstrate the same coverage.
 
 ### Follow-ups for retained verification tools
 
-- `recording` and `trace`: GB's register example gets layout checks through
-  `Route::open_member`; its direct `registers::replay` entry point only checks
-  content and freshness. Test direct use with pinned controllers. Compare
-  repeated GB and NES watch queries against cold replay before adopting seeks.
+- `trace`: compare repeated GB and NES watch queries against cold replay
+  before adopting seeks.
 - `test-host`: compare profile windows in GB, NES, GBA, SNES, Genesis, PSX and
   PICO-8. Can one runner preserve fresh machines, pre-roll exclusion, sample
   symbols and shutdown behavior?

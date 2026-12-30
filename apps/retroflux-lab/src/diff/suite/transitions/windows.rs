@@ -44,7 +44,7 @@ impl Route<'_> {
             Channel::Memory(MemoryRegion::SaveRam),
             Channel::Memory(MemoryRegion::Rtc),
         ]);
-        let (mut peer, initial) = self.start(self.candidate, "candidate", &channels)?;
+        let (mut peer, initial) = self.start(self.candidate, "candidate", &recording, &channels)?;
         let validate = |observation: &Summary, frame| -> AppResult<()> {
             if let Some((index, reason)) = &observation.invalid {
                 return Err(format!(

@@ -160,10 +160,9 @@ impl Baseline {
             return Err("missing or invalid boot recording".into());
         }
         let replay = Replay::open(path).map_err(|_| "invalid boot recording")?;
-        if replay.frames() != pin.frames
+        replay.check_controllers(false)?;
+        if !pin.matches_recording(&replay)
             || pin.observations.len() as u64 != pin.frames + 1
-            || blake3::Hash::from(replay.content()).to_string() != pin.content
-            || blake3::Hash::from(replay.checksum()).to_string() != pin.recording_checksum
             || digest(path).map_err(|_| "unreadable boot recording")? != self.recording_blake3
         {
             return Err("boot recording differs from lock".into());

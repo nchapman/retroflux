@@ -143,8 +143,7 @@ impl Probe {
 }
 
 struct Route<'a> {
-    single_pad: bool,
-    layout: retroflux_recording::ControllerLayout,
+    case: &'a Case,
     verbose_core_logs: Option<bool>,
     recording: PathBuf,
     content: Option<PathBuf>,
@@ -164,21 +163,14 @@ impl Route<'_> {
     }
 
     fn open(&self) -> AppResult<Replay> {
-        let recording = Replay::open(&self.recording)?;
-        recording.check_layout(self.single_pad, &self.layout)?;
-        if recording.frames() != self.expected.frames
-            || blake3::Hash::from(recording.checksum()).to_string()
-                != self.expected.recording_checksum
-        {
-            return Err("recording differs from frozen lock".into());
-        }
-        Ok(recording)
+        super::open_recording(&self.recording, self.case, Some(self.expected))
     }
 
     fn start(
         &self,
         core: &Core<'_>,
         side: &'static str,
+        recording: &Replay,
         channels: &[Channel],
     ) -> AppResult<(Peer, Summary)> {
         let mut peer = Peer::launch(
@@ -191,11 +183,11 @@ impl Route<'_> {
                 private: false,
                 audio_probe: false,
                 recording: true,
-                single_pad: self.single_pad,
+                single_pad: recording.single_pad(),
                 devices: if side == "reference" {
-                    &self.layout.reference
+                    &recording.layout().reference
                 } else {
-                    &self.layout.candidate
+                    &recording.layout().candidate
                 },
                 verbose_core_logs: self.verbose_core_logs,
             },
@@ -222,8 +214,8 @@ impl Route<'_> {
         let mut recording = self.open()?;
         let count = WINDOW.min(self.live_frames());
         let channels = &self.channels;
-        let (mut a, mut left) = self.start(reference, "reference", channels)?;
-        let (mut b, mut right) = self.start(self.candidate, "candidate", channels)?;
+        let (mut a, mut left) = self.start(reference, "reference", &recording, channels)?;
+        let (mut b, mut right) = self.start(self.candidate, "candidate", &recording, channels)?;
         if a.options()? != self.expected.options {
             return Err("reference options changed".into());
         }
@@ -288,7 +280,7 @@ impl Route<'_> {
                 matches!(check, StateProbe::FullContext),
             ));
         }
-        let (mut peer, initial) = self.start(self.candidate, "candidate", &channels)?;
+        let (mut peer, initial) = self.start(self.candidate, "candidate", &recording, &channels)?;
         let initial_memory = advance(&mut recording, &mut peer, at, &channels, initial)?;
         let Some((ns, size)) = peer.measured_checkpoint(!matches!(check, StateProbe::StateOnly))?
         else {
@@ -352,7 +344,8 @@ impl Route<'_> {
     fn battery(&self, probe: &mut Probe) -> AppResult<()> {
         let mut recording = self.open()?;
         let channels = self.probe_channels(vec![Channel::Av]);
-        let (mut writer, loaded) = self.start(self.candidate, "candidate", &channels)?;
+        let (mut writer, loaded) =
+            self.start(self.candidate, "candidate", &recording, &channels)?;
         let (_, initial) = writer.battery(None)?;
         if initial.is_empty() {
             probe.skip("no save RAM");
@@ -371,7 +364,7 @@ impl Route<'_> {
         }
         probe.bytes = Some(bytes.len() as u64);
         probe.timings_ns.insert("capture", ns);
-        let (mut reader, _) = self.start(self.candidate, "candidate", &channels)?;
+        let (mut reader, _) = self.start(self.candidate, "candidate", &recording, &channels)?;
         let (ns, restored) = reader.battery(Some(&bytes))?;
         reader.close()?;
         probe.timings_ns.insert("restore", ns);
@@ -428,8 +421,7 @@ pub(super) fn requested(args: &ArgMatches) -> Vec<&'static str> {
 
 pub(super) fn run(batch: &Batch<'_>, case: &Case, row: &mut Row<'_>) -> AppResult<()> {
     let route = Route {
-        single_pad: case.single_pad,
-        layout: case.layout()?,
+        case,
         verbose_core_logs: batch.verbose_core_logs,
         recording: batch.root.join(&case.recording),
         content: case.content.as_ref().map(|path| batch.root.join(path)),
