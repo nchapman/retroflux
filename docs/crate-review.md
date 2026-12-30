@@ -76,6 +76,7 @@ This is a source and dependency review, not a claim about all external users.
 | `dsp` | Keep fixed-point math and bounded stereo staging independent of playback. All nine ports use it. Share prefix retention, not guest speculation, clock or overflow policy. |
 | `compare` | Keep normalization shared between native tools and Lab. Capture rumble only when selected, alongside AV timing; compare the first differing port and motor at a step boundary. No device mapping or output. [Lab](diff.md) still checks libretro negotiation; [native comparison](native-comparison.md) observes writes directly. |
 | `state` | Keep the optional, dependency-free codec used by eight ports. Share explicit zero filling, not device layouts or padding validation. |
+| `worker` | Keep ordered, owned batches shared by disc read-ahead, Dreamcast TA, PSX GPU and both Neo Geo output lanes. Keep speculation and failure recovery with the machine. |
 
 ### Compatibility and verification
 
@@ -297,6 +298,55 @@ synthetic content. PSX's BIOS and disc check requires private inputs and
 wasn't run. None of this establishes upstream file compatibility or
 gameplay parity.
 
+### Worker pass
+
+Keep [worker](../crates/retroflux-worker/src/lib.rs) independent of the
+SDK, the frontend playback thread and the disc reader. It handles ordered
+delivery, inline fallback and joined shutdown. The caller decides how much
+work to lend and whether losing it is recoverable. No new API or pin is
+needed at SDK `3612d95`.
+
+- Neo Geo replaced two sets of channels and thread joins. The MVS sound
+  and display lanes each lend at most one job. Both still request a thread
+  even on one CPU. If spawning fails, finish live rather than speculate
+  inline. Sound keeps its checkpoint until the first intervening bus access
+  or the end of the interval. Video checks the live display inputs before
+  adopting pixels and sprite latches. These are port optimizations, not
+  [FBNeo's scheduling](https://github.com/libretro/FBNeo/blob/88e7f4a5966d1f5f6e9a6ea889c406dce7b3d4ab/src/burn/drv/neogeo/neo_run.cpp).
+- Dreamcast keeps the original TA bursts. A stopped list worker can lose
+  partial geometry; the caller can parse the bursts again. A gated test
+  restores one TA with an abandoned job and another owner's pass queued.
+  It checks the surviving pass, restored interrupt result and continuation
+  bytes. The sound worker's recall protocol and the renderer's device
+  ownership don't fit a simple ordered queue.
+- PSX lends the only GPU canvas. A failed draw is fatal when VRAM is due;
+  the machine takes the canvas back before returning from a frame, including
+  error returns. There's no public mid-frame restore. Tests compare inline,
+  early and delayed drawing and close a busy worker.
+- [Disc read-ahead](../crates/retroflux-disc/src/cache.rs) cancels queued
+  speculation before draining or joining. Dreamcast records wait time with
+  `timeline` and counts demand fills with `profile`. PSX disables prefetch
+  under `profile`. Genesis uses the decoder synchronously. The other five
+  ports and Pulse don't need a worker.
+
+These queues are internal to the cores. Native and exported sessions run
+the same code; the libretro loader and Lab see frame output and state, not
+jobs. A disposable shutdown probe unwound the caller 200 times. Queued
+jobs finished in order or stopped at the injected worker failure. The
+caller saw its own panic and no live result sender after dropping the queue.
+
+Neo Geo `344111f` and the migration matched all 122 profiling counters on
+each of 120 no-content steps. A separate release probe used the verification
+clock, 60 warm-up steps and 600 timed steps. All 12 alternating pairs
+matched the verification digest. The median paired time rose 1.6% on
+this synthetic workload; the standard bar benchmark doesn't exercise MVS.
+
+All 23 generated MVS programs matched the checked-in FBNeo results
+both uninterrupted and across restore. Native/export probes passed for
+Neo Geo (88 no-content steps including restore and reset) and Dreamcast
+(synthetic CHDs). This didn't run private suites, a live FBNeo comparison
+or the PSX BIOS/disc probe. It doesn't establish gameplay parity.
+
 ## Retained packages and follow-ups
 
 The source review covers all 42 original packages. The last column below
@@ -309,7 +359,6 @@ coverage.
 
 | Package | Decision and evidence | Next proof before changing behavior |
 | --- | --- | --- |
-| `worker` | Keep. Dreamcast's TA, PSX's GPU and [disc read-ahead](../crates/retroflux-disc/src/cache.rs) recycle batches. The callers bound outstanding work; disc cancellation precedes the join. | Exercise inline and threaded order, outstanding work at restore and joined shutdown. |
 | `disc` | Keep. Genesis and PSX parse CUE and playlists; Dreamcast also uses shared media support. A sampled disc identity isn't a checksum of an entire set. | Cross-check CHD, malformed sets and cancellation without changing drive timing. |
 | `cpu` | Keep. All nine use arithmetic or decoding. PICO-8 uses word arithmetic for RNG. GB, NES, SNES, Genesis and Neo Geo exercise `byte_cases` in instruction tests. | The [matrix](../tools/cpu_gate/matrix.toml) freezes six older guests. Fix direct plus transitive substitution through the recompiler for PSX and Dreamcast first. Add actual SH-4/ARM7 and Neo Geo CPU probes, not no-content bars. Follow the [CPU gate](cpu-performance.md). |
 | `cpu-macros` | Keep. Rust requires a proc-macro target. GBA, SNES and Genesis use the decoder through the CPU re-export. | Compare generated and manual profiling, reserved encodings and full dispatch maps before expanding the DSL. |
