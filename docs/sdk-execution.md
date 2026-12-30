@@ -104,10 +104,9 @@ Ordinary captures zero-fill unused space. The exporter rejects a mismatched
 header before calling the core. Native snapshots don't have this wrapper.
 The 256 MiB export limit includes the header; if it won't fit, only ordinary
 states are available. Ordinary-only exports retain the raw machine format.
-Older unpadded machine states are accepted only as ordinary saves, unless
-indistinguishable from a truncated header for this layout. Untagged
-padded snapshots from the initial experimental format are ambiguous and
-must be regenerated.
+Unpadded machine states are accepted only as ordinary saves, unless
+indistinguishable from a truncated header for this layout. Padded snapshots
+require a valid header.
 
 ### RetroArch compatibility
 

@@ -2,24 +2,16 @@
 
 ## Unreleased
 
-- **Native memory:** Replace `session.memory_layout()?` with
-  `let map = session.memory_map()?;`. Resolve on the map; read through
-  `map.view(&session)?`. Use `view.backing(index)` instead of `session.memory_source`.
-  The core hook is unchanged. [Live RAM](docs/sdk-memory.md) now takes precedence
-  in native compare, parity and seek.
-- **Snapshot restrictions:** `SameSession` no longer allows persistent `SaveState`,
-  seek indexing or fresh-load restore checks. Use [in-place snapshots](docs/sdk-execution.md)
-  on the originating session.
-- [Conformance checks](docs/conformance.md) now accept file and subsystem
-  loads, verify component saves and reject incompatible AV modes before restore.
-- **SDK migration:** Replace `DISC_CONTROL: bool` and `DISC_EDITS` with
-  `const DISC_CONTROL: DiscControl = DiscControl::Fixed;` for switching,
-  `DiscControl::Editable` for edits, or omit it for no drive. Native sessions
-  expose `supports_disc_edits()` and `supports_cheats()` for the active load.
-  Move `load_path_with_source` implementations to `load_path`, drop the path
-  argument and use `PathContent.source` (`PathBuf`) for metadata. Supply this
-  field in struct literals. Match `DiscContent::File(image)` and read from
-  `image.file`, not its name. See [disc control](docs/sdk-discs.md).
+- SDK: expose [disc control](docs/sdk-discs.md) and core-native cheats. Native
+  hosts can query support without editing the playlist or cheat list.
+- `PathContent` includes the original path as `source` for metadata. Tests that
+  construct it directly, such as the PSX disc fixtures, must supply that field.
+  Cores that only receive it through `load_path` need no changes.
+- Native comparison, parity and seek use [live RAM](docs/sdk-memory.md) when
+  available. Memory maps and [session-local snapshots](docs/sdk-execution.md)
+  belong to the load that created them.
+- [Conformance checks](docs/conformance.md) accept file and subsystem loads,
+  verify component saves and reject incompatible AV modes before restore.
 - `retroflux-recompiler`: test interrupts with `Subject::events`, skip idle loops
   with `Clock::remaining` and mark DMA writes with `CodeMap::wrote_range`.
 - Play single-file games compressed with Zstandard, such as `Game.nes.zst`.

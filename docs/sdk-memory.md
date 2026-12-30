@@ -69,9 +69,7 @@ restores a valid state through the same handle.
 
 ## Reading and describing the bus
 
-Keep a validated map for each load. It replaces the old native
-`session.memory_layout()?` API; the **core's** `Emulator::memory_layout`
-hook is unchanged. Borrow a view between steps:
+Keep a validated map for each load and borrow a view between steps:
 
 ```rust
 let map = session.memory_map()?;
