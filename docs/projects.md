@@ -185,7 +185,7 @@ receives the archive path, exact name and `max_content` expanded byte limit.
 `CheckedContent::None`, `Bytes`, `IntactZip` or `Chd`. The latter carries a
 path; the streamed image is bounded by `max_file`, not the in-memory
 `max_content` limit. Keep files stable through core load and playback.
-Use `read`/`read_with_options` and `open`/`load` only with v1.
+Use `read`/`read_with_options` and `open_member`/`load_member` only with v1.
 
 ## Add a suite
 

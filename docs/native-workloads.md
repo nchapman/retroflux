@@ -52,6 +52,13 @@ also rejects mixed groups, wrong modes and missing or extra cases.
 
 ## Open one route at a time
 
+For a native example, add `retroflux-archive` as a dev-dependency at the
+same Git revision as the SDK. If the **same package** already depends on
+the loader for parity tests, use its identical re-export
+`retroflux_libretro::read_archive_member_exact` instead. Neither
+`retroflux-test-host` nor the SDK pulls in a decoder. For paired builds,
+the base manifest must also provide the crate named by the current example.
+
 ```rust
 for route in &routes {
     let (rom, frames) = route.load_member(retroflux_archive::read_archive_member_exact)?;

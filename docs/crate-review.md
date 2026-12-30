@@ -160,6 +160,37 @@ release workers agreed on the full digest and all 81 counter series. Lab's
 paired comparison also ran against the pin-only base (`605c339` to
 `7eef81c`). These checks don't cover gameplay, firmware or Linux sampling.
 
+### Archive pass
+
+Keep `archive` independent and keep the loader's re-export. **Check the
+native package, not just the workspace.** With SDK `6903dc6` on macOS
+ARM64, count distinct name/version pairs in `cargo tree --locked -p PACKAGE
+-e normal,build,dev`. Compare `--workspace` separately and check each
+export with `-e normal,build`.
+
+| Native tools | Resolver and evidence |
+| --- | --- |
+| GB | Direct archive dev-dependency: 98 → 91 packages. Keep the extra ZIP name checks. The workspace stays at 101 because parity tests in the separate export package still load cores. |
+| Genesis | Direct archive dev-dependency: 120 → 113. Workspace 123 → 117: parity uses the export ABI, not the loader. |
+| GBA, NES, SNES | Keep the re-export. Each native package already uses the loader for parity. Adding a direct dependency in disposable manifests removed no packages. NES also has a separate export host. |
+
+No export gained or lost a normal/build dependency. The five GB and six
+Genesis synthetic benchmark digests matched before and after the switch.
+Check archive behavior separately with the GB ZIP and Zstandard probes,
+Genesis named-member test, decoder, loader, workload and Lab suite tests.
+This isn't a speed comparison or a gameplay replay.
+
+For [paired builds](bench-compare.md), the first compatible bases for the
+new imports are GB `6849b23` and Genesis `058387b`. Older manifests don't
+expose the decoder directly to the overlaid examples.
+
+The SDK doesn't unpack files. Export reports `Emulator::BLOCK_EXTRACT`;
+the loader honors it or selects a member for [playback](architecture.md#content).
+Lab freezes the selection. [Native tools](native-workloads.md#open-one-route-at-a-time)
+resolve that exact name, not the first matching extension. Intact MVS ZIPs
+and path-backed CHDs bypass this resolver. The other ports and Pulse don't
+need a new decoder dependency.
+
 ## Retained packages and follow-ups
 
 The source review covers all 42 original packages. The last column below
@@ -170,9 +201,6 @@ replacement can demonstrate the same coverage.
 
 ### Follow-ups for retained verification tools
 
-- `archive`: the five cartridge workers use the exact resolver through the
-  loader re-export. Check whether switching imports actually eliminates any
-  dependency given that parity tests still need the loader.
 - `compare`: native differential loads still use system time. Determine which
   RTC-bearing cores can use fixed-time comparisons before adding more API.
 
