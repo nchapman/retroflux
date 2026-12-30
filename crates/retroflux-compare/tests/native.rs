@@ -541,6 +541,54 @@ mod parity {
     }
 
     #[test]
+    fn bounds_reject_invalid_initial_rasters_before_opening_the_export() {
+        let geometry = retroflux_sdk::VideoGeometry::bounded(1, 1);
+        let native = NativeSession::<Reference>::load(Content::None).unwrap();
+        let result = Parity::start_with_geometry(
+            native,
+            geometry,
+            |_| -> Result<NativeSession<Candidate>, retroflux_sdk::CoreError> {
+                panic!("the native raster is too tall");
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(Error::Machine {
+                frame: 0,
+                side: "native",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn nominal_width_applies_to_native_metadata_only() {
+        let geometry = retroflux_sdk::VideoGeometry::bounded(2, 2).with_base_width(2);
+        let start = |width, height| {
+            let native = NativeSession::<Reference>::load(Content::None).unwrap();
+            Parity::start_with_geometry(native, geometry, |host| {
+                let export = NativeSession::<Candidate>::load(Content::None)?;
+                let mut mode = export.av_info();
+                mode.geometry.width = width;
+                mode.geometry.height = height;
+                assert!(host.av.configure(mode));
+                Ok(export)
+            })
+        };
+        for (width, height) in [(1, 2), (2, 1)] {
+            assert!(
+                matches!(start(width, height), Err(Error::Divergence {frame: 0, difference}) if difference.channel == Channel::Av)
+            );
+        }
+        let mut pair = start(2, 2).unwrap();
+        // The stand-in reports its actual width at the first step instead of
+        // keeping the advertised base. Matching pixels must not hide the error.
+        assert!(
+            matches!(pair.step(input(1)), Err(Error::Divergence {frame: 1, difference}) if difference.channel == Channel::Av)
+        );
+    }
+
+    #[test]
     fn live_only_parity_reads_current_ram_and_returns_owned_snapshots() -> Result<(), Error> {
         let native = NativeSession::<Live<1>>::load(Content::None).unwrap();
         let mut pair = Parity::start(native, |host| {

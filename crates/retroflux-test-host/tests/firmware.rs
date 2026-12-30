@@ -73,6 +73,18 @@ fn configured_load_borrows_firmware_separately_for_each_machine() -> Result<(), 
 }
 
 #[test]
+fn missing_content_reports_the_boot_requirements_before_missing_firmware() {
+    let error = TestHost::<Tone>::load(Content::None)
+        .err()
+        .unwrap()
+        .to_string();
+    for hint in ["Tone", ".tone", "tone.bin", "2 bytes"] {
+        assert!(error.contains(hint), "{error}");
+    }
+    assert!(!error.contains("offset"));
+}
+
+#[test]
 fn invalid_inputs_fail_before_load_and_the_core_can_check_revision() {
     let check = |files: &[(&str, &[u8])], expected: &str| {
         let error = TestHost::<Tone>::load(Load::content(NOTE).firmware(files))

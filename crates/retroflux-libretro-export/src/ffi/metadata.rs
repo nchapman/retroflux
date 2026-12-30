@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_char};
 use std::ptr;
 
-use retroflux_sdk::{Button, CoreOption, Device, Emulator, InputDescriptor, OptionCategory};
+use retroflux_sdk::{
+    Button, CoreOption, Device, Emulator, InputDescriptor, JoypadPort, OptionCategory,
+};
 
 use crate::sys;
 
@@ -66,11 +68,11 @@ fn joypad_ports(inputs: &[InputDescriptor]) -> Option<usize> {
     (count > 0 && ports.iter().all(|&port| (port as usize) < count)).then_some(count)
 }
 
-// RetroArch 1.22.2 shallow-copies each port. Keep its nested array and
+// RetroArch 4e439082, runloop.c:4219 shallow-copies each port. Keep its nested array and
 // strings alive until the next registration or deinit, even on load failure.
 pub(super) struct ControllerChoices {
     _names: Vec<CString>,
-    _choices: Vec<sys::retro_controller_description>,
+    _choices: Vec<Vec<sys::retro_controller_description>>,
 }
 
 pub(super) fn register_controllers<E: Emulator>(
@@ -78,9 +80,15 @@ pub(super) fn register_controllers<E: Emulator>(
     subclasses: &[&str],
 ) -> Option<ControllerChoices> {
     let env = env?;
-    let count = joypad_ports(E::INPUT_DESCRIPTORS)?;
+    let inferred;
+    let ports = if E::JOYPAD_PORTS.is_empty() {
+        inferred = vec![JoypadPort::Pad("RetroPad"); joypad_ports(E::INPUT_DESCRIPTORS)?];
+        &inferred[..]
+    } else {
+        E::JOYPAD_PORTS
+    };
     // Keep subclass IDs stable even if a label cannot be exported.
-    let names: Vec<_> = subclasses
+    let mut names: Vec<_> = subclasses
         .iter()
         .take(256)
         .enumerate()
@@ -90,22 +98,37 @@ pub(super) fn register_controllers<E: Emulator>(
             })
         })
         .collect();
-    let mut choices = vec![sys::retro_controller_description {
-        desc: c"RetroPad".as_ptr(),
-        id: sys::RETRO_DEVICE_JOYPAD,
-    }];
-    for (index, name) in names.iter().enumerate() {
-        choices.push(sys::retro_controller_description {
-            desc: name.as_ptr(),
-            id: ((index as u32 + 1) << 8) | sys::RETRO_DEVICE_JOYPAD,
+    let subclass_count = names.len();
+    let mut choices = Vec::with_capacity(ports.len());
+    let mut table = Vec::with_capacity(ports.len() + 1);
+    for port in ports {
+        let mut devices = Vec::new();
+        match port {
+            JoypadPort::Disconnected => devices.push(sys::retro_controller_description {
+                desc: c"Disconnected".as_ptr(),
+                id: sys::RETRO_DEVICE_NONE,
+            }),
+            JoypadPort::Pad(label) => {
+                let name = CString::new(*label).ok()?;
+                devices.push(sys::retro_controller_description {
+                    desc: name.as_ptr(),
+                    id: sys::RETRO_DEVICE_JOYPAD,
+                });
+                names.push(name);
+                for (index, name) in names[..subclass_count].iter().enumerate() {
+                    devices.push(sys::retro_controller_description {
+                        desc: name.as_ptr(),
+                        id: ((index as u32 + 1) << 8) | sys::RETRO_DEVICE_JOYPAD,
+                    });
+                }
+            }
+        }
+        table.push(sys::retro_controller_info {
+            types: devices.as_ptr(),
+            num_types: devices.len() as u32,
         });
+        choices.push(devices);
     }
-    let port = sys::retro_controller_info {
-        types: choices.as_ptr(),
-        num_types: choices.len() as u32,
-    };
-    let mut table = Vec::with_capacity(count + 1);
-    table.resize(count, port);
     table.push(sys::retro_controller_info {
         types: ptr::null(),
         num_types: 0,

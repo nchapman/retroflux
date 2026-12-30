@@ -6,7 +6,7 @@
 mod support;
 
 use std::cell::Cell;
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::{fs, ptr};
 
 use retroflux_core::{
@@ -18,6 +18,12 @@ use retroflux_sdk::{
     Load, LoadConfig, LoadContent, NativeSession, Step,
 };
 
+// BLAKE3 of b"abc".
+const PIN: [u8; 32] = [
+    0x64, 0x37, 0xb3, 0xac, 0x38, 0x46, 0x51, 0x33, 0xff, 0xb6, 0x3b, 0x75, 0x27, 0x3a, 0x8d, 0xb5,
+    0x48, 0xc5, 0x58, 0x46, 0x5d, 0x79, 0xdb, 0x03, 0xfd, 0x35, 0x9c, 0x6c, 0xd5, 0xbd, 0x9d, 0x85,
+];
+
 struct Tone(i16);
 
 impl Emulator for Tone {
@@ -28,15 +34,32 @@ impl Emulator for Tone {
         supports_no_content: true,
     };
     const FIRMWARE: &'static [FirmwareRequirement] = &[
-        FirmwareRequirement::required("tone", 2),
+        FirmwareRequirement::required("tone", 2).beside_content(),
         FirmwareRequirement::optional("extra", 1),
+        FirmwareRequirement::optional("pack", 3)
+            .archive()
+            .beside_content(),
+        FirmwareRequirement::optional("pinned", 4)
+            .archive()
+            .beside_content()
+            .blake3(PIN),
     ];
-    fn load(_: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+    fn load(content: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        if let LoadContent::Bytes(bytes) = content {
+            assert_eq!(bytes, b"game");
+        }
         let [base, 1] = config.firmware("tone").unwrap() else {
             return Err("unsupported revision".into());
         };
         Ok(Self(
-            i16::from(*base) + i16::from(config.firmware("extra").unwrap_or(&[0])[0]),
+            i16::from(*base)
+                + i16::from(config.firmware("extra").unwrap_or(&[0])[0])
+                + config
+                    .firmware("pack")
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|&b| i16::from(b))
+                    .sum::<i16>(),
         ))
     }
     fn av_info(&self) -> AvInfo {
@@ -107,6 +130,40 @@ impl InputSource for Sink {
     fn state(&self, _: u32, _: Control) -> i16 {
         0
     }
+}
+
+/// Load game bytes with an optional path, returning the first sample.
+fn exported(path: Option<&CStr>) -> Option<i16> {
+    let game = sys::retro_game_info {
+        path: path.map_or(ptr::null(), CStr::as_ptr),
+        data: b"game".as_ptr().cast(),
+        size: 4,
+        meta: ptr::null(),
+    };
+    // SAFETY: single owner, initialized core, live callbacks and path.
+    unsafe {
+        if !retro_load_game(&game) {
+            return None;
+        }
+        retro_run();
+        retro_unload_game();
+    }
+    SAMPLE.take().map(|sample| sample.left)
+}
+
+#[test]
+fn native_archives_require_nonempty_bounded_bytes_and_matching_pins() {
+    let load = |name, bytes: &[u8]| {
+        Load::content(Content::None)
+            .firmware(&[("tone", &[1, 1]), (name, bytes)])
+            .build::<Tone>()
+    };
+    assert!(load("pack", &[]).is_err());
+    assert!(load("pack", &[1; 4]).is_err());
+    assert_eq!(load("pack", &[1]).unwrap().0, 2);
+    assert_eq!(load("pack", &[1; 3]).unwrap().0, 4);
+    assert!(load("pinned", b"abc").is_ok());
+    assert!(load("pinned", b"abd").is_err());
 }
 
 fn parity(files: &[(&str, &[u8])], expected: i16) {
@@ -214,6 +271,65 @@ fn export_reloads_only_declared_regular_files_and_does_not_cache_failures_or_byt
         assert!(!retro_load_game(ptr::null()));
         fs::write(&tone, [6, 1]).unwrap();
         parity(&[("tone", &[6, 1])], 6);
+        // An archive may have any length up to its declared size.
+        let pack = root.join("pack");
+        for (bytes, expected) in [(&[1][..], 7), (&[1, 2], 9), (&[1, 2, 3], 12)] {
+            fs::write(&pack, bytes).unwrap();
+            parity(&[("tone", &[6, 1]), ("pack", bytes)], expected);
+        }
+        for invalid in [&[][..], &[1, 2, 3, 4]] {
+            fs::write(&pack, invalid).unwrap();
+            assert!(!retro_load_game(ptr::null()));
+        }
+        fs::remove_file(&pack).unwrap();
+
+        check_beside_content(root);
         retro_deinit();
     }
+}
+
+// Keep one owner of the exported ABI across all load scenarios.
+fn check_beside_content(root: &std::path::Path) {
+    let pack = root.join("pack");
+    // Each file is taken from beside the content if it is there.
+    let games = support::TestDir::new("firmware-games");
+    let path_in = |name: &str| CString::new(games.0.join(name).to_str().unwrap()).unwrap();
+    let content = path_in("game.zip");
+    fs::write(games.0.join("pack"), [10]).unwrap();
+    assert_eq!(exported(Some(&content)), Some(16));
+    assert_eq!(exported(None), Some(6));
+    assert_eq!(exported(Some(c"game.zip")), Some(6));
+    assert_eq!(exported(Some(c"")), Some(6));
+    assert_eq!(exported(Some(c"\xff")), Some(6));
+    fs::create_dir(games.0.join("sub")).unwrap();
+    assert_eq!(exported(Some(&path_in("sub/../game.zip"))), Some(6));
+    assert_eq!(exported(Some(&path_in("sub/"))), Some(6));
+    // No opt-in for extra, even though the other files opt in.
+    fs::write(games.0.join("extra"), [99]).unwrap();
+    // It wins over the system directory, and is an error if it is unusable.
+    fs::write(&pack, [2]).unwrap();
+    assert_eq!(exported(Some(&content)), Some(16));
+    fs::write(games.0.join("pack"), [0; 4]).unwrap();
+    assert_eq!(exported(Some(&content)), None);
+    fs::remove_file(games.0.join("pack")).unwrap();
+    assert_eq!(exported(Some(&content)), Some(8));
+    #[cfg(unix)]
+    for target in [pack.clone(), root.join("missing")] {
+        std::os::unix::fs::symlink(target, games.0.join("pack")).unwrap();
+        assert_eq!(exported(Some(&content)), None);
+        fs::remove_file(games.0.join("pack")).unwrap();
+    }
+    fs::write(root.join("pinned"), b"abc").unwrap();
+    fs::write(games.0.join("pinned"), b"abd").unwrap();
+    assert_eq!(exported(Some(&content)), None);
+    fs::remove_file(games.0.join("pinned")).unwrap();
+    assert_eq!(exported(Some(&content)), Some(8));
+    fs::write(games.0.join("pack"), [10]).unwrap();
+    fs::remove_file(&pack).unwrap();
+    // Without a system directory the content's directory is enough.
+    fs::write(games.0.join("tone"), [1, 1]).unwrap();
+    SUPPORTED.set(false);
+    assert_eq!(exported(Some(&content)), Some(11));
+    assert_eq!(exported(None), None);
+    SUPPORTED.set(true);
 }

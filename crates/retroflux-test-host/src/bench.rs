@@ -115,7 +115,7 @@ pub fn run<'a, E: Emulator>(
     }
 
     let digest = verify::<E>(name, load, (0..total).map(input))?;
-    Ok(summarize(name, &mut times, digest))
+    summarize(name, &mut times, digest)
 }
 
 /// Digest a full replay on a fresh machine, without running a timing trial.
@@ -173,7 +173,22 @@ fn verify<E: Emulator>(
     Ok(hash.finalize())
 }
 
-fn summarize(name: &str, times: &mut [u128], digest: blake3::Hash) -> Report {
+/// Build the same report as [`run`] for custom probes, e.g. CPU-only trials.
+/// Pass ordered nanoseconds and a digest already checked against replay.
+/// Computes the slowest overlapping window before sorting the samples in place.
+pub fn summarize(
+    name: &str,
+    times: &mut [u128],
+    digest: blake3::Hash,
+) -> Result<Report, CoreError> {
+    if times.is_empty() {
+        return Err("empty benchmark trial".into());
+    }
+    let elapsed_ns = times
+        .iter()
+        .copied()
+        .try_fold(0u128, u128::checked_add)
+        .ok_or("benchmark duration overflow")?;
     let frames = times.len();
     let width = frames.min(60);
     let mut window = times[..width].iter().sum();
@@ -187,17 +202,17 @@ fn summarize(name: &str, times: &mut [u128], digest: blake3::Hash) -> Report {
     }
     times.sort_unstable();
     let percentile = |rank: usize| times[(frames * rank).div_ceil(100) - 1];
-    Report {
+    Ok(Report {
         name: name.to_owned(),
         frames,
-        elapsed_ns: times.iter().sum(),
+        elapsed_ns,
         digest: digest.to_hex().to_string(),
         p50_ns: percentile(50),
         p95_ns: percentile(95),
         p99_ns: percentile(99),
         slowest_start,
         slowest_ns,
-    }
+    })
 }
 
 // Synchronous callbacks share one transcript so even interleaved events keep their order.
@@ -275,14 +290,21 @@ mod tests {
     };
 
     #[test]
+    fn invalid_benchmark_times_are_rejected() {
+        let digest = blake3::hash(&[]);
+        assert!(summarize("empty", &mut [], digest).is_err());
+        assert!(summarize("overflow", &mut [u128::MAX, 1], digest).is_err());
+    }
+
+    #[test]
     fn distribution_uses_nearest_rank_and_overlapping_windows_in_original_order() {
         let mut times: Vec<_> = (1..=100).rev().collect();
         times.rotate_right(3);
-        let report = summarize("stats", &mut times, blake3::hash(&[]));
+        let report = summarize("stats", &mut times, blake3::hash(&[])).unwrap();
         assert_eq!(report.elapsed_ns, 5050);
         assert_eq!((report.p50_ns, report.p95_ns, report.p99_ns), (50, 95, 99));
         assert_eq!((report.slowest_start, report.slowest_ns), (4, 4230));
-        let tied = summarize("ties", &mut [2; 61], blake3::hash(&[]));
+        let tied = summarize("ties", &mut [2; 61], blake3::hash(&[])).unwrap();
         assert_eq!((tied.slowest_start, tied.slowest_ns), (1, 120));
     }
 

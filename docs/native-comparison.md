@@ -110,6 +110,13 @@ example see the [Pulse test](../apps/retroflux/tests/pulse.rs):
 cargo test --locked -p retroflux --test pulse exported_pulse_matches_native_frame_by_frame
 ```
 
+If the export sets [video bounds or a nominal viewport](../CORE_SDK.md#export-variable-video-geometry),
+pass the **same unscaled** `retroflux_sdk::VideoGeometry` to
+`Parity::start_with_geometry(native, geometry, start)`. This applies the declared
+bounds and base axes only to native AV negotiation. The export must report the
+expected base, timing and aspect ratio. The actual frame dimensions, pixels and
+presentation counts must still match. `Parity::start` expects exact geometry.
+
 The harness pairs a fresh SDK `NativeSession` with any `retroflux_core::Session`
 that configures AV on the supplied host at startup. It never loads a library.
 The caller must open **only a trusted build**, respect the loader's one-core

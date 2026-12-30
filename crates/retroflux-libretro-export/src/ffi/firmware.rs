@@ -1,7 +1,7 @@
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::ptr;
 
 use retroflux_sdk::{CoreError, Emulator, FirmwareRequirement, Load, NativeSession};
@@ -15,10 +15,15 @@ impl Callbacks {
         content: Game<'_>,
         choices: &[(&str, &str)],
     ) -> Option<NativeSession<E>> {
+        let (load, path) = match &content {
+            Game::Memory(content, path) => (Load::content(*content), path.as_deref()),
+            Game::Path(path) => (Load::path(path), Some(path.as_path())),
+            Game::Subsystem(id, inputs) => (Load::subsystem(*id, inputs), None),
+        };
         let files = if E::FIRMWARE.is_empty() {
             Vec::new()
         } else {
-            self.resolve(E::FIRMWARE)
+            self.resolve(E::FIRMWARE, path.and_then(content_directory))
                 .inspect_err(|error| self.report(&error.to_string()))
                 .ok()?
         };
@@ -26,11 +31,6 @@ impl Callbacks {
             .iter()
             .map(|(name, bytes)| (*name, bytes.as_slice()))
             .collect();
-        let load = match &content {
-            Game::Memory(content) => Load::content(*content),
-            Game::Path(path) => Load::path(path),
-            Game::Subsystem(id, inputs) => Load::subsystem(*id, inputs),
-        };
         // Never log an arbitrary core error: it may contain private content.
         let session = NativeSession::load(load.options(choices).firmware(&borrowed));
         if session.is_err() {
@@ -42,16 +42,21 @@ impl Callbacks {
     fn resolve(
         &self,
         requirements: &[FirmwareRequirement],
+        beside: Option<&Path>,
     ) -> Result<Vec<(&'static str, Vec<u8>)>, CoreError> {
         FirmwareRequirement::validate_all(requirements)?;
         let directory = self.system_directory()?;
         let mut files = Vec::new();
         for file in requirements {
-            let bytes = match &directory {
-                Some(root) => read_file(root, file)
-                    .map_err(|error| format!("firmware {}: {error}", file.name))?,
-                None => None,
-            };
+            let local = beside.filter(|_| file.beside_content);
+            let mut bytes = None;
+            for root in local.into_iter().chain(directory.as_deref()) {
+                bytes = read_file(root, file)
+                    .map_err(|error| format!("firmware {}: {error}", file.name))?;
+                if bytes.is_some() {
+                    break;
+                }
+            }
             if let Some(bytes) = bytes {
                 files.push((file.name, bytes));
             } else if file.required {
@@ -119,6 +124,20 @@ impl Callbacks {
     }
 }
 
+// A byte load may carry only a display name. Never resolve it against the
+// working directory or follow parent traversal in a frontend-provided hint.
+fn content_directory(path: &Path) -> Option<&Path> {
+    // Path::parent normalizes trailing separators and `/.` away.
+    let leaf = path.to_str()?.rsplit(std::path::is_separator).next()?;
+    if !path.is_absolute()
+        || path.components().any(|part| part == Component::ParentDir)
+        || matches!(leaf, "" | ".")
+    {
+        return None;
+    }
+    path.parent()
+}
+
 fn read_file(root: &Path, file: &FirmwareRequirement) -> io::Result<Option<Vec<u8>>> {
     let path = root.join(file.name);
     let before = match path.symlink_metadata() {
@@ -150,19 +169,15 @@ fn read_file(root: &Path, file: &FirmwareRequirement) -> io::Result<Option<Vec<u
             return Err(io::Error::other("file changed during load"));
         }
     }
-    if !metadata.is_file() || metadata.len() != file.size as u64 {
-        return Err(io::Error::other(format!(
-            "expected {} bytes, got {}",
-            file.size,
-            metadata.len()
-        )));
+    if !metadata.is_file() {
+        return Err(io::Error::other("expected a regular file"));
     }
+    file.check_size(metadata.len()).map_err(io::Error::other)?;
+    let size = usize::try_from(metadata.len()).map_err(io::Error::other)?;
     // Bound the read even if the file grows after stat.
     let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(file.size)
-        .map_err(io::Error::other)?;
-    bytes.resize(file.size, 0);
+    bytes.try_reserve_exact(size).map_err(io::Error::other)?;
+    bytes.resize(size, 0);
     input.read_exact(&mut bytes)?;
     if input.read(&mut [0])? != 0 {
         return Err(io::Error::other("file grew during load"));
@@ -178,9 +193,9 @@ mod tests {
     fn unavailable_system_directory_only_allows_optional_absence() {
         let callbacks = Callbacks::default();
         let mut file = FirmwareRequirement::optional("boot.bin", 2);
-        assert!(callbacks.resolve(&[file]).unwrap().is_empty());
+        assert!(callbacks.resolve(&[file], None).unwrap().is_empty());
         file.required = true;
-        let error = callbacks.resolve(&[file]).unwrap_err();
+        let error = callbacks.resolve(&[file], None).unwrap_err();
         assert_eq!(
             error.to_string(),
             "missing required firmware boot.bin: no frontend system directory"

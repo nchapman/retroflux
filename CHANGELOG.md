@@ -9,7 +9,15 @@
   take a reusable `Load`. Use `session_mut()` for test-host mutations.
 - Software presentation now returns a result and requires the accepted raster
   in both adapters. For SNES, use the existing export machine's exact-width
-  negotiation natively too. See [variable geometry](CORE_SDK.md#export-a-libretro-core).
+  negotiation natively too. Share the export's `VideoGeometry` with
+  [`Parity::start_with_geometry`](docs/native-comparison.md#test-a-native-core-against-its-export)
+  to check nominal AV and actual pixels separately.
+- Test hosts: use `CountingHost<E>` and `parts_with_input` for replay and
+  profiling without rebuilding sinks or queueing individual input frames.
+  Custom probes can use `bench::summarize` for the same report as an SDK trial.
+- Declare bounded firmware archives and beside-game lookup per file. Set
+  `Emulator::JOYPAD_PORTS` for mixed digital/analog pads and empty ports
+  without a custom libretro wrapper.
 - SDK: expose [disc control](docs/sdk-discs.md) and core-native cheats. Native
   hosts can query support without editing the playlist or cheat list.
 - `PathContent` includes the original path as `source` for metadata. Tests that

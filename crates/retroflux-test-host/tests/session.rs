@@ -49,6 +49,27 @@ impl Emulator for OneShot {
 }
 
 #[test]
+fn borrowed_replay_input_leaves_the_script_queued_and_uses_the_same_sinks() {
+    use retroflux_input::ScriptedInput;
+    use retroflux_sdk::{Button, host::InputSource};
+    use retroflux_test_host::CountingHost;
+
+    let mut host: CountingHost<OneShot> = TestHost::load_counting(Content::Bytes(&[1])).unwrap();
+    let button = Button::A.control();
+    host.input.push([((0, button), 1)].into());
+    let mut replay = ScriptedInput::default();
+    replay.push([((0, button), 2)].into());
+    let (session, mut services) = host.parts_with_input(&mut replay);
+    assert_eq!(session.step(&mut services).unwrap(), Step::Shutdown);
+    assert_eq!(replay.state(0, button), 2);
+    assert_eq!(host.input.state(0, button), 0);
+    host.input.poll();
+    assert_eq!(host.input.state(0, button), 1);
+    assert_eq!(host.video.presentations(), 1);
+    assert_eq!(host.audio.samples(), 1);
+}
+
+#[test]
 fn required_content_is_checked_before_calling_the_core() {
     assert!(TestHost::<OneShot>::load(Content::None).is_err());
 }

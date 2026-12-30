@@ -5,6 +5,7 @@ mod content;
 mod execution;
 mod firmware;
 mod frame;
+mod geometry;
 #[cfg(feature = "inspection")]
 pub mod inspection;
 mod live_memory;
@@ -20,13 +21,14 @@ pub use execution::{
 };
 pub use firmware::{FirmwareRequirement, MAX_FIRMWARE_BYTES, valid_firmware_name};
 pub use frame::{FrameContext, Pixels, RendererAccess};
+pub use geometry::VideoGeometry;
 pub use live_memory::{
     LiveMemory, MemoryDescriptor, MemoryFlags, MemoryLayout, MemoryMap, MemorySource, MemoryView,
     MemoryWidth, RamView,
 };
 pub use load::{Load, LoadConfig, LoadContent};
 pub use memory::{BankWindow, InspectMemory, LogicalAddress, MemoryRegion};
-pub use options::{CoreOption, InputDescriptor, OptionCategory};
+pub use options::{CoreOption, InputDescriptor, JoypadPort, OptionCategory};
 pub use retroflux_core::{
     AnalogAxis, AnalogStick, AvInfo, Button, Control, Device, Geometry, Joypad, Location,
     RumbleMotor, Step, StereoSample,
@@ -176,13 +178,19 @@ pub trait Emulator: Sized {
     /// Native sessions never extract, so hosts using them decide.
     const BLOCK_EXTRACT: bool = false;
     /// Named files for construction. Names must be unique even
-    /// ignoring ASCII case. Hosts supply bytes explicitly; there is no SDK search path.
+    /// ignoring ASCII case. Native hosts supply bytes explicitly via [`Load::firmware`].
+    /// The libretro export resolves each declaration from the system directory,
+    /// optionally checking beside the game first via [`FirmwareRequirement::beside_content`].
     const FIRMWARE: &'static [FirmwareRequirement] = &[];
     /// Startup choices for [`Self::load`]. Unspecified choices use their defaults.
     const OPTIONS: &'static [CoreOption] = &[];
 
     const OPTION_CATEGORIES: &'static [OptionCategory] = &[];
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[];
+    /// Optional physical layout for pads with analog controls or empty ports.
+    /// Each pad needs a button descriptor. Empty means the exporter infers
+    /// RetroPads only for a dense, all-digital descriptor list.
+    const JOYPAD_PORTS: &'static [JoypadPort] = &[];
 
     /// Advertise disc callbacks before loading. Return the loaded drive from
     /// [`Self::disc_drive`] for content that supports switching.

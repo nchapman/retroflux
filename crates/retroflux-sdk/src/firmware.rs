@@ -34,10 +34,14 @@ pub fn valid_firmware_name(name: &str) -> bool {
 pub struct FirmwareRequirement {
     /// Exact, case-sensitive filename satisfying [`valid_firmware_name`].
     pub name: &'static str,
-    /// Exact nonzero length. Size validation does not authenticate the bytes.
+    /// Exact nonzero length, or the inclusive upper bound for an archive.
     pub size: usize,
     /// Optional files may be absent, but must still validate when supplied.
     pub required: bool,
+    /// Accept a variable, nonzero length up to `size`.
+    pub archive: bool,
+    /// The libretro export checks beside the game before the system directory.
+    pub beside_content: bool,
     /// Optional BLAKE3 digest, checked whenever this file is supplied.
     pub blake3: Option<[u8; 32]>,
 }
@@ -48,6 +52,8 @@ impl FirmwareRequirement {
             name,
             size,
             required: true,
+            archive: false,
+            beside_content: false,
             blake3: None,
         }
     }
@@ -63,6 +69,35 @@ impl FirmwareRequirement {
     pub const fn blake3(mut self, digest: [u8; 32]) -> Self {
         self.blake3 = Some(digest);
         self
+    }
+
+    /// Accept 1 through `size` bytes. The core must validate the archive contents;
+    /// the SDK neither extracts them nor relaxes a BLAKE3 pin.
+    #[must_use]
+    pub const fn archive(mut self) -> Self {
+        self.archive = true;
+        self
+    }
+
+    /// In libretro, try the directory of an absolute game path first. Only absence
+    /// permits fallback to the system directory. Native hosts supply bytes explicitly.
+    #[must_use]
+    pub const fn beside_content(mut self) -> Self {
+        self.beside_content = true;
+        self
+    }
+
+    /// Check a supplied file's length before allocating or reading its bytes.
+    pub fn check_size(&self, length: u64) -> Result<(), CoreError> {
+        let size = self.size as u64;
+        if self.archive {
+            if !(1..=size).contains(&length) {
+                return Err(format!("expected 1 to {size} bytes, got {length}").into());
+            }
+        } else if length != size {
+            return Err(format!("expected {size} bytes, got {length}").into());
+        }
+        Ok(())
     }
 
     /// Hosts resolving files must validate the entire list before joining paths.
@@ -115,14 +150,8 @@ impl<'a> Firmware<'a> {
             if !seen.insert(name) {
                 return Err(format!("duplicate firmware: {name}").into());
             }
-            if bytes.len() != file.size {
-                return Err(format!(
-                    "firmware {name}: expected {} bytes, got {}",
-                    file.size,
-                    bytes.len()
-                )
-                .into());
-            }
+            file.check_size(bytes.len() as u64)
+                .map_err(|error| format!("firmware {name}: {error}"))?;
             if let Some(expected) = file.blake3
                 && *blake3::hash(bytes).as_bytes() != expected
             {

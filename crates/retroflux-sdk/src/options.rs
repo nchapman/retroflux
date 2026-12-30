@@ -72,6 +72,15 @@ pub struct OptionCategory {
     pub info: &'static str,
 }
 
+/// One physical port in [`Emulator::JOYPAD_PORTS`], in port-number order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoypadPort {
+    /// A named default pad, plus any loaded joypad subclasses.
+    Pad(&'static str),
+    /// Advertise no device for this port, without renumbering later ports.
+    Disconnected,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputDescriptor {
     pub port: u32,
@@ -113,7 +122,8 @@ impl InputDescriptor {
 pub(crate) fn validate_definitions<E: Emulator>() -> Result<(), CoreError> {
     validate(E::OPTIONS)?;
     validate_metadata(E::OPTIONS, E::OPTION_CATEGORIES)?;
-    validate_inputs(E::INPUT_DESCRIPTORS)
+    validate_inputs(E::INPUT_DESCRIPTORS)?;
+    validate_ports(E::JOYPAD_PORTS, E::INPUT_DESCRIPTORS)
 }
 
 pub(crate) fn validate_choice<E: Emulator>(key: &str, value: &str) -> Result<usize, CoreError> {
@@ -140,6 +150,37 @@ pub(crate) fn resolve<'a, E: Emulator>(
         resolved[index].1 = value;
     }
     Ok(resolved)
+}
+
+fn validate_ports(ports: &[JoypadPort], inputs: &[InputDescriptor]) -> Result<(), CoreError> {
+    if ports.is_empty() {
+        return Ok(());
+    }
+    let mut buttons = HashSet::new();
+    for input in inputs {
+        let port = input.port as usize;
+        if !matches!(ports.get(port), Some(JoypadPort::Pad(_)))
+            || !matches!(
+                input.control.device,
+                crate::Device::Joypad | crate::Device::Analog
+            )
+        {
+            return Err(format!("input does not match joypad port {port}").into());
+        }
+        if input.control.device == crate::Device::Joypad {
+            buttons.insert(port);
+        }
+    }
+    for (index, port) in ports.iter().enumerate() {
+        if let JoypadPort::Pad(name) = port
+            && (!crate::valid_label(name) || !buttons.contains(&index))
+        {
+            return Err(
+                format!("joypad port {index} requires a name and button descriptor").into(),
+            );
+        }
+    }
+    Ok(())
 }
 
 fn validate_inputs(inputs: &[InputDescriptor]) -> Result<(), CoreError> {
@@ -216,6 +257,21 @@ fn validate(options: &[CoreOption]) -> Result<(), CoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_ports_match_pad_descriptors() {
+        use JoypadPort::{Disconnected, Pad};
+        let inputs = [
+            InputDescriptor::button(1, Button::A, "Jump"),
+            InputDescriptor::analog(1, AnalogStick::Left, AnalogAxis::X, "Steer"),
+        ];
+        let ports = [Disconnected, Pad("Driver")];
+        validate_ports(&ports, &inputs).unwrap();
+        assert!(validate_ports(&ports, &inputs[1..]).is_err());
+        assert!(validate_ports(&ports[..1], &inputs).is_err());
+        assert!(validate_ports(&[Disconnected, Disconnected], &inputs).is_err());
+        assert!(validate_ports(&[Disconnected, Pad("bad\0name")], &inputs).is_err());
+    }
 
     #[test]
     fn invalid_or_ambiguous_legacy_definitions_are_rejected() {

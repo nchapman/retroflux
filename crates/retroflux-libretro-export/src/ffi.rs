@@ -74,7 +74,7 @@ impl Observation {
 }
 
 enum Game<'a> {
-    Memory(Content<'a>),
+    Memory(Content<'a>, Option<PathBuf>),
     Path(PathBuf),
     Subsystem(u32, Vec<retroflux_sdk::SubsystemInput<'a>>),
 }
@@ -328,7 +328,10 @@ impl<E: Emulator> Export<E> {
         }
         let av = self.call(Operation::Active, |state| {
             let machine = state.machine.as_ref()?;
-            Some(machine.geometry.system_av_info(machine.av.get()))
+            Some(crate::geometry::system_av_info(
+                machine.geometry,
+                machine.av.get(),
+            ))
         });
         // SAFETY: all fields are integer or floating point. Zero dimensions
         // signal failure rather than leaving caller memory uninitialized.
@@ -438,8 +441,8 @@ impl<E: Emulator> Export<E> {
     }
 
     /// # Safety
-    /// `game` must be null or point to readable, aligned game info. In full-path
-    /// mode a non-null path must be a live C string. Otherwise nonempty data
+    /// `game` must be null or point to readable, aligned game info. A non-null
+    /// path must be a live C string. Outside full-path mode, nonempty data
     /// must be one immutable allocation readable for `size` bytes during load.
     /// For a subsystem supply the declared count of entries under the same
     /// rules per slot, with zeroed entries for absent optional slots.
@@ -463,7 +466,7 @@ impl<E: Emulator> Export<E> {
             } else {
                 // SAFETY: game info is readable for this call if non-null.
                 match unsafe { game.as_ref() } {
-                    None if state.no_content => Game::Memory(Content::None),
+                    None if state.no_content => Game::Memory(Content::None, None),
                     Some(game) if E::NEED_FULLPATH => {
                         // Libretro leaves data and size invalid in this mode. Copy
                         // the path before making any further frontend callbacks.
@@ -476,13 +479,30 @@ impl<E: Emulator> Export<E> {
                         };
                         Game::Path(path.into())
                     }
-                    Some(game) if game.size == 0 => Game::Memory(Content::Bytes(&[])),
-                    Some(game) if !game.data.is_null() && game.size <= isize::MAX as usize => {
-                        // SAFETY: validated length and nullability; allocation and
-                        // immutability guaranteed by the frontend through load.
-                        Game::Memory(Content::Bytes(unsafe {
-                            std::slice::from_raw_parts(game.data.cast(), game.size)
-                        }))
+                    Some(game) => {
+                        let bytes = if game.size == 0 {
+                            &[][..]
+                        } else if game.data.is_null() || game.size > isize::MAX as usize {
+                            return false;
+                        } else {
+                            // SAFETY: validated length and nullability; allocation and
+                            // immutability guaranteed by the frontend through load.
+                            unsafe { std::slice::from_raw_parts(game.data.cast(), game.size) }
+                        };
+                        // Copy the optional path before any frontend callbacks. A
+                        // missing or invalid hint does not invalidate the bytes.
+                        let path = if !game.path.is_null()
+                            && E::FIRMWARE.iter().any(|f| f.beside_content)
+                        {
+                            // SAFETY: non-null path is a live C string per load contract.
+                            unsafe { CStr::from_ptr(game.path) }
+                                .to_str()
+                                .ok()
+                                .map(PathBuf::from)
+                        } else {
+                            None
+                        };
+                        Game::Memory(Content::Bytes(bytes), path)
                     }
                     _ => return false,
                 }

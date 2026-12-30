@@ -31,12 +31,12 @@ pub mod workload;
 pub use capture::{AudioCount, LatestAv, VideoCount};
 pub use retroflux_core::{AudioSink, PixelFormat, StereoSample, VideoFrame, VideoSink};
 
-use retroflux_audio::AudioRecorder;
-use retroflux_core::{AvSink, Host, Rtc, SaveRam, SaveState};
+pub use retroflux_audio::AudioRecorder;
+use retroflux_core::{AvSink, Host, InputSource, Rtc, SaveRam, SaveState};
 use retroflux_input::ScriptedInput;
 use retroflux_runtime::{AvHistory, run_steps};
 use retroflux_sdk::{CoreError, Emulator, Load, NativeSession, Step};
-use retroflux_video::FrameRecorder;
+pub use retroflux_video::FrameRecorder;
 
 /// One machine, its scripted input and the sinks used across frame budgets.
 pub struct TestHost<E, V = FrameRecorder, A = AudioRecorder, M = AvHistory> {
@@ -46,6 +46,10 @@ pub struct TestHost<E, V = FrameRecorder, A = AudioRecorder, M = AvHistory> {
     pub audio: A,
     pub av: M,
 }
+
+/// Bounded sinks for long runs. Construct with [`TestHost::load_counting`]
+/// or attach an existing session with [`TestHost::counting`].
+pub type CountingHost<E> = TestHost<E, VideoCount, AudioCount, LatestAv>;
 
 impl<E: Emulator> TestHost<E> {
     /// Retain the last frame, all stereo samples and the full AV history.
@@ -65,14 +69,12 @@ impl<E: Emulator> TestHost<E> {
 
     /// Count presentations and stereo samples without retaining pixels or audio.
     /// Only the latest accepted AV mode is kept.
-    pub fn load_counting<'a>(
-        load: impl Into<Load<'a>>,
-    ) -> Result<TestHost<E, VideoCount, AudioCount, LatestAv>, CoreError> {
+    pub fn load_counting<'a>(load: impl Into<Load<'a>>) -> Result<CountingHost<E>, CoreError> {
         Ok(Self::counting(NativeSession::load(load)?))
     }
 
     /// Attach bounded counters before the first step, without rumble or AV history.
-    pub fn counting(session: NativeSession<E>) -> TestHost<E, VideoCount, AudioCount, LatestAv> {
+    pub fn counting(session: NativeSession<E>) -> CountingHost<E> {
         Self::streaming(session, VideoCount::default(), AudioCount::default())
     }
 
@@ -161,6 +163,17 @@ impl<E: Emulator, V: VideoSink, A: AudioSink, M: AvSink> TestHost<E, V, A, M> {
             av: &mut self.av,
         };
         (&mut self.session, host)
+    }
+
+    /// Borrow the same session and sinks as [`Self::parts`], but poll a replay
+    /// frame or other input source without consuming the queued script.
+    /// Profilers can prepare this borrow outside the timed step.
+    pub fn parts_with_input<'a>(
+        &'a mut self,
+        input: &'a mut dyn InputSource,
+    ) -> (&'a mut NativeSession<E>, Host<'a>) {
+        let (session, host) = self.parts();
+        (session, Host { input, ..host })
     }
 
     pub fn run_frames(&mut self, budget: usize) -> Result<Step, CoreError> {

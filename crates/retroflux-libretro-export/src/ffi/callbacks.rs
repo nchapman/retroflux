@@ -302,8 +302,8 @@ impl AvSink for &Bridge<'_> {
             let Some(env) = self.cb.environment else {
                 return false;
             };
-            let mut mode = self.geometry.system_av_info(info);
-            let previous = self.geometry.system_av_info(current);
+            let mut mode = crate::geometry::system_av_info(self.geometry, info);
+            let previous = crate::geometry::system_av_info(self.geometry, current);
             // A full AV update can restart RetroArch's drivers and reenter the
             // export mid-frame. Only request it when the viewport cannot suffice.
             let viewport_only = previous.geometry.max_width == mode.geometry.max_width

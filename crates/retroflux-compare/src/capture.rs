@@ -1,5 +1,6 @@
 //! In-memory host sinks shared by native comparison and Lab workers.
 use retroflux_core::{AudioSink, AvInfo, AvSink, Host, InputSource, StereoSample};
+use retroflux_sdk::VideoGeometry;
 use retroflux_video::SoftwareVideo;
 
 #[derive(Clone, Default)]
@@ -26,6 +27,7 @@ impl AudioSink for Audio {
 
 #[derive(Clone, Default)]
 struct Mode {
+    export_geometry: Option<VideoGeometry>,
     current: Option<Vec<u8>>,
     frame_seconds: f64,
     configurations: usize,
@@ -33,6 +35,11 @@ struct Mode {
 
 impl AvSink for Mode {
     fn configure(&mut self, info: AvInfo) -> bool {
+        let info = match self.export_geometry {
+            Some(geometry) if !geometry.accepts(info) => return false,
+            Some(geometry) => geometry.nominal(info),
+            None => info,
+        };
         self.current = Some(format!("{info:?}").into_bytes());
         self.frame_seconds = info.frames_per_second.recip();
         self.configurations += 1;
@@ -64,6 +71,14 @@ pub struct Output<'a> {
 }
 
 impl Capture {
+    // Project only native metadata. Keep the actual video, and all observations
+    // of the compiled export, independent of the expected viewport.
+    pub(crate) fn for_export(geometry: VideoGeometry) -> Self {
+        let mut capture = Self::default();
+        capture.av.export_geometry = Some(geometry);
+        capture
+    }
+
     pub(crate) fn initial_mode(&mut self, mode: AvInfo) -> bool {
         mode.is_valid() && self.av.configure(mode)
     }

@@ -80,30 +80,26 @@ impl<'a> Load<'a> {
     pub(crate) fn mount<E: Emulator>(self) -> Result<(E, Vec<u32>), CoreError> {
         crate::validate_declarations::<E>()?;
         let options = crate::options::resolve::<E>(self.choices)?;
+        // Explain an incompatible source before a missing BIOS obscures it.
+        // Still validate firmware before opening any content files.
+        let compatible = match self.source {
+            Source::Content(Content::None) => E::INFO.supports_no_content,
+            Source::Content(Content::Bytes(_)) => !E::NEED_FULLPATH,
+            Source::Path(_) => E::NEED_FULLPATH,
+            Source::Subsystem(..) => true,
+        };
+        if !compatible {
+            return Err(content_error::<E>());
+        }
         let firmware = Firmware::validate(E::FIRMWARE, self.files)?;
         let config = LoadConfig {
             options: &options,
             firmware,
         };
         let content = match self.source {
-            Source::Content(Content::None) => {
-                if !E::INFO.supports_no_content {
-                    return Err(format!("{} requires content", E::INFO.name).into());
-                }
-                LoadContent::None
-            }
-            Source::Content(Content::Bytes(bytes)) => {
-                if E::NEED_FULLPATH {
-                    return Err("core requires full-path content".into());
-                }
-                LoadContent::Bytes(bytes)
-            }
-            Source::Path(path) => {
-                if !E::NEED_FULLPATH {
-                    return Err("core does not accept full-path content".into());
-                }
-                LoadContent::Path(PathContent::open(path, E::INFO.extensions)?)
-            }
+            Source::Content(Content::None) => LoadContent::None,
+            Source::Content(Content::Bytes(bytes)) => LoadContent::Bytes(bytes),
+            Source::Path(path) => LoadContent::Path(PathContent::open(path, E::INFO.extensions)?),
             Source::Subsystem(id, inputs) => {
                 let mode = E::SUBSYSTEMS
                     .iter()
@@ -122,6 +118,28 @@ impl<'a> Load<'a> {
         };
         Ok((E::load(content, config)?, Vec::new()))
     }
+}
+
+fn content_error<E: Emulator>() -> CoreError {
+    let mode = if E::NEED_FULLPATH {
+        "full-path content"
+    } else {
+        "content bytes"
+    };
+    let mut message = format!("{} requires {mode}", E::INFO.name);
+    if !E::INFO.extensions.is_empty() {
+        message.push_str(&format!(" (.{})", E::INFO.extensions.join(", .")));
+    }
+    for file in E::FIRMWARE.iter().filter(|file| file.required) {
+        let size = if file.size.is_multiple_of(1024) {
+            format!("{} KiB", file.size / 1024)
+        } else {
+            format!("{} bytes", file.size)
+        };
+        let limit = if file.archive { "up to " } else { "" };
+        message.push_str(&format!("; supply {} ({limit}{size})", file.name));
+    }
+    message.into()
 }
 
 /// Validated ordinary content delivered to [`Emulator::load`]. Only full-path

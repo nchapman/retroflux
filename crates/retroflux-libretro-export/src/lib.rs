@@ -15,15 +15,19 @@
 //!
 //! Cores declaring [`retroflux_sdk::Emulator::FIRMWARE`] query `GET_SYSTEM_DIRECTORY`
 //! once per load. Supply a trusted, stable, absolute UTF-8 directory containing
-//! the exact declared filenames (regular files only, no symlinks). No other
-//! directory is searched. An unsupported query, null or empty path means no
-//! firmware. Absent optional files are skipped; malformed files and missing
+//! the exact declared filenames (regular files only, no symlinks). For files marked
+//! [`retroflux_sdk::FirmwareRequirement::beside_content`], an absolute UTF-8 game
+//! path without `..` selects another trusted, stable directory to check first,
+//! even for byte loads. Supply a live C string or null for the byte-mode path.
+//! No-content and subsystem loads use only the system directory. An unsupported
+//! query, null or empty result means no system directory. Only absence permits
+//! fallback. Absent optional files are skipped; malformed files and missing
 //! required files fail load and report through `GET_LOG_INTERFACE` or stderr.
 //!
 //! At load, cores whose input descriptors exclusively name standard joypad
 //! buttons on consecutive ports starting at zero advertise one RetroPad per
-//! port via `SET_CONTROLLER_INFO`. Other layouts keep their labels without
-//! inferring controller choices. Frontends may ignore this optional command.
+//! port via `SET_CONTROLLER_INFO`. Explicit `Emulator::JOYPAD_PORTS` overrides
+//! inference for mixed digital/analog pads and disconnected ports. Frontends may ignore this optional command.
 //!
 //! # Safety contract for the frontend
 //! Follow the pinned libretro ABI. Make stateful calls serially on one thread
@@ -60,7 +64,7 @@
 mod ffi;
 mod geometry;
 
-pub use geometry::VideoGeometry;
+pub use retroflux_sdk::VideoGeometry;
 
 #[doc(hidden)]
 pub use ffi::{Callback, DiscExport, Export, State};

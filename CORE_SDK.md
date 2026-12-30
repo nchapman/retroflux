@@ -144,7 +144,9 @@ clean shutdown can stop a budget early. For an already loaded session, attach
 `TestHost::streaming(session, video, audio)` before stepping. Only the standard
 recorder enables rumble history. Use `host.session()` for inspection,
 `host.session_mut()` for updates and `let (session, mut services) = host.parts();`
-for observed or explicitly configured steps.
+for observed or explicitly configured steps. For a replay or profiler, keep a
+`CountingHost<E>` and call `host.parts_with_input(&mut frame)` before each
+step. This polls the supplied input directly and leaves the script queued.
 The SDK itself never depends on the test host or platform crates.
 
 ## Archives
@@ -182,9 +184,15 @@ not freeze it.
 Declare `FirmwareRequirement::required("boot.bin", 4096)` or
 `FirmwareRequirement::optional("clock.bin", 256)` in `Emulator::FIRMWARE`.
 Chain `.blake3(digest)` to pin the raw file digest (no prefix). A pin on an
-optional file is checked only when supplied. The export reads only declared
-files from the frontend's absolute system directory. Use `config.firmware(name)` and
-copy what the machine needs after load. See the
+optional file is checked only when supplied. For a repackable ROM set, chain
+`.archive()` to accept 1 through the declared number of bytes. Validate the
+archive contents in the core. Native callers supply files explicitly.
+
+The export reads declared files from the frontend's absolute system directory.
+Opt in per file with `.beside_content()` to check the game's directory first
+for ordinary loads with a trusted absolute UTF-8 path without `..`. Only
+absence permits fallback. Use `config.firmware(name)` and copy what the
+machine needs after load. See the
 [synthetic native/export parity test](crates/retroflux-libretro-export/tests/fullpath.rs).
 
 ### Mount a disc image
@@ -416,6 +424,11 @@ with a single-sample fallback when no batch callback is installed.
   selections across loads. Following [RetroArch's port setup](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/command.c#L1220-L1275),
   selection uses full device IDs (257 and 513 for subclasses 0 and 1), but
   polling still uses the base joypad device.
+- For pads with analog axes or gaps, set `Emulator::JOYPAD_PORTS` in physical
+  order, e.g. `&[JoypadPort::Pad("Dreamcast Controller"), JoypadPort::Disconnected]`.
+  Give every pad at least one button descriptor. The layout advertises choices;
+  it does not rewire the machine. The exporter keeps each nested list alive for
+  [frontends that shallow-copy ports](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/runloop.c#L4219-L4261).
 - For unchanged video, try `frame.repeat_frame()`. Loading, resetting, restoring
   state, applying a live option or accepting a new AV configuration requires
   a fresh presentation before a repeat. Draw a new frame if it returns
@@ -441,21 +454,21 @@ and exporter: otherwise a shared ABI error could hide a frontend bug. See the
 By default, libretro's base and maximum dimensions both follow the exact SDK
 mode. If a machine can change its dot count without changing the nominal
 picture size, reserve the largest framebuffer and fix just the relevant base
-axis. For example, once the SNES workspace pins the SDK, exporter and test
-host to a revision with this API, replace its hand-written symbols and AV
-callback in `libretro/src/lib.rs` with:
+axis. For example, declare the SNES viewport alongside the native machine:
 
 ```rust
-use retroflux_libretro_export::{VideoGeometry, export_core};
-
-export_core!(
-    native_core::ExportCore,
-    Rgb565,
-    geometry = VideoGeometry::bounded(512, 239).with_base_width(256),
-);
+pub const EXPORT_GEOMETRY: retroflux_sdk::VideoGeometry =
+    retroflux_sdk::VideoGeometry::bounded(512, 239).with_base_width(256);
 ```
 
-Use `ExportCore`, not the native `Core` alias: it calls `frame.configure`
+Share it with the [parity check](docs/native-comparison.md#test-a-native-core-against-its-export)
+and use it in the export crate:
+
+```rust
+retroflux_libretro_export::export_core!(native_core::Core, geometry = native_core::EXPORT_GEOMETRY);
+```
+
+Use the same `Core` for both hosts. Call `frame.configure`
 with the **actual** width before presenting 256 or 512 dots. Width alone
 needs no frontend callback. The base height still follows the accepted
 224- or 239-line mode. Request width first and overscan separately so a

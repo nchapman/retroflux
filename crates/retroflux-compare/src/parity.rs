@@ -3,7 +3,7 @@
 
 use retroflux_core::{Button, Control, Host, InputSource, SaveRam, SaveState, Session, Step};
 pub use retroflux_recording::Frame;
-use retroflux_sdk::{CoreError, Emulator, MemoryMap, NativeSession};
+use retroflux_sdk::{CoreError, Emulator, MemoryMap, NativeSession, VideoGeometry};
 
 use crate::capture::{Capture, Output};
 use crate::{Channel, Difference, check_memory_size, difference, native_memory};
@@ -100,9 +100,25 @@ where
         native: NativeSession<E>,
         start: impl FnOnce(&mut Host<'_>) -> Result<S, S::Error>,
     ) -> Result<Self, Error> {
-        let mut left = Capture::default();
+        Self::start_with_geometry(native, VideoGeometry::EXACT, start)
+    }
+
+    /// Like [`Self::start`], with the same unscaled bounds and nominal base
+    /// dimensions as the export macro. Only native AV metadata is projected;
+    /// both images must still match in actual dimensions and visible pixels.
+    pub fn start_with_geometry(
+        native: NativeSession<E>,
+        geometry: VideoGeometry,
+        start: impl FnOnce(&mut Host<'_>) -> Result<S, S::Error>,
+    ) -> Result<Self, Error> {
+        let geometry = geometry
+            .scaled(native.video_scale())
+            .ok_or_else(|| failed(0, "native", "load")("video scale exceeds export limits"))?;
+        let mut left = Capture::for_export(geometry);
         if !left.initial_mode(native.av_info()) {
-            return Err(failed(0, "native", "load")("invalid initial AV mode"));
+            return Err(failed(0, "native", "load")(
+                "initial AV mode exceeds exported geometry",
+            ));
         }
         let map = native
             .memory_map()

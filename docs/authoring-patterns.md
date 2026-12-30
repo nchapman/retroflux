@@ -183,6 +183,11 @@ byte sizes. Chain `.blake3(digest)` for a specific revision. The combined size
 cannot exceed 64 MiB. In `load`, borrow bytes with `config.firmware("boot.bin")`.
 Copy any bytes needed later. Optional absence returns `None`; missing required
 files, wrong lengths and mismatched digests fail before construction.
+For a repackable arcade BIOS, `FirmwareRequirement::optional("bios.zip", limit)
+.archive().beside_content()` accepts nonempty files up to the limit and lets
+the export check beside the game before the system directory. Validate the
+ROM set yourself. [Path and fallback rules](../CORE_SDK.md#full-path-content-and-firmware)
+apply per file.
 
 Use `Load::content(content).options(&choices).firmware(&files)` with
 `NativeSession::<MyCore>::load` or `TestHost::<MyCore>::load`. For
