@@ -200,6 +200,7 @@ CANDIDATE_OPTIONS = {
     'snes': (), 'gb': (), 'gbc': (), 'gba': (),
     'segapico': ('retroflux_genesis_system=pico', 'retroflux_genesis_audio_filter=disabled'),
     'genesis': (_USA, 'retroflux_genesis_audio_filter=disabled'),
+    'segacd': (_USA, 'retroflux_genesis_audio_filter=disabled'),
     'sms': (_USA, 'retroflux_genesis_sms_fm=disabled'),
     'gg': (_USA, 'retroflux_genesis_system=gg'),
     'sg1000': (_USA, 'retroflux_genesis_system=sg-1000', 'retroflux_genesis_sms_fm=disabled'),

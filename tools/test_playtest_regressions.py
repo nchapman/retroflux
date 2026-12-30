@@ -34,7 +34,7 @@ class RegressionTests(unittest.TestCase):
                 regressions.validate_split(gameplay, boot)
                 self.assertEqual(gameplay, regressions.portable(gameplay, True))
                 self.assertEqual(boot, regressions.portable(boot, False))
-                frames = {'ng': 900, 'psx': 900, 'dc': 1200}.get(system, 600)
+                frames = {'ng': 900, 'psx': 900, 'dc': 1200, 'segacd': 900}.get(system, 600)
                 self.assertEqual(boot['frames'], frames)
                 if system == 'ng':
                     self.assertEqual(len(boot['cases']), 112)
@@ -51,8 +51,12 @@ class RegressionTests(unittest.TestCase):
                 self.assertEqual(hashes, pins['recordings_sha256'])
                 self.assertEqual(len(set(hashes.values())), len(picks))
 
-    def test_disc_samples_cover_distinct_titles_with_the_expected_bios_and_cpu(self):
-        for system, firmware in [('psx', {'scph5501.bin'}), ('dc', set())]:
+    def test_disc_samples_cover_distinct_titles_with_the_expected_bios_and_options(self):
+        for system, firmware, options in [
+            ('psx', {'scph5501.bin'}, ('retroflux_psx_cpu=interpreter',)),
+            ('dc', set(), ('retroflux_dc_cpu=interpreter',)),
+            ('segacd', {'bios_CD_U.bin'}, ('retroflux_genesis_region=usa', 'retroflux_genesis_audio_filter=disabled')),
+        ]:
             with self.subTest(system=system):
                 source = ROOT / 'regressions' / system
                 gameplay = regressions.read(source / 'gameplay.json')
@@ -64,9 +68,12 @@ class RegressionTests(unittest.TestCase):
                 for row in gameplay['cases'] + boot['cases']:
                     disc = Path(row['content'])
                     self.assertEqual(disc.suffix, '.chd')
+                    if system == 'segacd':
+                        self.assertIn('(USA', disc.stem)
+                        self.assertNotIn('32X', disc.stem)
                     titles.add(disc.stem.split(' (')[0].casefold())
                 self.assertEqual(len(titles), 100)
-                self.assertEqual(regressions.CANDIDATE_OPTIONS[system], (f'retroflux_{system}_cpu=interpreter',))
+                self.assertEqual(regressions.CANDIDATE_OPTIONS[system], options)
 
     def test_boot_only_promotion_and_restore_never_launch_gameplay(self):
         with TemporaryDirectory() as temp:

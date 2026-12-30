@@ -1,0 +1,271 @@
+{
+  "version": 1,
+  "frames": 900,
+  "reference_options": [
+    "genesis_plus_gx_system_hw=auto",
+    "genesis_plus_gx_region_detect=ntsc-u",
+    "genesis_plus_gx_vdp_mode=60hz",
+    "genesis_plus_gx_bios=disabled",
+    "genesis_plus_gx_ym2413=disabled",
+    "genesis_plus_gx_ym2612=mame (ym2612)",
+    "genesis_plus_gx_gg_extra=disabled",
+    "genesis_plus_gx_frameskip=disabled",
+    "genesis_plus_gx_overscan=disabled",
+    "genesis_plus_gx_audio_filter=disabled",
+    "genesis_plus_gx_no_sprite_limit=disabled",
+    "genesis_plus_gx_lcd_filter=disabled",
+    "genesis_plus_gx_blargg_ntsc_filter=disabled",
+    "genesis_plus_gx_enhanced_vscroll=disabled",
+    "genesis_plus_gx_lock_on=disabled",
+    "genesis_plus_gx_cd_latency=enabled",
+    "genesis_plus_gx_cd_precache=disabled"
+  ],
+  "cases": [
+    {
+      "id": "boot-c861b72e5d43d75e487c",
+      "content": "roms/Mary Shelley's Frankenstein (USA).chd"
+    },
+    {
+      "id": "boot-bf1923cdd18d68f2a55b",
+      "content": "roms/Blackhole Assault (USA).chd"
+    },
+    {
+      "id": "boot-f4388f128217516e0233",
+      "content": "roms/Revengers of Vengeance (USA).chd"
+    },
+    {
+      "id": "boot-c78753390fccf0c84fd9",
+      "content": "roms/Battlecorps (USA).chd"
+    },
+    {
+      "id": "boot-b20e3137bd8c58050632",
+      "content": "roms/ESPN NBA Hangtime '95 (USA).chd"
+    },
+    {
+      "id": "boot-f6dc1e787dd37633ed16",
+      "content": "roms/Racing Aces (USA).chd"
+    },
+    {
+      "id": "boot-96b15d8f8a395e6756b0",
+      "content": "roms/Formula One World Championship - Beyond the Limit (USA).chd"
+    },
+    {
+      "id": "boot-f624b999b7925f2e8c32",
+      "content": "roms/AH3 - Thunderstrike (USA).chd"
+    },
+    {
+      "id": "boot-8c92be4dcf2727647713",
+      "content": "roms/MegaRace (USA).chd"
+    },
+    {
+      "id": "boot-92bae958bf09bf46fa05",
+      "content": "roms/Microcosm (USA).chd"
+    },
+    {
+      "id": "boot-aa504cc03e86c9229f34",
+      "content": "roms/Heart of the Alien - Out of This World Parts I and II (USA) (RE).chd"
+    },
+    {
+      "id": "boot-d8470ed073d015c47729",
+      "content": "roms/ESPN National Hockey Night (USA).chd"
+    },
+    {
+      "id": "boot-4d7a4b76f02d141c4ed6",
+      "content": "roms/Popful Mail (USA) (RE).chd"
+    },
+    {
+      "id": "boot-423265111f235cf2508d",
+      "content": "roms/Lawnmower Man, The (USA).chd"
+    },
+    {
+      "id": "boot-da7ed65107b1c2a19dc3",
+      "content": "roms/ESPN Baseball Tonight (USA).chd"
+    },
+    {
+      "id": "boot-a9c318a5465d0036ae99",
+      "content": "roms/Joe Montana's NFL Football (USA).chd"
+    },
+    {
+      "id": "boot-920b746d9299a95469f2",
+      "content": "roms/A-X-101 (USA) (RE).chd"
+    },
+    {
+      "id": "boot-6da8c9f2935540530825",
+      "content": "roms/Stellar-Fire (USA).chd"
+    },
+    {
+      "id": "boot-7b50af5e5403ab57db9e",
+      "content": "roms/Lethal Enforcers (USA).chd"
+    },
+    {
+      "id": "boot-7e79a97089b49ecc1f9f",
+      "content": "roms/Lethal Enforcers II - Gun Fighters (USA).chd"
+    },
+    {
+      "id": "boot-07cf2f920bbefecfc6c1",
+      "content": "roms/Wing Commander (USA).chd"
+    },
+    {
+      "id": "boot-f9371e303c5e308dc265",
+      "content": "roms/Bill Walsh College Football (USA).chd"
+    },
+    {
+      "id": "boot-dcb66342d05569bd3d87",
+      "content": "roms/Panic! (USA) (RE).chd"
+    },
+    {
+      "id": "boot-da7313338caa528cf372",
+      "content": "roms/Links - The Challenge of Golf (USA) (RE).chd"
+    },
+    {
+      "id": "boot-93fcb547bc4f4099c3a5",
+      "content": "roms/ESPN Sunday Night NFL (USA).chd"
+    },
+    {
+      "id": "boot-04a9d6266b03cedbcd04",
+      "content": "roms/Dungeon Master II - Skullkeep (USA) (RE3).chd"
+    },
+    {
+      "id": "boot-09860c71da05e4cb9b64",
+      "content": "roms/Road Avenger (USA).chd"
+    },
+    {
+      "id": "boot-09bc92fb277ae72f9406",
+      "content": "roms/Space Adventure, The - Cobra - The Legendary Bandit (USA).chd"
+    },
+    {
+      "id": "boot-0a49d9699ad07edd20cf",
+      "content": "roms/Mad Dog II - The Lost Gold (USA).chd"
+    },
+    {
+      "id": "boot-0bfcdf8c8d95d0fef632",
+      "content": "roms/Sewer Shark (USA) (Rev 1).chd"
+    },
+    {
+      "id": "boot-0c4e4252bb68449303cf",
+      "content": "roms/Revenge of the Ninja (USA).chd"
+    },
+    {
+      "id": "boot-106b95cbb36da6b613e8",
+      "content": "roms/Wheel of Fortune (USA).chd"
+    },
+    {
+      "id": "boot-10895d3bf6d4d2bfc281",
+      "content": "roms/Trivial Pursuit (USA).chd"
+    },
+    {
+      "id": "boot-13d2bf9b45733a590b43",
+      "content": "roms/NFL Football Trivia Challenge (USA).chd"
+    },
+    {
+      "id": "boot-22df7f8ed1a988e1a8dd",
+      "content": "roms/Lunar - The Silver Star (USA) (RE).chd"
+    },
+    {
+      "id": "boot-249133d563699fd357df",
+      "content": "roms/Rise of the Dragon (USA) (Rerelease) (RE).chd"
+    },
+    {
+      "id": "boot-283c2d5eba6170f9a501",
+      "content": "roms/WireHead (USA).chd"
+    },
+    {
+      "id": "boot-2a93d413c07881066551",
+      "content": "roms/Mad Dog McCree (USA).chd"
+    },
+    {
+      "id": "boot-3842471572e5c0332e32",
+      "content": "roms/Ground Zero Texas (USA) (Disc 1).chd"
+    },
+    {
+      "id": "boot-3e907468096b7436f6d8",
+      "content": "roms/Iron Helix (USA).chd"
+    },
+    {
+      "id": "boot-46a27cc8e87b893b5a5c",
+      "content": "roms/Adventures of Willy Beamish, The (USA).chd"
+    },
+    {
+      "id": "boot-56d370de9c91a13df0a2",
+      "content": "roms/Software Toolworks' Star Wars Chess, The (USA).chd"
+    },
+    {
+      "id": "boot-5c63a50ef31c84f37930",
+      "content": "roms/Space Ace (USA).chd"
+    },
+    {
+      "id": "boot-6067e06b7ac384aca1f2",
+      "content": "roms/Sherlock Holmes - Consulting Detective (USA).chd"
+    },
+    {
+      "id": "boot-61e1200e1df3cc68fabb",
+      "content": "roms/Power Monger (USA).chd"
+    },
+    {
+      "id": "boot-64010cc9b624f8c0ae1c",
+      "content": "roms/Prize Fighter (USA) (Disc 1).chd"
+    },
+    {
+      "id": "boot-6a9ee0c6cd5a64aa8e3c",
+      "content": "roms/Secret of Monkey Island, The (USA) (RE).chd"
+    },
+    {
+      "id": "boot-776c8ebcd677bde4ee7b",
+      "content": "roms/Jeopardy! (USA).chd"
+    },
+    {
+      "id": "boot-7f2ffab36a1f3cf80e7f",
+      "content": "roms/Tomcat Alley (USA).chd"
+    },
+    {
+      "id": "boot-84e0887bb7fced580ab6",
+      "content": "roms/Snatcher (USA).chd"
+    },
+    {
+      "id": "boot-85e9b97b38310db103a7",
+      "content": "roms/Dark Wizard (USA).chd"
+    },
+    {
+      "id": "boot-8648f3919905949db028",
+      "content": "roms/Heimdall (USA).chd"
+    },
+    {
+      "id": "boot-92d71d2587e3f1480430",
+      "content": "roms/Dracula Unleashed (USA) (Disc 1).chd"
+    },
+    {
+      "id": "boot-93df34604197656fac76",
+      "content": "roms/Loadstar - The Legend of Tully Bodine (USA, Brazil).chd"
+    },
+    {
+      "id": "boot-98afc8e575b0fdffc432",
+      "content": "roms/Mansion of Hidden Souls (USA).chd"
+    },
+    {
+      "id": "boot-9b81e28a816b48086dc3",
+      "content": "roms/Jurassic Park (USA) (RE).chd"
+    },
+    {
+      "id": "boot-9f391869e4cb31dbf722",
+      "content": "roms/Time Gal (USA).chd"
+    },
+    {
+      "id": "boot-a2b0586f9e353b4408da",
+      "content": "roms/NFL's Greatest - San Francisco vs. Dallas 1978-1993 (USA).chd"
+    },
+    {
+      "id": "boot-a8e1aca4eb8e07b58945",
+      "content": "roms/Kids on Site (USA).chd"
+    },
+    {
+      "id": "boot-ab35481df3371cca2e2f",
+      "content": "roms/Who Shot Johnny Rock (USA).chd"
+    }
+  ],
+  "firmware": {
+    "bios_CD_U.bin": {
+      "blake3": "9add4f4134c75f2ef77047afc686b2ec5b8ba333afcceeb839b5db956a02db8b",
+      "size": 131072
+    }
+  }
+}

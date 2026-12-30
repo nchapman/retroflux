@@ -250,13 +250,15 @@ to the playtest campaign. Use the same procedure for these libraries:
 | `ng` | `tools/ng-playtests.json` | `--extension .zip --count 40 --frames 900` |
 | `segapico` | No selection or play queue | `--extension .md --boot-only` |
 
-For large disc systems (including Sega CD), **sample before splitting**.
-Use a private directory with just 40 gameplay titles and 60 other titles,
-not the entire library. The [PlayStation](../tools/psx-playtests.json) and
-[Dreamcast](../tools/dc-playtests.json) selections list the gameplay CHDs;
+For large disc systems, **sample before splitting**. Use a private directory
+with just 40 gameplay titles and 60 other titles, not the entire library.
+The [PlayStation](../tools/psx-playtests.json), [Dreamcast](../tools/dc-playtests.json)
+and [Sega CD](../tools/segacd-playtests.json) selections list the gameplay CHDs;
 the [shared regressions](regressions.md) specify the remaining CHDs, frame
 counts, core settings and firmware pins. `lab:library` otherwise queues every
-unselected file in its input directory for a boot test.
+unselected file in its input directory for a boot test. For Sega CD, use
+`--system genesis` for the three-button pad in `lab:campaign`, but
+`--system segacd` to compare the published sample with `lab:regressions`.
 
 For Neo Geo, use parent sets with their exact short names and keep the BIOS
 outside the game folder. See the [MVS firmware and clock requirements](regressions.md).

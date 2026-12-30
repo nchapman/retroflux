@@ -24,7 +24,7 @@ builds were macOS arm64:
 | snes | Snes9x 1.63 af870e0 | `f8176c8eb3df1a3bf7a537413e16f13d812227af4bfc8107f7868e427330293a` |
 | gb, gbc | Gambatte c0d68b5 | `fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1` |
 | gba | mGBA 26b7884 | `e2525c40c10715ac8d391a643e4b8002d3396d87093d928db91620c0f9aa93ed` |
-| genesis, sms, gg, sg1000, segapico | Genesis Plus GX 51348f6 | `1bfec64f6fdd3bb7db35a5db148245054dac8afd14d51b6e282a09984c820afe` |
+| genesis, sms, gg, sg1000, segapico, segacd | Genesis Plus GX 51348f6 | `1bfec64f6fdd3bb7db35a5db148245054dac8afd14d51b6e282a09984c820afe` |
 
 The gameplay sets contain 100 titles apiece for NES, SNES, GB, GBC, GBA and
 Genesis, 60 apiece for Master System and Game Gear, and 40 for SG-1000.
@@ -57,12 +57,18 @@ are needed. A fast local copy avoids repeated reads over the network.
   (`--single-pad`) rather than explicit controller IDs.
 - Dreamcast (`dc`): 1,200-frame boots. The pinned Flycast build uses its
   built-in BIOS. Do not supply external firmware.
+- Sega CD (`segacd`): US discs, 900-frame boots. Pass
+  `--firmware "bios_CD_U.bin=$BIOS"` on both commands. Genesis Plus GX
+  51348f6 loads the regional CD boot ROM even with its cartridge BIOS option
+  disabled (`core/loadrom.c`, `load_bios(SYSTEM_MCD)`). The port uses US
+  region and no audio filter. The sample excludes 32X and later discs.
 
-Both comparisons use the port's interpreter. The boot samples use ascending
-boot IDs (derived from the filename hash) among the discs already scanned,
-skipping gameplay titles, repeated titles and later discs. Candidate outcomes
-are not selection criteria. These samples are not random across the library:
-the scans reached F on PlayStation and M on Dreamcast.
+PlayStation and Dreamcast comparisons use the port's interpreter. Their boot
+samples use ascending boot IDs (derived from the filename hash) among the discs
+already scanned, skipping gameplay titles, repeated titles and later discs.
+The scans reached F on PlayStation and M on Dreamcast. Sega CD instead starts
+with a fixed 100-title subset and boots every title not selected for gameplay.
+Candidate outcomes are not selection criteria.
 
 Restore once per system into a new directory. This links the library as `roms/`,
 copies the inputs and replays the reference to reconstruct private per-frame
