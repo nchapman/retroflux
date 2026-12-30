@@ -31,6 +31,20 @@ fn decoder_options_reject_typos_and_duplicates() {
 }
 
 #[test]
+fn decoder_literals_cannot_discard_suffixes() {
+    for options in [
+        quote!(8typo),
+        quote!(16, group = 4typo),
+        quote!(8, profile(test, "cpu"typo, N, hit)),
+    ] {
+        assert!(
+            syn::parse2::<Options>(options.clone()).is_err(),
+            "{options}"
+        );
+    }
+}
+
+#[test]
 fn specialization_is_only_for_direct_byte_dispatch() {
     for options in [
         quote!(16, specialize),
@@ -137,6 +151,7 @@ fn overlap_reports_both_names_and_a_witness_word() {
 fn rejects_incomplete_and_ambiguous_maps() {
     assert!(rejection(quote! { A(0x100) => (), _ => () }).contains("exceeds 8 bits"));
     assert!(rejection(quote! { A(0xffu8) => (), _ => () }).contains("unsuffixed"));
+    assert!(rejection(quote! { A("00000000"typo) => (), _ => () }).contains("unsuffixed"));
     assert_eq!(
         rejection(quote! { A("1.......") => (), B(0xf0) => () }),
         "B overlaps A at 0xf0"

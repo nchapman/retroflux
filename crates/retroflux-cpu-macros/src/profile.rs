@@ -19,6 +19,7 @@ impl Parse for Profile {
         let gate = args.parse()?;
         args.parse::<Token![,]>()?;
         let group: LitStr = args.parse()?;
+        super::unsuffixed(group.span(), group.suffix())?;
         if group.value().split('.').any(|part| {
             part.is_empty()
                 || !part

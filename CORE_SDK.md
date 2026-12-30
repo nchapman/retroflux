@@ -95,6 +95,10 @@ for `INPUT_DESCRIPTORS` and scripted input. For example, declare
 `InputDescriptor::analog(0, AnalogStick::Right, AnalogAxis::X, "Aim")`.
 Query the latter with `Control::analog(AnalogStick::Right, AnalogAxis::X)`.
 
+For a checked instruction map, use the [CPU toolkit](crates/retroflux-cpu/src/lib.rs).
+It re-exports `#[decoder]`; [optional row counters](docs/profiling.md#profile-a-cpu-decoder)
+measure selections, not elapsed cycles.
+
 For instruction-level debugging of a Game Boy port, the optional
 [trace writer](docs/traces.md#emit-a-native-rust-trace) works as a dev-dependency.
 It adds no hooks or dependencies to the SDK or the exported core.

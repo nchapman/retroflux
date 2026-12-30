@@ -22,9 +22,18 @@ struct Options {
     group: Option<u32>,
 }
 
+fn unsuffixed(span: Span, suffix: &str) -> Result<()> {
+    if suffix.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::new(span, "use an unsuffixed decoder literal"))
+    }
+}
+
 impl Parse for Options {
     fn parse(input: ParseStream) -> Result<Self> {
         let size: LitInt = input.parse()?;
+        unsuffixed(size.span(), size.suffix())?;
         let width = size.base10_parse()?;
         if !matches!(width, 8 | 16 | 32) {
             return Err(Error::new(size.span(), "expected word width 8, 16 or 32"));
@@ -52,6 +61,7 @@ impl Parse for Options {
                 "group" => {
                     input.parse::<Token![=]>()?;
                     let bits: LitInt = input.parse()?;
+                    unsuffixed(bits.span(), bits.suffix())?;
                     let count = bits.base10_parse::<u32>()?;
                     if count == 0 || count >= width {
                         return Err(Error::new(

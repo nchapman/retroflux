@@ -60,6 +60,32 @@ fn grouping_preserves_source_order_even_when_groups_are_sorted() {
 }
 
 #[test]
+fn grouped_guards_count_source_rows_not_sorted_prefixes() {
+    #[decoder(16, group = 1, identify = label, profile(test, "cpu.map", MAP, hit))]
+    fn decode(op: u16) -> u16 {
+        match op {
+            LowOdd("00 ............. 1") => 1,
+            Upper("1 ...............") => 2,
+            Even("0 .............. 0") => 3,
+            HighOdd("01 ............. 1") => 4,
+        }
+    }
+
+    for op in 0..=u16::MAX {
+        let (index, name) = match op {
+            0x8000.. => (1, "Upper"),
+            _ if op & 1 == 0 => (2, "Even"),
+            ..=0x3fff => (0, "LowOdd"),
+            _ => (3, "HighOdd"),
+        };
+        assert_eq!(label(op), Some(name), "{op:04x}");
+        assert_eq!(decode(op), index as u16 + 1, "{op:04x}");
+        assert_eq!(EVENTS.take(), [index], "{op:04x}");
+        assert_eq!(MAP[index].strip_prefix("dist.cpu.map."), Some(name));
+    }
+}
+
+#[test]
 fn identification_and_profiling_share_raw_identifier_names() {
     #[decoder(8, identify = label, profile(test, "cpu.raw", RAW, hit))]
     fn run(op: u8) {
@@ -73,6 +99,24 @@ fn identification_and_profiling_share_raw_identifier_names() {
     assert_eq!(EVENTS.take(), [0]);
     assert_eq!(RAW[0], "dist.cpu.raw.move");
     assert_eq!(label(0x42), Some("move"));
+}
+
+#[test]
+fn specialized_coverage_distinguishes_reserved_rows_from_unclaimed_bytes() {
+    #[decoder(8, specialize, identify = row, profile(any(), "cpu.off", UNUSED, missing::hit))]
+    const fn decode(op: u8) -> Option<u8> {
+        match op {
+            Load("0 value:b7") => Some(value),
+            Reserved(0xff) => None,
+            _ => None,
+        }
+    }
+
+    retroflux_cpu::assert_byte_map!(row, except 0x80..=0xfe);
+    const RESULTS: [Option<u8>; 3] = [decode(1), decode(0x80), decode(0xff)];
+    assert_eq!(RESULTS, [Some(1), None, None]);
+    assert_eq!(row(0x80), None);
+    assert_eq!(row(0xff), Some("Reserved"));
 }
 
 #[decoder(16, profile(any(), "cpu.off", UNUSED, missing::hit))]

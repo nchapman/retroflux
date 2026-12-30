@@ -288,12 +288,17 @@ a contrasting route **before** changing the hot code.
    Store `[0u64; ROWS.len()]` in the guest's frame capture, increment
    slot `i` in `arm(i: usize)`, then zip names and counts **including
    zeros** at the frame boundary. Use distinct groups for different maps.
-   Names must fit the [capture limits](#capture-contract-for-ports).
+   The macro checks one map at a time. The [768-series limit](#capture-contract-for-ports)
+   applies to the whole counter map, including other decoders and manual
+   counters.
 2. **Check the denominator.** The generated `dist.cpu.arm.family.*`
    counts one selection per entry to this match, including its explicit
    fallback (`_`). It does not count instructions that failed a condition
    before the match or work skipped by an idle fold. Check this against
-   independent dispatch and skip counts per frame. A nested match counts
+   independent dispatch and skip counts per frame. For example, Neo Geo's
+   68000 counts a reserved MOVEQ as a dispatch but traps before selecting
+   a family. Its Z80 counts `ED 00` once as a dispatch and twice as a row
+   selection (base and ED fallbacks). A nested match counts
    a subset again. Never sum parent and child groups. If a map has one
    catch-all row or builds a table at compile time, instrument the actual
    runtime selector instead.

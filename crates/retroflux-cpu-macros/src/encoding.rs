@@ -11,9 +11,7 @@ pub struct Encoding {
 
 impl Encoding {
     pub fn fixed(value: &syn::LitInt, width: u32) -> Result<Self> {
-        if !value.suffix().is_empty() {
-            return Err(Error::new(value.span(), "use an unsuffixed opcode literal"));
-        }
+        super::unsuffixed(value.span(), value.suffix())?;
         let bits = value.base10_parse::<u32>()?;
         let mask = u32::MAX >> (32 - width);
         if bits > mask {
@@ -30,6 +28,7 @@ impl Encoding {
     }
 
     pub fn parse(pattern: &LitStr, width: u32, reserved: &[Ident], word: &Ident) -> Result<Self> {
+        super::unsuffixed(pattern.span(), pattern.suffix())?;
         let error = |message: &str| Error::new(pattern.span(), message);
         let mut remaining = width;
         let mut mask = 0;
