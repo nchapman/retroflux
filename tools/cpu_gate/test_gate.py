@@ -12,15 +12,17 @@ import unittest
 
 from .__main__ import MATRIX, archive, gameplay, parse_args, workload_bytes
 from .counters import counts
-from .replay import check_pin, git, replay
+from .replay import check_pin, git, replay, sample
 from .test_build import commit, write
 
 
 class GateTests(unittest.TestCase):
-    def test_matrix_pins_eight_cpus_and_requires_named_probes(self):
-        self.assertEqual(set(MATRIX), {'gb', 'gba', 'genesis', 'nes', 'snes', 'psx'})
+    def test_matrix_requires_cpu_work_even_on_boards_with_bar_fixtures(self):
+        self.assertEqual(set(MATRIX), {'gb', 'gba', 'genesis', 'nes', 'snes', 'psx', 'dc', 'ng'})
+        self.assertEqual(MATRIX['dc']['probes'], ['dc/sh4', 'dc/arm7'])
+        self.assertEqual(MATRIX['ng']['probes'], ['ng/m68k-z80'])
         cpus = [cpu for row in MATRIX.values() for cpu in row['cpus']]
-        self.assertEqual(len(set(cpus)), 8)
+        self.assertEqual(len(set(cpus)), 10)
         for row in MATRIX.values():
             self.assertRegex(row['revision'], '^[a-f0-9]{40}$')
             self.assertTrue(row['probes'])
@@ -28,13 +30,62 @@ class GateTests(unittest.TestCase):
     def test_replay_needs_explicit_authorization_and_a_full_comparison(self):
         for args in [['verify', '--base', 'HEAD'], ['verify', '--trusted-local'],
                      ['verify', '--trusted-local', '--base', 'HEAD', '--guest', 'gb'],
-                     ['bench', '--workload', 'file'], ['bench', '--pairs', '1'],
-                     ['bench', '--guest', 'psx', '--workload', 'file']]:
+                     ['bench', '--workload', 'file'], ['bench', '--pairs', '1']]:
             with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 parse_args(args)
         verify = parse_args(['verify', '--trusted-local', '--base', 'old'])
         self.assertIsNone(verify.guest)
         self.assertEqual(parse_args(['bench']).base, 'HEAD')
+
+    def test_only_native_workload_guests_accept_timing_samples(self):
+        for guest in ('gb', 'gba', 'genesis', 'nes', 'snes'):
+            args = parse_args(['bench', '--guest', guest, '--workload', 'file'])
+            self.assertEqual(args.workload, Path('file'))
+        for guest in ('psx', 'dc', 'ng'):
+            with self.subTest(guest=guest), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                parse_args(['bench', '--guest', guest, '--workload', 'file'])
+
+    def test_native_samples_select_only_supported_suites_before_lab_export(self):
+        # Exporting the full acceptance group would include Sega CD firmware.
+        region = 'retroflux_genesis_region=usa'
+        options = {'sms': [region, 'retroflux_genesis_sms_fm=disabled'], 'gg': [region],
+                   'genesis': [region, 'retroflux_genesis_audio_filter=disabled']}
+
+        def lab(argv, **kwargs):
+            self.assertEqual(argv[:4], ['lab', 'suite', 'workload', '--suite'])
+            name = argv[4]
+            rows = [dict(suite=name, id=x, frames=10, candidate_options=options[name])
+                    for x in ['first', 'second']]
+            return json.dumps(dict(schema='retroflux.workload.v1', project='retroflux-genesis',
+                                   cases=rows)).encode()
+
+        with patch('subprocess.check_output', side_effect=lab):
+            data = sample(Path('.'), MATRIX['genesis']['samples'], 'lab')
+        self.assertEqual([(row['suite'], row['id'], row['candidate_options'])
+                          for row in json.loads(data)['cases']],
+                         [(name, 'first', choices) for name, choices in options.items()])
+
+    def test_samples_reject_inconsistent_lab_exports(self):
+        def export(project, suite):
+            return json.dumps(dict(project=project, cases=[dict(suite=suite, id='a', frames=1)])).encode()
+
+        for second in [export('other', 'gg'), export('genesis', 'sms')]:
+            with patch('subprocess.check_output', side_effect=[export('genesis', 'sms'), second]):
+                with self.assertRaisesRegex(ValueError, 'suite or project'):
+                    sample(Path('.'), ['sms', 'gg'], 'lab')
+
+    def test_dreamcast_replays_the_mac_project_without_save_suites(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        write(root / 'retroflux.local.toml',
+              '[paths]\ncandidate="target/release/libretroflux_dc_libretro.dylib"')
+        with patch('sys.platform', 'darwin'), patch('subprocess.run') as run:
+            replay(root, 'dc', 'lab', 2)
+        commands = [call.args[0] for call in run.call_args_list if call.args[0][0] == 'lab']
+        self.assertEqual([c[5] for c in commands], ['doctor', 'verify', 'suite'])
+        for command in commands:
+            self.assertEqual(command[1:5], ('--project', 'retroflux.macos.toml',
+                                            '--local', 'retroflux.local.toml'))
+        self.assertIn('transitions', commands[-1])
 
     def test_baseline_archive_rejects_symlinks_before_copying_harness(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))

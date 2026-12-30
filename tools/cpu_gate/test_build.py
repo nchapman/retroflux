@@ -52,7 +52,13 @@ retroflux-cpu-macros.workspace = true
         write(self.cpu / "src/lib.rs", "pub use retroflux_cpu_macros::VALUE;")
         write(macros / "Cargo.toml", package("retroflux-cpu-macros"))
         write(macros / "src/lib.rs", "pub const VALUE: u8 = 0;")
+        compiler = self.base / "crates/retroflux-recompiler"
+        write(compiler / "Cargo.toml", package("retroflux-recompiler") + '''[dependencies]
+retroflux-cpu = { path = "../retroflux-cpu" }
+''')
+        write(compiler / "src/lib.rs", "pub use retroflux_cpu::VALUE;")
         pin = commit(self.base)
+        write(compiler / "src/lib.rs", 'compile_error!("must use the pinned recompiler");')
         write(macros / "src/lib.rs", "pub const VALUE: u8 = 1;")
         shutil.copytree(self.base / "crates", self.candidate / "crates")
         shutil.copy(self.base / "Cargo.toml", self.candidate)
@@ -102,6 +108,19 @@ retroflux-cpu = {{ workspace = true, features = ["record"] }}
             self.assertFalse((checkout / "target").exists())
         for toolkit in (self.base, self.candidate):
             self.assertFalse((toolkit / "Cargo.lock").exists())
+
+    def test_recompiler_keeps_its_git_pin_but_uses_the_same_local_cpu_as_the_guest(self):
+        path = self.guest / 'Cargo.toml'
+        cpu = next(line for line in path.read_text().splitlines() if 'git =' in line)
+        compiler = cpu.replace('retroflux-cpu', 'retroflux-recompiler')
+        write(path, path.read_text().replace(cpu, f'{cpu}\n{compiler}').replace(
+            '[dependencies]', '[dependencies]\nretroflux-recompiler.workspace = true'))
+        write(self.guest / 'examples/bench.rs',
+              'fn main() { print!("{}:{}", guest::VALUE, retroflux_recompiler::VALUE); }')
+        subprocess.run(['cargo', 'generate-lockfile', '--quiet', '--offline'], cwd=self.guest, check=True)
+        self.revision = commit(self.guest)
+        a, b = self.build()
+        self.assertEqual([subprocess.check_output([p]) for p in (a, b)], [b'1:1', b'2:2'])
 
     def test_prerelease_toolkit_replaces_locked_stable_git_version(self):
         for name in ('retroflux-cpu', 'retroflux-cpu-macros'):

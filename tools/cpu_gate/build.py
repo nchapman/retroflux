@@ -72,6 +72,12 @@ def _build(root: Path, toolkit: Path, target: Path) -> Path:
     else:
         raise ValueError('expected an inline CPU workspace dependency')
     cargo = ["cargo", "--offline", "--quiet"]
+    # The pinned Git recompiler depends on the same CPU package. Redirect
+    # that edge too, without substituting the recompiler under test.
+    if 'retroflux-recompiler' in manifest['workspace']['dependencies']:
+        url = json.dumps(dependency['git'])
+        source = json.dumps(local['path'], ensure_ascii=False)
+        cargo.extend(['--config', f'patch.{url}.{CPU}.path={source}'])
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target))
 
     # Only this first resolution can change the archived lock. Examples use dev

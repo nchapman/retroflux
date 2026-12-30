@@ -55,17 +55,22 @@ def parse_workload(data: bytes) -> dict:
     return workload
 
 
-def sample(guest: Path, name: str, lab: Path) -> bytes:
-    """Take the first route in plan order from each cartridge acceptance suite."""
-    # Time the native NES NTSC roster; TAS is still checked by Lab verification.
-    selection = ['--suite', 'ntsc'] if name == 'nes' else ['--group', 'acceptance']
-    data = subprocess.check_output([lab, 'suite', 'workload', *selection, '--json'],
-                                   cwd=guest, timeout=REPLAY_TIMEOUT)
-    workload = parse_workload(data)
-    routes = {}
-    for case in workload['cases']:
-        routes.setdefault(case['suite'], case)
-    return json.dumps({**workload, 'cases': list(routes.values())}).encode()
+def sample(guest: Path, suites: list[str], lab: Path) -> bytes:
+    """Select before export: a single firmware suite prevents a v1 group export."""
+    routes = []
+    header = None
+    for suite in suites:
+        data = subprocess.check_output([lab, 'suite', 'workload', '--suite', suite, '--json'],
+                                       cwd=guest, timeout=REPLAY_TIMEOUT)
+        workload = parse_workload(data)
+        first = workload.pop('cases')[0]
+        if first['suite'] != suite or (header is not None and header != workload):
+            raise ValueError('unexpected Lab sample suite or project')
+        header = workload
+        routes.append(first)
+    if not routes:
+        raise ValueError('expected at least one native sample suite')
+    return json.dumps({**header, 'cases': routes}).encode()
 
 
 def replay(guest: Path, name: str, lab: Path, jobs: int):
@@ -85,7 +90,9 @@ def replay(guest: Path, name: str, lab: Path, jobs: int):
 
     run('cargo', 'build', '--offline', '--locked', '--release', '--target-dir', target,
         *triple, '-p', f'retroflux-{name}-libretro', timeout=BUILD_TIMEOUT)
-    prefix = [lab, '--local', local]
+    # Match the guest's Lab wrapper: only the Mac project has frozen DC suites.
+    project = ['--project', 'retroflux.macos.toml'] if name == 'dc' else []
+    prefix = [lab, *project, '--local', local]
     parallel = ['--jobs', str(jobs)]
     run(*prefix, 'doctor', '--group', 'acceptance')
     run(*prefix, 'verify', *parallel)
@@ -93,5 +100,5 @@ def replay(guest: Path, name: str, lab: Path, jobs: int):
         run(*prefix, 'doctor', '--group', 'compatibility')
         run(*prefix, 'suite', 'run', '--group', 'compatibility', *parallel)
     run(*prefix, 'suite', 'transitions', '--group', 'acceptance', *parallel)
-    if name != 'nes':
+    if name not in ('nes', 'dc'):
         run(*prefix, 'suite', 'saves', *parallel)

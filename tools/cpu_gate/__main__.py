@@ -69,6 +69,8 @@ def compare(args, scratch):
             raise ValueError(f'{name}: matrix revision unavailable')
 
     if args.mode == 'verify':
+        if sys.platform != 'darwin':
+            raise ValueError('full verification requires the frozen macOS Dreamcast project')
         pins = {check_pin(ROOT, path, MATRIX[name]['revision']) for name, path in guests.items()}
         if len(pins) != 1:
             raise ValueError('all verified projects must use one SDK and Lab revision')
@@ -100,7 +102,8 @@ def compare(args, scratch):
                         '--target-dir', lab_root / 'target', '-p', 'retroflux-lab'],
                        check=True, cwd=lab_root, timeout=BUILD_TIMEOUT)
         lab = lab_root / 'target/release/retroflux-lab'
-        samples = {name: sample(guest, name, lab) for name, guest in guests.items() if name != 'psx'}
+        samples = {name: sample(guest, MATRIX[name]['samples'], lab)
+                   for name, guest in guests.items() if MATRIX[name].get('samples')}
 
     for name, pair in binaries.items():
         print(f'Measuring {name}...', file=sys.stderr)
@@ -171,8 +174,8 @@ def parse_args(argv):
     if args.mode == 'verify' and (not args.trusted_local or args.guest or not args.base):
         parser.error('verify runs the full matrix and requires --base and --trusted-local')
     args.base = args.base or 'HEAD'
-    if args.workload and (args.guest not in MATRIX or args.guest == 'psx' or args.perf):
-        parser.error('--workload requires one non-PSX guest without --perf')
+    if args.workload and (not MATRIX.get(args.guest, {}).get('samples') or args.perf):
+        parser.error('--workload requires one guest with native workload support and no --perf')
     return args
 
 

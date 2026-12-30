@@ -78,6 +78,7 @@ This is a source and dependency review, not a claim about all external users.
 | `state` | Keep the optional, dependency-free codec used by eight ports. Share explicit zero filling, not device layouts or padding validation. |
 | `worker` | Keep ordered, owned batches shared by disc read-ahead, Dreamcast TA, PSX GPU and both Neo Geo output lanes. Keep speculation and failure recovery with the machine. |
 | `disc` | Keep CHD storage, verified relative access and image parsing independent of drive timing. PSX now uses the mounted CUE reader. Remove the unused path, eager set, sibling mount and fixed-budget identity wrappers. |
+| `cpu` | Keep the `no_std` arithmetic and decoder toolkit. All nine ports use it; the recompiler implements the same `Word` trait for symbolic values. Test one copy through both paths. |
 
 ### Compatibility and verification
 
@@ -400,6 +401,60 @@ the median paired change in elapsed time was −0.6% (compare each run's
 median). That's a sequential CHD check, not a CUE benchmark or evidence
 of a speedup. No private BIOS, disc or gameplay comparison was run.
 
+### CPU pass
+
+The [toolkit](../crates/retroflux-cpu/src/lib.rs) serves machine authors.
+Native and exported sessions execute the same guest implementation. The
+embedder and libretro loader don't dispatch instructions. Lab observes the
+outputs, not decoder coverage. Pulse has no CPU to emulate.
+
+- GB uses half carry, GBA and SNES consume structured flags, and PSX uses
+  signed overflow without constructing a guest status word. NES uses
+  `add_in_page` for low-byte wrapping but owns the dummy read. Keep those
+  distinctions. GB, NES, SNES, Genesis and Neo Geo use `byte_cases` in
+  instruction tests.
+- Genesis and Neo Geo both decode 68000 and Z80 instructions, but their
+  buses, timing and shortcuts differ. Dreamcast uses SH-4 identification
+  for timing as well as decoding for execution. Don't move those policies
+  into the toolkit.
+- PICO-8 only needs word operations for its RNG. Its concrete versus
+  recorded RNG test passed; the drawing benchmark isn't a CPU probe.
+  The optional `record` feature is for tests, not the production symbolic
+  execution shared by PSX and Dreamcast.
+
+The [CPU gate](cpu-performance.md) now builds eight pinned ports against
+one local CPU and macro pair per side. Changing the direct dependency alone
+left the Git recompiler using a second CPU. A local Git regression test
+checks that both callers see each toolkit's distinct result while the
+recompiler itself stays pinned. The [matrix](../tools/cpu_gate/matrix.toml)
+uses the ports at SDK `e91c68f`; no runtime API or guest SDK pin changed.
+
+A cross-project review caught a failure outside the synthetic timings:
+Genesis `6ae9574` rejected the startup settings exported by its own Lab.
+At `a653d78` the shared benchmark and profiler reader applies US region,
+SMS FM and Genesis audio filter settings. Generated cartridges replayed
+with the options from the project file matched direct native loads and
+differed from defaults in all three modes. The gate selects these suites
+before native export so Sega CD firmware doesn't enter a v1 workload.
+
+Dreamcast `d6c3cd7` checks SH-4 stores and ARM7 sums on a second machine
+with split execution budgets. Neo Geo `eca2590` checks 68000 progress,
+Z80 replies and watchdog state on every board interval. Both use generated
+programs. In eight paired native runs against `c3a3e41` and `f72e106`,
+respectively, all digests matched. Median changes were −0.58% (SH-4),
++1.00% (ARM7) and −1.73% (MVS). Both sides used the same new harness
+and unchanged emulation code; these are controls, not speedups.
+
+The macOS ARM64 matrix against `a8fe0fe` (Rust 1.99.0, eight initial
+pairs) matched digests on all five toolkit and 26 guest cases. After the
+Genesis fix, all six of its cases also matched in eight native pairs and
+12 CPU gate pairs at the new pin. Text sizes matched within each CPU gate
+pair of builds. No regression was confirmed. Separate
+24-pair runs cleared the irregular-byte and SNES BG1 watches and the noisy
+NES indexed case (−0.15%, +0.17% and +0.24% respectively). These probes
+don't establish generated-code performance or gameplay parity. No private
+`cpu:verify` run was authorized.
+
 ## Retained packages and follow-ups
 
 The source review covers all 42 original packages. The last column below
@@ -412,7 +467,6 @@ coverage.
 
 | Package | Decision and evidence | Next proof before changing behavior |
 | --- | --- | --- |
-| `cpu` | Keep. All nine use arithmetic or decoding. PICO-8 uses word arithmetic for RNG. GB, NES, SNES, Genesis and Neo Geo exercise `byte_cases` in instruction tests. | The [matrix](../tools/cpu_gate/matrix.toml) freezes six older guests. Fix direct plus transitive substitution through the recompiler for PSX and Dreamcast first. Add actual SH-4/ARM7 and Neo Geo CPU probes, not no-content bars. Follow the [CPU gate](cpu-performance.md). |
 | `cpu-macros` | Keep. Rust requires a proc-macro target. GBA, SNES and Genesis use the decoder through the CPU re-export. | Compare generated and manual profiling, reserved encodings and full dispatch maps before expanding the DSL. |
 | `recompiler` | Keep. PSX and Dreamcast use the same IR and runtime. PSX shares instruction semantics; Dreamcast has separate maps. | Check exceptions, invalidation, interpreter lockstep and [guest performance](recompiler.md#checking-a-change). |
 
