@@ -283,7 +283,7 @@ impl AvSink for Output<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use retroflux_sdk::{
         Content, Control, CoreInfo, Device, FrameContext, Geometry, LoadConfig, LoadContent,
@@ -308,7 +308,7 @@ mod tests {
         assert_eq!((tied.slowest_start, tied.slowest_ns), (1, 120));
     }
 
-    struct Probe(u8);
+    pub(crate) struct Probe(u8);
 
     impl Emulator for Probe {
         const INFO: CoreInfo = CoreInfo {

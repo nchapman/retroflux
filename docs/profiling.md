@@ -166,11 +166,13 @@ notices needed by remaining code. Updating Lab now updates the drivers.
   enables extra probes. The JSON file declares [drilldowns](#capture-contract-for-ports).
   Additional probes and the sample entry point belong to the native example.
 - **SNES / Genesis / PSX:** default `--protocol mode`. Add `--source` for
-  each support module, e.g. `examples/profile/digest.rs` for SNES or
-  `examples/profile/workload.rs` for Genesis. Choose a compatible SDK base;
-  Lab does not inject a legacy digest shim. Have the harness choose summary
-  counters for suites, and detailed counters for one route. Lab preserves
-  zeros; it never prunes opcodes or infers missing measurements.
+  each support module, e.g. `examples/profile/workload.rs` for Genesis.
+  Choose a base whose locked SDK supports the current harness. When
+  migrating, pin the SDK in a separate commit first and use that commit as
+  the comparison base. Lab doesn't replace the base lockfile or inject a shim.
+  Have the harness choose summary counters for suites and detailed counters
+  for one route. Lab preserves zeros; it never prunes opcodes or infers
+  missing measurements.
 - **Special workloads:** `--workload -` accepts a trusted, already selected
   JSON envelope on stdin instead of `suite workload` (also accepts a file;
   up to 4 MiB). This bypasses Lab selection, **not** the port’s pin checks.
@@ -200,13 +202,25 @@ No raw paths. Lab checks every pass against the requested identity and length
 and one common digest per route across both revisions. A whole-capture limit
 still applies; shorten intervals rather than thinning measurements.
 
-`--sample` requires one `--case`. Even with positional timing, implement
-`--mode sample --first N --repeat R [--frames N]`. Read just one bounded line,
-not to EOF. Load and verify inputs, flush `READY` on stdout and wait for a
+For native counting hosts, use `retroflux_test_host::profile::advance` for
+the prefix, then `timings` or `counters` on the selected slice. The timer
+excludes input preparation. The counter callback steps once and returns the
+status and that frame's measurements. Reset any persistent counters after
+pre-roll. Each frame must supply the same names exactly once, including
+zeroes. The worker bounds each matrix before allocation; Lab also enforces
+the total across cases. Hardware readback and renderer checks that don't
+fit these sinks stay in the port.
+
+`--sample` requires one `--case` and 1–1000 repeats. Even with positional
+timing, implement `--mode sample --first N --repeat R [--frames N]`.
+Read just one bounded line, not to EOF. Load and verify inputs, flush
+`READY` on stdout and wait for a
 second newline on stdin. Lab releases the replay only after the sampler
 acknowledges attachment. For each repeat start fresh, pre-roll **outside** an
 `#[inline(never)] fn profile_window` and execute just the measured steps inside
-it. Keep verification, hashing and setup outside that stack. Print `DONE` and
+it. If calling a shared loop, prevent a tail call from erasing this
+stack frame (for example, pass its result through `std::hint::black_box`).
+Keep verification, hashing and setup outside that stack. Print `DONE` and
 exit successfully. See the [synthetic harness](../templates/emulator/examples/profile.rs).
 Lab uses a separate optimized build with symbols, macOS `sample` or Linux
 `perf record` with DWARF call stacks and control-fd support. Only rooted stacks

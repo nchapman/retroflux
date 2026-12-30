@@ -133,6 +133,31 @@ steps plus two to build the index versus five cold. Starting at step 2
 instead lost both GB stores and restarted the NES store count even with
 the right final NES byte. A checkpoint doesn't contain observer history.
 
+### Test-host pass
+
+Keep the dev-only crate. [Native profiling](profiling.md#native-harness-protocol)
+shares counting sinks, untimed replay, timing and dense counter collection.
+A core implements `Emulator`; the worker supplies a fresh machine, the
+validated workload, a concrete sample symbol and the counter step. Lab
+joins the rows against the full replay digest. Neither libretro direction
+runs this protocol. This changes no core callbacks or recording formats.
+
+- GB observes only measured steps; GBA scopes capture around each step.
+  NES and PICO-8 discard pre-roll counts; PICO-8 also checks distributions.
+- Genesis and SNES prepare the first machine before READY. Keep their
+  smaller matrix limits and SNES's summary and opcode selection.
+- MVS keeps intact archives, firmware, verification clock and sound-thread
+  sampling separate. PSX needs GPU wait, readback and renderer refusal
+  checks. Dreamcast's replay tool doesn't implement Lab capture.
+
+The test-host probes cover shutdown in all three paths, selected inputs and
+dense series. The MVS no-content fixture checks a two-step window against
+the same steps in a full pass. Lab's filter recognized one optimized sample
+root in each of the eight workers and the separate MVS sound build. macOS
+`sample` also captured rooted stacks on PICO-8's synthetic draw fixture
+(first 21, 1,500 frames, 60 repeats). That's attachment evidence for this
+fixture, not gameplay, firmware or Linux sampler coverage.
+
 ## Retained packages and follow-ups
 
 The source review covers all 42 original packages. The last column below
@@ -143,9 +168,6 @@ replacement can demonstrate the same coverage.
 
 ### Follow-ups for retained verification tools
 
-- `test-host`: compare profile windows in GB, NES, GBA, SNES, Genesis, PSX and
-  PICO-8. Can one runner preserve fresh machines, pre-roll exclusion, sample
-  symbols and shutdown behavior?
 - `archive`: the five cartridge workers use the exact resolver through the
   loader re-export. Check whether switching imports actually eliminates any
   dependency given that parity tests still need the loader.
