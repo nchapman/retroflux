@@ -79,6 +79,7 @@ This is a source and dependency review, not a claim about all external users.
 | `worker` | Keep ordered, owned batches shared by disc read-ahead, Dreamcast TA, PSX GPU and both Neo Geo output lanes. Keep speculation and failure recovery with the machine. |
 | `disc` | Keep CHD storage, verified relative access and image parsing independent of drive timing. PSX now uses the mounted CUE reader. Remove the unused path, eager set, sibling mount and fixed-budget identity wrappers. |
 | `cpu` | Keep the `no_std` arithmetic and decoder toolkit. All nine ports use it; the recompiler implements the same `Word` trait for symbolic values. Test one copy through both paths. |
+| `cpu-macros` | Keep the host proc-macro target. Eight ports use it through the CPU re-export. Use the existing grouped decoder in Genesis instead of a second dispatch map. |
 
 ### Compatibility and verification
 
@@ -426,8 +427,9 @@ The [CPU gate](cpu-performance.md) now builds eight pinned ports against
 one local CPU and macro pair per side. Changing the direct dependency alone
 left the Git recompiler using a second CPU. A local Git regression test
 checks that both callers see each toolkit's distinct result while the
-recompiler itself stays pinned. The [matrix](../tools/cpu_gate/matrix.toml)
-uses the ports at SDK `e91c68f`; no runtime API or guest SDK pin changed.
+recompiler itself stays pinned. That [matrix](../tools/cpu_gate/matrix.toml)
+used the ports at SDK `e91c68f`; no runtime API or guest SDK pin changed
+during the CPU pass.
 
 A cross-project review caught a failure outside the synthetic timings:
 Genesis `6ae9574` rejected the startup settings exported by its own Lab.
@@ -455,6 +457,66 @@ NES indexed case (−0.15%, +0.17% and +0.24% respectively). These probes
 don't establish generated-code performance or gameplay parity. No private
 `cpu:verify` run was authorized.
 
+### CPU macro pass
+
+Keep [the host proc macro](../crates/retroflux-cpu-macros/src/lib.rs)
+separate from the `no_std` CPU library that re-exports it. Eight ports use
+`#[decoder]` in the machine shared by native and exported sessions. PICO-8
+builds the dependency but doesn't use the attribute. Pulse, the embedder,
+the libretro importer and Lab don't decode guest instructions.
+
+**Keep selection separate from legality and timing.** A named row can
+trap. Only the explicit fallback identifies as `None`. The macro now rejects
+suffixes it used to ignore on widths, group sizes, encoding strings and
+profile names. No new syntax or dispatch strategy was needed.
+
+- GB checks the exact 11 holes in its base map; the CB map and NES's
+  specialized map are complete. SNES derives 65C816 execution and length
+  from the same rows. Count SPC700 work when it runs, not when its const
+  decoder builds the program table.
+- GBA profiles ARM and Thumb selections separately from failed predicates
+  and early branches. Neo Geo's new tests compare [generated buckets](profiling.md#profile-a-cpu-decoder)
+  with actual steps. A reserved MOVEQ counts as a dispatch without a family;
+  a Z80 prefix can select two rows in one dispatch. The SDK also checks all
+  65,536 words of an interleaved grouped map against independent selection,
+  identification and profile expectations.
+- PSX shares maps with its recorder; Dreamcast has separate SH-4 maps.
+  Counting every selection would conflate recording and execution. Check
+  refusal and fallback in the recompiler pass.
+
+Genesis now uses `group = 4` instead of reconstructing each 68000 word
+in a second 16-way match. Keep its non-inlined boundary and GX timing
+gate. The exhaustive main-CPU test now checks that illegal words stack
+the opcode PC and vector in 34 cycles without reading beyond the prefetched word
+(Genesis Plus GX `51348f6`, `m68ki_exception_illegal`). A disposable
+comparison against `a653d78` matched serialized CPU state, bus events and
+RAM for every word in three status configurations on both the main and
+Mega CD CPUs. That's equivalence on those inputs, not reference parity.
+
+Before repinning, the [CPU gate](cpu-performance.md) against `6185c75`
+matched all 31 probe digests and text sizes (eight pairs, macOS ARM64,
+Rust 1.99.0). With 24 pairs, NES indexed cleared (−0.07%); irregular byte,
+sparse 32-bit and PSX remained below the regression threshold but on watch
+(+1.48%, +1.99%, +1.40%). Each change was smaller than its paired MAD.
+Rebuilding the toolkit, NES and PSX pairs with the same gate helpers and
+comparing the full Mach-O `__text` sections showed byte-identical code
+within each pair. These are not evidence of a dispatch slowdown.
+
+The starter and all nine ports now pin SDK and Lab `d612c4b`. All nine
+port checks passed. In 12 native pairs against their previous revisions,
+Genesis `698800b` and Neo Geo `4126ce8` matched all eight probe digests.
+Median changes: −0.47% on Genesis, +0.59% on its 68000 EA probe, −0.19%
+on MVS. The updated matrix passed the pin check in the migrated worktrees.
+After repinning, 12 pairs matched all 31 digests and text sizes. PSX was
+the only watch (+1.01%, MAD 3.62 points); no regression was confirmed.
+No private replay or `cpu:verify` run was authorized.
+
+Separate source-review leads: probe GBA Thumb `E800–E83F`, extension and
+reverse slots, ARM swap aliases (mGBA `26b7884`) and NES immediate NOP
+operand reads such as `89` (FCEUmm `fb919fb`) against their pinned binaries.
+These differences predate this pass. Don't change guest policy based on
+row coverage alone.
+
 ## Retained packages and follow-ups
 
 The source review covers all 42 original packages. The last column below
@@ -467,7 +529,6 @@ coverage.
 
 | Package | Decision and evidence | Next proof before changing behavior |
 | --- | --- | --- |
-| `cpu-macros` | Keep. Rust requires a proc-macro target. GBA, SNES and Genesis use the decoder through the CPU re-export. | Compare generated and manual profiling, reserved encodings and full dispatch maps before expanding the DSL. |
 | `recompiler` | Keep. PSX and Dreamcast use the same IR and runtime. PSX shares instruction semantics; Dreamcast has separate maps. | Check exceptions, invalidation, interpreter lockstep and [guest performance](recompiler.md#checking-a-change). |
 
 ### Contracts and playback
