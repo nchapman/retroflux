@@ -7,18 +7,19 @@ use crate::sys;
 
 // RetroArch 69a4f0e runloop.c copies descriptors shallowly. Retain their names
 // and the table through unload, along with the shared live buffers.
-pub(super) struct MemoryMap {
-    pub layout: retroflux_sdk::MemoryLayout,
+pub(super) struct RegisteredMap {
+    map: retroflux_sdk::MemoryMap,
     _names: Vec<CString>,
     descriptors: Vec<sys::retro_memory_descriptor>,
 }
 
-impl MemoryMap {
+impl RegisteredMap {
     pub fn new<E: Emulator>(session: &NativeSession<E>) -> Option<Self> {
         let mut names = Vec::new();
         let mut descriptors = Vec::new();
-        let layout = session.memory_layout().ok()?;
-        for d in &layout.descriptors {
+        let map = session.memory_map().ok()?;
+        let view = map.view(session).ok()?;
+        for (index, d) in map.layout().descriptors.iter().enumerate() {
             let addrspace = if d.space.is_empty() {
                 ptr::null()
             } else {
@@ -28,8 +29,8 @@ impl MemoryMap {
                 address
             };
             // Keep the allocation base even for offset aliases (libretro.h).
-            let ptr = session
-                .memory_source(&d.source)
+            let ptr = view
+                .backing(index)
                 .map_or(ptr::null_mut(), |cells| cells.as_ptr().cast_mut().cast());
             descriptors.push(sys::retro_memory_descriptor {
                 flags: flags(d.flags),
@@ -43,10 +44,14 @@ impl MemoryMap {
             });
         }
         Some(Self {
-            layout,
+            map,
             _names: names,
             descriptors,
         })
+    }
+
+    pub fn layout(&self) -> &retroflux_sdk::MemoryLayout {
+        self.map.layout()
     }
 
     pub fn register(&self, environment: sys::retro_environment_t) {
@@ -57,7 +62,8 @@ impl MemoryMap {
             // RetroArch 69a4f0e cheat_manager.c scans [ptr, ptr + len),
             // unlike rcheevos, which applies offset. Warn once, don't rebase.
             if self
-                .layout
+                .map
+                .layout()
                 .descriptors
                 .iter()
                 .any(|d| d.flags.system_ram && d.offset != 0)
@@ -90,7 +96,7 @@ impl MemoryMap {
                 );
             }
         }
-        if let Some(mut enabled) = self.layout.achievements {
+        if let Some(mut enabled) = self.map.layout().achievements {
             // SAFETY: this optional command reads a single bool during the call.
             unsafe {
                 env(

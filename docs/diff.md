@@ -189,22 +189,29 @@ not a reason to replace the reference output.
 
 ## Expose RAM from an SDK port
 
-Implement `Emulator::system_ram(&self) -> &[u8]` for work RAM and/or
-`Emulator::video_ram(&self) -> &[u8]` for video RAM. Both default to empty
-(unsupported). Return a side-effect-free view of the actual bytes, not a CPU
-bus read or a rendered image. Document the order, including banks and mirrors,
-and match the reference layout (e.g. [Gambatte WRAM](gambatte.md#gambatte-memory-layout)).
-Keep each length and layout fixed for a load;
-the backing allocation may move. See the [counter example](../crates/retroflux-libretro-export/examples/ram_views.rs).
+Expose work RAM as `MemoryLayout::system` and video RAM as `MemoryLayout::video`
+in `Emulator::memory_layout` when the machine uses [live memory](sdk-memory.md).
+Share the actual `LiveMemory` allocations and update them in place through
+reset and restore. Native comparison, export parity and the libretro exporter
+prefer live storage for each region independently. You don't need to implement
+a second slice hook for a live region.
 
-`NativeSession` borrows these slices directly. The exporter records their
-sizes at load (a view over 16 MiB fails the load). Only `retro_get_memory_data` copies a
-requested region into exporter-owned storage. Query size then data anew at
-each boundary, including after reset or state restore. Consume the bytes
-before the next core call. Writes to the copy never reach the machine.
-Unload discards both snapshots. This adds no per-frame copy during ordinary
-play and changes neither battery/RTC persistence nor serialization: the port
-still saves and restores machine RAM as needed.
+For observation only, `Emulator::system_ram` and `Emulator::video_ram` can
+instead return borrowed byte slices. Both default to empty (unsupported).
+These allocations may move. See the [counter example](../crates/retroflux-libretro-export/examples/ram_views.rs).
+Either way, expose the actual bytes without side effects, not CPU bus reads
+or rendered pixels. Keep each length and layout fixed for a load. Document the
+order, including banks and mirrors, and match the reference layout (e.g.
+[Gambatte WRAM](gambatte.md#gambatte-memory-layout)). The port still needs to
+serialize and restore machine RAM.
+
+Native comparison and parity check the selected region's size (16 MiB maximum)
+before copying live bytes or comparing a borrowed slice directly. On libretro,
+`retro_get_memory_data` exposes live storage directly but copies a borrowed
+slice into exporter-owned storage on request. Writes to that copy never reach
+the machine. The exporter rejects borrowed regions over 16 MiB at load. For
+comparison, query size and data anew at each boundary, including after reset
+or restore, and consume the bytes before the next core call.
 
 Run `mise exec -- cargo test --locked -p retroflux-lab --test diff` for
 [controlled mismatches and failure handling](../apps/retroflux-lab/tests/diff.rs).

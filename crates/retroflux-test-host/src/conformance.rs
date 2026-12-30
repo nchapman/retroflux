@@ -497,7 +497,7 @@ struct View {
 
 impl View {
     fn load<E: Emulator>(session: &NativeSession<E>, channel: Channel) -> Result<Self, CoreError> {
-        let live = Self::select(session.memory_layout()?, channel);
+        let live = Self::select(session.memory_map()?.layout(), channel).cloned();
         let size = match &live {
             Some(memory) => memory.cells().len(),
             None => Self::legacy(session, channel).len(),
@@ -509,10 +509,10 @@ impl View {
         })
     }
 
-    fn select(layout: MemoryLayout, channel: Channel) -> Option<LiveMemory> {
+    fn select(layout: &MemoryLayout, channel: Channel) -> Option<&LiveMemory> {
         match channel {
-            Channel::System => layout.system,
-            Channel::Vram => layout.video,
+            Channel::System => layout.system.as_ref(),
+            Channel::Vram => layout.video.as_ref(),
             _ => unreachable!(),
         }
     }
@@ -529,14 +529,14 @@ impl View {
         &self,
         session: &'a NativeSession<E>,
     ) -> Result<Cow<'a, [u8]>, CoreError> {
-        self.observe(session.memory_layout()?, || {
+        self.observe(session.memory_map()?.layout(), || {
             Self::legacy(session, self.channel)
         })
     }
 
     fn observe<'a>(
         &self,
-        layout: MemoryLayout,
+        layout: &MemoryLayout,
         legacy: impl FnOnce() -> &'a [u8],
     ) -> Result<Cow<'a, [u8]>, CoreError> {
         let channel = self.channel;

@@ -437,6 +437,66 @@ fn legacy_construction_still_rejects_av_changes() {
     );
 }
 
+struct LocalState(u8);
+
+impl Emulator for LocalState {
+    const INFO: CoreInfo = Machine::INFO;
+    const STATE_BYTES: usize = 1;
+    const STATE_PORTABILITY: retroflux_sdk::StatePortability =
+        retroflux_sdk::StatePortability::SameSession;
+    const STATE_SUPPORT: retroflux_sdk::StateSupport = retroflux_sdk::StateSupport::Serialized;
+
+    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+        Ok(Self(1))
+    }
+    fn reset(&mut self) {}
+    fn av_info(&self) -> AvInfo {
+        Machine::default().av_info()
+    }
+    fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        Ok(Step::Continue)
+    }
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        bytes[0] = self.0;
+        Ok(())
+    }
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        assert_ne!(bytes[0], 0, "persistent restore reached the decoder");
+        self.0 = bytes[0];
+        Ok(())
+    }
+}
+
+#[test]
+fn same_session_permits_explicit_local_snapshots_but_not_persistence() {
+    use retroflux_sdk::StateContext;
+    let mut session = NativeSession::<LocalState>::load(Content::None).unwrap();
+    with_host(|host| {
+        assert!(
+            session
+                .capture_state(host)
+                .unwrap_err()
+                .to_string()
+                .contains("SameSession")
+        );
+        assert!(
+            session
+                .restore_state(host, &[0])
+                .unwrap_err()
+                .to_string()
+                .contains("SameSession")
+        );
+    });
+    assert_eq!(session.state_bytes_for(StateContext::SameBinary), 0);
+    assert_eq!(session.state_bytes_for(StateContext::SameInstance), 1);
+    let mut bytes = [0];
+    session.serialize(&mut bytes).unwrap();
+    assert_eq!(bytes, [1]);
+    session.unserialize(&[2]).unwrap();
+    session.serialize(&mut bytes).unwrap();
+    assert_eq!(bytes, [2]);
+}
+
 struct Transfer;
 
 impl Emulator for Transfer {

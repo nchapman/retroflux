@@ -2,7 +2,7 @@ use retroflux_compare::{ByteDifference, Channel::*, Error, compare, compare_with
 use retroflux_recording::{Frame, Recording, Replay, content_id};
 use retroflux_sdk::{
     AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, Firmware,
-    FirmwareRequirement, FrameContext, Geometry, Step,
+    FirmwareRequirement, FrameContext, Geometry, LiveMemory, MemoryLayout, Step,
 };
 
 const ALL: &[retroflux_compare::Channel] = &[Video, Audio, Av, System, Vram, Save, Rtc];
@@ -199,6 +199,83 @@ impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQU
     }
 
     fn reset(&mut self) {}
+}
+
+struct Live<const STRIDE: u8> {
+    system: LiveMemory,
+    video: LiveMemory,
+}
+
+impl<const STRIDE: u8> Emulator for Live<STRIDE> {
+    const INFO: CoreInfo = Reference::INFO;
+
+    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+        Ok(Self {
+            system: LiveMemory::new(1),
+            video: LiveMemory::new(1),
+        })
+    }
+
+    fn memory_layout(&self) -> MemoryLayout {
+        MemoryLayout {
+            system: Some(self.system.clone()),
+            video: Some(self.video.clone()),
+            ..MemoryLayout::default()
+        }
+    }
+
+    fn av_info(&self) -> AvInfo {
+        AvInfo {
+            geometry: Geometry {
+                width: 1,
+                height: 1,
+                aspect_ratio: None,
+            },
+            frames_per_second: 60.0,
+            sample_rate_hz: 48000.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.system.cells()[0].set(0);
+        self.video.cells()[0].set(0);
+    }
+
+    fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        let n = self.system.cells()[0].get() + STRIDE;
+        self.system.cells()[0].set(n);
+        self.video.cells()[0].set(n + 10);
+        Ok(Step::Continue)
+    }
+}
+
+#[test]
+fn live_only_ram_diverges_without_output_changes() {
+    let result = compare::<Live<1>, Live<2>>(
+        replay(),
+        Content::None,
+        &[Video, Audio, Av, System, Vram],
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(result.frame, 1);
+    assert_eq!(result.differences.len(), 2);
+    for (diff, (channel, reference, candidate)) in result
+        .differences
+        .iter()
+        .zip([(System, 1, 2), (Vram, 11, 12)])
+    {
+        assert_eq!(diff.channel, channel);
+        assert_eq!(
+            diff.byte,
+            Some(ByteDifference {
+                offset: 0,
+                reference,
+                candidate
+            })
+        );
+    }
 }
 
 fn run(
@@ -454,7 +531,7 @@ fn firmware_errors_identify_the_side_without_echoing_inputs() {
 }
 
 mod parity {
-    use super::{Candidate, Reference};
+    use super::{Candidate, Live, Reference};
     use retroflux_compare::parity::{Error, Frame, Parity, buttons};
     use retroflux_compare::{ByteDifference, Channel};
     use retroflux_sdk::{Button, Content, NativeSession, Step};
@@ -475,6 +552,32 @@ mod parity {
             assert!(host.av.configure(export.av_info()));
             Ok(export)
         })
+    }
+
+    #[test]
+    fn live_only_parity_reads_current_ram_and_returns_owned_snapshots() -> Result<(), Error> {
+        let native = NativeSession::<Live<1>>::load(Content::None).unwrap();
+        let mut pair = Parity::start(native, |host| {
+            let export = NativeSession::<Live<1>>::load(Content::None)?;
+            assert!(host.av.configure(export.av_info()));
+            Ok(export)
+        })?;
+        let export = pair.export.memory_map().unwrap();
+        let system = export.layout().system.as_ref().unwrap();
+        let video = export.layout().video.as_ref().unwrap();
+        pair.step(Frame::default())?;
+        let first = pair.memory(Channel::System, |_, _| Ok(system.snapshot()))?;
+        pair.step(Frame::default())?;
+        assert_eq!(
+            pair.memory(Channel::System, |_, _| Ok(system.snapshot()))?,
+            [2]
+        );
+        assert_eq!(
+            pair.memory(Channel::Vram, |_, _| Ok(video.snapshot()))?,
+            [12]
+        );
+        assert_eq!(first, [1]);
+        Ok(())
     }
 
     fn input(n: u8) -> Frame {

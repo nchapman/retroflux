@@ -60,6 +60,8 @@ impl Default for Execution {
 }
 
 /// Contract promised for loads with a nonzero machine state size.
+/// Restores require the checkpoint's AV mode. Don't promise exact rollback
+/// across mode changes: restore cannot renegotiate with the host.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StateSupport {
     /// Ordinary saves only. No promise of frame-exact replay.
@@ -80,6 +82,8 @@ pub enum StatePortability {
     Portable,
     SameEndian,
     SamePlatform,
+    /// All raw snapshots are local to the originating load. Persistent
+    /// [`retroflux_core::SaveState`] operations and second-instance use are unavailable.
     SameSession,
 }
 

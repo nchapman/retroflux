@@ -3,7 +3,7 @@
 
 use retroflux_core::{Button, Control, Host, InputSource, SaveRam, SaveState, Session, Step};
 pub use retroflux_recording::Frame;
-use retroflux_sdk::{CoreError, Emulator, NativeSession};
+use retroflux_sdk::{CoreError, Emulator, MemoryMap, NativeSession};
 
 use crate::capture::{Capture, Output};
 use crate::{Channel, Difference, check_memory_size, difference, native_memory};
@@ -84,6 +84,7 @@ fn equal(frame: u64, channel: Channel, native: &[u8], export: &[u8]) -> Result<(
 pub struct Parity<E, S> {
     pub native: NativeSession<E>,
     pub export: S,
+    map: MemoryMap,
     left: Capture,
     right: Capture,
     frame: u64,
@@ -103,12 +104,16 @@ where
         if !left.initial_mode(native.av_info()) {
             return Err(failed(0, "native", "load")("invalid initial AV mode"));
         }
+        let map = native
+            .memory_map()
+            .map_err(failed(0, "native", "memory map"))?;
         let mut right = Capture::default();
         let export =
             start(&mut right.host(&mut Frame::default())).map_err(failed(0, "export", "load"))?;
         let mut pair = Self {
             native,
             export,
+            map,
             left,
             right,
             frame: 0,
@@ -205,7 +210,11 @@ where
             Channel::Rtc => "RTC",
             _ => "memory",
         };
-        let native = native_memory(&self.native, channel, &mut self.ram_sizes)
+        let memory = self
+            .map
+            .view(&self.native)
+            .map_err(failed(self.frame, "native", operation))?;
+        let native = native_memory(&self.native, &memory, channel, &mut self.ram_sizes)
             .map_err(failed(self.frame, "native", operation))?;
         let export = read(
             &mut self.export,

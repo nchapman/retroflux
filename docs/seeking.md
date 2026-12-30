@@ -42,8 +42,8 @@ supplies an empty slice. As with content, the cache budget excludes these bytes.
 
 Frames are **one-based**: the result for 901 shows the machine **after**
 input 901. `Diagnostic` owns the input, final AV mode and step status,
-current system and video RAM views, save RAM, RTC and a local output digest.
-An empty memory view means the machine exposes no bytes there. No live core,
+snapshots of system RAM, video RAM, save RAM and RTC, and a local output digest.
+An empty snapshot means the machine exposes no bytes there. No live core,
 mutable timeline or checkpoint payload leaves the index.
 
 Every query creates a fresh native load. It chooses the nearest checkpoint
@@ -83,6 +83,14 @@ See the [timeline API](timelines.md) for capturing mapped accesses.
   reduce `interval` for short routes. Zero spacing is invalid.
 
 ## What validation covers
+
+Each query loads a new machine, so `build` rejects `StatePortability::SameSession`
+before replay, even for routes too short to need a checkpoint. Each load has
+its own memory map. For system and video RAM, validation and diagnostics prefer
+[live memory](sdk-memory.md) and fall back to the corresponding borrowed slice
+when no live region is declared. Validation hashes live cells in chunks. Only
+the requested diagnostic needs full RAM snapshots; the index retains no live
+memory handles between loads.
 
 The native host consumes all audio, accepts valid AV configurations, declines
 notifications and never advertises video repeat. It has no device queue,

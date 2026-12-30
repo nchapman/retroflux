@@ -36,37 +36,32 @@ layout at load and when requested. Return the same handles on each query. **Neve
 allocation** on reset, media changes, option changes or restore. Save the bytes
 as part of the machine state and restore into the same cells. Replacing the
 handle leaves the host holding a valid but stale allocation. The same rules
-apply to `video`. A live view takes precedence over its legacy snapshot for
-libretro; the native borrowed-slice methods still call the legacy hooks.
+apply to `video`. Live views take precedence for libretro, native compare,
+seek and conformance. The native `session.system_ram()` and `video_ram()`
+methods still call only the legacy hooks.
 
 ## Restoring without invalidating a host pointer
 
-`ram.snapshot()` returns independent bytes (`Vec<u8>`). `ram.detached_copy()`
-returns an independent `LiveMemory` for a decoder that works with cells. A
-normal `clone()` **shares** RAM, so decoding into a cloned machine can corrupt
-live state even if the decoder later returns an error.
-
-For a state containing RAM followed by a bank number, stage the bytes, validate
-all fields, then commit into the original allocation:
+For raw RAM followed by a bank number, validate the bank first. This restores
+directly into the retained allocation without allocating a scratch buffer:
 
 ```rust
 fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
     let (&bank, ram) = bytes.split_last().ok_or("missing bank")?;
-    let staged = self.ram.detached_copy();
-    staged.copy_from_slice(ram)?;
     if bank > 1 {
         return Err("invalid bank".into());
     }
-    self.ram.copy_from_slice(&staged.snapshot())?;
+    self.ram.copy_from_slice(ram)?;
     self.bank = bank;
     Ok(())
 }
 ```
 
-`copy_from_slice` checks the exact length before writing any cells. If your
-state already contains raw bytes, skip the staging allocation: validate the
-bank first and use `self.ram.copy_from_slice(ram)?` directly. For multiple
-buffers, check **all** lengths before the first write. Set `ATOMIC_RESTORE`
+`copy_from_slice` checks the exact length before writing any cells. With
+multiple buffers, check **all** lengths and other fallible conditions before
+the first write. If decoding needs scratch space, use `ram.snapshot()` for
+independent bytes or `ram.detached_copy()` for independent cells. A normal
+`clone()` **shares** RAM, even if decoding fails. Set `ATOMIC_RESTORE`
 only if every rejection leaves the whole machine unchanged. The
 [native fixture](../crates/retroflux-sdk/tests/live_memory.rs) checks that a
 bad trailing bank leaves retained RAM and serialized state untouched, then
@@ -74,11 +69,24 @@ restores a valid state through the same handle.
 
 ## Reading and describing the bus
 
-Keep `let layout = session.memory_layout()?;` for the loaded session. For the example,
-`layout.read(&session, "", 0x1805)` reads byte 5, just like address `0x0005`.
-`layout.resolve(space, address)` returns the first matching descriptor
-and allocation index, **already including** `offset`. `session.memory_source`
-returns the full backing cells. A native client can also clone a live handle
+Keep a validated map for each load. It replaces the old native
+`session.memory_layout()?` API; the **core's** `Emulator::memory_layout`
+hook is unchanged. Borrow a view between steps:
+
+```rust
+let map = session.memory_map()?;
+let view = map.view(&session)?;
+assert_eq!(view.read("", 0x1805), view.read("", 0x0005)); // Mirrored byte 5
+let ram = view.system_ram().bytes(); // Cow: snapshot live cells, borrow legacy bytes
+```
+
+A view rejects a different load, even one of the same core and content.
+Reacquire it after stepping; keep the map. Use `view.video_ram()` the same way.
+Both RAM views expose lengths without copying. `map.resolve(space, address)`
+returns the first matching descriptor and allocation index, **already including**
+`offset`. For a descriptor at index `i` in `map.layout().descriptors`,
+`view.backing(i)` returns the full allocation before the offset, or `None`
+for a hole or an invalid index. A native client can also clone a live handle
 from the layout and inspect its cells between steps.
 
 - Use `MemorySource::Live` for RAM, ROM or a separate mapped buffer. Clone the

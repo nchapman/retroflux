@@ -5,7 +5,7 @@ use retroflux_core::{
     AudioSink, AvInfo, AvSink, Host, PixelFormat, StereoSample, VideoFrame, VideoSink,
 };
 use retroflux_recording::Frame;
-use retroflux_sdk::{Emulator, NativeSession, Region};
+use retroflux_sdk::{CoreError, Emulator, MemoryMap, NativeSession, RamView, Region};
 
 // The three sinks share one ordered transcript. No device, notifications,
 // repeat frames or other host state survives a step.
@@ -89,18 +89,32 @@ impl AvSink for Sink<'_> {
     }
 }
 
-pub(super) fn machine<E: Emulator>(session: &NativeSession<E>) -> [u8; 32] {
+pub(super) fn machine<E: Emulator>(
+    session: &NativeSession<E>,
+    map: &MemoryMap,
+) -> Result<[u8; 32], CoreError> {
+    let memory = map.view(session)?;
     let mut hash = Hasher::new();
     mode(&mut hash, session.av_info());
     hash.update(&[
         u8::from(session.region() == Region::Pal),
         u8::from(session.is_shutdown()),
     ]);
-    bytes(&mut hash, session.system_ram());
-    bytes(&mut hash, session.video_ram());
-    for cells in [session.battery(), session.rtc()] {
+    let mut buffer = [0; 4096];
+    for ram in [
+        memory.system_ram(),
+        memory.video_ram(),
+        RamView::Live(session.battery()),
+        RamView::Live(session.rtc()),
+    ] {
+        let cells = match ram {
+            RamView::Borrowed(data) => {
+                bytes(&mut hash, data);
+                continue;
+            }
+            RamView::Live(cells) => cells,
+        };
         hash.update(&cells.len().to_le_bytes());
-        let mut buffer = [0; 4096];
         for chunk in cells.chunks(buffer.len()) {
             for (byte, cell) in buffer.iter_mut().zip(chunk) {
                 *byte = cell.get();
@@ -108,5 +122,5 @@ pub(super) fn machine<E: Emulator>(session: &NativeSession<E>) -> [u8; 32] {
             hash.update(&buffer[..chunk.len()]);
         }
     }
-    *hash.finalize().as_bytes()
+    Ok(*hash.finalize().as_bytes())
 }

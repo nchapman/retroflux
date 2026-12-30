@@ -310,19 +310,21 @@ impl<E: Emulator> NativeSession<E> {
 
     /// Obtain a validated layout once and retain it between steps. Keeping the
     /// shared handles with the consumer preserves `Send` for unrelated cores.
-    pub fn memory_layout(&self) -> Result<crate::MemoryLayout, CoreError> {
+    pub fn memory_map(&self) -> Result<crate::MemoryMap, CoreError> {
         self.require_readable()?;
         let mut layout = self.emulator.memory_layout();
-        layout.validate(&self.emulator, self.battery.len(), self.rtc.len())?;
-        Ok(layout)
+        let mask = layout.validate(&self.emulator, self.battery.len(), self.rtc.len())?;
+        Ok(crate::MemoryMap::new(self.graphics_id, layout, mask))
     }
 
-    /// Borrow the current [`Emulator::system_ram`] without a copy.
+    /// Borrow only the legacy [`Emulator::system_ram`] slice. For live-first
+    /// observation use [`Self::memory_map`] and [`crate::MemoryView::system_ram`].
     pub fn system_ram(&self) -> &[u8] {
         self.emulator.system_ram()
     }
 
-    /// Borrow the current [`Emulator::video_ram`] without a copy.
+    /// Borrow only the legacy [`Emulator::video_ram`] slice. For live-first
+    /// observation use [`Self::memory_map`] and [`crate::MemoryView::video_ram`].
     pub fn video_ram(&self) -> &[u8] {
         self.emulator.video_ram()
     }
@@ -407,11 +409,13 @@ impl<E: Emulator> NativeSession<E> {
     }
 
     /// Capture only machine state. Clean shutdown still permits a final capture.
+    /// For [`StatePortability::SameSession`] keep these bytes within this load.
     pub fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
         self.serialize_for(StateContext::Normal, bytes)
     }
 
     /// Restore without host callbacks. Invalid lengths never reach the core.
+    /// For [`StatePortability::SameSession`] use bytes from this load only.
     pub fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
         self.unserialize_for(StateContext::Normal, bytes)
     }
@@ -474,7 +478,7 @@ impl<E: Emulator> NativeSession<E> {
         Ok(())
     }
 
-    fn require_readable(&self) -> Result<(), CoreError> {
+    pub(crate) fn require_readable(&self) -> Result<(), CoreError> {
         if self.state == State::Failed {
             return Err("session has failed".into());
         }
@@ -679,8 +683,18 @@ fn restore_memory(memory: &[Cell<u8>], bytes: &[u8], name: &str) -> Result<(), C
     Ok(())
 }
 
+fn require_persistent_states<E: Emulator>() -> Result<(), CoreError> {
+    if E::STATE_PORTABILITY == StatePortability::SameSession {
+        return Err(
+            "cannot persist SameSession states; use serialize/unserialize within this load".into(),
+        );
+    }
+    Ok(())
+}
+
 impl<E: Emulator> SaveState for NativeSession<E> {
     fn capture_state(&mut self, _: &mut Host<'_>) -> Result<Vec<u8>, CoreError> {
+        require_persistent_states::<E>()?;
         self.require_readable()?;
         let mut bytes = vec![0; self.state_bytes];
         self.serialize(&mut bytes)?;
@@ -688,6 +702,7 @@ impl<E: Emulator> SaveState for NativeSession<E> {
     }
 
     fn restore_state(&mut self, host: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
+        require_persistent_states::<E>()?;
         self.unserialize(bytes)?;
         self.configure(host)
     }

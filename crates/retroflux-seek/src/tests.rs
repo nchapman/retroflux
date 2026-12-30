@@ -2,7 +2,10 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 use retroflux_recording::Recording;
-use retroflux_sdk::{Control, CoreInfo, CoreOption, Device, FrameContext, Geometry};
+use retroflux_sdk::{
+    Control, CoreInfo, CoreOption, Device, FrameContext, Geometry, LiveMemory, MemoryLayout,
+    StatePortability,
+};
 use tempfile::TempDir;
 
 use super::*;
@@ -18,6 +21,7 @@ const CHANGED_MODE: u8 = 7;
 const EARLY_EXIT: u8 = 8;
 const STEP_ERROR: u8 = 9;
 const NEEDS_BOOT: u8 = 10;
+const SAME_SESSION: u8 = 11;
 
 thread_local! {
     static CALLS: Cell<usize> = const { Cell::new(0) };
@@ -36,6 +40,11 @@ impl<const FAULT: u8> Emulator for Machine<FAULT> {
         version: "1",
         extensions: &[],
         supports_no_content: true,
+    };
+    const STATE_PORTABILITY: StatePortability = if FAULT == SAME_SESSION {
+        StatePortability::SameSession
+    } else {
+        StatePortability::Portable
     };
     const SAVE_RAM_BYTES: usize = 1;
     const RTC_BYTES: usize = 1;
@@ -417,4 +426,109 @@ fn wrong_but_round_trippable_checkpoints_fail_before_playback() {
         assert!(err.to_string().contains("restore mismatch"), "{err}");
         assert_eq!(CALLS.get(), 0);
     }
+}
+
+#[test]
+fn same_session_states_are_rejected_before_replay_even_without_checkpoints() {
+    let (_dir, path) = route("rfr");
+    CALLS.set(0);
+    let err = Index::<SAME_SESSION>::build(&path, Content::None, &[], Limits::default())
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("same session"), "{err}");
+    assert_eq!(CALLS.get(), 0);
+}
+
+struct Live<const FAULT: bool> {
+    system: LiveMemory,
+    video: LiveMemory,
+    restored: bool,
+}
+
+impl<const FAULT: bool> Live<FAULT> {
+    fn update(&self, n: u8) {
+        self.system.cells()[0].set(n);
+        self.video.cells()[4096].set(n + 10);
+    }
+}
+
+impl<const FAULT: bool> Emulator for Live<FAULT> {
+    const INFO: CoreInfo = Machine::<NORMAL>::INFO;
+    const STATE_BYTES: usize = 1;
+
+    fn load(_: Content<'_>) -> Result<Self, CoreError> {
+        Ok(Self {
+            system: LiveMemory::new(1),
+            video: LiveMemory::new(4097),
+            restored: false,
+        })
+    }
+
+    fn av_info(&self) -> AvInfo {
+        AvInfo {
+            geometry: Geometry {
+                width: 1,
+                height: 1,
+                aspect_ratio: None,
+            },
+            frames_per_second: 60.0,
+            sample_rate_hz: 48000.0,
+        }
+    }
+
+    fn memory_layout(&self) -> MemoryLayout {
+        MemoryLayout {
+            system: Some(self.system.clone()),
+            video: Some(self.video.clone()),
+            ..MemoryLayout::default()
+        }
+    }
+
+    fn reset(&mut self) {
+        self.update(0);
+        self.restored = false;
+    }
+
+    fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        let n = self.system.cells()[0].get() + 1;
+        self.update(n);
+        if FAULT && self.restored && n == 5 {
+            self.video.cells()[4096].set(0);
+        }
+        Ok(Step::Continue)
+    }
+
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        bytes[0] = self.system.cells()[0].get();
+        Ok(())
+    }
+
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        self.update(bytes[0]);
+        self.restored = true;
+        Ok(())
+    }
+}
+
+#[test]
+fn live_only_diagnostics_retain_snapshots_across_fresh_loads() {
+    let (_dir, path) = route("rfr");
+    let mut index = SeekIndex::<Live<false>>::build(&path, Content::None, &[], limits()).unwrap();
+    let first = index.seek(1).unwrap().diagnostic;
+    let restored = index.seek(8).unwrap().diagnostic;
+    assert_eq!(first.system_ram, [1]);
+    assert_eq!(first.video_ram[4096], 11);
+    assert_eq!(restored.system_ram, [8]);
+    assert_eq!(restored.video_ram[4096], 18);
+}
+
+#[test]
+fn live_only_transient_video_ram_difference_changes_replay_hash() {
+    let (_dir, path) = route("rfr");
+    let mut index = SeekIndex::<Live<true>>::build(&path, Content::None, &[], limits()).unwrap();
+    let err = index.seek(6).unwrap_err();
+    assert!(
+        err.to_string().contains("replay mismatch at frame 5"),
+        "{err}"
+    );
 }

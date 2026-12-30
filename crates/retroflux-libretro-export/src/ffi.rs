@@ -82,7 +82,7 @@ enum Load<'a> {
 struct Machine<E> {
     queries: execution::Queries,
     states: states::StateFormat,
-    memory_map: memory::MemoryMap,
+    memory_map: memory::RegisteredMap,
     system: Observation,
     video: Observation,
     av: Cell<AvInfo>,
@@ -108,8 +108,8 @@ impl<E: Emulator> Machine<E> {
         if !geometry.accepts(av) {
             return None;
         }
-        let memory_map = memory::MemoryMap::new(&session)?;
-        let layout = &memory_map.layout;
+        let memory_map = memory::RegisteredMap::new(&session)?;
+        let layout = memory_map.layout();
         Some(Self {
             system: Observation::new(layout.system.as_ref(), || session.system_ram().len())?,
             video: Observation::new(layout.video.as_ref(), || session.video_ram().len())?,
@@ -671,13 +671,13 @@ impl<E: Emulator> Export<E> {
             };
             let ram = match id {
                 sys::RETRO_MEMORY_SYSTEM_RAM => {
-                    let Some(live) = &machine.memory_map.layout.system else {
+                    let Some(live) = &machine.memory_map.layout().system else {
                         return machine.system.refresh(machine.session.system_ram());
                     };
                     live.cells()
                 }
                 sys::RETRO_MEMORY_VIDEO_RAM => {
-                    let Some(live) = &machine.memory_map.layout.video else {
+                    let Some(live) = &machine.memory_map.layout().video else {
                         return machine.video.refresh(machine.session.video_ram());
                     };
                     live.cells()

@@ -48,7 +48,7 @@ impl View {
         &self,
         machine: &'a E,
     ) -> Result<std::borrow::Cow<'a, [u8]>, CoreError> {
-        self.observe(machine.memory_layout(), || match self.channel {
+        self.observe(&machine.memory_layout(), || match self.channel {
             Channel::System => machine.system_ram(),
             Channel::Vram => machine.video_ram(),
             _ => unreachable!(),

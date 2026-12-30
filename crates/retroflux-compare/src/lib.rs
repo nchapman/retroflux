@@ -6,11 +6,10 @@ mod difference;
 pub mod parity;
 
 use std::borrow::Cow;
-use std::cell::Cell;
 
 use retroflux_core::Session;
 use retroflux_recording::{Frame, Replay, content_id};
-use retroflux_sdk::{Content, CoreError, Emulator, NativeSession};
+use retroflux_sdk::{Content, CoreError, Emulator, MemoryMap, MemoryView, NativeSession, RamView};
 
 use capture::{Capture, Output};
 pub use difference::{ByteDifference, Difference, difference};
@@ -166,6 +165,7 @@ pub fn compare_with_firmware<A: Emulator, B: Emulator>(
 struct Machine<E> {
     side: &'static str,
     session: NativeSession<E>,
+    map: MemoryMap,
     capture: Capture,
     ram_sizes: [Option<usize>; 2],
 }
@@ -192,6 +192,7 @@ impl<E: Emulator> Machine<E> {
         }
         Ok(Self {
             side,
+            map: session.memory_map().map_err(fail)?,
             session,
             capture,
             ram_sizes: [None; 2],
@@ -214,6 +215,7 @@ impl<E: Emulator> Machine<E> {
             frame,
             side: self.side,
             session: &self.session,
+            memory: self.map.view(&self.session).map_err(fail)?,
             output: self.capture.finish().map_err(|e| fail(e.into()))?,
             ram_sizes: &mut self.ram_sizes,
         })
@@ -224,6 +226,7 @@ struct Observation<'a, E> {
     frame: u64,
     side: &'static str,
     session: &'a NativeSession<E>,
+    memory: MemoryView<'a, E>,
     output: Output<'a>,
     ram_sizes: &'a mut [Option<usize>; 2],
 }
@@ -234,39 +237,40 @@ impl<E: Emulator> Observation<'_, E> {
             Channel::Video => Ok(Cow::Borrowed(self.output.video)),
             Channel::Audio => Ok(Cow::Borrowed(self.output.audio)),
             Channel::Av => Ok(Cow::Borrowed(self.output.av.expect("configured at load"))),
-            _ => native_memory(self.session, channel, self.ram_sizes).map_err(|reason| {
-                Error::Memory {
+            _ => native_memory(self.session, &self.memory, channel, self.ram_sizes).map_err(
+                |reason| Error::Memory {
                     side: self.side,
                     frame: self.frame,
                     channel,
                     reason,
-                }
-            }),
+                },
+            ),
         }
     }
 }
 
 fn native_memory<'a, E: Emulator>(
     session: &'a NativeSession<E>,
+    memory: &MemoryView<'a, E>,
     channel: Channel,
     ram_sizes: &mut [Option<usize>; 2],
 ) -> Result<Cow<'a, [u8]>, &'static str> {
-    let bytes = match channel {
-        Channel::System => Cow::Borrowed(session.system_ram()),
-        Channel::Vram => Cow::Borrowed(session.video_ram()),
-        Channel::Save => Cow::Owned(session.battery().iter().map(Cell::get).collect()),
-        Channel::Rtc => Cow::Owned(session.rtc().iter().map(Cell::get).collect()),
+    let ram = match channel {
+        Channel::System => memory.system_ram(),
+        Channel::Vram => memory.video_ram(),
+        Channel::Save => RamView::Live(session.battery()),
+        Channel::Rtc => RamView::Live(session.rtc()),
         _ => return Err("not a memory channel"),
     };
-    check_memory_size(bytes.len())?;
+    check_memory_size(ram.len())?;
     // The SDK already fixes the battery and RTC allocation at load.
     if matches!(channel, Channel::System | Channel::Vram) {
         let size = &mut ram_sizes[usize::from(channel == Channel::Vram)];
-        if *size.get_or_insert(bytes.len()) != bytes.len() {
+        if *size.get_or_insert(ram.len()) != ram.len() {
             return Err("length changed since load");
         }
     }
-    Ok(bytes)
+    Ok(ram.bytes())
 }
 
 fn check_memory_size(size: usize) -> Result<(), &'static str> {

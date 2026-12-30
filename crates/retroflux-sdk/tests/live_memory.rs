@@ -127,13 +127,11 @@ impl Emulator for Machine {
         Ok(())
     }
     fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
-        let staged = self.ram.detached_copy();
-        staged.copy_from_slice(&bytes[..8])?;
-        let bank = bytes[8];
+        let (&bank, ram) = bytes.split_last().ok_or("missing bank")?;
         if bank > 1 {
             return Err("invalid bank".into());
         }
-        self.ram.copy_from_slice(&staged.snapshot())?;
+        self.ram.copy_from_slice(ram)?;
         self.bank = bank;
         Ok(())
     }
@@ -156,16 +154,25 @@ impl Emulator for Machine {
 #[test]
 fn live_views_share_bytes_mirrors_and_ordered_holes() {
     let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
-    let layout = session.memory_layout().unwrap();
-    let memory = layout.system.as_ref().unwrap();
-    assert_eq!(layout.achievements, Some(false));
+    let map = session.memory_map().unwrap();
+    let memory = map.layout().system.as_ref().unwrap();
+    assert_eq!(map.layout().achievements, Some(false));
+    let view = map.view(&session).unwrap();
+    assert!(matches!(
+        view.video_ram().bytes(),
+        std::borrow::Cow::Borrowed([])
+    ));
+    assert!(std::ptr::eq(view.backing(0).unwrap(), memory.cells()));
+    assert!(view.backing(1).is_none());
+    assert!(std::ptr::eq(view.backing(2).unwrap(), session.battery()));
+    assert!(view.backing(3).is_none());
     memory.cells()[6].set(33);
     for address in [0x84, 0x86, 0x8c, 0x8e] {
-        assert_eq!(layout.read(&session, "CPU", address), Some(33));
+        assert_eq!(view.read("CPU", address), Some(33));
     }
-    assert_eq!(layout.read(&session, "cpu", 0x84), None);
-    assert_eq!(layout.read(&session, "CPU", 0x94), None);
-    assert_eq!(layout.read(&session, "CPU", 0x184), None);
+    assert_eq!(view.read("cpu", 0x84), None);
+    assert_eq!(view.read("CPU", 0x94), None);
+    assert_eq!(view.read("CPU", 0x184), None);
     let mut state = [0; 9];
     session.serialize(&mut state).unwrap();
     session.reset().unwrap();
@@ -173,9 +180,26 @@ fn live_views_share_bytes_mirrors_and_ordered_holes() {
     session.unserialize(&state).unwrap();
     assert_eq!(memory.cells()[6].get(), 33);
     session.battery()[1].set(99);
-    assert_eq!(layout.read(&session, "", 0x10), None);
-    assert_eq!(layout.read(&session, "", 0x11), Some(99));
-    assert_eq!(layout.read(&session, "", 0x12), None);
+    let view = map.view(&session).unwrap();
+    assert_eq!(view.read("", 0x10), None);
+    assert_eq!(view.read("", 0x11), Some(99));
+    assert_eq!(view.read("", 0x12), None);
+}
+
+#[test]
+fn a_map_cannot_mix_live_ram_from_one_load_with_another_loads_battery() {
+    let first = NativeSession::<Machine>::load(Content::None).unwrap();
+    let second = NativeSession::<Machine>::load(Content::None).unwrap();
+    let map = first.memory_map().unwrap();
+    map.layout().system.as_ref().unwrap().cells()[6].set(1);
+    first.battery()[1].set(10);
+    second.battery()[1].set(20);
+    let view = map.view(&first).unwrap();
+    assert_eq!(view.read("CPU", 0x84), Some(1));
+    assert_eq!(view.read("", 0x11), Some(10));
+    assert!(map.view(&second).is_err());
+    drop(first);
+    assert!(map.view(&second).is_err());
 }
 
 #[test]
@@ -206,14 +230,14 @@ fn invalid_maps_fail_load() {
 #[test]
 fn inferred_spans_and_non_power_of_two_chips() {
     let session = NativeSession::<Machine>::load(Content::Bytes(b"inferred")).unwrap();
-    let layout = session.memory_layout().unwrap();
+    let layout = session.memory_map().unwrap();
     let (chip, index) = layout.resolve("CPU", 0x8f).unwrap();
     assert_eq!((chip.len, index), (8, 7));
     let session = NativeSession::<Machine>::load(Content::Bytes(b"tail")).unwrap();
     // 0xf becomes 7 after removing pin 1, then 3, then 1, plus offset 4.
     assert_eq!(
         session
-            .memory_layout()
+            .memory_map()
             .unwrap()
             .resolve("CPU", 0x8f)
             .unwrap()
@@ -223,9 +247,10 @@ fn inferred_spans_and_non_power_of_two_chips() {
 }
 
 #[test]
-fn restore_stages_ram_until_the_trailing_bank_is_valid() {
+fn restore_leaves_ram_untouched_until_the_trailing_bank_is_valid() {
     let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
-    let ram = session.memory_layout().unwrap().system.unwrap();
+    let map = session.memory_map().unwrap();
+    let ram = map.layout().system.as_ref().unwrap();
     let mut state = [7; 9];
     assert!(session.unserialize(&state).is_err());
     let mut unchanged = [1; 9];
@@ -238,7 +263,14 @@ fn restore_stages_ram_until_the_trailing_bank_is_valid() {
     assert_eq!(ram.cells()[6].get(), 7);
     assert!(std::ptr::eq(
         ram.cells(),
-        session.memory_layout().unwrap().system.unwrap().cells()
+        session
+            .memory_map()
+            .unwrap()
+            .layout()
+            .system
+            .as_ref()
+            .unwrap()
+            .cells()
     ));
     session.serialize(&mut unchanged).unwrap();
     assert_eq!(unchanged, state);
@@ -247,7 +279,13 @@ fn restore_stages_ram_until_the_trailing_bank_is_valid() {
 #[test]
 fn unmapped_live_views_bypass_legacy_hooks_during_achievement_validation() {
     let session = NativeSession::<Machine>::load(Content::Bytes(b"live views")).unwrap();
-    assert_eq!(session.memory_layout().unwrap().achievements, Some(true));
+    let map = session.memory_map().unwrap();
+    assert_eq!(map.layout().achievements, Some(true));
+    let view = map.view(&session).unwrap();
+    let before = view.system_ram().bytes();
+    map.layout().system.as_ref().unwrap().cells()[0].set(7);
+    assert_eq!(before[0], 0);
+    assert_eq!(view.video_ram().bytes()[0], 7);
 }
 
 #[test]

@@ -9,7 +9,7 @@ use std::path::Path;
 use observe::Transcript;
 use retroflux_core::{AvInfo, Rtc, SaveRam, SaveState, Session, Step};
 use retroflux_recording::{Frame, MAGIC, Replay, content_id};
-use retroflux_sdk::{Content, CoreError, Emulator, NativeSession};
+use retroflux_sdk::{Content, CoreError, Emulator, MemoryMap, NativeSession, StatePortability};
 
 /// Bounds retained inputs, observations, checkpoint records and payloads together.
 #[derive(Clone, Copy, Debug)]
@@ -99,6 +99,7 @@ impl Checkpoint {
     fn restore<E: Emulator>(
         &self,
         session: &mut NativeSession<E>,
+        map: &MemoryMap,
         expected: &Entry,
     ) -> Result<(), CoreError> {
         Transcript::default().with_host(Frame::default(), |host| {
@@ -106,7 +107,7 @@ impl Checkpoint {
             session.restore_rtc(host, &self.rtc)?;
             session.restore_state(host, &self.state)?;
             if session.capture_state(host)? != self.state
-                || observe::machine(session) != expected.machine
+                || observe::machine(session, map)? != expected.machine
             {
                 return Err(
                     format!("checkpoint restore mismatch after frame {}", self.after).into(),
@@ -131,7 +132,8 @@ pub struct SeekIndex<'a, E> {
 }
 
 impl<'a, E: Emulator> SeekIndex<'a, E> {
-    /// Verify the recording and index one full cold run. Requires save state support.
+    /// Verify the recording and index one full cold run. Requires save states
+    /// that can be restored in a fresh session.
     pub fn build(
         path: &Path,
         content: Content<'a>,
@@ -153,6 +155,9 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
         if limits.interval == 0 {
             return Err("checkpoint interval must be positive".into());
         }
+        if E::STATE_PORTABILITY == StatePortability::SameSession {
+            return Err("cannot seek with states restricted to the same session".into());
+        }
         let mut replay = Replay::open(path)?;
         replay.check_controllers(false)?;
         replay.check_content(content_id(match content {
@@ -164,6 +169,7 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
         if session.state_bytes() == 0 {
             return Err("save states are unsupported".into());
         }
+        let map = session.memory_map()?;
         let initial_mode = session.av_info();
         let entry_bytes = steps
             .checked_mul(size_of::<Entry>())
@@ -195,7 +201,7 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
         for after in 1..=steps {
             let input = Frame(replay.read_frame()?);
             hash.update(&input.0);
-            let entry = advance(&mut session, input)?;
+            let entry = advance(&mut session, &map, input)?;
             if after < steps && session.is_shutdown() {
                 return Err(format!("shutdown before end of recording at frame {after}").into());
             }
@@ -251,8 +257,8 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
     where
         E: retroflux_sdk::ObservedEmulator<O>,
     {
-        self.replay(first, last, |session, input| {
-            advance_with(session, input, |session, host| {
+        self.replay(first, last, |session, map, input| {
+            advance_with(session, map, input, |session, host| {
                 session.step_observed(host, observer)
             })
         })
@@ -262,7 +268,7 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
         &mut self,
         first: usize,
         frame: usize,
-        mut observed: impl FnMut(&mut NativeSession<E>, Frame) -> Result<Entry, CoreError>,
+        mut observed: impl FnMut(&mut NativeSession<E>, &MemoryMap, Frame) -> Result<Entry, CoreError>,
     ) -> Result<SeekResult, CoreError> {
         if self.invalid {
             return Err("seek index invalidated; rebuild from power-on".into());
@@ -273,25 +279,27 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
         self.invalid = true;
         let mut session =
             NativeSession::<E>::load_with_firmware(self.content, self.options, self.firmware)?;
+        let map = session.memory_map()?;
         // Strictly earlier: even a checkpoint boundary must pass live playback.
         let count = self.checkpoints.partition_point(|c| c.after < first);
         let mut skipped = 0;
         if let Some(checkpoint) = self.checkpoints[..count].last() {
             skipped = checkpoint.after;
-            checkpoint.restore(&mut session, &self.entries[skipped - 1])?;
+            checkpoint.restore(&mut session, &map, &self.entries[skipped - 1])?;
         }
         for i in skipped..frame {
             let expected = &self.entries[i];
             let actual = if i + 1 < first {
-                advance(&mut session, expected.input)?
+                advance(&mut session, &map, expected.input)?
             } else {
-                observed(&mut session, expected.input)?
+                observed(&mut session, &map, expected.input)?
             };
             if actual.output != expected.output || actual.machine != expected.machine {
                 return Err(format!("replay mismatch at frame {}", i + 1).into());
             }
         }
         let target = &self.entries[frame - 1];
+        let memory = map.view(&session)?;
         let diagnostic = Diagnostic {
             frame,
             input: target.input,
@@ -302,8 +310,8 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
                 Step::Continue
             },
             output: target.output,
-            system_ram: session.system_ram().to_vec(),
-            video_ram: session.video_ram().to_vec(),
+            system_ram: memory.system_ram().bytes().into_owned(),
+            video_ram: memory.video_ram().bytes().into_owned(),
             save_ram: session.battery().iter().map(|c| c.get()).collect(),
             rtc: session.rtc().iter().map(|c| c.get()).collect(),
         };
@@ -316,12 +324,17 @@ impl<'a, E: Emulator> SeekIndex<'a, E> {
     }
 }
 
-fn advance<E: Emulator>(session: &mut NativeSession<E>, input: Frame) -> Result<Entry, CoreError> {
-    advance_with(session, input, |session, host| session.step(host))
+fn advance<E: Emulator>(
+    session: &mut NativeSession<E>,
+    map: &MemoryMap,
+    input: Frame,
+) -> Result<Entry, CoreError> {
+    advance_with(session, map, input, |session, host| session.step(host))
 }
 
 fn advance_with<E: Emulator>(
     session: &mut NativeSession<E>,
+    map: &MemoryMap,
     input: Frame,
     step: impl FnOnce(&mut NativeSession<E>, &mut retroflux_core::Host<'_>) -> Result<Step, CoreError>,
 ) -> Result<Entry, CoreError> {
@@ -330,7 +343,7 @@ fn advance_with<E: Emulator>(
     Ok(Entry {
         input,
         output: transcript.digest(),
-        machine: observe::machine(session),
+        machine: observe::machine(session, map)?,
     })
 }
 

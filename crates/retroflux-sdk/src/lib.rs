@@ -20,7 +20,8 @@ pub use execution::{
 pub use firmware::{Firmware, FirmwareRequirement, MAX_FIRMWARE_BYTES, valid_firmware_name};
 pub use frame::{FrameContext, Pixels, RendererAccess};
 pub use live_memory::{
-    LiveMemory, MemoryDescriptor, MemoryFlags, MemoryLayout, MemorySource, MemoryWidth,
+    LiveMemory, MemoryDescriptor, MemoryFlags, MemoryLayout, MemoryMap, MemorySource, MemoryView,
+    MemoryWidth, RamView,
 };
 pub use memory::{BankWindow, InspectMemory, LogicalAddress, MemoryRegion};
 pub use options::{CoreOption, InputDescriptor, OptionCategory, OptionMetadata};

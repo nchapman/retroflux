@@ -52,7 +52,9 @@ impl<E: Emulator> NativeSession<E> {
     }
 
     /// Restore a matching snapshot. Only apply the storage suffix after the
-    /// machine accepts its payload and passes AV validation.
+    /// machine accepts its payload and passes AV validation. The current AV
+    /// mode must already match the checkpoint. For [`StatePortability::SameSession`],
+    /// the caller must ensure the bytes came from this load.
     pub fn unserialize_for(
         &mut self,
         context: StateContext,

@@ -7,10 +7,14 @@ for just one step:
 ```rust
 use retroflux_sdk::{Execution, ExecutionPhase, StateContext};
 
+let mode = session.av_info();
 let mut checkpoint = vec![0; session.state_bytes_for(StateContext::Rollback)];
 session.serialize_for(StateContext::Rollback, &mut checkpoint)?;
 // After predicting input, restore the checkpoint, install corrected input on
 // the host, then replay the corrected window one step at a time.
+if session.av_info() != mode {
+    return Err("cannot restore across AV modes; restart from a compatible boundary".into());
+}
 session.unserialize_for(StateContext::Rollback, &checkpoint)?;
 session.step_in(&mut host, Execution {
     phase: ExecutionPhase::Replay,
@@ -22,6 +26,12 @@ session.step_in(&mut host, Execution {
 
 The caller owns checkpoint selection, input history and resimulation. This is
 not a transport or a multiplayer service.
+
+**Keep AV mode fixed across the prediction window.** Speculation can still
+reconfigure the host, even with video disabled. Restores cannot renegotiate
+AV. If prediction ends in a different mode, stop before calling the decoder:
+restoring the old mode would fail the session. `Checks::rollback` checks this
+boundary. Don't promise rollback for routes that can cross it.
 
 ## What changes during a step
 
@@ -55,7 +65,7 @@ A zero `state_bytes()` always means unsupported.
 
 | `StateSupport` | Native contexts | Contract |
 |---|---|---|
-| `Basic` (default) | `Normal` | Disk saves only. Export signals incomplete frame-sensitive state. |
+| `Basic` (default) | `Normal` | Ordinary snapshots only. Export signals incomplete frame-sensitive state. |
 | `Serialized` | Also `SameInstance` and `SameBinary` | Complete snapshots when the host requests a temporary context. |
 | `Deterministic` | Also `Rollback` | Corrected input replay across peers. Portable, pointer-free, big-endian integers on the wire. |
 
@@ -64,6 +74,13 @@ or `SameSession` for restricted formats. The last excludes second-instance
 snapshots and disables exported states if the host doesn't acknowledge the
 restriction. Deterministic cores must be portable. The SDK uses fixed sizes,
 not variable-size, delayed initialization or managed lifetime protocols.
+
+For `SameSession`, generic `SaveState` capture **and** restore are unavailable:
+those bytes cannot be persisted. Fresh-load `Checks::restore` and checkpoint
+seek are unavailable too. Native `session.serialize` and `session.unserialize`
+still support ordinary snapshots **within the same load**. The caller must
+keep these raw bytes with their originating session. For a complete temporary
+checkpoint use `SameInstance` with `Serialized` support instead.
 
 Use the ordinary `serialize` and `unserialize` hooks if the same encoding
 works everywhere. Override `serialize_for` and `unserialize_for` together for

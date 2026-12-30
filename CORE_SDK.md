@@ -221,14 +221,16 @@ in an emulator.
   fixed for the load. Native sessions borrow the bytes; the exporter copies
   them on each data query. These views are not persistent storage.
 - **Live memory and achievements.** For retained views, return handles to the
-  machine's actual buffers from `memory_layout()`. See [memory maps](docs/sdk-memory.md)
-  for address translation and the explicit `achievements` declaration.
+  machine's actual buffers from `memory_layout()`. Native hosts retain
+  `session.memory_map()?` and borrow `map.view(&session)?` for live-first
+  reads. See [memory maps](docs/sdk-memory.md) for address translation and
+  the explicit `achievements` declaration.
 - **Machine snapshots.** Set `STATE_BYTES` or override `state_bytes()` (maximum
   256 MiB) and implement
   `serialize` and `unserialize` over exact-size byte slices. Use an explicit
   portable format, validate before mutation and never serialize pointers or
-  Rust layout. Keep AV settings fixed. The SDK exposes `SaveState` to hosts;
-  a zero size means unsupported. All three storage sizes are sampled once after
+  Rust layout. Keep AV settings fixed. A zero size disables snapshots;
+  `StatePortability::SameSession` disables persistent `SaveState` operations. All three storage sizes are sampled once after
   resolving startup choices and constructing the machine, and remain fixed for
   that load. Restoring an ordinary snapshot doesn't roll back SDK-managed RAM or RTC.
   The SDK stores clock bytes but doesn't interpret or advance them. See
