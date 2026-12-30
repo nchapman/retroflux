@@ -21,7 +21,18 @@ pub const REVERSE: Control = Button::B.control();
 pub struct Core(Machine);
 
 impl Emulator for Core {
-{{sdk_hooks}}
+    const VIDEO: Video = Video::software(PixelFormat::Rgb565);
+
+    fn load(
+        content: retroflux_sdk::LoadContent<'_>,
+        _: retroflux_sdk::LoadConfig<'_>,
+    ) -> Result<Self, CoreError> {
+        match content {
+            retroflux_sdk::LoadContent::None => Ok(Self(Machine::default())),
+            _ => Err("the synthetic fixture takes no content".into()),
+        }
+    }
+
     const STATE_BYTES: usize = 1;
 
     fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {

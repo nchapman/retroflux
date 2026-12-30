@@ -14,7 +14,7 @@ macro_rules! templates {
 }
 
 // Published revision shared by the SDK dependencies and the Lab launcher.
-const RETROFLUX_REV: &str = "655818ac76ba708111c8a20aeb2397050bbb9985";
+const RETROFLUX_REV: &str = "7a420b039e894439bbb07da92de230f6a24feb1a";
 
 const FILES: &[(&str, &str)] = templates![
     ".github/workflows/ci.yml",
@@ -111,10 +111,6 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<()> {
     create(root, FILES, |template| {
         template
             .replace("{{retroflux_rev}}", RETROFLUX_REV)
-            .replace(
-                "{{sdk_hooks}}",
-                include_str!("../../../templates/sdk/published.rs.in").trim_end(),
-            )
             .replace("{{name}}", name)
             .replace("{{crate}}", &ident)
             .replace("{{system}}", system)
