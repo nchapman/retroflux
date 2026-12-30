@@ -35,6 +35,10 @@ if args[0] == 'recording':
 assert args[0] == 'diff-worker' and args[-2] == '--'
 (root / 'args').write_text(json.dumps(args))
 mode = args[-1]
+if mode == 'firmware':
+    system = Path(args[args.index('--work') + 1]) / 'system'
+    assert {file.name: file.read_bytes() for file in system.iterdir()} == {'bios.bin': b'one', 'extra': b'two'}
+    (system / 'bios.bin').write_bytes(b'changed')
 sock = socket.socket(fileno=0)
 if '--controller' in args:
     sock.sendall(bytes([int(mode == 'reject')]))
@@ -87,12 +91,21 @@ class SheetTests(unittest.TestCase):
         self.lab.chmod(0o700)
         self.output = self.root / 'private' / 'sheet.png'
 
-    def render(self, mode='ok', frames=3, controllers=(), single_pad=False, **metadata):
+    def render(self, mode='ok', frames=3, controllers=(), single_pad=False, firmware=(), **metadata):
         recording = self.root / 'input.rfr'
         recording.write_text(json.dumps(dict(frames=frames, single_pad=single_pad, **metadata)))
         sheet.make_sheet(self.lab, Path('core'), Path(mode), recording, ['format=test'],
-                         list(controllers), self.output)
+                         list(controllers), self.output, firmware=firmware)
         return json.loads((self.root / 'args').read_text())
+
+    def test_worker_receives_isolated_firmware_copies(self):
+        bios, extra = self.root / 'bios.bin', self.root / 'extra'
+        bios.write_bytes(b'one')
+        extra.write_bytes(b'two')
+        args = self.render('firmware', firmware=[bios, extra], single_pad=True)
+        self.assertEqual(bios.read_bytes(), b'one')
+        self.assertFalse(Path(args[args.index('--work') + 1]).exists())
+        self.assertNotIn('--firmware', args)
 
     def test_duplex_replay_and_png(self):
         args = self.render(controllers=['2=257', '4=0'], reference_controllers=['4=0', '2=257'])

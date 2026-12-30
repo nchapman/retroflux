@@ -42,6 +42,7 @@ class ResearchTests(unittest.TestCase):
         for system, buttons in [('nes', {'b!', 'select!'}), ('genesis', {'y!', 'b!'}),
                                 ('snes', {'x!', 'y!', 'l!', 'r!', 'b!', 'select!'}),
                                 ('gba', {'b!', 'l!', 'r!', 'select!'}),
+                                ('psx', {'a!', 'y!', 'x!', 'l!', 'r!', 'l2!', 'r2!', 'select!'}),
                                 ('dc', {'a!', 'y!', 'x!', 'l2!', 'r2!'})]:
             request = request_for('Example', system)
             schema = request['response_format']['json_schema']['schema']
@@ -109,6 +110,7 @@ class CampaignTests(unittest.TestCase):
                                     core=root / 'game.nes', lab=root / 'game.nes',
                                     core_sha256=campaign.checksum(root / 'game.nes'),
                                     system='nes', option=[], controller=[], hold=30, decisions=96,
+                                    firmware=[], firmware_files=[],
                                     openrouter=False, planner_every=None, gemini_recovery=False, planner_rewind=False,
                                     env_file=root / '.env', mode='live', retry_failed=False,
                                     approve_pilot=None)
@@ -142,6 +144,85 @@ class CampaignTests(unittest.TestCase):
         preview = campaign.play_command(self.args, self.rows[0], self.output, guide())
         self.assertNotIn('--live', preview)
         self.assertNotIn('--divergent-input', preview)
+
+    def test_firmware_is_not_restricted_to_new_systems_or_live_play(self):
+        self.args.firmware_files = [self.args.core]
+        self.args.mode = 'auto'
+        for system in ('dc', 'genesis'):
+            self.args.system = system
+            cmd = campaign.play_command(self.args, self.rows[0], self.output, guide(system))
+            self.assertEqual(cmd[cmd.index('--firmware') + 1], f'{self.args.core.name}={self.args.core}')
+            self.assertNotIn('--single-pad', cmd)
+
+    def test_psx_defaults_to_single_pad_unless_controllers_are_explicit(self):
+        self.args.system = 'psx'
+        cmd = campaign.play_command(self.args, self.rows[0], self.output, guide('psx'))
+        self.assertIn('--single-pad', cmd)
+        self.args.controller = ['1=1']
+        cmd = campaign.play_command(self.args, self.rows[0], self.output, guide('psx'))
+        self.assertNotIn('--single-pad', cmd)
+        self.assertIn('--reference-controller', cmd)
+
+    def test_firmware_snapshot_pinned_for_play_review_and_resume(self):
+        bios = self.manifest.parent / 'local = bios'
+        bios.write_bytes(b'one')
+        extra = self.manifest.parent / 'local-extra'
+        extra.write_bytes(b'two')
+        override = self.manifest.parent / 'override.json'
+        override.write_text(json.dumps(guide('ng')))
+        argv = ['campaign', str(self.manifest), '--system', 'ng', '--core', str(self.args.core),
+                '--core-sha256', self.args.core_sha256, '--env-file', str(self.args.env_file),
+                '--output', str(self.output), '--lab', str(self.args.lab)]
+        flags = ['--firmware', f'neogeo.zip={bios}', '--firmware', f'extra.bin={extra}']
+        expected = {'neogeo.zip': campaign.checksum(bios), 'extra.bin': campaign.checksum(extra)}
+        snapshots = []
+
+        def play(timeout):
+            cmd = lab.call_args.args[0]
+            self.assertNotIn('--single-pad', cmd)
+            self.assertIn('select!', cmd)
+            for i, flag in enumerate(cmd):
+                if flag == '--firmware':
+                    name, path = cmd[i + 1].split('=', 1)
+                    self.assertEqual(Path(path).name, name)
+                    snapshots.append(Path(path))
+            bios.write_bytes(b'changed')
+            cmd[cmd.index('--record-input') + 1].write_bytes(b'fixture')
+            return 0
+
+        def review(*args, firmware):
+            self.assertEqual(firmware, snapshots)
+            self.assertEqual({f.name: campaign.checksum(f) for f in firmware}, expected)
+            args[-1].touch()
+
+        info = json.dumps(dict(verified=True, checksum='fixture', frames=10))
+        with patch.object(sys, 'argv', argv + flags), patch('subprocess.Popen') as lab, \
+                patch('subprocess.check_output', return_value=info), patch('playtest_campaign.make_sheet', review):
+            lab.return_value.__enter__.return_value.wait.side_effect = play
+            self.assertEqual(campaign.main(), 0)
+        self.assertTrue(all(not f.exists() for f in snapshots))
+        pin = (self.output / 'campaign.json').read_text()
+        self.assertNotIn(str(bios), pin)
+        self.assertEqual(json.loads(pin)['firmware'], expected)
+        for bad in (flags, flags[2:], []):
+            with patch.object(sys, 'argv', argv + bad), redirect_stderr(StringIO()) as errors:
+                self.assertEqual(campaign.main(), 2)
+                self.assertIn('configuration changed', errors.getvalue())
+        moved = bios.with_name('moved')
+        moved.write_bytes(b'one')
+        with patch.object(sys, 'argv', argv + flags[2:] + ['--firmware', f'neogeo.zip={moved}']):
+            self.assertEqual(campaign.main(), 0)
+
+    def test_invalid_firmware_rejected_before_research_or_pin(self):
+        bios = self.args.core
+        empty = self.manifest.parent / 'empty'
+        empty.touch()
+        for bad in ('invalid', 'bios=', f'../escape={bios}', f'CON.bin={bios}', f'BIOS={bios}',
+                    f'name.={bios}', f'empty={empty}', f'directory={self.output}'):
+            self.args.firmware = [f'bios={bios}', bad]
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'firmware'):
+                campaign.run(self.args)
+        self.assertFalse((self.output / 'campaign.json').exists())
 
     def test_planner_goal_requires_sustained_play_to_the_last_frame(self):
         self.args.planner_every = 4

@@ -247,6 +247,7 @@ to the playtest campaign. Use the same procedure for these libraries:
 | `sms` | `tools/sms-playtests.json` | `--extension .sms --count 60` |
 | `gg` | `tools/gg-playtests.json` | `--extension .gg --extension .sms --count 60` |
 | `sg1000` | `tools/sg1000-playtests.json` | `--extension .sg --skip-sf7000 --count 40` |
+| `segapico` | No selection or play queue | `--extension .md --boot-only` |
 
 `--bundles` also accepts `Title/Title.md` (optionally `.zst`) with an optional
 `Title (Lock-on).bin` companion. Only the primary cartridge is tested.
@@ -272,7 +273,10 @@ changes this). `record` requires two matching cold runs before saving the
 input and ordered video, audio, AV and shutdown fingerprints in `boots/ID/`.
 Repeat to resume; changed pins block rather than overwrite. Pass reference
 settings with `lab:library --option KEY=VALUE` and candidate settings with
-`boot check --candidate-option KEY=VALUE`. No external firmware is staged.
+`boot check --candidate-option KEY=VALUE`. When a system needs firmware,
+add the [suite firmware pins](suites.md#pin-firmware) to `boot.json` and pass
+matching `--firmware NAME=FILE` arguments to both `boot record` and `boot check`.
+Changing firmware invalidates a cached boot just like changing the cartridge.
 `check` runs only the candidate. Use `--case ID` to isolate a failure. Exit 0
 means all selected cases matched, 1 means a difference (first frame reported),
 2 means blocked or invalid, even if other cases differed. A match against an
@@ -366,9 +370,13 @@ silently switch decision services. Even unrelated edits to that file require a
 new trial. Prefer a dedicated file containing only the decision URL.
 
 - `--system` accepts `nes`, `snes`, `gb`, `gbc`, `gba`, `genesis`, `sms`, `gg`,
-  `sg1000` or `dc`. On the Sega two-button pad, 1 maps to `b` and 2 to `a`.
+  `sg1000`, `ng`, `psx` or `dc`. Neo Geo MVS uses `select!` to insert a coin;
+  PlayStation defaults to one digital pad unless you specify controllers.
+  On the Sega two-button pad, 1 maps to `b` and 2 to `a`.
   Only Game Gear exposes Start; avoid console Pause on SMS and SG-1000. Repeat `--option`
-  and `--controller` for core settings and controller assignments. `--mode`
+  and `--controller` for core settings and controller assignments. Repeat
+  `--firmware NAME=FILE` for trusted BIOS files. The campaign checksums private
+  snapshots for resume and uses them for play and replay review. `--mode`
   defaults to `live`; `auto` and `replay` use previews instead. Set `--hold`
   to 3–60 frames; campaigns always offer fresh button presses.
 - Guide research uses the selected system's standard controller map, not a

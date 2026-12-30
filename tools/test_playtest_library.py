@@ -126,6 +126,16 @@ class LibraryTests(unittest.TestCase):
             path.unlink()
         self.assertFalse(self.output.exists())
 
+    def test_zero_picks_means_a_boot_only_library_not_an_empty_play_queue(self):
+        self.assertEqual(library.prepare(self.games, '.nes', [], 0, 600, [], self.output), 4)
+        self.assertFalse((self.output / 'games.json').exists())
+        boot = json.loads((self.output / 'boot.json').read_text())
+        self.assertCountEqual([Path(row['content']) for row in boot['cases']], self.games.resolve().iterdir())
+        empty = self.games.parent / 'empty'
+        empty.mkdir()
+        with self.assertRaises(ValueError):
+            library.prepare(empty, '.nes', [], 0, 600, [], empty / 'out')
+
     def test_cannot_overwrite_a_campaign(self):
         self.split()
         with self.assertRaises(FileExistsError):

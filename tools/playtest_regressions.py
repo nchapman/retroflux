@@ -46,18 +46,21 @@ def portable(plan, gameplay, bundles=False):
 
 
 def validate_split(gameplay, boot):
-    rows = gameplay['cases'] + boot['cases']
-    if not gameplay['cases'] or not boot['cases']:
-        raise ValueError('expected gameplay and boot cases')
+    rows = ([] if gameplay is None else gameplay['cases']) + boot['cases']
+    if (gameplay is not None and not gameplay['cases']) or not boot['cases']:
+        raise ValueError('expected nonempty plans')
     if len({r['id'].casefold() for r in rows}) != len(rows):
         raise ValueError('duplicate id in library split')
     if len({Path(r['content']).name.casefold() for r in rows}) != len(rows):
         raise ValueError('duplicate content in library split')
-    if gameplay['reference_options'] != boot['reference_options']:
-        raise ValueError('inconsistent reference options')
+    if gameplay is not None:
+        if gameplay['reference_options'] != boot['reference_options']:
+            raise ValueError('inconsistent reference options')
+        if gameplay.get('firmware', {}) != boot.get('firmware', {}):
+            raise ValueError('inconsistent firmware pins')
 
 
-def promote(source, output, bundles=False):
+def promote_gameplay(source, output, boot, bundles):
     lock = read(source / 'lock.json')
     plan = read(source / 'plan.json')
     # Lab expands defaults when freezing. Require each supplied field to match.
@@ -67,7 +70,6 @@ def promote(source, output, bundles=False):
                    for k, v in row.items())):
         raise ValueError('working plan differs from frozen gameplay')
     gameplay = portable(plan, True, bundles=bundles)
-    boot = portable(read(source / 'boot.json'), False, bundles=bundles)
     validate_split(gameplay, boot)
     report = read(source / 'inspect.json')
     ids = {r['id'] for r in gameplay['cases']}
@@ -93,6 +95,19 @@ def promote(source, output, bundles=False):
             raise ValueError(f'{name}: recording differs from frozen gameplay')
         baseline['recordings_sha256'][name] = checksum(dest)
 
+    write_json(output / 'gameplay.json', gameplay)
+    return baseline
+
+
+def promote(source, output, bundles=False, boot_only=False):
+    boot = portable(read(source / 'boot.json'), False, bundles=bundles)
+    if boot_only:
+        if (source / 'plan.json').exists() or (source / 'lock.json').exists():
+            raise ValueError('boot-only promotion cannot discard gameplay')
+        validate_split(None, boot)
+        baseline = dict(version=1, action='boot-only')
+    else:
+        baseline = promote_gameplay(source, output, boot, bundles)
     record = read(source / 'record.json')
     pins = baseline['boot_checksums'] = {}
     for row in boot['cases']:
@@ -104,29 +119,40 @@ def promote(source, output, bundles=False):
             continue
         local = read(path)
         pin = local['baseline']
+        baseline.setdefault('reference_blake3', pin['reference_blake3'])
         if (status != 'pass' or pin['id'] != name or pin['expected']['frames'] != boot['frames']
                 or pin['reference_blake3'] != baseline['reference_blake3']
+                or pin.get('firmware', {}) != boot.get('firmware', {})
                 or pin['reference_options'] != boot['reference_options']):
             raise ValueError(f'{name}: boot lock differs from campaign')
         pins[name] = local['checksum']
-    write_json(output / 'gameplay.json', gameplay)
+    if 'reference_blake3' not in baseline:
+        raise ValueError('boot-only suite needs at least one reproducible pin')
     write_json(output / 'boot.json', boot)
     write_json(output / 'baseline.json', baseline)
 
 
-def restore(source, output, library, reference, jobs):
-    gameplay = read(source / 'gameplay.json')
+def restore(source, output, library, reference, jobs, firmware=()):
     boot = read(source / 'boot.json')
     baseline = read(source / 'baseline.json')
+    if baseline.get('action') == 'boot-only':
+        if (source / 'gameplay.json').exists() or 'reviewed' in baseline or not any(baseline['boot_checksums'].values()):
+            raise ValueError('invalid boot-only baseline')
+        gameplay = None
+        routes = []
+    else:
+        gameplay = read(source / 'gameplay.json')
+        routes = gameplay['cases']
+        ids = {r['id'] for r in routes}
+        if ids != set(baseline['reviewed']) or ids != set(baseline['recordings_sha256']):
+            raise ValueError('plans differ from approved case list')
     validate_split(gameplay, boot)
-    ids = {r['id'] for r in gameplay['cases']}
-    if (ids != set(baseline['reviewed']) or ids != set(baseline['recordings_sha256'])
-            or {r['id'] for r in boot['cases']} != set(baseline['boot_checksums'])):
+    if {r['id'] for r in boot['cases']} != set(baseline['boot_checksums']):
         raise ValueError('plans differ from approved case list')
-    if gameplay != portable(gameplay, True) or boot != portable(boot, False):
+    if (gameplay is not None and gameplay != portable(gameplay, True)) or boot != portable(boot, False):
         raise ValueError('expected portable cartridge paths')
     library = library.resolve(strict=True)
-    for row in gameplay['cases'] + boot['cases']:
+    for row in routes + boot['cases']:
         path = library / Path(row['content']).relative_to('roms')
         if path.parent.is_symlink() or path.is_symlink():
             raise ValueError('unexpected symlink in cartridge path')
@@ -135,15 +161,18 @@ def restore(source, output, library, reference, jobs):
             if bundle_cartridge(path.parent, [extension]) != path:
                 raise ValueError('expected exact bundle cartridge path')
     (output / 'roms').symlink_to(library, target_is_directory=True)
-    (output / 'recordings').mkdir()
-    for row in gameplay['cases']:
+    if routes:
+        (output / 'recordings').mkdir()
+    for row in routes:
         dest = output / row['recording']
         shutil.copyfile(source / row['recording'], dest)
         if checksum(dest) != baseline['recordings_sha256'][row['id']]:
             raise ValueError(f"{row['id']}: recording checksum mismatch")
-    write_json(output / 'gameplay.json', gameplay)
-    subprocess.run([LAB, 'suite', 'freeze', output / 'gameplay.json', '--reference', reference,
-                    '--review', source / 'baseline.json', '--output', output / 'lock.json'], check=True)
+    mappings = [arg for file in firmware for arg in ('--firmware', file)]
+    if gameplay is not None:
+        write_json(output / 'gameplay.json', gameplay)
+        subprocess.run([LAB, 'suite', 'freeze', output / 'gameplay.json', '--reference', reference,
+                        '--review', source / 'baseline.json', '--output', output / 'lock.json', *mappings], check=True)
 
     # Don't retry unsupported cartridges or silently turn them into new pins.
     pins = baseline['boot_checksums']
@@ -151,13 +180,13 @@ def restore(source, output, library, reference, jobs):
     plan = output / 'boot.json'
     if supported:
         write_json(plan, dict(boot, cases=supported))
-        subprocess.run([LAB, 'boot', 'record', plan, '--reference', reference, '-j', str(jobs)], check=True)
+        subprocess.run([LAB, 'boot', 'record', plan, '--reference', reference, '-j', str(jobs), *mappings], check=True)
         for row in supported:
             name = row['id']
             if read(output / 'boots' / name / 'lock.json')['checksum'] != pins[name]:
                 raise ValueError(f'{name}: boot checksum differs from approved baseline')
     write_json(plan, boot)
-    print(f"Restored {len(gameplay['cases'])} routes and {len(supported)} boots; "
+    print(f"Restored {len(routes)} routes and {len(supported)} boots; "
           f"{len(boot['cases']) - len(supported)} reference boots remain blocked.")
 
 
@@ -166,6 +195,7 @@ _USA = 'retroflux_genesis_region=usa'
 CANDIDATE_OPTIONS = {
     'nes': ('retroflux_nes_audio=reference',),
     'snes': (), 'gb': (), 'gbc': (), 'gba': (),
+    'segapico': ('retroflux_genesis_system=pico', 'retroflux_genesis_audio_filter=disabled'),
     'genesis': (_USA, 'retroflux_genesis_audio_filter=disabled'),
     'sms': (_USA, 'retroflux_genesis_sms_fm=disabled'),
     'gg': (_USA, 'retroflux_genesis_system=gg'),
@@ -188,15 +218,19 @@ def boot_groups(system, plan):
     return groups
 
 
-def compare(work, system, reference, candidate, jobs):
+def compare(work, system, reference, candidate, jobs, firmware=()):
     source = Path(__file__).resolve().parents[1] / 'regressions' / system
     boot = read(work / 'boot.json')
-    if boot != read(source / 'boot.json') or read(work / 'gameplay.json') != read(source / 'gameplay.json'):
+    play = read(source / 'baseline.json').get('action') != 'boot-only'
+    if (boot != read(source / 'boot.json') or (work / 'gameplay.json').exists() != play
+            or (play and read(work / 'gameplay.json') != read(source / 'gameplay.json'))):
         raise ValueError('plans differ from the selected system; restore the current regression suite')
     reports = {}
 
     def run(label, command, options):
         args = [LAB, *command, '--candidate', candidate, '-j', str(jobs), '--json']
+        for file in firmware:
+            args.extend(['--firmware', file])
         for value in options:
             args.extend(['--candidate-option', value])
         result = subprocess.run(args, stdout=subprocess.PIPE)
@@ -206,7 +240,8 @@ def compare(work, system, reference, candidate, jobs):
         reports[label] = report
 
     groups = boot_groups(system, boot)
-    run('gameplay', ['suite', 'run', work / 'lock.json', '--reference', reference], CANDIDATE_OPTIONS[system])
+    if play:
+        run('gameplay', ['suite', 'run', work / 'lock.json', '--reference', reference], CANDIDATE_OPTIONS[system])
     for label, options, plan in groups:
         if plan is boot:
             run(label, ['boot', 'check', work / 'boot.json'], options)
@@ -224,6 +259,7 @@ def main():
     actions = parser.add_subparsers(dest='action', required=True)
     restore_cmd = actions.add_parser('restore')
     promote_cmd = actions.add_parser('promote')
+    promote_cmd.add_argument('--boot-only', action='store_true', help='publish boot pins without a gameplay suite')
     promote_cmd.add_argument('--bundles', action='store_true', help='preserve title/title.ext bundles')
     for sub in (promote_cmd, restore_cmd):
         sub.add_argument('source', type=Path)
@@ -235,13 +271,15 @@ def main():
     compare_cmd.add_argument('--candidate', type=Path, required=True, help='trusted port libretro core')
     compare_cmd.add_argument('--json', action='store_true', help='include the full Lab reports')
     for sub in (restore_cmd, compare_cmd):
+        sub.add_argument('--firmware', action='append', default=[], metavar='NAME=FILE',
+                         help='trusted firmware matching the public pins (repeatable)')
         sub.add_argument('--reference', type=Path, required=True, help='trusted pinned libretro core')
         sub.add_argument('-j', '--jobs', type=int, default=6, help='parallel workers (1–32)')
     args = parser.parse_args()
     os.umask(0o077)
     try:
         if args.action == 'compare':
-            reports = compare(args.work, args.system, args.reference, args.candidate, args.jobs)
+            reports = compare(args.work, args.system, args.reference, args.candidate, args.jobs, args.firmware)
             if args.json:
                 print(json.dumps(reports))
             else:
@@ -255,9 +293,9 @@ def main():
             out = Path(temp) / 'corpus'
             out.mkdir()
             if args.action == 'promote':
-                promote(args.source, out, bundles=args.bundles)
+                promote(args.source, out, bundles=args.bundles, boot_only=args.boot_only)
             else:
-                restore(args.source, out, args.library, args.reference, args.jobs)
+                restore(args.source, out, args.library, args.reference, args.jobs, args.firmware)
             out.rename(args.output)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         parser.error(str(error))

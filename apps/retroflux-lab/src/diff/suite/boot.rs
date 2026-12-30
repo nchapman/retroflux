@@ -12,12 +12,13 @@ use serde_json::json;
 
 use super::super::{Channel, Peer, peer::WorkerSettings};
 use super::{AppResult, Core, Pin, digest, evaluate::fingerprint, parent, run_cases};
-use crate::firmware::Firmware;
+use crate::firmware::{self, Firmware};
 
 pub(crate) fn command(reference: Arg, candidate: Arg, option: Arg) -> Command {
     let action = |name: &'static str, about: &'static str| {
         Command::new(name)
             .about(about)
+            .arg(firmware::argument())
             .arg(
                 Arg::new("plan")
                     .required(true)
@@ -65,6 +66,8 @@ struct Plan {
     frames: u64,
     #[serde(default)]
     reference_options: Vec<String>,
+    #[serde(default)]
+    firmware: firmware::Pins,
     cases: Vec<Case>,
 }
 
@@ -116,6 +119,9 @@ struct Baseline {
     id: String,
     reference_blake3: String,
     reference_options: Vec<String>,
+    // Preserve the checksum of version 1 locks recorded without firmware.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    firmware: firmware::Pins,
     // The file digest also works on resume without loading the core. The
     // replay ID in the pin separately covers the selected archive member.
     content_blake3: String,
@@ -292,6 +298,7 @@ impl Batch<'_> {
                 id: case.id.clone(),
                 reference_blake3: hash.clone(),
                 reference_options: self.plan.reference_options.clone(),
+                firmware: self.core.firmware.pins.clone(),
                 content_blake3: content_hash,
                 recording_blake3: digest(&input).map_err(|_| "cannot read new recording")?,
                 expected,
@@ -316,6 +323,9 @@ impl Batch<'_> {
             return Err("missing or invalid boot directory".into());
         }
         let baseline = Baseline::load(&dir)?;
+        if baseline.firmware != self.core.firmware.pins {
+            return Err("boot firmware differs from lock".into());
+        }
         if baseline.id != case.id
             || baseline.expected.frames != self.plan.frames
             || baseline.reference_options != self.plan.reference_options
@@ -363,6 +373,7 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<u8> {
     if boots.is_symlink() {
         return Err("expected a private boots directory, not a symlink".into());
     }
+    let firmware = Firmware::suite(args, None, &plan.firmware)?;
     let candidate_options: Vec<String>;
     let (path, options, reference_hash) = if action == "record" {
         let path = args.get_one::<PathBuf>("reference").unwrap();
@@ -387,7 +398,6 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<u8> {
             None,
         )
     };
-    let firmware = Firmware::verified(&Default::default(), &Default::default())?;
     let batch = Batch {
         root,
         plan: &plan,
@@ -423,13 +433,17 @@ pub(crate) fn run(args: &ArgMatches) -> AppResult<u8> {
         0
     };
     if args.get_flag("json") {
-        let report = json!({
+        let mut report = json!({
             "version": 1, "action": action, "frames": plan.frames,
             "selected": cases.len(), "total": plan.cases.len(), "cases": cases,
             "passed": passed, "failed": failed, "blocked": blocked, "exit_code": code,
         });
+        if !firmware.pins.is_empty() {
+            report["firmware"] = json!(firmware.pins);
+        }
         println!("{report}");
     } else {
+        firmware::print(&firmware.pins);
         for (id, row) in cases {
             let frame = row
                 .frame

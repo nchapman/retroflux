@@ -12,6 +12,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 
 import playtest_openrouter as router
@@ -23,6 +24,33 @@ from playtest_sheet import make_sheet
 def checksum(path):
     with path.open('rb') as src:
         return hashlib.file_digest(src, 'sha256').hexdigest()
+
+
+def snapshot_firmware(mappings, directory):
+    # Match Lab firmware.rs and SDK valid_firmware_name before any paid research.
+    # All games and review workers must see the very bytes we pin, even on long runs.
+    remaining = 64 * 1024 * 1024
+    seen = set()
+    files = []
+    for mapping in mappings:
+        name, _, source = mapping.partition('=')
+        if (not source or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,254}', name)
+                or name.endswith('.') or name.lower() in seen
+                or re.fullmatch(r'CON|PRN|AUX|NUL|(?:COM|LPT)[1-9]', name.split('.')[0].upper())):
+            raise ValueError('expected --firmware NAME=FILE with distinct simple ASCII filenames')
+        seen.add(name.lower())
+        path = Path(source)
+        if not path.is_file() or not 0 < (size := path.stat().st_size) <= remaining:
+            raise ValueError(f'{name}: expected nonempty firmware file (64 MiB total limit)')
+        with path.open('rb') as src:
+            data = src.read(size + 1)
+        if len(data) != size:
+            raise ValueError(f'{name}: firmware size changed while reading')
+        remaining -= size
+        snapshot = directory / name
+        snapshot.write_bytes(data)
+        files.append(snapshot)
+    return files
 
 
 def cases(path):
@@ -73,6 +101,10 @@ def play_command(args, case, directory, guide, env_file=None):
         cmd.extend(['--preview', args.mode, '--preview-grid'])
     for choice in controls(guide, args.system):
         cmd.extend(['--choice', choice])
+    for file in args.firmware_files:
+        cmd.extend(['--firmware', f'{file.name}={file}'])
+    if args.system == 'psx' and not args.controller:
+        cmd.append('--single-pad')
     for option in args.option:
         cmd.extend(['--set-option', option])
     for controller in args.controller:
@@ -143,7 +175,7 @@ def capture(args, case, directory, entry, result):
     result.update(recording=recording.name, frames=info['frames'], checksum=info['checksum'],
                   replay='matched' if recording == route else 'divergent')
     make_sheet(args.lab, args.core, case['content'], recording, args.option,
-               args.controller, directory / 'review.png')
+               args.controller, directory / 'review.png', firmware=args.firmware_files)
     result['status'] = 'review'
 
 
@@ -211,6 +243,12 @@ def approve(args, pilot):
 
 
 def run(args):
+    with tempfile.TemporaryDirectory() as work:
+        args.firmware_files = snapshot_firmware(args.firmware, Path(work))
+        return run_campaign(args)
+
+
+def run_campaign(args):
     if args.gemini_recovery and not args.openrouter:
         raise ValueError('--gemini-recovery requires --openrouter')
     if (args.gemini_recovery or args.planner_rewind) and not args.planner_every:
@@ -230,6 +268,10 @@ def run(args):
                   controllers=args.controller, decisions=args.decisions, hold=args.hold,
                   core=args.core_sha256, lab=checksum(args.lab), manifest=checksum(args.manifest),
                   overrides={r['id']: checksum(r['guide']) for r in rows if 'guide' in r})
+    if args.firmware_files:
+        config['firmware'] = {file.name: checksum(file) for file in args.firmware_files}
+    if args.system == 'psx' and not args.controller:
+        config['single_pad'] = True
     if args.planner_every:
         config.update(planner_every=args.planner_every, planner_goal='sustained-v1')
     if args.openrouter:
@@ -283,6 +325,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True, help='private campaign directory')
     parser.add_argument('--cache', type=Path, default=Path('.retroflux/guides'))
     parser.add_argument('--mode', choices=['live', 'auto', 'replay'], default='live')
+    parser.add_argument('--firmware', action='append', default=[], metavar='NAME=FILE',
+                        help='map a system filename to a trusted local file (repeatable; pinned by SHA-256)')
     parser.add_argument('--option', action='append', default=[])
     parser.add_argument('--controller', action='append', default=[])
     parser.add_argument('--jobs', type=int, choices=range(1, 33), default=1, metavar='N',

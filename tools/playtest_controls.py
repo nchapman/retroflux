@@ -23,9 +23,20 @@ _BUTTONS = {
     "gg": _SEGA_PAD,
     "sg1000": _SEGA_PAD,
     "genesis": {"A": "y", "B": "b", "C": "a"},  # default three-button pad
+    # FBNeo 88e7f4a5 retro_input.cpp (Classic), Beetle PSX 0e58788 input.c (digital).
+    "ng": {"A": "b", "B": "a", "C": "y", "D": "x"},
+    "psx": {"Cross": "b", "Circle": "a", "Square": "y", "Triangle": "x",
+            "L1": "l", "R1": "r", "L2": "l2", "R2": "r2", "Select": "select"},
     "dc": {"A": "b", "B": "a", "X": "y", "Y": "x", "L": "l2", "R": "r2"},
 }
 SYSTEMS = tuple(_BUTTONS)
+_START_HINTS = {
+    "dc": "Dreamcast A (b!) usually confirms menu selections; Dreamcast B (a!) usually cancels. "
+          "If a! goes back, use b! instead.",
+    "ng": "Neo Geo MVS arcade P1: select! inserts one coin if no credit. Use start! at PUSH P1 START. "
+          "Do not insert more coins during tutorials or play.",
+    "psx": "PlayStation P1 digital pad: wait through BIOS startup. Use b! for Cross and a! for Circle.",
+}
 _DIRECTIONS = ("left", "right", "up", "down")
 _MAX_CHOICES = 8  # Lab playtest --choice includes idle and chords in this limit.
 _TEXT = ("game", "system", "start", "objective")
@@ -39,7 +50,10 @@ def _boot(system):
         return ["idle", "b!", "a!"]
     if system == "gg":
         return ["idle", "start!", "b!", "a!"]
-    confirm = _BUTTONS[system]["C" if system == "genesis" else "A"]
+    if system == "ng":
+        return ["idle", "start!", "b!", "select!"]
+    label = {"genesis": "C", "psx": "Cross"}.get(system, "A")
+    confirm = _BUTTONS[system][label]
     return ["idle", "start!", confirm + "!"]
 
 
@@ -55,6 +69,10 @@ def guide_prompt(game: str, system: str) -> str:
     start = ("No Start button. Use b! or a! to begin; never press Pause."
              if system in _PAUSE_ONLY else "Start=start!.")
     alone = "idle" if system in _PAUSE_ONLY else "idle and start!"
+    if system in _START_HINTS:
+        start += " " + _START_HINTS[system]
+    if system == "ng":
+        alone = "idle, start! and select!"
     stick = (" For analog movement use lx or ly with a nonzero integer -32768..32767; "
              "negative is left/up. Example: lx=-24000+r2." if system == "dc" else "")
     return f"""Write a short JSON guide for this exact version. Copy these identifiers unchanged:
@@ -99,6 +117,8 @@ def guide_schema(system=None) -> dict:
 def _action_key(action, system):
     """Restrict Lab's grammar to one pad and identify reordered equivalent chords."""
     if action == "idle" or (action == "start!" and system not in _PAUSE_ONLY):
+        return (action,)
+    if system == "ng" and action == "select!":
         return (action,)
     terms = action.split("+")
     if len(terms) > 4:
@@ -174,6 +194,8 @@ def goal(guide: dict, system: str) -> str:
     choices = controls(guide, system)
     start = ("Use b! or a! to begin; never pause." if system in _PAUSE_ONLY
              else "Use start! only outside gameplay; never pause.")
+    if system in _START_HINTS:
+        start = _START_HINTS[system] + " " + start
     return " ".join([
         f"Play {guide['game']} ({system}). Reach interactive gameplay and stay alive as long as possible.",
         "Choose safe moves to demonstrate control, not to win. Don't just wait.",

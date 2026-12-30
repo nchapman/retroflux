@@ -69,6 +69,7 @@ fn parallel_neutral_recording_resume_and_first_candidate_difference() {
     }
     let lock = fs::read(path.join("lock.json")).unwrap();
     let baseline: Value = serde_json::from_slice(&lock).unwrap();
+    assert!(baseline["baseline"].get("firmware").is_none());
     assert_eq!(
         baseline["baseline"]["expected"]["observations"]
             .as_array()
@@ -208,5 +209,97 @@ fn invalid_ids_and_selection_cannot_create_outputs() {
         }
         assert_eq!(cmd.output().unwrap().status.code(), Some(2));
         assert!(!dir.0.join("boots").exists());
+    }
+}
+
+#[test]
+fn firmware_is_verified_before_record_resume_and_candidate_replay() {
+    let dir = TestDir::new("boot");
+    let root = &dir.0;
+    let core = build_core("retroflux-test-core");
+    let source = root.join("private=source");
+    let mapping = ["--firmware", "gba_bios.bin=private=source"];
+    let bytes = [7; 16 * 1024];
+    let pins =
+        json!({"gba_bios.bin":{"size":bytes.len(),"blake3":blake3::hash(&bytes).to_string()}});
+    fs::write(root.join("game.diag"), b"test\0data").unwrap();
+    plan(
+        root,
+        json!({"version":1,"frames":3,"firmware":pins,"cases":[{"id":"one","content":"game.diag"}]}),
+    );
+    let command = |action| {
+        let mut cmd = boot(root, action, &core);
+        cmd.env("RETROFLUX_SCENARIO", "firmware");
+        cmd
+    };
+    let reject = |cmd: &mut Command, reason: &str| {
+        let output = cmd.output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert!(!error.contains("private=source"));
+    };
+    let lock = root.join("boots/one/lock.json");
+    for (action, detail) in [
+        ("record", "recorded"),
+        ("record", "cached"),
+        ("check", "matched"),
+    ] {
+        reject(&mut command(action), "missing firmware mapping");
+        fs::write(&source, [8; 16 * 1024]).unwrap();
+        reject(command(action).args(mapping), "differs from the suite pin");
+        fs::write(&source, bytes).unwrap();
+        reject(
+            command(action)
+                .args(mapping)
+                .args(["--firmware", "extra.bin=private=source"]),
+            "not pinned",
+        );
+        assert_eq!(lock.exists(), detail != "recorded");
+        let report = run(command(action).args(mapping), 0);
+        assert_eq!(report["firmware"], pins);
+        assert!(!report.to_string().contains("private=source"));
+        assert_eq!(report["cases"]["one"]["detail"], detail);
+    }
+    let text = fs::read_to_string(lock).unwrap();
+    assert!(!text.contains("private=source"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["baseline"]["firmware"],
+        pins
+    );
+}
+
+#[test]
+fn boot_lock_binds_all_pins_even_when_the_core_ignores_firmware() {
+    let dir = TestDir::new("boot");
+    let root = &dir.0;
+    let core = build_core("retroflux-pulse-libretro");
+    fs::write(root.join("a.pulse"), [1]).unwrap();
+    fs::write(root.join("source"), [7]).unwrap();
+    let mapping = ["--firmware", "a.bin=source", "--firmware", "b.bin=source"];
+    let pin = json!({"size":1,"blake3":blake3::hash(&[7]).to_string()});
+    let mut manifest = json!({"version":1,"frames":2,"cases":[{"id":"one","content":"a.pulse"}],"firmware":{"a.bin":pin,"b.bin":pin}});
+    plan(root, manifest.clone());
+    run(boot(root, "record", &core).args(mapping), 0);
+    run(boot(root, "check", &core).args(mapping), 0);
+    let path = root.join("boots/one/lock.json");
+    let mut lock: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["firmware"] = json!({});
+    plan(root, manifest);
+    for action in ["record", "check"] {
+        let report = run(&mut boot(root, action, &core), 2);
+        assert_eq!(
+            report["cases"]["one"]["detail"],
+            "boot firmware differs from lock"
+        );
+    }
+    lock["baseline"].as_object_mut().unwrap().remove("firmware");
+    fs::write(path, lock.to_string()).unwrap();
+    for action in ["record", "check"] {
+        let report = run(&mut boot(root, action, &core), 2);
+        assert_eq!(
+            report["cases"]["one"]["detail"],
+            "boot lock integrity check failed"
+        );
     }
 }

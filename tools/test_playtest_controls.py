@@ -54,6 +54,34 @@ class GuideTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             goal(guide(), "dc")
 
+    def test_mvs_reserves_coin_and_start_without_allowing_coin_chords(self):
+        sample = guide('ng', ['right+b', 'right+a!', 'right', 'x+y', 'left'])
+        expected = ['idle', 'start!', 'b!', 'select!', 'right+b', 'right+a!', 'right', 'x+y']
+        self.assertEqual(controls(sample, 'ng'), expected)
+        validate_guide(guide('ng', expected))
+        self.assertIn('A=b, B=a, C=y, D=x', guide_prompt('Example', 'ng'))
+        for text in (guide_prompt('Example', 'ng'), goal(sample, 'ng')):
+            self.assertIn('Neo Geo MVS', text)
+            self.assertIn('select! inserts one coin', text)
+            self.assertIn('PUSH P1 START', text)
+        startup = guide_schema('ng')['properties']['startup_actions']
+        self.assertEqual(startup['maxItems'], 4)
+        self.assertEqual(startup['items']['enum'], ['left', 'right', 'up', 'down', 'a!', 'y!', 'x!'])
+        for bad in ('select!+b', 'select', 'coin', 'l', 'r', 'p2:b', 'lx=1'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_guide(guide('ng', ['right', bad]))
+
+    def test_playstation_digital_pad_reserves_cross_and_can_add_circle(self):
+        sample = dict(guide('psx', ['up+b!', 'up+y', 'l+r2', 'x+l2+r']), startup_actions=['a!'])
+        self.assertEqual(controls(sample, 'psx'), ['idle', 'start!', 'b!', 'a!', *sample['recommended_actions']])
+        prompt = guide_prompt('Example', 'psx')
+        self.assertIn('Cross=b, Circle=a, Square=y, Triangle=x', prompt)
+        self.assertIn('L1=l, R1=r, L2=l2, R2=r2, Select=select', prompt)
+        self.assertIn('PlayStation P1 digital pad', goal(sample, 'psx'))
+        for bad in ('l3', 'r3', 'lx=123', 'ry=1', 'cross', 'p2:a'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_guide(guide('psx', ['up', bad]))
+
     def test_sega_two_button_pads_reserve_both_buttons_and_only_gg_start(self):
         for system in ("sms", "sg1000", "gg"):
             with self.subTest(system=system):
@@ -90,6 +118,11 @@ class GuideTests(unittest.TestCase):
                     "up+left+select+a+b", "a" * 49):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 controls(guide(actions=["up", "down", "left", "right", "b", "b!", "a", bad]), "nes")
+
+    def test_dreamcast_menu_hints_use_lab_not_physical_labels(self):
+        for text in (guide_prompt('Example', 'dc'), goal(guide('dc'), 'dc')):
+            self.assertIn('Dreamcast A (b!)', text)
+            self.assertIn('Dreamcast B (a!)', text)
 
     def test_dc_stick_range_and_per_system_buttons(self):
         validate_guide(guide("dc", ["ly=-32768+lx=32767+l2", "y~"]))

@@ -18,6 +18,15 @@ class RegressionTests(unittest.TestCase):
         for system in regressions.CANDIDATE_OPTIONS:
             with self.subTest(system=system):
                 source = ROOT / 'regressions' / system
+                if system == 'segapico':
+                    pins = regressions.read(source / 'baseline.json')
+                    boot = regressions.read(source / 'boot.json')
+                    self.assertEqual(pins['action'], 'boot-only')
+                    self.assertFalse((source / 'gameplay.json').exists())
+                    self.assertEqual(boot, regressions.portable(boot, False))
+                    self.assertEqual(len(boot['cases']), 327)
+                    self.assertEqual(set(pins['boot_checksums']), {r['id'] for r in boot['cases']})
+                    continue
                 picks = regressions.read(ROOT / 'tools' / f'{system}-playtests.json')
                 gameplay = regressions.read(source / 'gameplay.json')
                 boot = regressions.read(source / 'boot.json')
@@ -36,6 +45,53 @@ class RegressionTests(unittest.TestCase):
                     hashes[row['id']] = regressions.checksum(source / row['recording'])
                 self.assertEqual(hashes, pins['recordings_sha256'])
                 self.assertEqual(len(set(hashes.values())), len(picks))
+
+    def test_boot_only_promotion_and_restore_never_launch_gameplay(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, dest = root / 'source', root / 'published'
+            work, library = root / 'work', root / 'library'
+            for path in (source, dest, work, library):
+                path.mkdir()
+            (library / 'Title.md').touch()
+            plan = dict(version=1, reference_options=[], frames=600,
+                        cases=[dict(id='one', content='/private/Title.md')])
+            regressions.write_json(source / 'boot.json', plan)
+            regressions.write_json(source / 'record.json', dict(cases={'one': dict(status='pass')}))
+            lock = dict(checksum='abc', baseline=dict(id='one', expected=dict(frames=600),
+                        reference_blake3='pin', reference_options=[]))
+            for path in (source, work):
+                (path / 'boots/one').mkdir(parents=True)
+                regressions.write_json(path / 'boots/one/lock.json', lock)
+            regressions.promote(source, dest, boot_only=True)
+            self.assertEqual({p.name for p in dest.iterdir()}, {'boot.json', 'baseline.json'})
+            with patch.object(regressions.subprocess, 'run') as run:
+                regressions.restore(dest, work, library, 'ref', 2)
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0][1:3], ['boot', 'record'])
+            self.assertFalse((work / 'lock.json').exists())
+            self.assertTrue((work / 'roms/Title.md').samefile(library / 'Title.md'))
+            self.assertEqual(regressions.read(dest / 'baseline.json')['reference_blake3'], 'pin')
+
+    def test_boot_only_compare_passes_firmware_and_skips_the_gameplay_lock(self):
+        work = ROOT / 'regressions' / 'segapico'
+        result = CompletedProcess([], 0, stdout=b'{"exit_code":0}')
+        with patch.object(regressions.subprocess, 'run', return_value=result) as run:
+            reports = regressions.compare(work, 'segapico', 'ref', 'candidate', 3, ['example.bin=file'])
+        run.assert_called_once()
+        args = run.call_args.args[0]
+        self.assertEqual(args[1:3], ['boot', 'check'])
+        self.assertEqual(args[args.index('--firmware') + 1], 'example.bin=file')
+        self.assertIn('retroflux_genesis_system=pico', args)
+        self.assertEqual(list(reports), ['boot'])
+
+    def test_split_requires_the_same_firmware_for_boot_and_gameplay(self):
+        play = dict(reference_options=[], firmware={'bios': {'size': 1}},
+                    cases=[dict(id='play', content='roms/game.chd')])
+        boot = dict(reference_options=[], cases=[dict(id='boot', content='roms/other.chd')])
+        with self.assertRaisesRegex(ValueError, 'firmware'):
+            regressions.validate_split(play, boot)
+        regressions.validate_split(play, dict(boot, firmware=play['firmware']))
 
     def test_game_gear_boot_modes_partition_the_library_without_changing_pins(self):
         gg = dict(id='handheld', content='roms/one.gg.zst')

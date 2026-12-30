@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import shutil
 import socket
 import struct
 import subprocess
@@ -121,11 +122,15 @@ def _save(output, rows):
 
 
 @contextmanager
-def _worker(lab, core, content, options, controllers, single_pad):
+def _worker(lab, core, content, options, controllers, single_pad, firmware):
     local, remote = socket.socketpair()
     with local, remote, tempfile.TemporaryDirectory() as work:
         local.settimeout(TIMEOUT)
-        (Path(work) / 'system').mkdir()
+        # diff-worker takes an isolated system directory, not --firmware flags.
+        system = Path(work) / 'system'
+        system.mkdir()
+        for file in firmware:
+            shutil.copyfile(file, system / file.name)
         command = [lab, 'diff-worker', '--core', core, '--recording', '--work', work,
                    '--compare', 'video,audio,av']
         if single_pad:
@@ -152,7 +157,7 @@ def _worker(lab, core, content, options, controllers, single_pad):
 
 
 def make_sheet(lab: Path, core: Path, content: Path, recording: Path, options: list[str],
-               controllers: list[str], output: Path) -> None:
+               controllers: list[str], output: Path, *, firmware=()) -> None:
     """Replay from power-on. Labels are one-based frame numbers (orange: no video yet)."""
     if output.suffix.lower() != '.png':
         raise ValueError('expected a .png contact sheet')
@@ -167,7 +172,7 @@ def make_sheet(lab: Path, core: Path, content: Path, recording: Path, options: l
     stride = (last + MAX_SAMPLES - 1) // MAX_SAMPLES
     count = (last + stride - 1) // stride
     rows = [bytearray(1 + 3 * min(count, 8) * CELL_W) for _ in range((count + 7) // 8 * CELL_H)]
-    with _worker(lab, core, content, options, controllers, info['single_pad']) as (local, stream):
+    with _worker(lab, core, content, options, controllers, info['single_pad'], firmware) as (local, stream):
         if _read(stream, 32).hex() != info['content_id']:
             raise ValueError('recording content ID does not match Lab worker')
         _summary(stream, 0)

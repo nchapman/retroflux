@@ -1,9 +1,9 @@
 # Shared cartridge regressions
 
-Use a Git checkout of Retroflux, not a release archive. Each system under
-`regressions/` has fresh AI gameplay recordings, a plan with reviewed events,
-a 600-frame neutral boot plan for the rest of the library, and compact reference
-fingerprints. No model, previous workspace or emulator project checkout is
+Use a Git checkout of Retroflux, not a release archive. Under `regressions/`,
+we keep fresh AI gameplay recordings with reviewed events, neutral boot plans
+for the remaining titles, and compact reference fingerprints. A boot-only set
+has just `boot.json` and `baseline.json`; it makes no gameplay claim. No model, previous workspace or emulator project checkout is
 required. These are compatibility tests, not a requirement that a port already
 matches every game.
 
@@ -21,12 +21,14 @@ builds were macOS arm64:
 | snes | Snes9x 1.63 af870e0 | `f8176c8eb3df1a3bf7a537413e16f13d812227af4bfc8107f7868e427330293a` |
 | gb, gbc | Gambatte c0d68b5 | `fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1` |
 | gba | mGBA 26b7884 | `e2525c40c10715ac8d391a643e4b8002d3396d87093d928db91620c0f9aa93ed` |
-| genesis, sms, gg, sg1000 | Genesis Plus GX 51348f6 | `1bfec64f6fdd3bb7db35a5db148245054dac8afd14d51b6e282a09984c820afe` |
+| genesis, sms, gg, sg1000, segapico | Genesis Plus GX 51348f6 | `1bfec64f6fdd3bb7db35a5db148245054dac8afd14d51b6e282a09984c820afe` |
 
 The gameplay sets contain 100 titles apiece for NES, SNES, GB, GBC, GBA and
 Genesis, 60 apiece for Master System and Game Gear, and 40 for SG-1000.
 Preserve any `Title/Title.md` subdirectories listed in the Genesis plan. The
 SG-1000 set excludes the SF-7000 disk. Lock-on combinations are not tested.
+Sega Pico (`segapico`, not PICO-8) gets 327 neutral 600-frame boots only:
+the model player doesn't operate its pen or storybook pages.
 
 Restore once per system into a new directory. This links the library as `roms/`,
 copies the inputs and replays the reference to reconstruct private per-frame
@@ -41,8 +43,12 @@ mise run lab:regressions -- restore "regressions/$system" \
   --library "$LIBRARY" --reference "$REF" --output "$work" -j 6
 ```
 
-Rebuild the **candidate**, not the locks, as you fix the emulator. Run both
-suites offline with the port's comparison options. Add `--json` for full Lab
+If the plans list `firmware`, pass each `--firmware NAME=FILE` to both
+`restore` and `compare`. Lab checks the file size and BLAKE3 against the pins
+before starting workers. Do not put firmware or local paths in the plans.
+
+Rebuild the **candidate**, not the locks, as you fix the emulator. Run the
+available suites offline with the port's comparison options. Add `--json` for full Lab
 reports, including the first difference in each failing case.
 
 ```sh
@@ -51,8 +57,9 @@ mise run lab:regressions -- compare "$work" --system "$system" \
 ```
 
 The wrapper uses the NES reference mixer and defaults for SNES and Nintendo
-handhelds. Sega comparisons force USA, disable the Genesis audio filter or
-SMS/SG-1000 FM, and select the appropriate hardware. Game Gear boots run in
+handhelds. Sega cartridge comparisons force USA except on Pico, which uses
+automatic region selection. They disable the Genesis/Pico audio filter or
+SMS/SG-1000 FM and select the appropriate hardware. Game Gear boots run in
 two groups: native `.gg` and `.sms` compatibility (`gg-sms`). For one case,
 use Lab directly with the corresponding [candidate options](../tools/playtest_regressions.py).
 For example, for NES:
@@ -83,7 +90,9 @@ existing candidate failure as the expected output.
    `boots/` and the final `boot record --json` report as `record.json`.
 3. Confirm the inputs and annotations can be shared. Check for names, passwords
    and private paths. Promote to a **new** directory and review the diff. Add
-   `--bundles` to preserve same-title cartridge directories on Genesis:
+   `--bundles` to preserve same-title cartridge directories on Genesis. For
+   `--boot-only`, supply just `boot.json`, `boots/` and `record.json` and
+   omit all gameplay files:
 
    ```sh
    mise run lab:regressions -- promote "$PRIVATE_CORPUS" --output "regressions/$system"
