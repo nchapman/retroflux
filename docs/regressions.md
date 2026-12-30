@@ -1,15 +1,15 @@
 # Shared cartridge regressions
 
 Use a Git checkout of Retroflux, not a release archive. Each system under
-`regressions/` (NES, SNES, Game Boy and Game Boy Color) has 100 fresh AI gameplay
-recordings, a plan with reviewed events, a 600-frame neutral boot plan for the
-rest of the library, and compact reference fingerprints. No model, previous
-workspace or emulator project checkout is required. These are compatibility
-tests, not a requirement that a port already matches every game.
+`regressions/` has fresh AI gameplay recordings, a plan with reviewed events,
+a 600-frame neutral boot plan for the rest of the library, and compact reference
+fingerprints. No model, previous workspace or emulator project checkout is
+required. These are compatibility tests, not a requirement that a port already
+matches every game.
 
 ## Run against a port
 
-Use Unix, Python 3.11+, and trusted libretro builds. Set `LIBRARY` to the flat
+Use Unix, Python 3.11+, and trusted libretro builds. Set `LIBRARY` to the system
 directory with the exact filenames and editions in the plans (including `.zst`),
 `REF` to the pinned reference and `CANDIDATE` to the core under test. Reference
 fingerprints include the **binary**, not just its source revision. The original
@@ -20,6 +20,13 @@ builds were macOS arm64:
 | nes | FCEUmm (SVN) fb919fb | `f6a5441013fe5a807e8ad97273e3d980660f44aa632bd6af2079dfd392521fe8` |
 | snes | Snes9x 1.63 af870e0 | `f8176c8eb3df1a3bf7a537413e16f13d812227af4bfc8107f7868e427330293a` |
 | gb, gbc | Gambatte c0d68b5 | `fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1` |
+| gba | mGBA 26b7884 | `e2525c40c10715ac8d391a643e4b8002d3396d87093d928db91620c0f9aa93ed` |
+| genesis, sms, gg, sg1000 | Genesis Plus GX 51348f6 | `1bfec64f6fdd3bb7db35a5db148245054dac8afd14d51b6e282a09984c820afe` |
+
+The gameplay sets contain 100 titles apiece for NES, SNES, GB, GBC, GBA and
+Genesis, 60 apiece for Master System and Game Gear, and 40 for SG-1000.
+Preserve any `Title/Title.md` subdirectories listed in the Genesis plan. The
+SG-1000 set excludes the SF-7000 disk. Lock-on combinations are not tested.
 
 Restore once per system into a new directory. This links the library as `roms/`,
 copies the inputs and replays the reference to reconstruct private per-frame
@@ -28,47 +35,64 @@ checks the boot lock checksums. A changed recording, reference or result isn't
 a new baseline. Keep the library mounted at the same location.
 
 ```sh
-system=nes  # or snes, gb, gbc
+system=nes  # any system ID from the table
 work=.retroflux/regressions/$system
 mise run lab:regressions -- restore "regressions/$system" \
   --library "$LIBRARY" --reference "$REF" --output "$work" -j 6
 ```
 
-Rebuild the **candidate**, not the locks, as you fix the emulator. Run either
-command separately. Add `--case ID` to narrow a run or `--json` for automation.
-The NES comparison uses its reference mixer; SNES, GB and GBC use defaults.
+Rebuild the **candidate**, not the locks, as you fix the emulator. Run both
+suites offline with the port's comparison options. Add `--json` for full Lab
+reports, including the first difference in each failing case.
+
+```sh
+mise run lab:regressions -- compare "$work" --system "$system" \
+  --reference "$REF" --candidate "$CANDIDATE" -j 6
+```
+
+The wrapper uses the NES reference mixer and defaults for SNES and Nintendo
+handhelds. Sega comparisons force USA, disable the Genesis audio filter or
+SMS/SG-1000 FM, and select the appropriate hardware. Game Gear boots run in
+two groups: native `.gg` and `.sms` compatibility (`gg-sms`). For one case,
+use Lab directly with the corresponding [candidate options](../tools/playtest_regressions.py).
+For example, for NES:
 
 ```sh
 lab=target/release/retroflux-lab
-set --
-if [ "$system" = nes ]; then set -- --candidate-option retroflux_nes_audio=reference; fi
-"$lab" suite run "$work/lock.json" --reference "$REF" --candidate "$CANDIDATE" "$@" -j 6
-"$lab" boot check "$work/boot.json" --candidate "$CANDIDATE" "$@" -j 6
+"$lab" suite run "$work/lock.json" --reference "$REF" --candidate "$CANDIDATE" \
+  --candidate-option retroflux_nes_audio=reference --case super-mario-bros
 ```
 
 Exit 0 means all selected cases matched, 1 means differences, 2 means blocked or
 invalid (possibly with differences too). A `null` boot pin means the reference
-could not record the case. These cases stay in the plan as blocked: four NES
-mapper 547 titles, one SNES BS-X title, two GB and three GBC cartridges.
+could not reliably reproduce the case. These cases stay in the plan as blocked:
+four NES mapper 547 titles, one SNES BS-X title, two GB and three GBC cartridges,
+and four GBA cases. The Daigassou DS expansion cartridge failed at frame zero;
+Rockman EXE 4.5, Boktai 2 and Shin Bokura no Taiyou produced inconsistent
+results across cold reference runs.
 Use the [diff tools](diff.md) to investigate a mismatch. Do not treat an
 existing candidate failure as the expected output.
 
 ## Add a system
 
-1. Follow the [library campaign](playtest.md#split-a-library-into-100-playtests-and-boot-tests).
+1. Follow the [library campaign](playtest.md#split-a-library-into-playtests-and-boot-tests).
    Keep trials private. Watch and review actual gameplay before selecting inputs.
 2. Assemble the final disjoint library split in a private directory. Keep
    `recordings/<id>.rfr`, `plan.json`, the [suite](suites.md#review-then-freeze)
    `inspect.json` and `freeze.json` reports (`--json`), `lock.json`, `boot.json`,
    `boots/` and the final `boot record --json` report as `record.json`.
 3. Confirm the inputs and annotations can be shared. Check for names, passwords
-   and private paths. Promote to a **new** directory and review the diff:
+   and private paths. Promote to a **new** directory and review the diff. Add
+   `--bundles` to preserve same-title cartridge directories on Genesis:
 
    ```sh
    mise run lab:regressions -- promote "$PRIVATE_CORPUS" --output "regressions/$system"
    ```
 
-4. Restore and compare as above. Only commit the portable plans, `baseline.json`
+4. Restore and compare as above. If repeated cold runs on the same content and
+   pinned reference disagree, keep the case in the plan with a `null` boot pin.
+   Never replace a pin with a candidate result. Restore again from scratch.
+5. Only commit the portable plans, `baseline.json`
    and approved `.rfr` inputs. The baseline stores hashes, not emulator output,
    candidate failures or raw trial reports. Keep source trials until promotion
    has been verified. No need to replace a port's existing acceptance suites.

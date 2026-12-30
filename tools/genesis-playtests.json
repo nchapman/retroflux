@@ -1,0 +1,502 @@
+[
+  {
+    "id": "sonic-md",
+    "game": "Sonic The Hedgehog 2 (World) (Rev B)",
+    "genre": "platform"
+  },
+  {
+    "id": "axel",
+    "game": "Streets of Rage 2 (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "musha",
+    "game": "MUSHA - Metallic Uniframe Super Hybrid Armor (USA)",
+    "genre": "shooter"
+  },
+  {
+    "id": "outrun",
+    "game": "OutRun (USA, Europe)",
+    "genre": "racing"
+  },
+  {
+    "id": "flicky-md",
+    "game": "Flicky (USA, Europe)",
+    "genre": "arcade"
+  },
+  {
+    "id": "gunstar-heroes",
+    "game": "Gunstar Heroes (USA)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "columns",
+    "game": "Columns (USA, Europe)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "axe",
+    "game": "Golden Axe (World) (Rev A)",
+    "genre": "action"
+  },
+  {
+    "id": "shinobi3",
+    "game": "Shinobi III - Return of the Ninja Master (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "aladdin",
+    "game": "Aladdin (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "truxton-md",
+    "game": "Truxton (World)",
+    "genre": "shooter"
+  },
+  {
+    "id": "xmen2",
+    "game": "X-Men 2 - Clone Wars (USA, Europe)",
+    "genre": "action"
+  },
+  {
+    "id": "ghouls-ghosts",
+    "game": "Ghouls'n Ghosts (Japan, USA) (En)",
+    "genre": "action"
+  },
+  {
+    "id": "micro-machines",
+    "game": "Micro Machines (USA) (Rev 1)",
+    "genre": "racing"
+  },
+  {
+    "id": "kombat2",
+    "game": "Mortal Kombat II (World)",
+    "genre": "fighting"
+  },
+  {
+    "id": "frogger",
+    "game": "Frogger (USA) (Rev 1)",
+    "genre": "arcade"
+  },
+  {
+    "id": "contra-hard-corps",
+    "game": "Contra - Hard Corps (USA, Korea) (En)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "ecco-the-dolphin",
+    "game": "Ecco the Dolphin (USA, Europe, Korea) (En)",
+    "genre": "adventure"
+  },
+  {
+    "id": "rocket-knight-adventures",
+    "game": "Rocket Knight Adventures (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "altered-beast",
+    "game": "Altered Beast (Japan, USA) (En) (Rev A)",
+    "genre": "action"
+  },
+  {
+    "id": "thunder-force-iii",
+    "game": "Thunder Force III (Japan, USA) (En)",
+    "genre": "shooter"
+  },
+  {
+    "id": "castle-of-illusion-starring-mickey-mouse",
+    "game": "Castle of Illusion Starring Mickey Mouse (USA, Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "road-rash-ii",
+    "game": "Road Rash II (USA, Europe) (RR206)",
+    "genre": "racing"
+  },
+  {
+    "id": "strider",
+    "game": "Strider (USA, Europe)",
+    "genre": "action"
+  },
+  {
+    "id": "dr-robotniks-mean-bean-machine",
+    "game": "Dr. Robotnik's Mean Bean Machine (USA)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "turtles",
+    "game": "Teenage Mutant Ninja Turtles - The Hyperstone Heist (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "vectorman",
+    "game": "Vectorman (USA, Europe)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "bio-hazard",
+    "game": "Bio Hazard Battle (USA, Europe)",
+    "genre": "shooter"
+  },
+  {
+    "id": "chameleon",
+    "game": "Kid Chameleon (USA, Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "virtua-racing",
+    "game": "Virtua Racing (USA)",
+    "genre": "racing"
+  },
+  {
+    "id": "comix-zone",
+    "game": "Comix Zone (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "super-street-fighter-ii",
+    "game": "Super Street Fighter II (USA)",
+    "genre": "fighting"
+  },
+  {
+    "id": "sunset-riders",
+    "game": "Sunset Riders (USA)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "ms-pac-man",
+    "game": "Ms. Pac-Man (USA, Europe)",
+    "genre": "arcade"
+  },
+  {
+    "id": "ristar",
+    "game": "Ristar (USA, Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "shark",
+    "game": "Fire Shark (USA)",
+    "genre": "shooter"
+  },
+  {
+    "id": "castlevania-bloodlines",
+    "game": "Castlevania - Bloodlines (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "earthworm-jim",
+    "game": "Earthworm Jim (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "dancer",
+    "game": "Shadow Dancer - The Secret of Shinobi (World)",
+    "genre": "action"
+  },
+  {
+    "id": "marble-madness",
+    "game": "Marble Madness (USA, Europe)",
+    "genre": "arcade"
+  },
+  {
+    "id": "after-burner-ii",
+    "game": "After Burner II (USA, Europe)",
+    "genre": "shooter"
+  },
+  {
+    "id": "robocod",
+    "game": "James Pond II - Codename - Robocod (USA, Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "super-hang-on",
+    "game": "Super Hang-On (Japan, USA) (En,Ja)",
+    "genre": "racing"
+  },
+  {
+    "id": "zombies-ate-my-neighbors",
+    "game": "Zombies Ate My Neighbors (USA)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "fatal-labyrinth",
+    "game": "Fatal Labyrinth (USA, Europe)",
+    "genre": "rpg"
+  },
+  {
+    "id": "chuck",
+    "game": "DEcapAttack (USA, Europe, Korea) (En)",
+    "genre": "platform"
+  },
+  {
+    "id": "punisher",
+    "game": "Punisher, The (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "granada",
+    "game": "Granada (Japan, USA) (En) (Rev A)",
+    "genre": "shooter"
+  },
+  {
+    "id": "space-harrier-ii",
+    "game": "Space Harrier II (World)",
+    "genre": "shooter"
+  },
+  {
+    "id": "aero-the-acro-bat",
+    "game": "Aero the Acro-Bat (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "mercs",
+    "game": "Mercs (World)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "lion-king-the",
+    "game": "Lion King, The (World)",
+    "genre": "platform"
+  },
+  {
+    "id": "splatter2",
+    "game": "Splatterhouse 2 (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "toejam-earl",
+    "game": "ToeJam & Earl (USA, Europe, Korea) (En)",
+    "genre": "adventure"
+  },
+  {
+    "id": "phelios",
+    "game": "Phelios (USA)",
+    "genre": "shooter"
+  },
+  {
+    "id": "thunder2",
+    "game": "Rolling Thunder 2 (USA)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "cool-spot",
+    "game": "Cool Spot (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "quackshot-starring-donald-duck",
+    "game": "QuackShot Starring Donald Duck (World) (Rev A)",
+    "genre": "platform"
+  },
+  {
+    "id": "alien-storm",
+    "game": "Alien Storm (World)",
+    "genre": "action"
+  },
+  {
+    "id": "steel",
+    "game": "Steel Empire (USA)",
+    "genre": "shooter"
+  },
+  {
+    "id": "super-smash-t-v",
+    "game": "Super Smash T.V. (USA, Europe)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "wiz-n-liz",
+    "game": "Wiz 'N' Liz (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "rock-n-roll-racing",
+    "game": "Rock n' Roll Racing (USA)",
+    "genre": "racing"
+  },
+  {
+    "id": "viento",
+    "game": "El.Viento (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "park",
+    "game": "Marvel Land (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "ranger",
+    "game": "Growl (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "midnight",
+    "game": "Midnight Resistance (USA)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "gaiares",
+    "game": "Gaiares (Japan, USA) (En)",
+    "genre": "shooter"
+  },
+  {
+    "id": "ranger-x",
+    "game": "Ranger X (USA)",
+    "genre": "action"
+  },
+  {
+    "id": "paperboy",
+    "game": "Paperboy (USA, Europe)",
+    "genre": "arcade"
+  },
+  {
+    "id": "toy-story",
+    "game": "Toy Story (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "robin",
+    "game": "Adventures of Batman & Robin, The (USA)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "trouble",
+    "game": "Trouble Shooter (USA)",
+    "genre": "shooter"
+  },
+  {
+    "id": "tasmanian",
+    "game": "Taz-Mania (World)",
+    "genre": "platform"
+  },
+  {
+    "id": "bonanza-bros",
+    "game": "Bonanza Bros. (USA, Europe, Korea) (En) (Rev B)",
+    "genre": "arcade"
+  },
+  {
+    "id": "atomic",
+    "game": "Atomic Runner (USA)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "super-monaco-gp",
+    "game": "Super Monaco GP (Japan, USA) (En,Ja)",
+    "genre": "racing"
+  },
+  {
+    "id": "samurai-shodown",
+    "game": "Samurai Shodown (USA)",
+    "genre": "fighting"
+  },
+  {
+    "id": "mega-turrican",
+    "game": "Mega Turrican (USA)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "zoom",
+    "game": "Zoom! (World)",
+    "genre": "arcade"
+  },
+  {
+    "id": "enchanted",
+    "game": "Alex Kidd in the Enchanted Castle (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "adam",
+    "game": "Streets of Rage (World) (Rev A)",
+    "genre": "action"
+  },
+  {
+    "id": "raiden-trad",
+    "game": "Raiden Trad (Japan, USA) (En)",
+    "genre": "shooter"
+  },
+  {
+    "id": "pac-attack",
+    "game": "Pac-Attack (USA)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "roadblasters",
+    "game": "RoadBlasters (USA)",
+    "genre": "racing"
+  },
+  {
+    "id": "circus",
+    "game": "Great Circus Mystery Starring Mickey & Minnie, The (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "caliber-50",
+    "game": "Caliber.50 (USA)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "dino-land",
+    "game": "Dino Land (USA)",
+    "genre": "pinball"
+  },
+  {
+    "id": "pond",
+    "game": "James Pond - Underwater Agent (USA, Europe)",
+    "genre": "platform"
+  },
+  {
+    "id": "grind-stormer",
+    "game": "Grind Stormer (USA)",
+    "genre": "shooter"
+  },
+  {
+    "id": "side-pocket",
+    "game": "Side Pocket (USA)",
+    "genre": "sports"
+  },
+  {
+    "id": "target",
+    "game": "Target Earth (USA)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "tiny-toon-adventures-busters-hidden-treasure",
+    "game": "Tiny Toon Adventures - Buster's Hidden Treasure (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "blockout",
+    "game": "Blockout (World)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "axe2",
+    "game": "Golden Axe II (World)",
+    "genre": "action"
+  },
+  {
+    "id": "hellfire",
+    "game": "Hellfire (USA)",
+    "genre": "shooter"
+  },
+  {
+    "id": "battletoads",
+    "game": "Battletoads (World)",
+    "genre": "action"
+  },
+  {
+    "id": "thunder3",
+    "game": "Rolling Thunder 3 (USA)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "socket",
+    "game": "Socket (USA)",
+    "genre": "platform"
+  },
+  {
+    "id": "sonic-the-hedgehog-3",
+    "game": "Sonic The Hedgehog 3 (USA)",
+    "genre": "platform"
+  }
+]

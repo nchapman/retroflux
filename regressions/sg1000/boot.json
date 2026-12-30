@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "frames": 600,
+  "reference_options": [
+    "genesis_plus_gx_system_hw=sg-1000",
+    "genesis_plus_gx_region_detect=ntsc-u",
+    "genesis_plus_gx_vdp_mode=60hz",
+    "genesis_plus_gx_bios=disabled",
+    "genesis_plus_gx_ym2413=disabled",
+    "genesis_plus_gx_ym2612=mame (ym2612)",
+    "genesis_plus_gx_gg_extra=disabled",
+    "genesis_plus_gx_frameskip=disabled",
+    "genesis_plus_gx_overscan=disabled",
+    "genesis_plus_gx_audio_filter=disabled",
+    "genesis_plus_gx_no_sprite_limit=disabled",
+    "genesis_plus_gx_lcd_filter=disabled",
+    "genesis_plus_gx_blargg_ntsc_filter=disabled",
+    "genesis_plus_gx_enhanced_vscroll=disabled",
+    "genesis_plus_gx_lock_on=disabled"
+  ],
+  "cases": [
+    {
+      "id": "boot-f136b9026e21626ea7ca",
+      "content": "roms/007 James Bond (Japan) (Othello Multivision).sg.zst"
+    },
+    {
+      "id": "boot-de74e1ae6e5a6dc44fad",
+      "content": "roms/Black Onyx, The (Japan).sg.zst"
+    },
+    {
+      "id": "boot-9ca40ec7961382be4713",
+      "content": "roms/Challenge Derby (Japan) (Rev 1) (Othello Multivision).sg.zst"
+    },
+    {
+      "id": "boot-6c4ac2cca1524d3374a6",
+      "content": "roms/Champion Baseball (Japan, Australia, New Zealand) (Ja).sg.zst"
+    },
+    {
+      "id": "boot-74d2cd014b873201b02c",
+      "content": "roms/Champion Billiards (Japan).sg.zst"
+    },
+    {
+      "id": "boot-462eea323380c27eef4a",
+      "content": "roms/Champion Golf (Japan, Europe, Australia, New Zealand) (Ja).sg.zst"
+    },
+    {
+      "id": "boot-c75ec1ae6efb45e0a5fc",
+      "content": "roms/Champion Ice Hockey (Japan).sg.zst"
+    },
+    {
+      "id": "boot-b63adc06dc2bb8ad449c",
+      "content": "roms/Champion Kendou (Japan).sg.zst"
+    },
+    {
+      "id": "boot-78e68a366b419c148645",
+      "content": "roms/Champion Pro Wrestling (Japan).sg.zst"
+    },
+    {
+      "id": "boot-4db39a57fa96c42e1a53",
+      "content": "roms/Champion Soccer (Japan, Europe) (Ja).sg.zst"
+    },
+    {
+      "id": "boot-9e9f8c4524d5cc649362",
+      "content": "roms/Champion Tennis (Japan, Europe, Australia, New Zealand) (Ja).sg.zst"
+    },
+    {
+      "id": "boot-e306bf2c4787723e9e59",
+      "content": "roms/Championship Lode Runner (Japan, Australia) (Ja).sg.zst"
+    },
+    {
+      "id": "boot-7deb03617066070e663f",
+      "content": "roms/GP World (Japan) (Rev 1).sg.zst"
+    },
+    {
+      "id": "boot-62821e492dff355ff2bf",
+      "content": "roms/Golgo 13 (Japan).sg.zst"
+    },
+    {
+      "id": "boot-63a5f35f88a716bcfa54",
+      "content": "roms/Guzzler (Japan) (Othello Multivision).sg.zst"
+    },
+    {
+      "id": "boot-85712dc513cad5d57da6",
+      "content": "roms/Home Mahjong (Japan) (Rev 1).sg.zst"
+    },
+    {
+      "id": "boot-daf451992ea428a0aa64",
+      "content": "roms/Hustle Chumy (Japan).sg.zst"
+    },
+    {
+      "id": "boot-74681feb6b2396f0c974",
+      "content": "roms/Mahjong (Japan) (Rev 1).sg.zst"
+    },
+    {
+      "id": "boot-d7213d449ac9a65ef643",
+      "content": "roms/Okamoto Ayako no Match Play Golf (Japan) (Rev 1) (Othello Multivision).sg.zst"
+    },
+    {
+      "id": "boot-b9b1b3397dc85e426887",
+      "content": "roms/Othello (Japan).sg.zst"
+    },
+    {
+      "id": "boot-c3bc45eeeabfc2519a7a",
+      "content": "roms/Pachinko (Japan).sg.zst"
+    },
+    {
+      "id": "boot-d27a99a24b0cd91525fa",
+      "content": "roms/Pachinko II (Japan).sg.zst"
+    },
+    {
+      "id": "boot-3b984db3b96208618957",
+      "content": "roms/Rock n' Bolt (Japan).sg.zst"
+    },
+    {
+      "id": "boot-356e2b3506ee18c1b789",
+      "content": "roms/Safari Hunting (Japan, Europe, Australia, New Zealand) (Ja).sg.zst"
+    },
+    {
+      "id": "boot-a5b470b7a1a9c71e10bc",
+      "content": "roms/Safari Race (Japan, Europe, Australia, New Zealand) (Ja).sg.zst"
+    },
+    {
+      "id": "boot-228e67397c3dd024e47d",
+      "content": "roms/San-nin Mahjong (Japan) (Othello Multivision).sg.zst"
+    },
+    {
+      "id": "boot-3b6f3b28487d5a1bfbd7",
+      "content": "roms/Serizawa Hachidan no Tsumeshougi (Japan).sg.zst"
+    },
+    {
+      "id": "boot-227f25f7cd04a47b512e",
+      "content": "roms/Shinnyushain Tooru-kun (Japan).sg.zst"
+    },
+    {
+      "id": "boot-366c4227a32b85a3bb6b",
+      "content": "roms/Space Armor (Japan) (Rev 1) (Othello Multivision).sg.zst"
+    },
+    {
+      "id": "boot-4c7c7d4e4fb11ff0f729",
+      "content": "roms/Space Mountain (Japan) (Othello Multivision).sg.zst"
+    },
+    {
+      "id": "boot-c7ea1b21f8608bc5eaad",
+      "content": "roms/Space Slalom (Japan).sg.zst"
+    },
+    {
+      "id": "boot-22cb378d0ee6685cd37b",
+      "content": "roms/Super Tank (Japan).sg.zst"
+    },
+    {
+      "id": "boot-d36f25817be02ca18962",
+      "content": "roms/Yamato (Japan, Europe, Australia, New Zealand) (En).sg.zst"
+    }
+  ]
+}

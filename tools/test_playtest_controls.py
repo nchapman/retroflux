@@ -54,6 +54,32 @@ class GuideTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             goal(guide(), "dc")
 
+    def test_sega_two_button_pads_reserve_both_buttons_and_only_gg_start(self):
+        for system in ("sms", "sg1000", "gg"):
+            with self.subTest(system=system):
+                boot = ["idle", "start!", "b!", "a!"] if system == "gg" else ["idle", "b!", "a!"]
+                prompt = guide_prompt("Example", system)
+                self.assertIn("1=b, 2=a", prompt)
+                self.assertIn("Always available: " + ", ".join(boot), prompt)
+                sample = guide(system, ["right+b!", "left+a!", "b+a!", "down", "up", "a~"])
+                sample["startup_actions"] = ["right", "left"]
+                expected = (boot + ["right", "left"] + sample["recommended_actions"])[:8]
+                self.assertEqual(controls(sample, system), expected)
+                self.assertEqual("start!" in prompt, system == "gg")
+                self.assertEqual("start!" in goal(sample, system), system == "gg")
+                options = guide_schema(system)["properties"]["startup_actions"]
+                self.assertEqual(options["items"]["enum"], ["left", "right", "up", "down"])
+                for bad in ("select!", "y", "1", "2", "start!+b"):
+                    with self.assertRaises(ValueError):
+                        validate_guide(guide(system, ["right", bad]))
+
+    def test_console_pause_cannot_be_added_by_a_guide(self):
+        for system in ("sms", "sg1000"):
+            for bad in ("start", "start!", "start~", "pause"):
+                with self.subTest(system=system, bad=bad), self.assertRaises(ValueError):
+                    controls(guide(system, ["right", bad]), system)
+        validate_guide(guide("gg", ["start!", "right"]))
+
     def test_invalid_choices_fail_even_beyond_lab_budget(self):
         for actions in ([], ["idle"], ["right", None], ["a", "a"], ["left+b", "b+left"],
                         ["idle", "start!", "up", "down", "left", "right", "b", "b!", "a"]):

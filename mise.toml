@@ -361,7 +361,7 @@ description = "Split a cartridge library into a V2 playtest queue and no-input b
 run = "python3 -B tools/playtest_library.py"
 
 [tasks."lab:regressions"]
-description = "Promote reviewed cartridge regressions or restore their private replay files"
+description = "Promote, restore or compare reviewed gameplay and neutral boot suites"
 run = [
     "cargo build --locked --release -p retroflux-lab",
     "python3 -B tools/playtest_regressions.py",

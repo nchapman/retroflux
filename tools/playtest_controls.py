@@ -9,12 +9,19 @@ import re
 # Genesis src/lib.rs (4713de3) and Flycast shell/libretro/libretro.cpp (6c979875).
 # Gambatte libgambatte/libretro/libretro.cpp (c0d68b5) maps both models directly.
 _TWO_BUTTON = {"A": "a", "B": "b", "Select": "select"}
+# Genesis Plus GX 51348f6: libretro/libretro.c DEVICE_PAD2B maps 1/2 to B/A.
+# core/system.c treats Start as console Pause except in Game Gear mode.
+_SEGA_PAD = {"1": "b", "2": "a"}
+_PAUSE_ONLY = ("sms", "sg1000")
 _BUTTONS = {
     "nes": _TWO_BUTTON,
     "gb": _TWO_BUTTON,
     "gbc": _TWO_BUTTON,
     "snes": {"A": "a", "B": "b", "X": "x", "Y": "y", "L": "l", "R": "r", "Select": "select"},
     "gba": {"A": "a", "B": "b", "L": "l", "R": "r", "Select": "select"},
+    "sms": _SEGA_PAD,
+    "gg": _SEGA_PAD,
+    "sg1000": _SEGA_PAD,
     "genesis": {"A": "y", "B": "b", "C": "a"},  # default three-button pad
     "dc": {"A": "b", "B": "a", "X": "y", "Y": "x", "L": "l2", "R": "r2"},
 }
@@ -28,6 +35,10 @@ _LISTS = ("controls", "basics", "tips", "progress")
 def _boot(system):
     if not isinstance(system, str) or system not in _BUTTONS:
         raise ValueError("unsupported guide system")
+    if system in _PAUSE_ONLY:
+        return ["idle", "b!", "a!"]
+    if system == "gg":
+        return ["idle", "start!", "b!", "a!"]
     confirm = _BUTTONS[system]["C" if system == "genesis" else "A"]
     return ["idle", "start!", confirm + "!"]
 
@@ -41,6 +52,9 @@ def _startup_options(system):
 def guide_prompt(game: str, system: str) -> str:
     boot = _boot(system)
     mapping = ", ".join(f"{k}={v}" for k, v in _BUTTONS[system].items())
+    start = ("No Start button. Use b! or a! to begin; never press Pause."
+             if system in _PAUSE_ONLY else "Start=start!.")
+    alone = "idle" if system in _PAUSE_ONLY else "idle and start!"
     stick = (" For analog movement use lx or ly with a nonzero integer -32768..32767; "
              "negative is left/up. Example: lx=-24000+r2." if system == "dc" else "")
     return f"""Write a short JSON guide for this exact version. Copy these identifiers unchanged:
@@ -50,7 +64,7 @@ objective: a nearby, visible way to stay alive and interact, not winning or fini
 Use single-line text (max 320 characters each). Give arrays of up to 8 short strings each: controls (button effects), basics (how to play), tips (survival),
 progress (visible evidence of player control, not menus, demos or cutscenes).
 Translate physical buttons into lowercase libretro Lab inputs everywhere: {mapping}.
-D-pad: left, right, up, down. Start=start!.{stick}
+D-pad: left, right, up, down. {start}{stick}
 The controller has ONLY the buttons above. Lab offers {_MAX_CHOICES} actions total. Always available: {', '.join(boot)}.
 startup_actions: list every EXTRA button needed to reach play, once, from: {', '.join(_startup_options(system))}.
 Use [] if none. Reserve menu navigation, name entry, file selection, world map movement and any different confirm.
@@ -60,7 +74,7 @@ startup_actions. Startup always takes priority. Prioritize movement, primary act
 Each choice is simultaneous, not a sequence or script.
 For a 30 or 60 frame hold use bare buttons for sustained input, ! for a fresh press with
 release at end, ~ for a one-frame tap. Join up to four terms with +, e.g. right+b!.
-Use idle and start! only alone. No player prefixes, macros, opposing directions or other inputs."""
+Use {alone} only alone. No player prefixes, macros, opposing directions or other inputs."""
 
 
 def guide_schema(system=None) -> dict:
@@ -84,7 +98,7 @@ def guide_schema(system=None) -> dict:
 
 def _action_key(action, system):
     """Restrict Lab's grammar to one pad and identify reordered equivalent chords."""
-    if action in ("idle", "start!"):
+    if action == "idle" or (action == "start!" and system not in _PAUSE_ONLY):
         return (action,)
     terms = action.split("+")
     if len(terms) > 4:
@@ -158,11 +172,13 @@ def controls(guide: dict, system: str) -> list[str]:
 
 def goal(guide: dict, system: str) -> str:
     choices = controls(guide, system)
+    start = ("Use b! or a! to begin; never pause." if system in _PAUSE_ONLY
+             else "Use start! only outside gameplay; never pause.")
     return " ".join([
         f"Play {guide['game']} ({system}). Reach interactive gameplay and stay alive as long as possible.",
         "Choose safe moves to demonstrate control, not to win. Don't just wait.",
         "Menus, cutscenes and demos don't count. Choose single-player defaults.",
-        f"Start: {guide['start']} Use start! only outside gameplay; never pause. Retry after loss.",
+        f"Start: {guide['start']} {start} Retry after loss.",
         f"Nearby objective: {guide['objective']}",
         *(f"{key.title()}: {'; '.join(guide[key])}" for key in _LISTS if guide[key]),
         f"Available inputs: {', '.join(choices)}. ! presses afresh, ~ taps, + combines inputs.",

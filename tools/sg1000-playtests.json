@@ -1,0 +1,202 @@
+[
+  {
+    "id": "star-jacker",
+    "game": "Star Jacker (Japan, Europe) (En) (Rev 2)",
+    "genre": "shooter"
+  },
+  {
+    "id": "wonder-boy",
+    "game": "Wonder Boy (Japan, Australia) (Ja)",
+    "genre": "platform"
+  },
+  {
+    "id": "flicky",
+    "game": "Flicky (Japan, New Zealand) (Ja)",
+    "genre": "platform"
+  },
+  {
+    "id": "bank-panic",
+    "game": "Bank Panic (Japan)",
+    "genre": "shooter"
+  },
+  {
+    "id": "hang-on-ii",
+    "game": "Hang On II (Japan, Australia) (Ja)",
+    "genre": "racing"
+  },
+  {
+    "id": "bomb-jack",
+    "game": "Bomb Jack (Japan, Australia) (Ja)",
+    "genre": "platform"
+  },
+  {
+    "id": "zaxxon",
+    "game": "Zaxxon (Japan)",
+    "genre": "shooter"
+  },
+  {
+    "id": "doki-doki-penguin-land",
+    "game": "Doki Doki Penguin Land (Japan)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "champion-boxing",
+    "game": "Champion Boxing (Japan, New Zealand) (Ja)",
+    "genre": "fighting"
+  },
+  {
+    "id": "elevator-action",
+    "game": "Elevator Action (Japan)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "gulkave",
+    "game": "Gulkave (Japan)",
+    "genre": "shooter"
+  },
+  {
+    "id": "girls-garden",
+    "game": "Girl's Garden (Japan, Australia) (Ja)",
+    "genre": "action"
+  },
+  {
+    "id": "monaco-gp",
+    "game": "Monaco GP (Japan, Europe) (Ja) (Rev 2)",
+    "genre": "racing"
+  },
+  {
+    "id": "choplifter",
+    "game": "Choplifter (Japan, Australia) (Ja)",
+    "genre": "shooter"
+  },
+  {
+    "id": "congo-bongo",
+    "game": "Congo Bongo (Japan, Europe, Australia, New Zealand) (En) (Rev 1)",
+    "genre": "platform"
+  },
+  {
+    "id": "sega-flipper",
+    "game": "Sega Flipper (Japan, Europe, Australia, New Zealand) (En)",
+    "genre": "pinball"
+  },
+  {
+    "id": "lode-runner",
+    "game": "Lode Runner (Japan, Europe, Australia) (En)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "sega-galaga",
+    "game": "Sega-Galaga (Japan, Australia) (Ja)",
+    "genre": "shooter"
+  },
+  {
+    "id": "ninja-princess",
+    "game": "Ninja Princess (Japan, Australia) (Ja)",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "hero",
+    "game": "H.E.R.O. (Japan)",
+    "genre": "platform"
+  },
+  {
+    "id": "q-bert",
+    "game": "Q-bert (Japan) (Othello Multivision)",
+    "genre": "arcade"
+  },
+  {
+    "id": "dragon-wang",
+    "game": "Dragon Wang (Japan) (Rev 1)",
+    "genre": "fighting"
+  },
+  {
+    "id": "star-force",
+    "game": "Star Force (Japan, Australia) (Ja)",
+    "genre": "shooter"
+  },
+  {
+    "id": "chackn-pop",
+    "game": "Chack'n Pop (Japan)",
+    "genre": "platform"
+  },
+  {
+    "id": "soukoban",
+    "game": "Soukoban (Japan, Australia) (Ja)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "exerion",
+    "game": "Exerion (Japan, Europe, Australia, New Zealand) (En)",
+    "genre": "shooter"
+  },
+  {
+    "id": "pitfall-ii-the-lost-caverns",
+    "game": "Pitfall II - The Lost Caverns (Japan) (Rev 1)",
+    "genre": "platform"
+  },
+  {
+    "id": "pacar",
+    "game": "Pacar (Japan, Europe, Australia, New Zealand) (En)",
+    "genre": "arcade"
+  },
+  {
+    "id": "zoom-909",
+    "game": "Zoom 909 (Japan)",
+    "genre": "shooter"
+  },
+  {
+    "id": "c-so",
+    "game": "C_So! (Japan)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "hyper-sports",
+    "game": "Hyper Sports (Japan)",
+    "genre": "sports"
+  },
+  {
+    "id": "borderline",
+    "game": "Borderline (Japan, Europe, Australia, New Zealand) (En)",
+    "genre": "shooter"
+  },
+  {
+    "id": "space-invaders",
+    "game": "Space Invaders (Japan)",
+    "genre": "shooter"
+  },
+  {
+    "id": "the-castle",
+    "game": "Castle, The (Japan)",
+    "genre": "puzzle"
+  },
+  {
+    "id": "zippy-race",
+    "game": "Zippy Race (Japan, Australia) (Ja)",
+    "genre": "racing"
+  },
+  {
+    "id": "sindbad-mystery",
+    "game": "Sindbad Mystery (Japan, Europe, Australia, New Zealand) (En)",
+    "genre": "arcade"
+  },
+  {
+    "id": "drol",
+    "game": "Drol (Japan, Australia) (Ja)",
+    "genre": "platform"
+  },
+  {
+    "id": "n-sub",
+    "game": "N-Sub (Japan, Europe, Australia, New Zealand) (Ja)",
+    "genre": "shooter"
+  },
+  {
+    "id": "pop-flamer",
+    "game": "Pop Flamer (Japan, Europe, Australia, New Zealand) (En)",
+    "genre": "arcade"
+  },
+  {
+    "id": "orguss",
+    "game": "Orguss (Japan, Europe, Australia, New Zealand) (En)",
+    "genre": "shooter"
+  }
+]

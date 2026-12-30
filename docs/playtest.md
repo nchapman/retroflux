@@ -214,15 +214,17 @@ new, distinct filenames. This second file is written only on replay observation
 divergence, never on a match or model error. It is a normal input file with
 no embedded failure marker; keep it separate from verified routes.
 
-### Split a library into 100 playtests and boot tests
+### Split a library into playtests and boot tests
 
 For existing games, [restore the shared regressions](regressions.md) instead
 of paying to play them again. Use the workflow below for a new library.
 
-For a flat cartridge library, pick 100 exact editions in a public JSON list
+Pick exact editions in a public JSON list
 like the [NES](../tools/nes-playtests.json), [SNES](../tools/snes-playtests.json),
 [Game Boy](../tools/gb-playtests.json) or [Game Boy Color](../tools/gbc-playtests.json)
-selection. The first row is the pilot. Generate both private manifests in one pass:
+selection. The first row is the pilot. With 500+ cartridges, pick 100; with
+200–499 pick 60; with 41–199 pick 40; otherwise play every cartridge. Pass
+`--count` when the target isn't 100. Generate both private manifests in one pass:
 
 ```sh
 trial=.retroflux/nes-trial
@@ -236,11 +238,24 @@ with the pinned Snes9x reference. For Game Boy and Game Boy Color, split each
 library separately with `.gb` or `.gbc` and its own selection. Use the pinned
 Gambatte build and pass each `reference_options` entry from the matching
 [shared plan](regressions.md) as a separate `--option`. Pass the same options
-to the playtest campaign.
+to the playtest campaign. Use the same procedure for these libraries:
+
+| System | Selection | Library arguments |
+| --- | --- | --- |
+| `gba` | `tools/gba-playtests.json` | `--extension .gba` |
+| `genesis` | `tools/genesis-playtests.json` | `--extension .md --bundles` |
+| `sms` | `tools/sms-playtests.json` | `--extension .sms --count 60` |
+| `gg` | `tools/gg-playtests.json` | `--extension .gg --extension .sms --count 60` |
+| `sg1000` | `tools/sg1000-playtests.json` | `--extension .sg --skip-sf7000 --count 40` |
+
+`--bundles` also accepts `Title/Title.md` (optionally `.zst`) with an optional
+`Title (Lock-on).bin` companion. Only the primary cartridge is tested.
+`--skip-sf7000` reports and skips `.sf` disks, not cartridges. For Game Gear,
+select native `.gg` titles for gameplay; `.sms` compatibility games get boots.
 
 `game` matches the filename without the cartridge extension and optional
 `.zst` suffix (for example, `.sfc` or `.sfc.zst`). Hidden entries are
-ignored. Unexpected formats, subdirectories, symlinks, duplicate editions and
+ignored. Unexpected formats or subdirectories, symlinks, duplicate editions and
 missing picks are errors. Use a new directory for a new split. `games.json`
 contains the picks; `boot.json` covers every remaining title, if any.
 
@@ -350,7 +365,9 @@ The campaign pins a digest of the entire `--env-file` so a resumed run cannot
 silently switch decision services. Even unrelated edits to that file require a
 new trial. Prefer a dedicated file containing only the decision URL.
 
-- `--system` accepts `nes`, `snes`, `gb`, `gbc`, `gba`, `genesis` or `dc`. Repeat `--option`
+- `--system` accepts `nes`, `snes`, `gb`, `gbc`, `gba`, `genesis`, `sms`, `gg`,
+  `sg1000` or `dc`. On the Sega two-button pad, 1 maps to `b` and 2 to `a`.
+  Only Game Gear exposes Start; avoid console Pause on SMS and SG-1000. Repeat `--option`
   and `--controller` for core settings and controller assignments. `--mode`
   defaults to `live`; `auto` and `replay` use previews instead. Set `--hold`
   to 3–60 frames; campaigns always offer fresh button presses.
