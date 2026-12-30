@@ -4,8 +4,33 @@ Use a Git checkout of Retroflux, not a release archive. Under `regressions/`,
 we keep fresh AI gameplay recordings with reviewed events, neutral boot plans
 for other titles, and compact reference fingerprints. A boot-only set
 has just `boot.json` and `baseline.json`; it makes no gameplay claim.
-No model, previous workspace or emulator project checkout is required. These
-are compatibility tests, not a requirement that a port already matches every game.
+No model, previous workspace or emulator project checkout is required for
+standalone replay.
+
+## Start in the emulator repository
+
+For parity work, use the port's `mise run verify`. The 920 reviewed recordings
+are additional [acceptance suites](projects.md), not opt-in diagnostics. Each
+suite is called `shared-<system>` using the IDs below. Original suites stay in
+the gate. A candidate difference fails verification even if it was already
+known when the suite was added. Neutral boot checks are separate from gameplay.
+
+For example, in `retroflux-gb` on Apple silicon, first review the trusted
+paths in `suites/gameplay/macos-arm64.toml`. That port's `tools/project-lab.sh`
+builds the export and passes `--local` for you on private replay commands:
+
+```sh
+mise run lab -- suite list
+mise run lab -- verify
+mise run lab -- suite run --suite shared-gb --case pinball-dreams
+```
+
+Use **both** IDs: a title can have several acceptance recordings. For other
+ports, see the local `AGENTS.md` and `suites/gameplay/README.md` for build,
+`--local` and restoration commands. Keep the port's plan and SHA-256 pins.
+The first pilot is marked `fast` there, so a standalone lock is not a drop-in
+replacement. That selection flag changes neither the review ID nor the
+per-frame reference observations.
 
 ## Run against a port
 
@@ -147,4 +172,8 @@ existing candidate failure as the expected output.
 5. Only commit the portable plans, `baseline.json`
    and approved `.rfr` inputs. The baseline stores hashes, not emulator output,
    candidate failures or raw trial reports. Keep source trials until promotion
-   has been verified. No need to replace a port's existing acceptance suites.
+   has been verified.
+6. Register reviewed gameplay in the port's normal acceptance group alongside
+   existing locks. Pin the port plan and reproduced lock, document a single-case
+   command and run it from the port. Keep the candidate's first difference or
+   blocker visible; don't filter the roster by candidate success.
