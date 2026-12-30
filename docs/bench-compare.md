@@ -38,14 +38,14 @@ not a limit on compilation.
 
 `mise run lab -- bench-compare` does **not** supply the `bench:compare` task’s
 extra settings. The [GBA task](https://github.com/nchapman/retroflux-gba/blob/5ce80730089ed766c3cd6918cc1967c525c81c6a/mise.toml#L85-L87)
-needs none. The [NES task](https://github.com/nchapman/retroflux-nes/blob/f80c5d39fc7c23ccbdd4ee265be943b5eedea9da/mise.toml#L37-L39)
-overlays two compatibility modules. From the corresponding port root:
+needs none. The [NES task](https://github.com/nchapman/retroflux-nes/blob/10d9311220f7897033b8a1c0a81daac97f8e3bbe/mise.toml#L37-L39)
+overlays one compatibility module. From the corresponding port root:
 
 ```sh
 # GBA
 mise run lab -- bench-compare --base HEAD --pairs 4
 # NES
-mise run lab -- bench-compare --source examples/compat/mod.rs --source examples/compat/bench.rs \
+mise run lab -- bench-compare --source examples/compat/mod.rs \
   --base HEAD --pairs 4
 ```
 

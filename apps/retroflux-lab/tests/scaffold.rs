@@ -76,7 +76,7 @@ fn creates_an_independent_project_without_running_tools() {
     assert!(manifest.contains("name = \"test-port2\""));
     assert!(read("libretro/Cargo.toml").contains("name = \"test-port2-libretro\""));
     let cargo: toml::Table = toml::from_str(&manifest).unwrap();
-    let rev = "14c0a83725868977bc9b27d0df944e191bb37e31";
+    let rev = "6903dc6faf723c4da05907811fc13e3e633b0717";
     for name in [
         "retroflux-core",
         "retroflux-state",
@@ -270,6 +270,37 @@ fn check_profile(root: &Path, target: &Path, use_checkout: bool) {
     // An archived base gets only the current Rust harness, not the workload file.
     fs::remove_file(&workload).unwrap();
     let timing = run("time");
+    let invoke = |args: &str, release: &str| {
+        fs::write(&input, format!("{fixture}\n{release}")).unwrap();
+        Command::new(target.join("release/examples/profile"))
+            .current_dir(root)
+            .args(args.split_ascii_whitespace())
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .unwrap()
+    };
+    let sample = "--mode sample --first 21 --frames 2 --repeat 2";
+    let output = invoke(sample, "\n");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"READY\nDONE\n");
+    let failed = invoke(sample, "x");
+    assert!(!failed.status.success());
+    assert_eq!(failed.stdout, b"READY\n");
+    for invalid in [
+        "--mode sample --first 1 --repeat 1001",
+        "--mode time --first 1 --repeat 2",
+        "--mode instrument --first 1",
+        "--mode time --first 1 --unknown 2",
+    ] {
+        let output = invoke(invalid, "\n");
+        assert!(!output.status.success(), "accepted {invalid}");
+        assert!(output.stdout.is_empty());
+    }
+    let full = invoke("--mode time --first 1", "");
+    assert!(full.status.success(), "{full:?}");
+    let full: serde_json::Value = serde_json::from_slice(&full.stdout).unwrap();
+    assert_eq!(full["ns"].as_array().unwrap().len(), 120);
+    assert_eq!(full["digest"], timing["digest"]);
     for (field, value) in [
         ("/project", serde_json::json!("other")),
         ("/cases/0/suite", serde_json::json!("other")),
@@ -295,6 +326,9 @@ fn check_profile(root: &Path, target: &Path, use_checkout: bool) {
     }
     fs::write(workload, original).unwrap();
     let mut case = run("instrument");
+    let failed = invoke(sample, "\n");
+    assert!(!failed.status.success());
+    assert!(failed.stdout.is_empty());
     assert!(timing.get("counters").is_none());
     assert!(case.get("ns").is_none());
     assert_eq!(case["digest"], timing["digest"]);

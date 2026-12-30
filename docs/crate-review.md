@@ -155,8 +155,10 @@ dense series. The MVS no-content fixture checks a two-step window against
 the same steps in a full pass. Lab's filter recognized one optimized sample
 root in each of the eight workers and the separate MVS sound build. macOS
 `sample` also captured rooted stacks on PICO-8's synthetic draw fixture
-(first 21, 1,500 frames, 60 repeats). That's attachment evidence for this
-fixture, not gameplay, firmware or Linux sampler coverage.
+(first 21, 1,500 frames, 60 repeats). On frames 21–80, the old and new
+release workers agreed on the full digest and all 81 counter series. Lab's
+paired comparison also ran against the pin-only base (`605c339` to
+`7eef81c`). These checks don't cover gameplay, firmware or Linux sampling.
 
 ## Retained packages and follow-ups
 

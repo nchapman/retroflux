@@ -30,8 +30,8 @@ pins may lack this preflight. Omit `--sample` for timing and counters alone.
 
 Not every port defines `profile:compare`. If its `profile` task forwards
 capture options, use `mise run profile -- --compare --base HEAD` with
-that port’s selection. For example, the [NES task](https://github.com/nchapman/retroflux-nes/blob/f80c5d39fc7c23ccbdd4ee265be943b5eedea9da/mise.toml#L33-L39)
-already supplies `--suite ntsc`, a local file and both support modules.
+that port’s selection. For example, the [NES task](https://github.com/nchapman/retroflux-nes/blob/10d9311220f7897033b8a1c0a81daac97f8e3bbe/mise.toml#L33-L39)
+already supplies `--suite ntsc`, a local file and the compatibility module.
 
 Without `--case`, measure the whole selection or add `--fast`.
 Lab resolves [suite workload](projects.md#export-inputs-for-a-native-benchmark)
@@ -73,7 +73,7 @@ trusted `retroflux.local.toml`, the equivalent of the paired task invocation is:
 
 ```sh
 mise run lab -- profile capture --protocol positional --local retroflux.local.toml --suite ntsc \
-  --source examples/compat/mod.rs --source examples/compat/bench.rs --compare --base HEAD
+  --source examples/compat/mod.rs --compare --base HEAD
 ```
 
 ## Start here
@@ -160,7 +160,7 @@ notices needed by remaining code. Updating Lab now updates the drivers.
 
 - **GBA / NES:** `--protocol positional` passes `FIRST [FRAMES]` for timings
   and counters. GB uses `--protocol positional-zero` (`FIRST 0` through end).
-  GB needs `--source examples/support/workload.rs`; NES needs both files
+  GB needs `--source examples/support/workload.rs`; NES needs the module
   in the [direct invocation](#call-lab-directly). For GBA,
   `--counter-feature profile-arm` or `--counter-feature profile-detail`
   enables extra probes. The JSON file declares [drilldowns](#capture-contract-for-ports).
@@ -180,8 +180,8 @@ notices needed by remaining code. Updating Lab now updates the drivers.
   `content_id` and `recording_checksum`; `--case` asserts one exact ID.
   Keep firmware, path-session verification and mode restrictions in the port
   adapter for PSX and MVS; never silently fall back on a failed export.
-  Use those ports’ tasks: MVS selects `--example mvs_profile`, overlays
-  `examples/mvs_profile/transcript.rs` and can pass `--sample-feature sample-sound`.
+  Use those ports’ tasks: MVS selects `--example mvs_profile`
+  without extra sources and can pass `--sample-feature sample-sound`.
   PSX supplies digest, parity and workload helpers. PSX `--features` and
   `--options` apply only to unpaired, unsampled runs. Pico’s `profile` task
   pipes a custom workload into the positional adapter with
