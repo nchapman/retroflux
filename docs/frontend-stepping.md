@@ -16,9 +16,10 @@ frame at a time. The pause menu does not expose this command.
   for space in a retained stream. The core sees frame-stepping throttle at
   rate zero, not the fast-forward speed saved for resume. The negotiated
   device sample rate and the user's mute preference are independent of this.
-- Confirmed **Reset** queues a reset before resuming play. **Load State**
-  resumes play only after the worker reports success. On failure the menu
-  stays open so you can try another slot. Both operations retire the old
+- Confirmed **Reset** and **Load State** resume play only after the worker
+  reports success for that request. A refused load leaves the menu open so
+  you can try another slot. A core error during reset ends playback rather
+  than resuming a failed session. Both operations retire the old
   image on success; the next normal frame supplies the new picture.
   Loading during play does not pause it.
 - A fast-forward toggle issued while paused has no effect. A toggle already
@@ -38,7 +39,7 @@ and count down runs before pausing again (`runloop.c:7522–7528`). Its paused
 load and reset paths request one and eight runs respectively
 (`retroarch.c:3397–3403,3456–3461`). Its menu can request resume after
 load (`menu/cbs/menu_cbs_ok.c:4834–4842`). Retroflux resumes after a
-successful menu load or confirmed reset without hidden refresh steps.
+successful menu load or reset without hidden refresh steps.
 
 ## Verification
 

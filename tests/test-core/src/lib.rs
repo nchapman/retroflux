@@ -691,7 +691,10 @@ extern "C" fn retro_reset() {
         core.probe_storage(None);
         core.frame = 0;
         core.observation.previous_frame = false;
-        if core.scenario == "reset-shutdown" {
+        if matches!(
+            core.scenario.as_str(),
+            "reset-shutdown" | "save-reset-shutdown"
+        ) {
             core.shutdown();
         }
     });

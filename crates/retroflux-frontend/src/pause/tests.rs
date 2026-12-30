@@ -530,8 +530,8 @@ fn slot_commands_invalidate_stale_previews_and_reset_requires_confirmation() {
     enter(&mut menu, &[Last, Up]);
     assert!(!menu.dispatch(Accept, false, |c| commands.push(c)));
     assert!(commands.is_empty());
-    assert!(menu.dispatch(Accept, false, |c| commands.push(c)));
-    assert_eq!(commands, [Command::Reset]);
+    assert!(!menu.dispatch(Accept, false, |c| commands.push(c)));
+    assert!(matches!(commands.as_slice(), [Command::ResetFromMenu(_)]));
 }
 
 #[test]
@@ -709,9 +709,9 @@ fn only_the_latest_load_can_resume_and_quit_cancels_it() {
     };
     let first = load();
     let second = load();
-    assert!(!menu.finish_load(first, true));
+    assert!(!menu.finish_request(first, true));
     assert_eq!(tap(&mut menu, Hit::Row(5)), (false, vec![Command::Quit]));
-    assert!(!menu.finish_load(second, true));
+    assert!(!menu.finish_request(second, true));
 }
 
 #[test]
@@ -759,10 +759,12 @@ fn touch_reset_requires_confirmation_and_ignores_cancelled_presses() {
     assert_eq!(tap(&mut menu, Hit::Key(Back)), (false, vec![]));
     assert!(menu.confirming.is_none());
     assert_eq!(tap(&mut menu, Hit::Row(4)), (false, vec![]));
-    assert_eq!(
-        tap(&mut menu, Hit::Key(Accept)),
-        (true, vec![Command::Reset])
-    );
+    let (resume, commands) = tap(&mut menu, Hit::Key(Accept));
+    assert!(!resume);
+    let [Command::ResetFromMenu(request)] = commands[..] else {
+        panic!("expected a reset request");
+    };
+    assert!(menu.finish_request(request, true));
 }
 
 #[test]

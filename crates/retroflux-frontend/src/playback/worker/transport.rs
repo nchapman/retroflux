@@ -150,7 +150,8 @@ impl Actions {
         input: &mut LiveInput<()>,
     ) -> Result<Status, CoreError> {
         let paused = player.state() == State::Paused;
-        let reset = action == Command::Reset;
+        let reset = action.is_reset();
+        let mut menu_reset = None;
         let mut loaded = false;
         let mut menu_load = None;
         let number = self.slot.number;
@@ -199,9 +200,12 @@ impl Actions {
                 self.keys.command(action, paused, self.request).into()
             }
             Command::Advance => "Pause to advance".into(),
-            Command::Reset => {
+            Command::Reset | Command::ResetFromMenu(_) => {
                 session.reset(&mut player.host(&mut Discard, input))?;
                 self.snapshot = self.settings.snapshot(session, player)?;
+                if let Command::ResetFromMenu(request) = action {
+                    menu_reset = Some(request);
+                }
                 "Reset".into()
             }
             Command::Slot(next) => {
@@ -236,6 +240,7 @@ impl Actions {
             message,
             loaded,
             menu_load,
+            menu_reset,
             ..self.snapshot(paused)
         })
     }

@@ -368,7 +368,7 @@ fn run(
             Event::Action(action) => {
                 let speed = menu.speed();
                 let audible = menu.audible();
-                let reset = action == Action::Reset;
+                let reset = action.is_reset();
                 #[cfg(all(target_os = "linux", feature = "gpu"))]
                 let changing_disc =
                     matches!(action, Action::ChangeDisc(_)) && player.state() == State::Paused;

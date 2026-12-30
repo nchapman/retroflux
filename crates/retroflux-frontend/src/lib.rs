@@ -71,6 +71,8 @@ pub enum Command {
     Quit,
     Advance,
     Reset,
+    /// Echo the request ID in `Status::menu_reset` after a successful reset.
+    ResetFromMenu(usize),
     Save,
     Load,
     /// Load and echo the request ID in `Status::menu_load`, even on refusal.
@@ -82,6 +84,13 @@ pub enum Command {
     ToggleFast,
     HoldFast(bool),
     Mute,
+}
+
+#[cfg(feature = "playback")]
+impl Command {
+    fn is_reset(&self) -> bool {
+        matches!(self, Self::Reset | Self::ResetFromMenu(_))
+    }
 }
 
 /// Which state command can be undone.
@@ -98,6 +107,8 @@ pub struct Status {
     pub loaded: bool,
     /// Which menu load completed. `loaded` reports whether it succeeded.
     pub menu_load: Option<usize>,
+    /// Which menu reset succeeded. A failed reset ends the worker session.
+    pub menu_reset: Option<usize>,
     pub indicator: Option<&'static str>,
     pub message: String,
 }

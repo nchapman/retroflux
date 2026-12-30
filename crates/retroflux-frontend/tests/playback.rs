@@ -409,7 +409,7 @@ fn paused_reset_and_restore_retire_displayed_frames() {
         |_, _| None,
     )
     .unwrap();
-    for action in [Command::Reset, Command::Load] {
+    for action in [Command::Reset, Command::ResetFromMenu(42), Command::Load] {
         game.set_active(true);
         next(&mut game, &wakes);
         game.set_active(false);
@@ -429,7 +429,11 @@ fn paused_reset_and_restore_retire_displayed_frames() {
         slots(&dir.0, &rom).save(0, &[7]).unwrap();
         game.screen().unwrap().control.command(action.clone());
         let status = next(&mut game, &wakes);
-        assert!(status.loaded || status.message == "Reset");
+        assert_eq!(
+            status.menu_reset,
+            (action == Command::ResetFromMenu(42)).then_some(42)
+        );
+        assert_eq!(status.loaded, action == Command::Load);
         assert!(matches!(status.slot.preview, Preview::Legacy));
         game.screen()
             .unwrap()
@@ -676,6 +680,56 @@ fn undo_swaps_overwritten_saves_but_never_rewinds_a_load() {
     assert_eq!(send(Command::Save).undo, None);
     assert_eq!(slots.load(1).unwrap(), [9]);
     game.finish().unwrap();
+}
+
+#[test]
+fn shutdown_during_menu_reset_never_resumes_play() {
+    use retroflux_frontend::pause::Key;
+
+    if !rerunning() {
+        let name = "shutdown_during_menu_reset_never_resumes_play";
+        assert!(
+            rerun(name, Some("save-reset-shutdown"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
+    let dir = support::TestDir::new("reset");
+    let core = support::build_core("retroflux-test-core");
+    let rom = dir.0.join("game.diag");
+    std::fs::write(&rom, b"test").unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        move || {
+            #[allow(unsafe_code)]
+            // SAFETY: One synchronous workspace diagnostic core in an isolated process.
+            unsafe { LibretroCore::open(core) }.map_err(|e| e.to_string())
+        },
+        move || wake.send(()).unwrap(),
+        |_, _| panic!("unexpected resume"),
+    )
+    .unwrap();
+    game.menu_key(Key::Toggle);
+    game.set_active(true);
+    let mut display = PulseDisplay::default();
+    game.screen()
+        .unwrap()
+        .draw(&mut display, (640, 480), || {})
+        .unwrap();
+    for key in [Key::Last, Key::Up, Key::Accept, Key::Accept] {
+        game.menu_key(key);
+    }
+    wakes.recv_timeout(TIMEOUT).unwrap();
+    game.screen()
+        .unwrap()
+        .draw(&mut display, (640, 480), || {})
+        .unwrap();
+    assert!(game.menu_open() && !game.running());
+    assert!(game.finish().unwrap_err().contains("shutdown"));
 }
 
 #[test]

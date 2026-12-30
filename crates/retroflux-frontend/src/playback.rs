@@ -254,7 +254,7 @@ impl Game {
         {
             return;
         }
-        if command == crate::Command::Reset && !self.screen.confirm_reset(Instant::now()) {
+        if command.is_reset() && !self.screen.confirm_reset(Instant::now()) {
             return;
         }
         self.screen.control.command(command);

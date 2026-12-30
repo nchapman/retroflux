@@ -740,6 +740,58 @@ fn persistent_indicator_yields_to_the_pause_menu_and_returns_on_resume() {
 }
 
 #[test]
+fn menu_reset_waits_for_the_worker_on_every_host() {
+    for platform in [
+        Platform::Desktop,
+        Platform::Android,
+        Platform::TrimuiBrick,
+        Platform::Rg40xxV,
+        Platform::MiyooMini,
+    ] {
+        let (_video, frames) = frame_channel();
+        let mut screen =
+            GameScreen::new(platform, "Test".into(), frames, None, Recorder::default());
+        let mut surface = Surface::default();
+        let size = (640, 480);
+        let mut request_reset = |screen: &mut GameScreen<Recorder>| {
+            screen.key(Key::Toggle, false);
+            screen.draw(&mut surface, size, || {}).unwrap();
+            for key in [Key::Last, Key::Up, Key::Accept, Key::Accept] {
+                screen.key(key, false);
+            }
+        };
+        request_reset(&mut screen);
+        assert!(screen.menu_open());
+        assert_eq!(screen.control.paused, [true]);
+        let [Command::ResetFromMenu(first)] = screen.control.actions[..] else {
+            panic!("expected a menu reset");
+        };
+
+        // A reply from a previous pause must not close the new one.
+        screen.key(Key::Toggle, false);
+        request_reset(&mut screen);
+        let Command::ResetFromMenu(current) = screen.control.actions[1] else {
+            panic!("expected a second menu reset");
+        };
+        screen.control.status = Some(Status {
+            menu_reset: Some(first),
+            ..Status::default()
+        });
+        screen.draw(&mut surface, size, || {}).unwrap();
+        assert!(screen.menu_open());
+        assert_eq!(screen.control.paused, [true, false, true]);
+
+        screen.control.status = Some(Status {
+            menu_reset: Some(current),
+            ..Status::default()
+        });
+        screen.draw(&mut surface, size, || {}).unwrap();
+        assert!(!screen.menu_open());
+        assert_eq!(screen.control.paused, [true, false, true, false]);
+    }
+}
+
+#[test]
 fn menu_load_resumes_only_after_success_on_every_host() {
     for platform in [
         Platform::Desktop,

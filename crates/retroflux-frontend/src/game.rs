@@ -204,8 +204,9 @@ impl<C: Control> GameScreen<C> {
             }
             self.slot = std::mem::take(&mut status.slot);
             self.undo = status.undo;
-            if let (Some(menu), Some(request)) = (&mut self.menu, status.menu_load)
-                && menu.finish_load(request, status.loaded)
+            if let (Some(menu), Some(request)) =
+                (&mut self.menu, status.menu_reset.or(status.menu_load))
+                && menu.finish_request(request, status.menu_reset.is_some() || status.loaded)
             {
                 self.resume();
             }
