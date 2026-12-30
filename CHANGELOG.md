@@ -20,6 +20,10 @@
   without a custom libretro wrapper.
 - SDK: expose [disc control](docs/sdk-discs.md) and core-native cheats. Native
   hosts can query support without editing the playlist or cheat list.
+- `retroflux-disc` (breaking): replace `Chd::open` with `Chd::from_reader` and
+  `identity` with `fingerprint(&mut file, size, 64)`. Instead of `Playlist::open`
+  and `Cue::open`, use [`Playlist::parse` and `Cue::mount`](crates/retroflux-disc/README.md#sets-and-cue)
+  with `RelativeFile` to confine lookups to the descriptor directory.
 - `PathContent` includes the original path as `source` for metadata. Tests that
   construct it directly, such as the PSX disc fixtures, must supply that field.
 - Native comparison, parity and seek use [live RAM](docs/sdk-memory.md) when

@@ -1,4 +1,4 @@
-use retroflux_disc::{Cue, CueSheet, Playlist, Position, SECTOR_BYTES, fingerprint, identity, msf};
+use retroflux_disc::{Cue, CueSheet, Playlist, Position, SECTOR_BYTES, fingerprint, msf};
 use std::io::{self, Cursor, ErrorKind, Write};
 
 fn bin(bytes: &[u8]) -> std::io::Result<std::fs::File> {
@@ -194,7 +194,7 @@ fn cue_mount_errors_identify_the_file_or_track_declaration() {
 
 #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
 #[test]
-fn cue_open_rejects_traversal_and_links_without_disclosing_names() -> io::Result<()> {
+fn cue_mount_rejects_traversal_and_links_without_disclosing_names() -> io::Result<()> {
     use retroflux_disc::RelativeFile;
     use std::fs::{self, File};
     use std::os::unix::fs::symlink;
@@ -205,20 +205,20 @@ fn cue_open_rejects_traversal_and_links_without_disclosing_names() -> io::Result
     fs::write(root.path().join("private.bin"), [0; SECTOR_BYTES])?;
     symlink("../private.bin", dir.join("private-link.bin"))?;
     let sheet = dir.join("disc.cue");
-    for (name, kind, reason) in [
-        ("../private.bin", ErrorKind::InvalidData, "sibling"),
-        ("private-link.bin", ErrorKind::InvalidData, "without links"),
-        ("private-missing.bin", ErrorKind::NotFound, "open"),
+    for (name, kind) in [
+        ("../private.bin", ErrorKind::InvalidData),
+        ("private-link.bin", ErrorKind::InvalidData),
+        ("private-missing.bin", ErrorKind::NotFound),
     ] {
         fs::write(
             &sheet,
             format!("FILE {name} BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00"),
         )?;
-        let err = Cue::open(RelativeFile::from_file(File::open(&sheet)?)?).unwrap_err();
+        let mut cue = RelativeFile::from_file(File::open(&sheet)?)?;
+        let err = Cue::mount(&cue.text(1 << 20)?, |name| Ok(cue.relative(name)?.file)).unwrap_err();
         assert!(err.to_string().contains("line 1, FILE 1"));
         assert!(!format!("{err:?}").contains("private"));
         assert_eq!(err.kind(), kind);
-        assert!(err.to_string().contains(reason), "{err}");
     }
     Ok(())
 }
@@ -337,10 +337,11 @@ fn descriptor_relative_lookups_are_confined_and_keep_handles() -> std::io::Resul
     fs::write(game.join("disc.bin"), [45; SECTOR_BYTES])?;
     fs::write(path.join("next.bin"), [73; SECTOR_BYTES])?;
     let open = || RelativeFile::from_file(File::open(&list)?);
-    let mut set = Playlist::open(open()?, 2)?;
-    assert_eq!(set.len(), 2);
+    let mut list = open()?;
+    let entries = Playlist::parse(&list.text(128 * 1024)?, 2)?.entries;
+    let mut sheet = list.relative(&entries[0])?;
     fs::rename(&game, path.join("moved"))?;
-    let mut disc = Cue::open(set.remove(0))?;
+    let mut disc = Cue::mount(&sheet.text(1 << 20)?, |name| Ok(sheet.relative(name)?.file))?;
     fs::remove_file(path.join("moved/disc.bin"))?;
     let mut out = [0; SECTOR_BYTES];
     disc.read_sector(0, 0, &mut out)?;
@@ -358,8 +359,8 @@ fn descriptor_relative_lookups_are_confined_and_keep_handles() -> std::io::Resul
     ] {
         assert!(open()?.relative(entry).is_err(), "{entry}");
     }
-    assert!(Playlist::open(open()?, 2).is_err());
-    assert!(RelativeFile::verify(File::open(&list)?, &path.join("moved/one.cue")).is_err());
+    assert!(list.relative(&entries[0]).is_err());
+    assert!(RelativeFile::verify(list.file, &path.join("moved/one.cue")).is_err());
     Ok(())
 }
 
@@ -377,7 +378,7 @@ fn position_wire_format_countdown_crc_and_interleave() {
 }
 
 #[test]
-fn identity_preserves_length_sample_spacing_and_tail() {
+fn fingerprint_preserves_length_sample_spacing_and_tail() {
     let window = 65536;
     let mut data = vec![0; window * 65 + 31];
     let mut expected = blake3::Hasher::new();
@@ -389,16 +390,17 @@ fn identity_preserves_length_sample_spacing_and_tail() {
         expected.update(&data[start..start + window]);
     }
     let mut source = Cursor::new(&data);
-    let id = identity(&mut source).unwrap();
+    let size = data.len() as u64;
+    let id = fingerprint(&mut source, size, 64).unwrap();
     assert_eq!(&id, expected.finalize().as_bytes());
     assert_eq!(source.position(), 0);
     data[window] += 1;
-    assert_eq!(identity(&mut Cursor::new(&data)).unwrap(), id);
+    assert_eq!(fingerprint(&mut Cursor::new(&data), size, 64).unwrap(), id);
     *data.last_mut().unwrap() = 42;
-    assert_ne!(identity(&mut Cursor::new(&data)).unwrap(), id);
+    assert_ne!(fingerprint(&mut Cursor::new(&data), size, 64).unwrap(), id);
     let mut small = Cursor::new(b"abc");
     assert_eq!(
-        identity(&mut small).unwrap(),
+        fingerprint(&mut small, 3, 2).unwrap(),
         *blake3::hash(b"\x03\0\0\0\0\0\0\0abc").as_bytes()
     );
     for (size, samples) in [(2, 2), (4, 2), (3, 1), (3, 65)] {

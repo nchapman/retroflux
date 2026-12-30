@@ -25,15 +25,9 @@ fn invalid(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.into())
 }
 
-/// BLAKE3 of the little-endian length and at most 64 evenly spaced 64 KiB
-/// windows. This is a cheap save key, **not** an integrity check. Rewinds on success.
-pub fn identity(source: &mut (impl Read + Seek)) -> io::Result<[u8; 32]> {
-    let size = source.seek(SeekFrom::End(0))?;
-    fingerprint(source, size, 64)
-}
-
-/// As [`identity`], with a known length and a smaller sampling budget (2..=64)
-/// for sets of audio files. Small files contribute all their bytes.
+/// BLAKE3 of the little-endian length and up to `samples` evenly spaced
+/// 64 KiB windows (2..=64). Small files contribute all their bytes.
+/// Checks the supplied length and rewinds on success. Not an integrity check.
 pub fn fingerprint(
     source: &mut (impl Read + Seek),
     size: u64,

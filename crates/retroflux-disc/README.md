@@ -8,11 +8,11 @@ It does not require the SDK, a frontend or a particular drive model.
 ## Reading a CHD
 
 ```rust
-use retroflux_disc::{Chd, identity};
+use retroflux_disc::{Chd, fingerprint};
 use std::{fs::File, io};
 
-fn mount(mut file: File) -> io::Result<([u8; 32], Chd)> {
-    let id = identity(&mut file)?; // optional sampled key, not a content proof
+fn mount(mut file: File, size: u64) -> io::Result<([u8; 32], Chd)> {
+    let id = fingerprint(&mut file, size, 64)?; // optional save key, not a content proof
     let mut image = Chd::from_reader(file)?;
     let first = image.tracks()[0].data_start();
     // Also check console-specific layout and signatures before accepting it.
@@ -22,8 +22,8 @@ fn mount(mut file: File) -> io::Result<([u8; 32], Chd)> {
 }
 ```
 
-`Chd::open(path)` is for trusted local paths; prefer the already-open file
-from `PathContent` in both native and exported cores. `frame(n)` borrows a
+Use the open file and size from `PathContent` in both native and exported
+cores. `frame(n)` borrows a
 2448-byte physical frame including the 96 subcode bytes. No swaps or sector
 conversion are applied. Use `tracks()` for ordered CHTR/CHT2/CHGT/CHGD
 records. Each `offset` includes previous four-frame alignment; `data_start()`
@@ -62,12 +62,25 @@ use retroflux_disc::{Cue, Playlist, RelativeFile};
 use std::{fs::File, io};
 
 fn cue_set(list: File) -> io::Result<Vec<Cue>> {
-    let entries = Playlist::open(RelativeFile::from_file(list)?, 8)?;
-    entries.into_iter().map(Cue::open).collect()
+    let mut list = RelativeFile::from_file(list)?;
+    let playlist = Playlist::parse(&list.text(128 * 1024)?, 8)?;
+    let mut discs = Vec::new();
+    for name in playlist.entries {
+        let mut sheet = list.relative(&name)?;
+        let text = sheet.text(1 << 20)?;
+        discs.push(Cue::mount(&text, |track| {
+            if track.contains('/') {
+                return Err(io::ErrorKind::InvalidData.into()); // siblings only
+            }
+            Ok(sheet.relative(track)?.file)
+        })?);
+    }
+    Ok(discs)
 }
 ```
 
-For mixed sets dispatch on each entry's `name` and validate its content.
+For mixed sets dispatch on each entry's extension and validate its content.
+To defer opening until insertion, keep the verified list and parsed names.
 `extension_hint` and `RelativeFile::from_file` use handle paths on Apple
 platforms and procfs on Linux/Android. `verify` accepts an absolute path and
 matching open handle on Unix. Relative opens stay anchored to a directory
@@ -77,9 +90,8 @@ at most 128 KiB, 99 entries or a lower caller limit, and non-recursive.
 Descriptor text can retain its BOM for ID calculations. Compare its byte
 length with `PathContent.size` if an SDK mount requires that invariant.
 
-`Cue::open` mounts sibling BINARY/MOTOROLA/WAVE files. `Cue::mount` accepts
-a resolver for other host policies; it must not give an untrusted name
-arbitrary filesystem access. `CueSheet::parse` and `Playlist::parse` need no
+`Cue::mount` mounts BINARY/MOTOROLA/WAVE files. Resolve names relative to
+the sheet, never with an unrestricted filesystem open. `CueSheet::parse` and `Playlist::parse` need no
 filesystem. CUE accepts up to 99 sequential tracks and 1 MiB of UTF-8 text.
 Track times are file-local. INDEX 00 is stored; PREGAP and POSTGAP are virtual.
 Mixed INDEX 00 and PREGAP on one track, non-increasing or missing indexes,
@@ -107,8 +119,9 @@ index 01 elapsed time, packed BCD, and CRC; `interleaved()` expands Q into
 96 P–W bytes. Set `control_adr`, `index` or the times explicitly when modeling
 a nonstandard response. Never use host completion time to choose the position.
 
-`identity()` hashes the little-endian byte length and at most 64 windows of
-64 KiB with BLAKE3. `fingerprint()` takes a known length and smaller budget.
+`fingerprint()` hashes the supplied little-endian byte length and sampled
+64 KiB windows with BLAKE3, then checks the length and rewinds. Choose a
+budget of 2–64 windows per file.
 The first and last windows are included, small files are covered in full,
 and unsampled edits can collide. These are not SDK recording IDs. Preserve
 existing state conventions, including domain separators and per-file budgets;

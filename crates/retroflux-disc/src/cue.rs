@@ -1,4 +1,4 @@
-use crate::{Gap, RelativeFile, invalid};
+use crate::{Gap, invalid};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -325,29 +325,10 @@ pub struct Cue {
 }
 
 impl Cue {
-    /// Mount sibling BINs. A CUE cannot address directories or links here.
-    pub fn open(mut descriptor: RelativeFile) -> io::Result<Self> {
-        let text = descriptor.text(1 << 20)?;
-        Self::mount_with(&text, |name| {
-            if name.contains('/') {
-                return Err(invalid("expected sibling CUE file"));
-            }
-            Ok(descriptor.relative(name)?.file)
-        })
-    }
-
     /// Mount with caller-controlled filename policy (e.g. legacy DOS basenames).
     /// The resolver must confine untrusted filenames to the authorized directory.
     /// Only its error kind is retained; its message may contain private paths.
     pub fn mount(
-        text: &str,
-        mut resolve: impl FnMut(&str) -> io::Result<File>,
-    ) -> io::Result<Self> {
-        Self::mount_with(text, |name| resolve(name).map_err(|err| err.kind().into()))
-    }
-
-    // Only the built-in resolver's path-free diagnostics may pass through.
-    fn mount_with(
         text: &str,
         mut resolve: impl FnMut(&str) -> io::Result<File>,
     ) -> io::Result<Self> {
@@ -360,7 +341,7 @@ impl Cue {
             let mut file = resolve(&spec.name).map_err(|err| {
                 io::Error::new(
                     err.kind(),
-                    format!("{here}: cannot open referenced file: {err}"),
+                    format!("{here}: cannot open referenced file: {}", err.kind()),
                 )
             })?;
             let length = file.metadata().map_err(|e| here.context(e))?.len();

@@ -3,7 +3,6 @@ use retroflux_worker::{Mode, Worker};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Seek};
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -113,12 +112,6 @@ pub struct Chd<R: Read + Seek = File> {
     current: Option<u32>,
     data: Vec<u8>,
     fills: u64,
-}
-
-impl Chd<File> {
-    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        Self::from_reader(File::open(path)?)
-    }
 }
 
 impl<R: Read + Seek> Chd<R> {

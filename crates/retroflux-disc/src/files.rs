@@ -200,18 +200,4 @@ impl Playlist {
         }
         Ok(Self { entries })
     }
-
-    /// Eagerly open all entries, in playlist order, or fail the entire set.
-    pub fn open(mut list: RelativeFile, limit: usize) -> io::Result<Vec<RelativeFile>> {
-        let parsed = Self::parse(&list.text(128 * 1024)?, limit)?;
-        parsed
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(i, path)| {
-                list.relative(path)
-                    .map_err(|err| io::Error::new(err.kind(), format!("M3U disc {}: {err}", i + 1)))
-            })
-            .collect()
-    }
 }
