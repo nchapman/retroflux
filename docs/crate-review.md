@@ -77,6 +77,7 @@ This is a source and dependency review, not a claim about all external users.
 | `compare` | Keep normalization shared between native tools and Lab. Capture rumble only when selected, alongside AV timing; compare the first differing port and motor at a step boundary. No device mapping or output. [Lab](diff.md) still checks libretro negotiation; [native comparison](native-comparison.md) observes writes directly. |
 | `state` | Keep the optional, dependency-free codec used by eight ports. Share explicit zero filling, not device layouts or padding validation. |
 | `worker` | Keep ordered, owned batches shared by disc read-ahead, Dreamcast TA, PSX GPU and both Neo Geo output lanes. Keep speculation and failure recovery with the machine. |
+| `disc` | Keep CHD storage, verified relative access and image parsing independent of drive timing. PSX now uses the mounted CUE reader. Remove the unused path, eager set, sibling mount and fixed-budget identity wrappers. |
 
 ### Compatibility and verification
 
@@ -347,6 +348,58 @@ Neo Geo (88 no-content steps including restore and reset) and Dreamcast
 (synthetic CHDs). This didn't run private suites, a live FBNeo comparison
 or the PSX BIOS/disc probe. It doesn't establish gameplay parity.
 
+### Disc pass
+
+Keep [disc](../crates/retroflux-disc/README.md) separate. Only Genesis, PSX
+and Dreamcast need the CHD decoder and its dependencies. Both native and
+exported full-path loads give the core an [open file](../CORE_SDK.md#mount-a-disc-image).
+Use `Chd::from_reader`, not the removed `Chd::open`. The libretro loader hands
+off a path; neither it nor Lab interprets the guest's track layout. The
+[frontend's save ownership check](architecture.md#save-ram) isn't a disc mount.
+
+- Drop `Playlist::open` and `Cue::open`. Keep bounded parsing and
+  [descriptor-relative opens](../crates/retroflux-disc/README.md#sets-and-cue).
+  Genesis can start with a missing later disc. PSX validates sector zero of
+  **every** entry before accepting the set. Opening all paths first would
+  change which error it reports. Genesis also has its own WAVE and compressed
+  audio handling, unlike PSX's sibling BINs.
+- PSX keeps the mounted CUE instead of copying a file index and calculating
+  offsets again. It asks for sectors relative to INDEX 01, including negative
+  offsets for stored INDEX 00. Physical CHD padding isn't part of the guest
+  track description. The drive still chooses when to read, synthesize a
+  virtual gap or deliver an interrupt.
+- Don't normalize CHD postgaps. Genesis counts them on the drive clock
+  (Genesis Plus GX `51348f6`, `core/cd_hw/cdd.c`), Dreamcast ignores them
+  (Flycast `6c97987`, `core/imgread/chd.cpp`), and PSX rejects them.
+  See Beetle PSX `0e58788`, `mednafen/cdrom/CDAccess_{CHD,Image}.c` for
+  the distinction between image offsets and disc time.
+- Replace `identity` with `fingerprint` and an explicit length and budget.
+  PSX samples up to 64 windows from the first BIN and two from each later
+  one, and includes the original sheet. Dreamcast still hashes the CHD
+  header. Neither key proves the contents of a set. The SDK's recording
+  identity covers the entire selected file, not referenced files.
+
+A synthetic PSX playlist compared all nine sectors of a padded CHD and a
+split CUE in seek order, including the recorded audio pregap. Truncating
+the audio file after mount failed the affected read without spoiling the
+preceding sector. The SDK tests exercise malformed maps, playlists, links
+and failed speculative reads. In 200 disposable runs with 32 hunks of
+lookahead, interrupting prefetch, continuing, seeking and dropping the
+reader preserved every requested frame and released every source. The
+amount of work cancelled varied with scheduling.
+
+Before pinning `e91c68f`, 99 targeted release tests passed across the three ports.
+The PSX suite also checks malformed sets, old state keys and sector deadlines.
+Genesis tests cover deferred open failures and tray restore; Dreamcast tests
+cover field boundaries, clones and timed DMA. Dreamcast's native and exported
+cores also matched on synthetic CHDs across reset and fresh-session restore.
+
+PSX `541d845` and `6568655` each read 8,192 synthetic CHD sectors five times
+per release run, checking the sector markers. Across 12 alternating pairs,
+the median paired change in elapsed time was −0.6% (compare each run's
+median). That's a sequential CHD check, not a CUE benchmark or evidence
+of a speedup. No private BIOS, disc or gameplay comparison was run.
+
 ## Retained packages and follow-ups
 
 The source review covers all 42 original packages. The last column below
@@ -359,7 +412,6 @@ coverage.
 
 | Package | Decision and evidence | Next proof before changing behavior |
 | --- | --- | --- |
-| `disc` | Keep. Genesis and PSX parse CUE and playlists; Dreamcast also uses shared media support. A sampled disc identity isn't a checksum of an entire set. | Cross-check CHD, malformed sets and cancellation without changing drive timing. |
 | `cpu` | Keep. All nine use arithmetic or decoding. PICO-8 uses word arithmetic for RNG. GB, NES, SNES, Genesis and Neo Geo exercise `byte_cases` in instruction tests. | The [matrix](../tools/cpu_gate/matrix.toml) freezes six older guests. Fix direct plus transitive substitution through the recompiler for PSX and Dreamcast first. Add actual SH-4/ARM7 and Neo Geo CPU probes, not no-content bars. Follow the [CPU gate](cpu-performance.md). |
 | `cpu-macros` | Keep. Rust requires a proc-macro target. GBA, SNES and Genesis use the decoder through the CPU re-export. | Compare generated and manual profiling, reserved encodings and full dispatch maps before expanding the DSL. |
 | `recompiler` | Keep. PSX and Dreamcast use the same IR and runtime. PSX shares instruction semantics; Dreamcast has separate maps. | Check exceptions, invalidation, interpreter lockstep and [guest performance](recompiler.md#checking-a-change). |
