@@ -30,7 +30,7 @@ pub use retroflux_core::{
 };
 pub use retroflux_core::{PixelFormat, graphics::*};
 pub use session::NativeSession;
-pub use session::discs::{DiscContent, DiscDrive, DiscImage};
+pub use session::discs::{DiscContent, DiscControl, DiscDrive, DiscImage};
 pub use subsystem::{Subsystem, SubsystemContent, SubsystemInput, SubsystemMemory, SubsystemSlot};
 
 /// Core-specific errors can be propagated with `?` without a shared error enum.
@@ -148,12 +148,9 @@ pub trait Emulator: Sized {
 
     /// Advertise disc callbacks before loading. Return the loaded drive from
     /// [`Self::disc_drive`] for content that supports switching.
-    const DISC_CONTROL: bool = false;
+    const DISC_CONTROL: DiscControl = DiscControl::None;
 
-    /// Opt into playlist edits in addition to [`Self::DISC_CONTROL`]. Implement
-    /// [`DiscDrive::add`], [`DiscDrive::replace`] and [`DiscDrive::remove`].
-    const DISC_EDITS: bool = false;
-
+    /// Return the loaded drive without changing its state, including on capability queries.
     fn disc_drive(&mut self) -> Option<&mut dyn DiscDrive> {
         None
     }
@@ -171,7 +168,7 @@ pub trait Emulator: Sized {
     fn load(content: Content<'_>) -> Result<Self, CoreError>;
 
     /// Construct a full-path machine with resolved options and validated firmware.
-    /// Override this or [`Self::load_path_with_source`] for [`Self::NEED_FULLPATH`].
+    /// Override this for [`Self::NEED_FULLPATH`].
     /// Check required media pins and validate the format before booting.
     fn load_path(
         _content: PathContent,
@@ -179,18 +176,6 @@ pub trait Emulator: Sized {
         _firmware: Firmware<'_>,
     ) -> Result<Self, CoreError> {
         Err("core does not implement load_path".into())
-    }
-
-    /// Like [`Self::load_path`], with the original absolute host path for
-    /// metadata such as playlist image names. Read from `content`, never
-    /// reopen `source` or use it as authority to open companion files.
-    fn load_path_with_source(
-        content: PathContent,
-        _source: &std::path::Path,
-        options: &[(&str, &str)],
-        firmware: Firmware<'_>,
-    ) -> Result<Self, CoreError> {
-        Self::load_path(content, options, firmware)
     }
 
     /// Configured construction with all required firmware present and all supplied
@@ -330,6 +315,7 @@ pub trait Emulator: Sized {
     }
 
     /// Return the same cheat capability throughout a load, or `None` if unsupported.
+    /// Capability queries call this hook; do not change the cheat list here.
     fn cheats(&mut self) -> Option<&mut dyn Cheats> {
         None
     }

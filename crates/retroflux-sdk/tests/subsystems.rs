@@ -97,6 +97,7 @@ impl Emulator for Link {
             u8::from(options == [("speed", "fast")]),
         ];
         if let SubsystemContent::Path(image) = other {
+            assert!(image.source.is_absolute() && image.source.ends_with("second.IMG"));
             image.file.read_exact(&mut data[1..2])?;
         } else {
             assert!(matches!(other, SubsystemContent::Missing));
@@ -269,7 +270,19 @@ fn save_extensions_are_unique_per_slot_ignoring_case() {
         }],
         ..LINK
     };
-    assert!(Subsystem::validate_all(&[duplicate]).is_err());
+    let error = Subsystem::validate_all(&[duplicate])
+        .unwrap_err()
+        .to_string();
+    for detail in [
+        "subsystem 3",
+        "link",
+        "slot 0",
+        "301",
+        "SaV",
+        "duplicate extension",
+    ] {
+        assert!(error.contains(detail), "missing {detail}: {error}");
+    }
 }
 
 #[test]
@@ -301,5 +314,8 @@ fn save_extensions_fit_retroarchs_dot_and_terminator() {
         }],
         ..LINK
     };
-    assert!(Subsystem::validate_all(&[truncated]).is_err());
+    let error = Subsystem::validate_all(&[truncated])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("1–30"), "{error}");
 }

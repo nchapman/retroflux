@@ -183,6 +183,7 @@ fn identity_rewinds_the_same_handle_after_short_and_long_images() {
     let mut content = PathContent {
         file: fs::File::open(&path).unwrap(),
         size: 4,
+        source: path.clone(),
     };
     for bytes in [b"di".as_slice(), b"disc!"] {
         fs::write(&path, bytes).unwrap();
@@ -193,6 +194,8 @@ fn identity_rewinds_the_same_handle_after_short_and_long_images() {
         assert_eq!(content.file.stream_position().unwrap(), 0);
     }
     fs::write(&path, b"disc").unwrap();
+    fs::rename(&path, dir.0.join("moved.chd")).unwrap();
+    fs::write(&path, b"fake").unwrap();
     content.file.seek(SeekFrom::Start(2)).unwrap();
     let expected = retroflux_recording::content_id(Some(&b"disc"[..])).unwrap();
     assert_eq!(content.content_id().unwrap(), expected);

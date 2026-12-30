@@ -74,6 +74,7 @@ fn replacement_and_rejection_preserve_other_slots() {
     let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
     session.set_cheat(1, true, "A").unwrap();
     session.set_cheat(0, true, "B").unwrap();
+    assert!(session.supports_cheats());
     assert_eq!(session.system_ram(), [0x82, 0x81]);
     session.set_cheat(1, false, "B").unwrap();
     for code in ["", "A\0B", "bad"] {
@@ -92,12 +93,14 @@ fn mode_changes_are_fatal_on_set_rejection_and_clear() {
     let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
     assert!(session.set_cheat(1, true, "resize").is_err());
     assert!(session.is_failed());
+    assert!(!session.supports_cheats());
     assert!(session.clear_cheats().is_err());
 
     let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
     session.set_cheat(0, false, "B").unwrap();
     assert!(session.clear_cheats().is_err());
     assert!(session.is_failed());
+    assert!(!session.supports_cheats());
     assert!(session.set_cheat(0, true, "A").is_err());
     assert_eq!(session.system_ram(), [0, 0]);
 }
@@ -120,6 +123,8 @@ fn unsupported_hooks_reject_without_ending_the_session() {
     }
 
     let mut session = NativeSession::<Plain>::load(Content::None).unwrap();
+    assert!(!session.supports_cheats());
+    assert!(!session.supports_disc_edits());
     for result in [session.set_cheat(0, true, "A"), session.clear_cheats()] {
         assert_eq!(result.unwrap_err().to_string(), "cheats are unsupported");
     }

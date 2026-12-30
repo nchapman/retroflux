@@ -127,8 +127,8 @@ Retroflux. `NativeSession` never extracts: its host supplies the final bytes.
 For a large, self-contained image, set `Emulator::NEED_FULLPATH = true`,
 list accepted extensions in `INFO` (for example `&["chd"]`) and implement
 `load_path(content: PathContent, options: &[(&str, &str)], firmware: Firmware<'_>)`.
-For playlist metadata, override [load_path_with_source](docs/sdk-discs.md#keep-paths-for-startup-selection)
-instead. It receives the same handle plus the original path. Never reopen
+Use `content.source` only for [playlist metadata](docs/sdk-discs.md#keep-paths-for-startup-selection)
+or other descriptive information. Never reopen
 the file by name. Keep `load` for no-content startup or return an error. The
 SDK rejects byte loads for these cores and path loads for byte-backed cores.
 
@@ -200,9 +200,10 @@ in an emulator.
   and `Rtc` with `GameFiles::ram` and `GameFiles::rtc`, after `SaveFolders::game`
   names the files and `GameFiles::claim` confirms which game owns them. The exporter exposes
   stable pointers for each nonempty region until unload.
-- **Discs.** Set `DISC_CONTROL` and implement `disc_drive()` for loads with
-  media. Fixed playlists support switching and initial insertion. Also set
-  `DISC_EDITS` to expose [playlist edits](docs/sdk-discs.md).
+- **Discs.** Set `DISC_CONTROL` to `DiscControl::Fixed` for switching and
+  initial insertion or `DiscControl::Editable` for [playlist edits](docs/sdk-discs.md).
+  Implement `disc_drive()` for loads with media. Native hosts can check
+  `session.supports_disc_edits()` without trying an edit.
 - **Multiple components.** Declare `SUBSYSTEMS` and implement `load_subsystem`
   for [simultaneous slots](docs/sdk-subsystems.md), not a playlist. Each slot
   can have its own content mode, requirements and persistent memory IDs.
@@ -212,7 +213,8 @@ in an emulator.
   Parse before mutating: leave all state intact on rejection. `clear()` must
   remove every entry without failing or resetting the machine.
   [RetroArch clears and replays enabled codes](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/cheat_manager.c#L87-L102).
-  Native hosts call `session.set_cheat(0, true, "CODE")?` and
+  Native hosts can check `session.supports_cheats()` without changing any codes.
+  To edit codes, call `session.set_cheat(0, true, "CODE")?` and
   `session.clear_cheats()?`. With the default `None`, both return unsupported
   errors and the exported ABI calls do nothing. This is independent of
   frontend memory patching.

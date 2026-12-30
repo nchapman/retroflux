@@ -142,7 +142,7 @@ impl<E: Emulator> NativeSession<E> {
 
     /// Load a stable, nonempty regular file by absolute path. Supply options
     /// and firmware as for [`Self::load_with_firmware`]. The SDK passes the open
-    /// handle and path to [`Emulator::load_path_with_source`] without reading the image.
+    /// handle and path to [`Emulator::load_path`] without reading the image.
     pub fn load_path(
         path: &Path,
         choices: &[(&str, &str)],
@@ -153,7 +153,7 @@ impl<E: Emulator> NativeSession<E> {
         }
         Self::construct(choices, files, |options, firmware| {
             let content = crate::PathContent::open(path, E::INFO.extensions)?;
-            E::load_path_with_source(content, path, options, firmware)
+            E::load_path(content, options, firmware)
         })
     }
 
@@ -343,7 +343,7 @@ impl<E: Emulator> NativeSession<E> {
     /// Query an active drive without exposing unchecked mutation to hosts.
     pub fn disc_drive(&mut self) -> Option<&dyn crate::DiscDrive> {
         self.require_active().ok()?;
-        if !E::DISC_CONTROL {
+        if E::DISC_CONTROL == crate::DiscControl::None {
             return None;
         }
         Some(self.emulator.disc_drive()?)
@@ -373,6 +373,11 @@ impl<E: Emulator> NativeSession<E> {
             emulator.set_joypad_subclass(port, subclass);
             Ok(())
         })
+    }
+
+    /// Whether this active load accepts core-native cheats. Does not set or clear codes.
+    pub fn supports_cheats(&mut self) -> bool {
+        self.require_active().is_ok() && self.emulator.cheats().is_some()
     }
 
     /// Set or replace a core-native cheat between frames. A rejected code

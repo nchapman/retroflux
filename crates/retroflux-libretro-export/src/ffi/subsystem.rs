@@ -3,7 +3,7 @@ use std::ptr;
 
 use retroflux_sdk::{Emulator, NativeSession, Subsystem, SubsystemInput};
 
-use super::Load;
+use super::{Callbacks, Load};
 use crate::sys;
 
 // RetroArch 69a4f0ea runloop.c shallow-copies the outer array. Retain the
@@ -66,9 +66,15 @@ impl Table {
         self.modes.push(unsafe { std::mem::zeroed() });
     }
 
-    pub(super) fn register(&mut self, env: sys::retro_environment_t, modes: &[Subsystem]) {
-        let Some(env) = env else { return };
-        if modes.is_empty() || Subsystem::validate_all(modes).is_err() {
+    pub(super) fn register(&mut self, callbacks: &Callbacks, modes: &[Subsystem]) {
+        let Some(env) = callbacks.environment else {
+            return;
+        };
+        if modes.is_empty() {
+            return;
+        }
+        if let Err(error) = Subsystem::validate_all(modes) {
+            callbacks.report(&error.to_string());
             return;
         }
         if self.modes.is_empty() {
@@ -137,4 +143,35 @@ pub(super) fn memory<E: Emulator>(session: &NativeSession<E>, id: u32) -> &[std:
         .subsystem_memory()
         .find_map(|(key, bytes)| (key == id).then_some(bytes))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::ffi::c_void;
+
+    use super::*;
+
+    #[test]
+    fn invalid_table_requests_diagnostics_instead_of_registering() {
+        thread_local! {
+            static COMMANDS: Cell<Vec<u32>> = const { Cell::new(Vec::new()) };
+        }
+        unsafe extern "C" fn environment(cmd: u32, _: *mut c_void) -> bool {
+            let mut commands = COMMANDS.take();
+            commands.push(cmd);
+            COMMANDS.set(commands);
+            false
+        }
+        let invalid = Subsystem {
+            id: 5,
+            ident: "pair",
+            description: "Pair",
+            slots: &[],
+        };
+        let mut callbacks = Callbacks::default();
+        callbacks.environment = Some(environment);
+        Table::default().register(&callbacks, &[invalid]);
+        assert_eq!(COMMANDS.take(), [sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE]);
+    }
 }

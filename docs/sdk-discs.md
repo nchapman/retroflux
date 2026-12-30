@@ -7,11 +7,12 @@ hardware behavior; the SDK checks host requests between frames.
 
 ## Expose a drive
 
-Add these items to your `Emulator` implementation if `self.drive` implements
+Add these items to your `Emulator` implementation with `retroflux_sdk::DiscControl`
+in scope if `self.drive` implements
 [`DiscDrive`](../crates/retroflux-sdk/src/session/discs.rs):
 
 ```rust
-const DISC_CONTROL: bool = true;
+const DISC_CONTROL: DiscControl = DiscControl::Fixed;
 
 fn disc_drive(&mut self) -> Option<&mut dyn retroflux_sdk::DiscDrive> {
     Some(&mut self.drive)
@@ -20,7 +21,7 @@ fn disc_drive(&mut self) -> Option<&mut dyn retroflux_sdk::DiscDrive> {
 
 Return `None` for a load without a drive, such as a cartridge. The constant
 lets `export_core!` advertise support before it knows which content will load.
-Leave it at the default `false` for cores without disc support.
+Leave it at the default `DiscControl::None` for cores without disc support.
 
 - Start closed on slot zero if available. `selected()` returns a zero-based
   index or `None` for an empty tray, including while open. `set_initial`
@@ -32,34 +33,32 @@ Leave it at the default `false` for cores without disc support.
 - `set_ejected` and `select` may refuse a request, for example while the
   drive is busy. Leave state unchanged on error. Preserve AV and storage
   sizes; changing AV outside a frame fails the session.
-- Playlists are fixed by default. To allow edits, also set
-  `const DISC_EDITS: bool = true;` on `Emulator` and implement `add`, `replace`
+- To allow edits, use `DiscControl::Editable` instead of `Fixed` and implement `add`, `replace`
   and `remove` on `DiscDrive`. Append an unfilled slot on `add`. On removal,
   compact the list and adjust the selection, clearing it if the selected
   image was removed. Copy any
   borrowed bytes or strings needed after `replace` returns. For `NEED_FULLPATH`
-  retain the opened `DiscContent::File` handle rather than reopening its path.
+  retain the opened `DiscContent::File(image)` handle rather than reopening its path.
 
 ## Keep paths for startup selection
 
 For `NEED_FULLPATH` loads, both adapters call this `Emulator` hook:
 
 ```rust
-fn load_path_with_source(
+fn load_path(
     content: PathContent,
-    source: &std::path::Path,
     options: &[(&str, &str)],
     firmware: Firmware<'_>,
 ) -> Result<Self, CoreError>;
 ```
 
-The default forwards the same open handle, options and firmware to `load_path`.
-Override it instead of `load_path` if you need the original absolute path.
-Read the descriptor from `content.file`. Use `source` only for metadata, for
-example to name each validated playlist entry relative to the playlist's
-parent. Keep the resulting UTF-8 paths for `image(i)`, not the borrowed
-`source`. Never reopen the descriptor by name or use its path to grant access
-to other files. Resolve companions through [RelativeFile](../crates/retroflux-disc/README.md#sets-and-cue).
+Read the descriptor from `content.file`. Use the original absolute path in
+`content.source` only for metadata, for example to name each validated
+playlist entry relative to the playlist's parent. Keep native `PathBuf`s
+and use `path.to_str()` for `DiscImage::path`: a non-UTF-8 path gives `None`
+without preventing playback. Never reopen the descriptor by name or use its
+path to grant access to other files. Resolve companions through
+[RelativeFile](../crates/retroflux-disc/README.md#sets-and-cue).
 
 The [fixture](../tests/support/discs.rs) reads a synthetic list of names
 without opening companions. The SDK doesn't parse playlists or discover files.
@@ -96,12 +95,16 @@ Inspect `session.disc_drive()` again after a refusal. For example, if closing
 fails, the tray remains open with the requested selection. Repeating the
 current tray state or the open tray's current selection is a successful no-op.
 
-Native sessions reject add, replace and remove requests unless `DISC_EDITS`
-is enabled, even if the drive implements those methods.
+Use `session.supports_disc_edits()` to check for an active, editable drive
+without changing the playlist or tray. It returns false for fixed lists,
+loads without a drive and ended sessions. Fixed lists reject add, replace
+and remove even if the drive implements those methods.
+
 To append, call `add_disc()` for a new index, then with the tray open call
 `replace_disc(index, bytes, optional_path)` or `replace_disc_path(index, path)`
-according to the core's load mode. File replacements use the same absolute
-path, extension and nonempty regular-file checks as native file loads.
+according to the core's load mode. Native file replacements accept
+`impl AsRef<Path>` and use the same absolute path, extension and nonempty
+regular-file checks as native file loads.
 Select the new index and close the tray. If population fails, retry or use
 `remove_disc(index)` with the tray open to discard the reservation. Adding
 alone doesn't select anything and doesn't require opening the tray.
@@ -130,7 +133,7 @@ Source observations from RetroArch `69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576`:
   before [showing Append](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/menu/menu_displaylist.c#L5478-L5492).
   The exporter supplies both required callbacks. RetroArch may therefore
   offer Append even for fixed playlists; the callbacks return false without
-  modifying the list. Native callers can check `Emulator::DISC_EDITS` instead.
+  modifying the list. Native callers can check `session.supports_disc_edits()` instead.
 - [Startup](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/disk_control_interface.c#L700-L812)
   requests a remembered nonzero index before loading and verifies index and
   path afterward. [Append](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/disk_control_interface.c#L573-L665)

@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{Read, Seek};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::CoreError;
 
@@ -9,6 +9,9 @@ use crate::CoreError;
 pub struct PathContent {
     pub file: File,
     pub size: u64,
+    /// Original absolute path for metadata only. This need not be UTF-8 and
+    /// grants no authority to reopen the image or access companion files.
+    pub source: PathBuf,
 }
 
 impl PathContent {
@@ -33,7 +36,11 @@ impl PathContent {
         if !metadata.is_file() || size == 0 {
             return Err("expected nonempty regular content file".into());
         }
-        Ok(Self { file, size })
+        Ok(Self {
+            file,
+            size,
+            source: path.to_owned(),
+        })
     }
 
     /// The Retroflux recording identity: BLAKE3 of the content marker `0x01`

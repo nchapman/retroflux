@@ -101,7 +101,7 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   initial-image selection ([drive checks](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/disk_control_interface.c#L151-L195)).
   Our host can request each optional label or path independently for an
   existing image. The [SDK and exporter](sdk-discs.md) opt into edits with
-  `DISC_EDITS`. The exporter keeps both required callbacks for fixed lists,
+  `DiscControl::Editable`. The exporter keeps both required callbacks for fixed lists,
   so RetroArch can show Append even when the operation returns false.
   The host accepts nonempty UTF-8 terminated inside a 4,096-byte buffer,
   not arbitrary native path bytes. Unavailable metadata returns `None`;

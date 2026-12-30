@@ -50,46 +50,37 @@ pub enum SubsystemContent<'a> {
 impl Subsystem {
     /// Check the complete table before advertising or loading any mode.
     pub fn validate_all(table: &[Self]) -> Result<(), CoreError> {
-        fn label(text: &str) -> bool {
-            !text.trim().is_empty() && !text.contains('\0')
-        }
         // Match the Retroflux loader's limits on counted arrays.
         if table.len() > 20 {
-            return Err("too many subsystems".into());
+            return Err(format!("expected at most 20 subsystems, got {}", table.len()).into());
         }
         for (index, mode) in table.iter().enumerate() {
-            if !label(mode.description)
-                || mode.ident.is_empty()
-                || !mode.ident.bytes().all(|c| c.is_ascii_lowercase())
-                || table[..index]
-                    .iter()
-                    .any(|m| m.id == mode.id || m.ident == mode.ident)
-                || !(1..=10).contains(&mode.slots.len())
-            {
-                return Err(format!("invalid or duplicate subsystem {:?}", mode.ident).into());
-            }
-            let mut ids = HashSet::new();
-            for slot in mode.slots {
-                if !label(slot.description)
-                    || slot.extensions.iter().any(|e| !label(e) || e.contains('|'))
-                    || slot.memory.len() > 32
-                {
-                    return Err(format!("invalid slot in subsystem {}", mode.ident).into());
-                }
-                // RetroArch runloop.c (69a4f0ea) reserves two of 32 bytes for
-                // the dot and terminator, and uses the same stem for every region.
-                let mut extensions = HashSet::new();
-                for region in slot.memory {
-                    if region.id < 0x100
-                        || !ids.insert(region.id)
-                        || !(1..=30).contains(&region.extension.len())
-                        || !region.extension.bytes().all(|c| c.is_ascii_alphanumeric())
-                        || !extensions.insert(region.extension.to_ascii_lowercase())
-                    {
-                        return Err(format!("invalid subsystem memory {}", region.id).into());
-                    }
-                }
-            }
+            mode.validate(&table[..index])
+                .map_err(|cause| format!("subsystem {} ({:?}): {cause}", mode.id, mode.ident))?;
+        }
+        Ok(())
+    }
+
+    fn validate(&self, previous: &[Self]) -> Result<(), CoreError> {
+        if !valid_label(self.description) {
+            return Err("description must be nonblank and NUL-free".into());
+        }
+        if self.ident.is_empty() || !self.ident.bytes().all(|c| c.is_ascii_lowercase()) {
+            return Err("identifier must consist of lowercase ASCII letters".into());
+        }
+        if previous.iter().any(|mode| mode.id == self.id) {
+            return Err("duplicate subsystem ID".into());
+        }
+        if previous.iter().any(|mode| mode.ident == self.ident) {
+            return Err("duplicate subsystem identifier".into());
+        }
+        if !(1..=10).contains(&self.slots.len()) {
+            return Err(format!("expected 1–10 slots, got {}", self.slots.len()).into());
+        }
+        let mut ids = HashSet::new();
+        for (index, slot) in self.slots.iter().enumerate() {
+            slot.validate(&mut ids)
+                .map_err(|cause| format!("slot {index} ({:?}): {cause}", slot.description))?;
         }
         Ok(())
     }
@@ -121,6 +112,53 @@ impl Subsystem {
                 })
             })
             .collect()
+    }
+}
+
+fn valid_label(text: &str) -> bool {
+    !text.trim().is_empty() && !text.contains('\0')
+}
+
+impl SubsystemSlot {
+    fn validate(&self, ids: &mut HashSet<u32>) -> Result<(), CoreError> {
+        if !valid_label(self.description) {
+            return Err("description must be nonblank and NUL-free".into());
+        }
+        for ext in self.extensions {
+            if !valid_label(ext) || ext.contains('|') {
+                return Err(format!(
+                    "content extension {ext:?} must be nonblank and contain neither NUL nor '|'"
+                )
+                .into());
+            }
+        }
+        if self.memory.len() > 32 {
+            return Err(format!(
+                "expected at most 32 memory regions, got {}",
+                self.memory.len()
+            )
+            .into());
+        }
+        // RetroArch runloop.c (69a4f0ea) reserves two of 32 bytes for the dot
+        // and terminator, and uses the same stem for every region in a slot.
+        let mut extensions = HashSet::new();
+        for &SubsystemMemory { id, extension } in self.memory {
+            let cause = if id < 0x100 {
+                "reserved memory ID (must be at least 0x100)"
+            } else if !ids.insert(id) {
+                "duplicate memory ID within subsystem"
+            } else if !(1..=30).contains(&extension.len())
+                || !extension.bytes().all(|c| c.is_ascii_alphanumeric())
+            {
+                "expected 1–30 ASCII letters or digits"
+            } else if !extensions.insert(extension.to_ascii_lowercase()) {
+                "duplicate extension within slot (case-insensitive)"
+            } else {
+                continue;
+            };
+            return Err(format!("memory {id}, extension {extension:?}: {cause}").into());
+        }
+        Ok(())
     }
 }
 

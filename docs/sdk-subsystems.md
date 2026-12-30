@@ -68,14 +68,17 @@ fn subsystem_memory_bytes(&self, id: u32) -> usize {
 `boot_pair` is your constructor. Validate the image formats there. Borrowed
 bytes last only through load; keep the owned `PathContent` for random access.
 The SDK opens a nonempty regular file at an absolute path, checking its
-extension if listed. Native hosts handle archive extraction themselves.
+extension if listed. Read from `file`; `source` is metadata only.
+Native hosts handle archive extraction themselves.
 
 `Subsystem::validate_all` checks the entire table: up to 20 modes, each with a
 unique number and lowercase ASCII letter identifier, 1–10 slots and up to 32
 regions per slot. Use distinct memory IDs starting at `0x100` within a mode,
 even for optional slots. Save extensions are 1–30 ASCII letters or digits,
 without a dot, and must be unique within a slot ignoring case. Invalid tables
-cannot be advertised or loaded as subsystems.
+cannot be advertised or loaded as subsystems. The exporter reports the first
+error to the frontend logger or stderr at registration. A memory error names
+the subsystem, zero-based slot, memory ID, extension and reason.
 
 [RetroArch at 69a4f0ea](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L4165-L4200)
 uses a 32-byte buffer including the dot and terminator. It names saves by

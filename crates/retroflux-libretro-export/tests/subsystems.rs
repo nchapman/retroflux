@@ -82,6 +82,7 @@ impl Emulator for Pair {
         }
         match content.as_slice() {
             [SubsystemContent::Bytes([5]), SubsystemContent::Path(file)] if file.size == 2 => {
+                assert!(file.source.is_absolute() && file.source.ends_with("right.img"));
                 Ok(Self)
             }
             [SubsystemContent::Bytes([5]), SubsystemContent::Missing] => Ok(Self),

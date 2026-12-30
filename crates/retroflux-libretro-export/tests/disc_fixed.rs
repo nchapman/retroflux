@@ -60,11 +60,18 @@ fn fixed_playlist_rejects_edits_in_both_tables() {
         assert!(retro_load_game(ptr::null()));
         assert!(legacy.set_eject_state.unwrap()(true));
         let count = legacy.get_num_images.unwrap()();
+        let image = sys::retro_game_info {
+            path: ptr::null(),
+            data: b"new".as_ptr().cast(),
+            size: 3,
+            meta: ptr::null(),
+        };
         for (add, replace) in [
             (ext.add_image_index, ext.replace_image_index),
             (legacy.add_image_index, legacy.replace_image_index),
         ] {
             assert!(!add.unwrap()());
+            assert!(!replace.unwrap()(0, &image));
             assert!(!replace.unwrap()(0, ptr::null()));
             assert_eq!(legacy.get_num_images.unwrap()(), count);
         }

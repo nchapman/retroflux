@@ -369,7 +369,7 @@ impl<E: Emulator> Export<E> {
                     cb.bitmasks.take();
                     state.no_content =
                         E::INFO.supports_no_content && Callbacks::support_no_game(env);
-                    state.subsystems.register(env, E::SUBSYSTEMS);
+                    state.subsystems.register(cb, E::SUBSYSTEMS);
                     let registration = metadata::register::<E>(env);
                     if registration != metadata::Registration::Skip {
                         cb.register_options(
@@ -409,7 +409,7 @@ impl<E: Emulator> Export<E> {
             if let Some(level) = E::PERFORMANCE_LEVEL {
                 state.callbacks.performance_level(level);
             }
-            if E::DISC_CONTROL {
+            if E::DISC_CONTROL != retroflux_sdk::DiscControl::None {
                 discs::register::<D>(state.callbacks.environment);
             }
         });

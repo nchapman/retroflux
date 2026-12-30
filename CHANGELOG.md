@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **SDK migration:** Replace `DISC_CONTROL: bool` and `DISC_EDITS` with
+  `const DISC_CONTROL: DiscControl = DiscControl::Fixed;` for switching,
+  `DiscControl::Editable` for edits, or omit it for no drive. Native sessions
+  expose `supports_disc_edits()` and `supports_cheats()` for the active load.
+  Move `load_path_with_source` implementations to `load_path`, drop the path
+  argument and use `PathContent.source` (`PathBuf`) for metadata. Supply this
+  field in struct literals. Match `DiscContent::File(image)` and read from
+  `image.file`, not its name. See [disc control](docs/sdk-discs.md).
 - `retroflux-recompiler`: test interrupts with `Subject::events`, skip idle loops
   with `Clock::remaining` and mark DMA writes with `CodeMap::wrote_range`.
 - Play single-file games compressed with Zstandard, such as `Game.nes.zst`.

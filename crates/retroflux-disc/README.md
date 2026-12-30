@@ -45,8 +45,8 @@ joins it. Keep image contents and length stable throughout the session.
 ## Sets and CUE
 
 Both native and exported SDK cores receive an open `PathContent.file`.
-[Emulator::load_path_with_source](../../docs/sdk-discs.md#keep-paths-for-startup-selection)
-also supplies the original path for metadata only. With just the handle,
+[PathContent.source](../../docs/sdk-discs.md#keep-paths-for-startup-selection)
+supplies the original path for metadata only. With just the handle,
 `extension_hint(&file)` borrows it without reading or
 seeking. It returns just a lowercase ASCII alphanumeric suffix (`.M3U` →
 `"m3u"`). For example, use `extension_hint(&file).is_ok_and(|s| s == "m3u")`

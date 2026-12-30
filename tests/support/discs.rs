@@ -1,12 +1,13 @@
 use std::io::Read;
+use std::path::PathBuf;
 
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, DiscContent, DiscDrive, DiscImage, Emulator, Firmware,
-    FrameContext, Geometry, PathContent, Step,
+    AvInfo, Content, CoreError, CoreInfo, DiscContent, DiscControl, DiscDrive, DiscImage, Emulator,
+    Firmware, FrameContext, Geometry, PathContent, Step,
 };
 
 pub struct Changer<const FILE: bool, const EDITABLE: bool = false> {
-    slots: Vec<Option<(String, String)>>,
+    slots: Vec<Option<(PathBuf, String)>>,
     selected: Option<u32>,
     open: bool,
     enabled: bool,
@@ -21,8 +22,11 @@ impl<const FILE: bool, const EDITABLE: bool> Emulator for Changer<FILE, EDITABLE
         supports_no_content: true,
     };
     const NEED_FULLPATH: bool = FILE;
-    const DISC_CONTROL: bool = true;
-    const DISC_EDITS: bool = EDITABLE;
+    const DISC_CONTROL: DiscControl = if EDITABLE {
+        DiscControl::Editable
+    } else {
+        DiscControl::Fixed
+    };
     const SAVE_RAM_BYTES: usize = 1;
 
     fn load(content: Content<'_>) -> Result<Self, CoreError> {
@@ -37,9 +41,8 @@ impl<const FILE: bool, const EDITABLE: bool> Emulator for Changer<FILE, EDITABLE
             bad_av: false,
         })
     }
-    fn load_path_with_source(
+    fn load_path(
         mut content: PathContent,
-        source: &std::path::Path,
         _options: &[(&str, &str)],
         _firmware: Firmware<'_>,
     ) -> Result<Self, CoreError> {
@@ -49,9 +52,8 @@ impl<const FILE: bool, const EDITABLE: bool> Emulator for Changer<FILE, EDITABLE
         let mut changer = Self::load(Content::None)?;
         changer.slots.clear();
         for label in list.lines() {
-            let path = source.with_file_name(label);
-            let path = path.to_str().ok_or("non-UTF-8 image path")?;
-            changer.slots.push(Some((path.into(), label.into())));
+            let path = content.source.with_file_name(label);
+            changer.slots.push(Some((path, label.into())));
         }
         Ok(changer)
     }
@@ -93,7 +95,7 @@ impl<const FILE: bool, const EDITABLE: bool> DiscDrive for Changer<FILE, EDITABL
     fn image(&self, index: u32) -> Option<DiscImage<'_>> {
         let (path, label) = self.slots.get(index as usize)?.as_ref()?;
         Some(DiscImage {
-            path: Some(path),
+            path: path.to_str(),
             label: Some(label),
         })
     }
@@ -129,17 +131,17 @@ impl<const FILE: bool, const EDITABLE: bool> DiscDrive for Changer<FILE, EDITABL
         let (path, label) = match content {
             DiscContent::Bytes { data: [], .. } => return Err("missing disc bytes".into()),
             DiscContent::Bytes { data, path } => (
-                path.unwrap_or_default(),
+                PathBuf::from(path.unwrap_or_default()),
                 std::str::from_utf8(data)?.to_owned(),
             ),
-            DiscContent::File { mut image, path } => {
+            DiscContent::File(mut image) => {
                 let mut label = String::new();
                 image.file.read_to_string(&mut label)?;
-                (path, label)
+                (image.source, label)
             }
         };
         self.bad_av = label == "resize";
-        self.slots[index as usize] = Some((path.into(), label));
+        self.slots[index as usize] = Some((path, label));
         Ok(())
     }
     fn remove(&mut self, index: u32) -> Result<(), CoreError> {

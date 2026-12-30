@@ -3,6 +3,18 @@ use std::path::Path;
 use super::NativeSession;
 use crate::{CoreError, Emulator, PathContent};
 
+/// Disc callbacks advertised before loading. A particular load may have no drive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiscControl {
+    /// No disc interface.
+    #[default]
+    None,
+    /// Switch between existing images only.
+    Fixed,
+    /// Also implement [`DiscDrive::add`], [`DiscDrive::replace`] and [`DiscDrive::remove`].
+    Editable,
+}
+
 /// Metadata for a populated playlist slot. Both strings are optional.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DiscImage<'a> {
@@ -16,10 +28,7 @@ pub enum DiscContent<'a> {
         data: &'a [u8],
         path: Option<&'a str>,
     },
-    File {
-        image: PathContent,
-        path: &'a str,
-    },
+    File(PathContent),
 }
 
 /// Core-owned playlist and drive. Start closed on image zero if present.
@@ -105,8 +114,13 @@ impl<E: Emulator> NativeSession<E> {
         self.edit_drive(|drive| drive.select(index))
     }
 
+    /// Whether the active drive supports playlist edits, independent of tray state.
+    pub fn supports_disc_edits(&mut self) -> bool {
+        E::DISC_CONTROL == DiscControl::Editable && self.disc_drive().is_some()
+    }
+
     fn editable_drive(&mut self) -> Result<&dyn DiscDrive, CoreError> {
-        if !E::DISC_EDITS {
+        if E::DISC_CONTROL != DiscControl::Editable {
             return Err("fixed playlist".into());
         }
         self.drive()
@@ -149,12 +163,16 @@ impl<E: Emulator> NativeSession<E> {
         self.edit_drive(|drive| drive.replace(index, DiscContent::Bytes { data, path }))
     }
 
-    pub fn replace_disc_path(&mut self, index: u32, path: &str) -> Result<(), CoreError> {
+    pub fn replace_disc_path(
+        &mut self,
+        index: u32,
+        path: impl AsRef<Path>,
+    ) -> Result<(), CoreError> {
         self.check_slot(index)?;
         if !E::NEED_FULLPATH {
             return Err("expected disc bytes".into());
         }
-        let image = PathContent::open(Path::new(path), E::INFO.extensions)?;
-        self.edit_drive(|drive| drive.replace(index, DiscContent::File { image, path }))
+        let image = PathContent::open(path.as_ref(), E::INFO.extensions)?;
+        self.edit_drive(|drive| drive.replace(index, DiscContent::File(image)))
     }
 }

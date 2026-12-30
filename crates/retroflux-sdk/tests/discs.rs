@@ -63,6 +63,7 @@ fn initial_selection_is_checked_before_the_first_frame_only() {
 #[test]
 fn open_selection_empty_and_playlist_are_independent() {
     let mut s = Player::load(Content::None).unwrap();
+    assert!(s.supports_disc_edits());
     assert!(s.select_disc(Some(0)).is_err());
     assert!(s.remove_disc(0).is_err());
     assert!(s.replace_disc(0, b"bad", None).is_err());
@@ -95,6 +96,7 @@ fn open_selection_empty_and_playlist_are_independent() {
     s.remove_disc(1).unwrap();
     s.remove_disc(0).unwrap();
     assert_eq!(step(&mut s), Step::Shutdown);
+    assert!(!s.supports_disc_edits());
     assert!(s.disc_drive().is_none());
     assert!(s.add_disc().is_err());
 }
@@ -107,9 +109,13 @@ fn file_replacements_require_validated_content() {
     s.set_disc_ejected(true).unwrap();
     assert!(s.replace_disc(0, b"data", None).is_err());
     assert!(s.replace_disc_path(0, "relative.bin").is_err());
-    assert!(s.replace_disc_path(0, path.to_str().unwrap()).is_err());
+    assert!(s.replace_disc_path(0, &path).is_err());
     std::fs::write(&path, b"file label").unwrap();
-    s.replace_disc_path(0, path.to_str().unwrap()).unwrap();
+    s.replace_disc_path(0, &path).unwrap();
+    assert_eq!(
+        s.disc_drive().unwrap().image(0).unwrap().path,
+        path.to_str()
+    );
     assert_eq!(
         s.disc_drive().unwrap().image(0).unwrap().label,
         Some("file label")
@@ -119,6 +125,7 @@ fn file_replacements_require_validated_content() {
 #[test]
 fn absent_drive_and_av_contract_violation() {
     let mut absent = Player::load(Content::Bytes(b"cart")).unwrap();
+    assert!(!absent.supports_disc_edits());
     assert!(absent.disc_drive().is_none());
     assert!(absent.set_disc_ejected(true).is_err());
     assert_eq!(step(&mut absent), Step::Continue);
@@ -126,6 +133,7 @@ fn absent_drive_and_av_contract_violation() {
     s.set_disc_ejected(true).unwrap();
     assert!(s.replace_disc(0, b"resize", None).is_err());
     assert!(s.is_failed());
+    assert!(!s.supports_disc_edits());
     assert!(s.disc_drive().is_none());
     assert!(s.remove_disc(0).is_err());
 }
@@ -134,6 +142,7 @@ fn absent_drive_and_av_contract_violation() {
 fn fixed_playlist_can_switch_but_not_edit() {
     let mut s = NativeSession::<Changer<false>>::load(Content::None).unwrap();
     s.set_disc_ejected(true).unwrap();
+    assert!(!s.supports_disc_edits());
     s.select_disc(Some(1)).unwrap();
     assert!(s.add_disc().is_err());
     assert!(s.replace_disc(0, b"new", None).is_err());
@@ -154,4 +163,20 @@ fn file_playlist_uses_original_path_for_metadata() {
     );
     s.set_initial_disc(1, saved.to_str().unwrap()).unwrap();
     assert_eq!(s.disc_drive().unwrap().selected(), Some(1));
+}
+
+// Apple filesystems can reject invalid UTF-8 at file creation.
+#[cfg(target_os = "linux")]
+#[test]
+fn native_file_replacement_does_not_require_utf8_metadata() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = support::TestDir::new("disc-native");
+    let path = dir.0.join(std::ffi::OsStr::from_bytes(b"disc-\xff.bin"));
+    std::fs::write(&path, b"new label").unwrap();
+    let mut s = NativeSession::<Changer<true, true>>::load(Content::None).unwrap();
+    s.set_disc_ejected(true).unwrap();
+    s.replace_disc_path(1, path).unwrap();
+    let image = s.disc_drive().unwrap().image(1).unwrap();
+    assert_eq!(image.label, Some("new label"));
+    assert_eq!(image.path, None);
 }
