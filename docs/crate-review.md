@@ -75,6 +75,7 @@ This is a source and dependency review, not a claim about all external users.
 | `test-host` | Keep the dev-only harness used by all nine. Remove the unconsumed timing shortcut tester and the two path-only route callbacks that discarded the expected member name and size budget. Keep v1 and positional sampling: existing workers still call them. |
 | `dsp` | Keep fixed-point math and bounded stereo staging independent of playback. All nine ports use it. Share prefix retention, not guest speculation, clock or overflow policy. |
 | `compare` | Keep normalization shared between native tools and Lab. Capture rumble only when selected, alongside AV timing; compare the first differing port and motor at a step boundary. No device mapping or output. [Lab](diff.md) still checks libretro negotiation; [native comparison](native-comparison.md) observes writes directly. |
+| `state` | Keep the optional, dependency-free codec used by eight ports. Share explicit zero filling, not device layouts or padding validation. |
 
 ### Compatibility and verification
 
@@ -257,6 +258,45 @@ and two 384-tick ARM7 traces (interpreter and ARM64 block driver). Those
 probes check the devices, not speculative scheduling. No private discs,
 firmware or gameplay replays were used.
 
+### State pass
+
+Keep the [codec](state-codecs.md) independent of both the SDK and DSP.
+Eight ports use it. The starter and Lamp use owned records; Pulse defines
+its own bytes. PICO-8's unused workspace declaration wasn't an actual
+dependency. Removing it doesn't change its JSON or compressed snapshots.
+The original consolidation (`7a420b0`) already removed `checked_size`;
+cursor overflow and section bounds still apply.
+
+Share **writing zero bytes**, not a queue format. `Writer::zeros` checks
+the entire span before clearing it. This replaces zero arrays in GB, Genesis
+and PSX, including PSX's chunked GPU padding loop. A reader must still
+know which unused bytes matter. The counts below are little-endian;
+each live slot holds one left/right pair.
+
+| Device | Count and storage | Unused slots on read |
+| --- | --- | --- |
+| GB APU | `u16`, 2,323 signed 16-bit pairs | Skip |
+| Genesis YM2612 | `u16`, 889 signed 32-bit pairs | Skip; live samples must also fit the chip clock and signal range |
+| PSX SPU | `u16`, 4,096 signed 16-bit pairs | Require zeros |
+| Dreamcast AICA | `u32`, only the live signed 16-bit pairs, at most 4,096 | None in this field |
+
+The SDK checks the state size for each context. The libretro export
+clears its advertised buffer and selects the payload. Native writers
+can't assume the caller did that. The loader and Lab's checkpoint and
+restore probes treat the device bytes as opaque.
+
+Disposable probes compared GB `8c49f86`, Genesis `6a56614`, PSX `b376120`
+and Dreamcast `da1d11e` against SDK `3612d95` and the port changes. All 20
+images matched byte for byte: empty, single-pair, partially filled and full
+queues plus PSX CD, GPU and two MDEC checkpoints. For each audio device,
+short, trailing and oversized-count images were rejected on both sides.
+Changing the last unused byte produced the results in the table.
+
+GB, Dreamcast and PICO-8 also passed native/export cross-restore with
+synthetic content. PSX's BIOS and disc check requires private inputs and
+wasn't run. None of this establishes upstream file compatibility or
+gameplay parity.
+
 ## Retained packages and follow-ups
 
 The source review covers all 42 original packages. The last column below
@@ -269,7 +309,6 @@ coverage.
 
 | Package | Decision and evidence | Next proof before changing behavior |
 | --- | --- | --- |
-| `state` | Keep. Eight ports use fixed-width codecs or cursors. PICO-8's workspace declaration isn't an import. Remove unused `checked_size`, not cursor overflow checks. | Compare GB, Dreamcast and PSX bounded audio snapshots. Require identical lengths, padding, rejection and existing bytes. Don't impose a new format on PICO-8. |
 | `worker` | Keep. Dreamcast's TA, PSX's GPU and [disc read-ahead](../crates/retroflux-disc/src/cache.rs) recycle batches. The callers bound outstanding work; disc cancellation precedes the join. | Exercise inline and threaded order, outstanding work at restore and joined shutdown. |
 | `disc` | Keep. Genesis and PSX parse CUE and playlists; Dreamcast also uses shared media support. A sampled disc identity isn't a checksum of an entire set. | Cross-check CHD, malformed sets and cancellation without changing drive timing. |
 | `cpu` | Keep. All nine use arithmetic or decoding. PICO-8 uses word arithmetic for RNG. GB, NES, SNES, Genesis and Neo Geo exercise `byte_cases` in instruction tests. | The [matrix](../tools/cpu_gate/matrix.toml) freezes six older guests. Fix direct plus transitive substitution through the recompiler for PSX and Dreamcast first. Add actual SH-4/ARM7 and Neo Geo CPU probes, not no-content bars. Follow the [CPU gate](cpu-performance.md). |
