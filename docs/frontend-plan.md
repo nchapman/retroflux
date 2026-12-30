@@ -177,9 +177,9 @@ same decisions with equivalent facts from different host layouts.
 - [x] **P5 Rotation.** Implement `SET_ROTATION` (`runloop.c:1872–1892`,
   `gfx/video_driver.c:1963–1964`). Check all quarter turns, odd-turn aspect,
   live changes, software and GPU presentation, screenshots and previews.
-- [x] **P6 Frame advance.** Expose a shared paused-step action (`runloop.c:6583–6589`);
-  run exactly once, report stepping throttle during the run, refresh the preview,
-  suppress audible output and remain paused. The player primitive alone is not UI.
+- [x] **P6 Frame advance.** Keep single-stepping in the playback worker,
+  not the pause menu. Run exactly once, report stepping throttle during the run,
+  refresh the image, suppress audible output and remain paused (`runloop.c:6583–6589`).
 - [x] **P7 Paused reset/load.** Invalidate stale previews or show a known snapshot.
   Preserve zero hidden runs unless deliberately changing policy; RetroArch runs
   extra frames (`retroarch.c:3397–3403,3456–3461`). Decide how paused fast-forward

@@ -454,9 +454,6 @@ fn paused_reset_and_restore_retire_displayed_frames() {
         display.column
     };
     assert_eq!(draw(&mut game), None);
-    for key in [Key::Last, Key::Up, Key::Up] {
-        game.menu_key(key);
-    }
     for (command, column) in [
         (Command::Reset, None),
         (Command::Advance, Some(3)),
@@ -466,11 +463,7 @@ fn paused_reset_and_restore_retire_displayed_frames() {
         (Command::Load, None),
         (Command::Advance, Some(4)),
     ] {
-        if command == Command::Advance {
-            game.menu_key(Key::Accept);
-        } else {
-            game.screen().unwrap().control.command(command);
-        }
+        game.screen().unwrap().control.command(command);
         assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
         assert_eq!(draw(&mut game), column);
     }
@@ -642,7 +635,7 @@ fn checkpoint_conflict_is_visible_and_a_rejected_load_keeps_the_game_running() {
 }
 
 #[test]
-fn undo_swaps_the_last_saved_or_loaded_state() {
+fn undo_swaps_overwritten_saves_but_never_rewinds_a_load() {
     use retroflux_frontend::Undo;
 
     let (_guard, dir) = fixture();
@@ -676,12 +669,12 @@ fn undo_swaps_the_last_saved_or_loaded_state() {
     // Loading replaces the running game's state, not the slot.
     let status = send(Command::Load);
     assert!(status.loaded);
-    assert_eq!(status.undo, Some(Undo::Load));
-    assert!(send(Command::Undo).loaded);
+    assert_eq!(status.undo, None);
+    assert_eq!(send(Command::Undo).message, "Nothing to undo");
     // An empty slot has nothing to bring back.
     send(Command::Slot(true));
     assert_eq!(send(Command::Save).undo, None);
-    assert_eq!(slots.load(1).unwrap(), [3]);
+    assert_eq!(slots.load(1).unwrap(), [9]);
     game.finish().unwrap();
 }
 
@@ -1279,11 +1272,9 @@ fn rapid_advances_use_the_stepping_clock_and_stop_on_failure() {
         assert!(game.finish().is_err());
         assert!(!files(&dir.0, &rom).ram_path().exists());
     } else {
-        // The second run repeats the image; it still gets visible feedback.
-        for step in 1..=2 {
-            let status = next(&mut game, &wakes);
-            assert_eq!(status.indicator, Some("Paused"));
-            assert_eq!(status.message, format!("Step {step}"));
+        // The second run repeats the image; it still gets its own acknowledgement.
+        for _ in 0..2 {
+            assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
         }
         assert!(game.menu_open() && !game.running());
         game.finish().unwrap();

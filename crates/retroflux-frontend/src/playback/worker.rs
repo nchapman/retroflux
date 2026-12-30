@@ -335,7 +335,6 @@ fn run(
     // Once opened, only a working stream can be muted.
     let mut audio_pending = true;
     let mut announce = false;
-    let mut manual_steps = 0usize;
     let mut first_frame = true;
     let mut started = None;
     while player.state() != State::Finished {
@@ -422,7 +421,6 @@ fn run(
                     // Focus lost inside the menu: already checkpointed.
                     continue;
                 }
-                manual_steps = 0;
                 player.command(Transport::Pause, Instant::now());
                 menu.pause(session, player, input)?;
                 player.set_speed(menu.speed(), Instant::now());
@@ -508,15 +506,7 @@ fn run(
                     if manual {
                         menu.after_advance(session, player)?;
                     }
-                    let mut status = menu.status(manual);
-                    if manual {
-                        // Count completed runs, not pictures: cores can repeat video.
-                        manual_steps += 1;
-                        if status.message.is_empty() {
-                            status.message = format!("Step {manual_steps}");
-                        }
-                    }
-                    controls.publish(status);
+                    controls.publish(menu.status(manual));
                     announce = false;
                 }
                 if published || announce_now {

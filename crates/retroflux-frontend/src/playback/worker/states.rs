@@ -13,16 +13,15 @@ use super::Discard;
 use super::saves::Saves;
 
 pub(super) enum Load {
-    /// Holds the state from just before, unless the core couldn't save it.
-    Done(Option<Vec<u8>>),
+    Done,
     /// The game continues as if nothing had happened.
     Refused(String),
     /// The core refused and couldn't go back. Its memory may be half changed.
     Broken(String),
 }
 
-/// RetroArch 69a4f0e, task_save.c:1009-1123, also keeps the earlier state for
-/// undo. Here it also reverses whatever a refused state already changed.
+/// Unlike RetroArch 69a4f0e, task_save.c:1009-1123, keep the earlier state
+/// only long enough to roll back partial changes if the core refuses the load.
 pub(super) fn load(
     session: &mut LibretroSession,
     player: &mut Player,
@@ -37,7 +36,7 @@ pub(super) fn load(
         Err(error) => return Err(error),
     };
     let reason = match session.restore_state(host, bytes) {
-        Ok(()) => return Ok(Load::Done(before)),
+        Ok(()) => return Ok(Load::Done),
         Err(CoreError::SaveState(reason)) => reason.to_string(),
         Err(error) => return Err(error),
     };
@@ -128,7 +127,7 @@ pub(super) fn resume(
     }
     let refusal = if session.supports_states(host).map_err(|e| e.to_string())? {
         match load(session, player, input, &state).map_err(|e| e.to_string())? {
-            Load::Done(_) => None,
+            Load::Done => None,
             Load::Refused(reason) => Some(reason),
             Load::Broken(reason) => {
                 // Start over, including the battery data from launch.

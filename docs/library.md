@@ -382,9 +382,9 @@ Two emulators have special startup behavior in the player:
   **Emulator** and save the setting before relaunching. **Skip Warnings**
   is unchanged.
 
-If you save or load a state by mistake, choose **Undo Save State** or **Undo Load
-State** in the pause menu before quitting the game. Choosing it again reverses
-the undo. Loading a state in play first writes the battery save.
+If you overwrite a slot by mistake, choose **Undo Save State** in the pause
+menu before saving again, loading a state or quitting. Choosing it again
+reverses the undo. Loading a state in play first writes the battery save.
 
 ### Find and move saves
 

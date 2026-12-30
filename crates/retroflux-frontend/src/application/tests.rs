@@ -770,7 +770,7 @@ fn menu_load_resumes_only_after_success_on_every_host() {
         assert!(screen.menu_open());
         assert_eq!(screen.control.paused, [true]);
 
-        // A later restore (such as Undo) isn't a successful retry.
+        // An unrelated load notice isn't a successful retry.
         screen.control.status = Some(Status {
             loaded: true,
             ..Status::default()
@@ -787,7 +787,6 @@ fn menu_load_resumes_only_after_success_on_every_host() {
         screen.control.status = Some(Status {
             menu_load: Some(retry),
             loaded: true,
-            undo: Some(crate::Undo::Load),
             ..Status::default()
         });
         screen.draw(&mut surface, size, || {}).unwrap();

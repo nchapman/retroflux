@@ -11,7 +11,6 @@ impl Row {
             Target::Run(Action::Save) => row.icon(Icon::Save),
             Target::Run(Action::Load) => row.icon(Icon::Load),
             Target::Run(Action::Undo) => row.icon(Icon::Back),
-            Target::Run(Action::Advance) => row.icon(Icon::Clock),
             Target::Run(Action::Reset) => row.icon(Icon::Reset),
             Target::Run(Action::Quit) => row.icon(Icon::Quit),
             Target::Open(Page::Frontend) => row.icon(Icon::Settings).trailing(Trailing::Chevron),

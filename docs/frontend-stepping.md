@@ -1,12 +1,8 @@
 # Paused playback (P6–P7)
 
-Open the pause menu and select **Frame Advance**. Each new press or tap runs
-one frame with neutral game input. Holding the confirm button does not repeat the
-action. The pause menu stays open over the latest game image. **Step 1**,
-**Step 2**, and so on count completed steps during this pause, even when the
-core repeats the picture. Use **Resume**
-or close the menu to play again. This is a shared menu action, not a new
-host-specific shortcut.
+The playback worker accepts `Command::Advance` while paused to run one
+frame with neutral game input. Tests use this to inspect playback one
+frame at a time. The pause menu does not expose this command.
 
 ## What changes while paused
 

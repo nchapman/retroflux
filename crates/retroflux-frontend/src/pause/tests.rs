@@ -325,7 +325,7 @@ fn wrap_on_press_stop_on_hold_and_confirm_destructive_actions() {
         Some(Action::Edit(Edit::Restore))
     );
     assert_eq!(
-        enter(&mut menu, &[Back, Down, Down, Accept, Accept]),
+        enter(&mut menu, &[Back, Down, Accept, Accept]),
         Some(Action::Reset)
     );
 }
@@ -340,13 +340,10 @@ fn undo_is_offered_only_while_there_is_something_to_undo() {
     enter(&mut menu, &[Down, Down]);
     let selected = |menu: &Menu| menu.panel.selected().unwrap().label.to_string();
     assert_eq!(selected(&menu), "Load State");
-    menu.set_undo(Some(Undo::Load));
+    menu.set_undo(Some(Undo::Save));
     layout(&mut menu);
     assert_eq!(selected(&menu), "Load State");
     enter(&mut menu, &[Down]);
-    assert_eq!(selected(&menu), "Undo Load State");
-    menu.set_undo(Some(Undo::Save));
-    layout(&mut menu);
     assert_eq!(selected(&menu), "Undo Save State");
     assert_eq!(enter(&mut menu, &[Accept]), Some(Action::Undo));
     // Another page keeps its rows when a command finishes.
@@ -361,7 +358,7 @@ fn undo_is_offered_only_while_there_is_something_to_undo() {
 }
 
 #[test]
-fn preview_states_keep_all_seven_actions_visible_at_compact_widths() {
+fn preview_states_keep_all_actions_visible_at_compact_widths() {
     let mut menu = Menu::new("Test Game", Platform::Desktop);
     menu.update(Arc::new(settings()));
     layout(&mut menu);
@@ -378,7 +375,7 @@ fn preview_states_keep_all_seven_actions_visible_at_compact_widths() {
         for width in [120, 220, 320] {
             menu.layout(Viewport::new(width, 240, 480.0, 1.0).unwrap(), None);
             assert!(menu.selecting_slot());
-            assert_eq!(menu.panel.cursor.visible(), 0..7);
+            assert_eq!(menu.panel.cursor.visible(), 0..menu.panel.rows.len());
         }
     }
 }
@@ -572,7 +569,7 @@ fn reset_confirmation_owns_input_and_cancel_keeps_the_selected_action() {
 fn tapping_quit_stops_without_confirmation_or_resume() {
     let mut menu = options();
     enter(&mut menu, &[Back]);
-    assert_eq!(tap(&mut menu, Hit::Row(6)), (false, vec![Command::Quit]));
+    assert_eq!(tap(&mut menu, Hit::Row(5)), (false, vec![Command::Quit]));
 }
 
 #[test]
@@ -713,21 +710,39 @@ fn only_the_latest_load_can_resume_and_quit_cancels_it() {
     let first = load();
     let second = load();
     assert!(!menu.finish_load(first, true));
-    assert_eq!(tap(&mut menu, Hit::Row(6)), (false, vec![Command::Quit]));
+    assert_eq!(tap(&mut menu, Hit::Row(5)), (false, vec![Command::Quit]));
     assert!(!menu.finish_load(second, true));
 }
 
 #[test]
-fn advance_accepts_each_tap_or_press_but_not_key_repeat() {
-    let mut menu = Menu::new("Test Game", Platform::Desktop);
-    menu.update(Arc::new(settings()));
-    layout(&mut menu);
-    assert_eq!(tap(&mut menu, Hit::Row(4)), (false, vec![Command::Advance]));
-    let mut commands = Vec::new();
-    for repeat in [false, true, false] {
-        assert!(!menu.dispatch(Accept, repeat, |c| commands.push(c)));
+fn pause_menu_offers_player_actions_on_every_host() {
+    for platform in [
+        Platform::Desktop,
+        Platform::Android,
+        Platform::TrimuiBrick,
+        Platform::Rg40xxV,
+        Platform::MiyooMini,
+    ] {
+        let mut menu = Menu::new("Test Game", platform);
+        menu.update(Arc::new(settings()));
+        let labels: Vec<_> = menu
+            .panel
+            .rows
+            .iter()
+            .map(|row| row.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Resume",
+                "Save State",
+                "Load State",
+                "Game Settings",
+                "Reset",
+                "Quit Game"
+            ]
+        );
     }
-    assert_eq!(commands, [Command::Advance, Command::Advance]);
 }
 
 #[test]
@@ -735,7 +750,7 @@ fn touch_reset_requires_confirmation_and_ignores_cancelled_presses() {
     let mut menu = Menu::new("Test Game", Platform::Desktop);
     menu.update(Arc::new(settings()));
     layout(&mut menu);
-    assert_eq!(tap(&mut menu, Hit::Row(5)), (false, vec![]));
+    assert_eq!(tap(&mut menu, Hit::Row(4)), (false, vec![]));
     assert_eq!(menu.confirming, Some(Action::Reset));
     let (x, y) = point(&menu, Hit::Key(Accept));
     assert!(!menu.pointer(true, x, y, |_| panic!()));
@@ -743,7 +758,7 @@ fn touch_reset_requires_confirmation_and_ignores_cancelled_presses() {
     assert!(!menu.pointer(false, x, y, |_| panic!()));
     assert_eq!(tap(&mut menu, Hit::Key(Back)), (false, vec![]));
     assert!(menu.confirming.is_none());
-    assert_eq!(tap(&mut menu, Hit::Row(5)), (false, vec![]));
+    assert_eq!(tap(&mut menu, Hit::Row(4)), (false, vec![]));
     assert_eq!(
         tap(&mut menu, Hit::Key(Accept)),
         (true, vec![Command::Reset])

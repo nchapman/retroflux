@@ -305,17 +305,12 @@ pub(super) fn rows(
             Row::run("Load State", "", Action::Load),
         ];
         // Undoing can itself be undone, so this row stays under the cursor.
-        if let Some(undo) = undo {
-            let label = match undo {
-                Undo::Save => "Undo Save State",
-                Undo::Load => "Undo Load State",
-            };
-            rows.push(Row::run(label, "", Action::Undo));
+        if let Some(Undo::Save) = undo {
+            rows.push(Row::run("Undo Save State", "", Action::Undo));
         }
         if settings.is_some() {
             rows.push(Row::open("Game Settings", "", Frontend));
         }
-        rows.push(Row::run("Frame Advance", "", Action::Advance));
         rows.push(Row::run("Reset", "", Action::Reset));
         rows.push(Row::run("Quit Game", "", Action::Quit));
         return rows;

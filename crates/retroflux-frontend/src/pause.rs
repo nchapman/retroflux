@@ -45,7 +45,6 @@ enum Action {
     Save,
     Load,
     Undo,
-    Advance,
     Reset,
     Quit,
     Edit(Edit),
@@ -266,7 +265,7 @@ impl Menu {
         }
     }
 
-    /// Offer to undo the last state command, on the first page only.
+    /// Offer to restore an overwritten save on the first page only.
     pub(crate) fn set_undo(&mut self, undo: Option<Undo>) {
         if self.undo == undo {
             return;
@@ -463,7 +462,6 @@ impl Menu {
         }
         match action {
             Some(Action::Resume) => return true,
-            Some(Action::Advance) => command(Command::Advance),
             Some(Action::Reset) => {
                 command(Command::Reset);
                 return true;

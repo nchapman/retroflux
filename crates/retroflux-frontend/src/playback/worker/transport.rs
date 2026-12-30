@@ -14,13 +14,6 @@ use super::saves::Saves;
 use super::settings::Settings;
 use super::states::{self, DiscMemory, Load};
 
-/// What the last state command replaced. Undoing swaps the two, so undoing
-/// again brings the newer one back.
-enum Undo {
-    Save(Overwritten),
-    Load(Vec<u8>),
-}
-
 pub(super) struct Actions {
     settings: Settings,
     snapshot: Arc<Snapshot>,
@@ -28,7 +21,7 @@ pub(super) struct Actions {
     request: Option<FastForwardOverride>,
     slot: Slot,
     keys: SpeedKeys,
-    undo: Option<Undo>,
+    undo: Option<Overwritten>,
     pub discs: DiscMemory,
     pub saves: Saves,
 }
@@ -85,10 +78,7 @@ impl Actions {
         Status {
             settings: Some(self.snapshot.clone()),
             slot: self.slot.clone(),
-            undo: self.undo.as_ref().map(|undo| match undo {
-                Undo::Save(_) => crate::Undo::Save,
-                Undo::Load(_) => crate::Undo::Load,
-            }),
+            undo: self.undo.as_ref().map(|_| crate::Undo::Save),
             indicator: if paused {
                 Some("Paused")
             } else if self.show_fast_forward() {
@@ -296,42 +286,28 @@ impl Actions {
                 }
             }
             Command::Undo => {
-                let result = match self.undo.take() {
-                    None => return Ok("Nothing to undo".into()),
-                    Some(Undo::Load(bytes)) => {
-                        let result = self.load(&bytes, session, player, input)?;
-                        *loaded = result.is_ok();
-                        if result.is_err() {
-                            self.undo = Some(Undo::Load(bytes));
-                        }
-                        result.map(|()| "Undid load".into())
-                    }
-                    Some(Undo::Save(old)) => {
-                        let slot = old.slot();
-                        let result = slots.before_save(slot).and_then(|newer| {
-                            slots.undo_save(&old)?;
-                            Ok(newer)
-                        });
-                        if slot == number {
-                            self.slot.preview = Preview::read(&slots, number);
-                        }
-                        match result {
-                            Ok(newer) => {
-                                self.undo = newer.map(Undo::Save);
-                                Ok(format!("Restored slot {slot}"))
-                            }
-                            Err(error) => {
-                                // The old state now exists only here.
-                                self.undo = Some(Undo::Save(old));
-                                Err(error.to_string())
-                            }
-                        }
-                    }
+                let Some(old) = &self.undo else {
+                    return Ok("Nothing to undo".into());
                 };
-                result.unwrap_or_else(|error: String| {
-                    retroflux_core::log!("Undoing: {error}");
-                    "Undo failed".into()
-                })
+                let slot = old.slot();
+                let result = slots.before_save(slot).and_then(|newer| {
+                    slots.undo_save(old)?;
+                    Ok(newer)
+                });
+                if slot == number {
+                    self.slot.preview = Preview::read(&slots, number);
+                }
+                match result {
+                    Ok(newer) => {
+                        self.undo = newer;
+                        format!("Restored slot {slot}")
+                    }
+                    Err(error) => {
+                        // Keep the old state available for another attempt.
+                        retroflux_core::log!("Undoing: {error}");
+                        "Undo failed".into()
+                    }
+                }
             }
             _ => unreachable!("only slot commands"),
         })
@@ -360,7 +336,7 @@ impl Actions {
             None => slots.save(number, &bytes),
         };
         if result.is_ok() {
-            self.undo = old.map(Undo::Save);
+            self.undo = old;
         }
         Ok(result.map_err(|e| e.to_string()))
     }
@@ -383,8 +359,8 @@ impl Actions {
             return Ok(Err(error));
         }
         match states::load(session, player, input, bytes)? {
-            Load::Done(before) => {
-                self.undo = before.map(Undo::Load);
+            Load::Done => {
+                self.undo = None;
                 self.snapshot = self.settings.snapshot(session, player)?;
                 Ok(Ok(()))
             }

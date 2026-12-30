@@ -75,7 +75,7 @@ pub enum Command {
     Load,
     /// Load and echo the request ID in `Status::menu_load`, even on refusal.
     LoadFromMenu(usize),
-    /// Take back the last save or load, or repeat it.
+    /// Restore the overwritten save slot, or reverse that restoration.
     Undo,
     Slot(bool),
     Preview,
@@ -88,7 +88,6 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Undo {
     Save,
-    Load,
 }
 
 #[derive(Clone, Default)]
