@@ -249,3 +249,57 @@ fn declarations_reject_collisions_reserved_ids_and_invalid_strings() {
         assert!(Subsystem::validate_all(&[mode]).is_err());
     }
 }
+
+#[test]
+fn save_extensions_are_unique_per_slot_ignoring_case() {
+    assert!(Subsystem::validate_all(&[LINK]).is_ok()); // Both slots use sav.
+    let duplicate = Subsystem {
+        slots: &[SubsystemSlot {
+            memory: &[
+                SubsystemMemory {
+                    id: 300,
+                    extension: "sav",
+                },
+                SubsystemMemory {
+                    id: 301,
+                    extension: "SaV",
+                },
+            ],
+            ..MAIN
+        }],
+        ..LINK
+    };
+    assert!(Subsystem::validate_all(&[duplicate]).is_err());
+}
+
+#[test]
+fn save_extensions_fit_retroarchs_dot_and_terminator() {
+    let valid = Subsystem {
+        slots: &[SubsystemSlot {
+            memory: &[
+                SubsystemMemory {
+                    id: 300,
+                    extension: "1",
+                },
+                SubsystemMemory {
+                    id: 301,
+                    extension: "123456789012345678901234567890",
+                },
+            ],
+            ..MAIN
+        }],
+        ..LINK
+    };
+    assert!(Subsystem::validate_all(&[valid]).is_ok());
+    let truncated = Subsystem {
+        slots: &[SubsystemSlot {
+            memory: &[SubsystemMemory {
+                id: 300,
+                extension: "1234567890123456789012345678901",
+            }],
+            ..MAIN
+        }],
+        ..LINK
+    };
+    assert!(Subsystem::validate_all(&[truncated]).is_err());
+}

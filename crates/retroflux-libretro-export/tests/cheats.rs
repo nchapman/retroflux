@@ -2,17 +2,20 @@
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void};
 use std::ptr;
 
 use retroflux_libretro_export::{export_core, sys};
-use retroflux_sdk::{AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, Step};
+use retroflux_sdk::{
+    AvInfo, Cheats, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, Step,
+};
 
 #[derive(Debug, PartialEq)]
 enum Event {
     Set(u32, bool, String),
     Clear,
-    Frame,
+    Frame(Vec<String>),
     Shutdown,
 }
 
@@ -24,6 +27,8 @@ fn record(event: Event) {
 
 struct Machine {
     width: u32,
+    supported: bool,
+    enabled: BTreeMap<u32, String>,
 }
 
 impl Emulator for Machine {
@@ -33,8 +38,12 @@ impl Emulator for Machine {
         extensions: &[],
         supports_no_content: true,
     };
-    fn load(_: Content<'_>) -> Result<Self, CoreError> {
-        Ok(Self { width: 1 })
+    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+        Ok(Self {
+            width: 1,
+            supported: matches!(content, Content::None),
+            enabled: BTreeMap::new(),
+        })
     }
     fn av_info(&self) -> AvInfo {
         AvInfo {
@@ -51,22 +60,33 @@ impl Emulator for Machine {
         panic!("unexpected machine reset")
     }
     fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
-        record(Event::Frame);
+        record(Event::Frame(self.enabled.values().cloned().collect()));
         Ok(Step::Shutdown)
     }
-    fn set_cheat(&mut self, index: u32, enabled: bool, code: &str) -> Result<(), CoreError> {
+    fn cheats(&mut self) -> Option<&mut dyn Cheats> {
+        self.supported.then_some(self)
+    }
+}
+
+impl Cheats for Machine {
+    fn set(&mut self, index: u32, enabled: bool, code: &str) -> Result<(), CoreError> {
         record(Event::Set(index, enabled, code.into()));
         match code {
             "reject" => return Err("bad code".into()),
             "resize" => self.width = 2,
             "panic" => panic!("broken hook"),
-            _ => {}
+            _ if enabled => {
+                self.enabled.insert(index, code.into());
+            }
+            _ => {
+                self.enabled.remove(&index);
+            }
         }
         Ok(())
     }
-    fn clear_cheats(&mut self) -> Result<(), CoreError> {
+    fn clear(&mut self) {
+        self.enabled.clear();
         record(Event::Clear);
-        Ok(())
     }
 }
 
@@ -110,9 +130,10 @@ fn cheat_calls_only_reach_a_live_machine_and_fatal_errors_request_shutdown() {
         retro_cheat_set(3, true, c"\xff".as_ptr());
         retro_cheat_set(u32::MAX, true, c" A+β ".as_ptr());
         retro_cheat_set(u32::MAX, false, c"replacement".as_ptr());
-        retro_cheat_set(3, true, c"reject".as_ptr());
+        retro_cheat_set(3, true, c"old".as_ptr());
         retro_cheat_reset();
         retro_cheat_set(0, true, c"replay".as_ptr());
+        retro_cheat_set(0, true, c"reject".as_ptr());
         retro_run();
         retro_cheat_reset();
         retro_cheat_set(0, true, c"after".as_ptr());
@@ -124,13 +145,32 @@ fn cheat_calls_only_reach_a_live_machine_and_fatal_errors_request_shutdown() {
             [
                 Set(u32::MAX, true, " A+β ".into()),
                 Set(u32::MAX, false, "replacement".into()),
-                Set(3, true, "reject".into()),
+                Set(3, true, "old".into()),
                 Clear,
                 Set(0, true, "replay".into()),
-                Frame,
+                Set(0, true, "reject".into()),
+                Frame(vec!["replay".into()]),
                 Shutdown,
             ]
         );
+
+        // Byte loads do not offer cheats. Both ABI calls must be harmless.
+        retro_set_environment(Some(environment));
+        retro_set_input_poll(Some(poll));
+        retro_init();
+        let game = sys::retro_game_info {
+            path: ptr::null(),
+            data: b"x".as_ptr().cast(),
+            size: 1,
+            meta: ptr::null(),
+        };
+        assert!(retro_load_game(&game));
+        retro_cheat_set(0, true, c"panic".as_ptr());
+        retro_cheat_reset();
+        retro_run();
+        retro_unload_game();
+        retro_deinit();
+        assert_eq!(EVENTS.take(), [Frame(vec![]), Shutdown]);
 
         for code in [c"resize", c"panic"] {
             retro_set_environment(Some(environment));

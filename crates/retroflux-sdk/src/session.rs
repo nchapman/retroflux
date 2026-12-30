@@ -380,13 +380,21 @@ impl<E: Emulator> NativeSession<E> {
         if code.is_empty() || code.contains('\0') {
             return Err("cheat code must be nonempty and NUL-free".into());
         }
-        self.apply_fixed_av(true, |emulator| emulator.set_cheat(index, enabled, code))
+        self.apply_fixed_av(true, |emulator| {
+            emulator
+                .cheats()
+                .ok_or("cheats are unsupported")?
+                .set(index, enabled, code)
+        })
     }
 
     /// Clear all core-native cheats between frames, without a machine reset.
     pub fn clear_cheats(&mut self) -> Result<(), CoreError> {
         self.require_active()?;
-        self.apply_fixed_av(true, E::clear_cheats)
+        self.apply_fixed_av(true, |emulator| {
+            emulator.cheats().ok_or("cheats are unsupported")?.clear();
+            Ok(())
+        })
     }
 
     pub fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {

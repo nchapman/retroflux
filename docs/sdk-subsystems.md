@@ -33,7 +33,7 @@ const SUBSYSTEMS: &'static [Subsystem] = &[Subsystem {
             required: false,
             need_fullpath: true,
             block_extract: false,
-            memory: &[SubsystemMemory { id: 302, extension: "sav" }],
+            memory: &[SubsystemMemory { id: 302, extension: "sav2" }],
         },
     ],
 }];
@@ -73,8 +73,15 @@ extension if listed. Native hosts handle archive extraction themselves.
 `Subsystem::validate_all` checks the entire table: up to 20 modes, each with a
 unique number and lowercase ASCII letter identifier, 1–10 slots and up to 32
 regions per slot. Use distinct memory IDs starting at `0x100` within a mode,
-even for optional slots. Save extensions are 1–32 ASCII letters or digits,
-without a dot. Invalid tables cannot be advertised or loaded as subsystems.
+even for optional slots. Save extensions are 1–30 ASCII letters or digits,
+without a dot, and must be unique within a slot ignoring case. Invalid tables
+cannot be advertised or loaded as subsystems.
+
+[RetroArch at 69a4f0ea](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L4165-L4200)
+uses a 32-byte buffer including the dot and terminator. It names saves by
+component filename and extension, not memory ID. Slots may reuse an extension,
+but if two components have the same filename stem and share a save directory,
+one save can overwrite the other. Use distinct extensions across such slots.
 
 ## Load and persist
 

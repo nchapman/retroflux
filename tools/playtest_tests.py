@@ -140,6 +140,7 @@ supported_extensions = "demo"
 needs_fullpath = "false"
 supports_no_game = "false"
 savestate = "true"
+savestate_features = "basic"
 {firmware}
 ''')
             elif args[1] == "conformance":

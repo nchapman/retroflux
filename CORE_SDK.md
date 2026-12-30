@@ -204,12 +204,16 @@ in an emulator.
 - **Multiple components.** Declare `SUBSYSTEMS` and implement `load_subsystem`
   for [simultaneous slots](docs/sdk-subsystems.md), not a playlist. Each slot
   can have its own content mode, requirements and persistent memory IDs.
-- **Core-native cheats.** Implement `set_cheat(index, enabled, code)` and
-  `clear_cheats()`. Replace the indexed entry, including disabled codes. Parse
-  the code in the emulator, leaving the old entry intact on rejection. Native
-  hosts call `session.set_cheat(0, true, "CODE")?` and `session.clear_cheats()?`.
-  The exporter forwards the ABI calls; [RetroArch resets and replays enabled codes](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/cheat_manager.c#L82-L102).
-  This is independent of frontend memory patching.
+- **Core-native cheats.** Implement `Cheats` and return `Some(self)` from
+  `Emulator::cheats()` (or return a separate cheat store).
+  `set(index, enabled, code)` replaces one entry, including disabled codes.
+  Parse before mutating: leave all state intact on rejection. `clear()` must
+  remove every entry without failing or resetting the machine.
+  [RetroArch clears and replays enabled codes](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/cheat_manager.c#L87-L102).
+  Native hosts call `session.set_cheat(0, true, "CODE")?` and
+  `session.clear_cheats()?`. With the default `None`, both return unsupported
+  errors and the exported ABI calls do nothing. This is independent of
+  frontend memory patching.
 - **Memory observation.** Override `system_ram()` and `video_ram()` to expose
   [comparison channels](docs/diff.md). Keep each region's length and byte order
   fixed for the load. Native sessions borrow the bytes; the exporter copies

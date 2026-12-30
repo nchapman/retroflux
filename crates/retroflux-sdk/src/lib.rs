@@ -69,6 +69,18 @@ pub trait ObservedEmulator<O: ?Sized>: Emulator {
     ) -> Result<Step, CoreError>;
 }
 
+/// Core-native cheats. Both operations must preserve the loaded AV mode.
+pub trait Cheats {
+    /// Replace one entry, including its enabled state. Indices may be sparse.
+    /// The session passes a nonempty, NUL-free code unchanged. The core owns
+    /// storage and syntax; on rejection leave all state unchanged.
+    fn set(&mut self, index: u32, enabled: bool, code: &str) -> Result<(), CoreError>;
+
+    /// Remove all cheats without resetting the machine. Frontends may immediately
+    /// replay a new list and have no way to detect a failed clear.
+    fn clear(&mut self);
+}
+
 /// One loaded machine. The SDK owns polling and host negotiation, not the machine state.
 pub trait Emulator: Sized {
     const INFO: CoreInfo;
@@ -300,19 +312,9 @@ pub trait Emulator: Sized {
         Err("save states are unsupported".into())
     }
 
-    /// Set or replace one core-native cheat, including its enabled state.
-    /// Implement together with [`Self::clear_cheats`]. Indices may be sparse;
-    /// the core owns storage and syntax. The session passes a nonempty, NUL-free
-    /// code unchanged. Preserve the loaded AV mode and leave all state unchanged
-    /// on rejection so the session can continue.
-    fn set_cheat(&mut self, _index: u32, _enabled: bool, _code: &str) -> Result<(), CoreError> {
-        Err("cheats are unsupported".into())
-    }
-
-    /// Clear all core-native cheats without resetting the machine. As for
-    /// [`Self::set_cheat`], preserve the loaded AV mode and reject atomically.
-    fn clear_cheats(&mut self) -> Result<(), CoreError> {
-        Err("cheats are unsupported".into())
+    /// Return the same cheat capability throughout a load, or `None` if unsupported.
+    fn cheats(&mut self) -> Option<&mut dyn Cheats> {
+        None
     }
 
     /// Apply a declared choice without changing the loaded AV mode.

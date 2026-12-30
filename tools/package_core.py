@@ -73,7 +73,9 @@ def metadata(path, core_id, version):
             or any(fields[key] not in ("true", "false")
                    for key in ("needs_fullpath", "supports_no_game", "savestate"))):
         raise ValueError("invalid .info values")
-    # Older Lab packages omit the level. Preserve their metadata verbatim.
+    if fields["savestate"] == "true" and "savestate_features" not in fields:
+        raise ValueError("missing .info savestate_features: regenerate with retroflux-lab core-info; "
+                         "RetroArch assumes deterministic support when omitted")
     if "savestate_features" in fields and (
             fields["savestate"] != "true" or fields["savestate_features"] not in SAVESTATE_FEATURES):
         raise ValueError("invalid .info savestate_features")

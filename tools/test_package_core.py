@@ -20,6 +20,7 @@ supported_extensions = "nes"
 needs_fullpath = "false"
 supports_no_game = "false"
 savestate = "true"
+savestate_features = "basic"
 firmware_count = 0
 '''
 MACH = bytes.fromhex("cffaedfe 0c000001 00000000 06000000") + bytes(16)
@@ -80,17 +81,20 @@ class PackageCore(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return out / result.stdout.strip()
 
-    def test_savestate_features_are_optional_but_must_match_state_support(self):
+    def test_savestate_features_required_exactly_when_states_enabled(self):
         path = self.root / (STEM + ".info")
-        disabled = INFO.replace(b'savestate = "true"', b'savestate = "false"')
+        missing = INFO.replace(b'savestate_features = "basic"\n', b'')
+        path.write_bytes(missing)
+        self.invoke("missing .info savestate_features: regenerate with retroflux-lab core-info")
+        disabled = missing.replace(b'savestate = "true"', b'savestate = "false"')
         path.write_bytes(disabled)
         self.invoke(output_dir="disabled")
         for level in ("basic", "serialized", "deterministic"):
-            data = INFO + f'savestate_features = "{level}"\n'.encode()
+            data = missing + f'savestate_features = "{level}"\n'.encode()
             path.write_bytes(data)
             with zipfile.ZipFile(self.invoke(output_dir=level)) as package:
                 self.assertEqual(package.read(path.name), data)
-        for data in (INFO + b'savestate_features = "unknown"\n',
+        for data in (missing + b'savestate_features = "unknown"\n',
                      disabled + b'savestate_features = "basic"\n'):
             path.write_bytes(data)
             self.invoke("savestate_features")

@@ -103,7 +103,9 @@ have identical metadata without checking them.
 
 For `savestate = true`, Lab and release builds explicitly write
 `savestate_features = "basic"` unless the manifest specifies a level.
-Regenerate older `.info` files before shipping: RetroArch
+The level is optional in the manifest, **not** in the generated `.info` file
+when saves are enabled. [The packager](../tools/package_core.py) rejects a
+missing level. Regenerate older files with `retroflux-lab core-info`: RetroArch
 [defaults missing or unrecognized levels to deterministic](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/core_info.c#L1854-L1882)
 and [normally requires that level for netplay](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/core_info.c#L2847-L2861).
 

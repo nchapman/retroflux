@@ -28,6 +28,7 @@ pub struct SubsystemSlot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubsystemMemory {
     pub id: u32,
+    /// 1–30 ASCII letters or digits, unique ignoring case within this slot.
     pub extension: &'static str,
 }
 
@@ -52,7 +53,7 @@ impl Subsystem {
         fn label(text: &str) -> bool {
             !text.trim().is_empty() && !text.contains('\0')
         }
-        // Match the Retroflux loader's limits on counted arrays and save suffixes.
+        // Match the Retroflux loader's limits on counted arrays.
         if table.len() > 20 {
             return Err("too many subsystems".into());
         }
@@ -75,11 +76,15 @@ impl Subsystem {
                 {
                     return Err(format!("invalid slot in subsystem {}", mode.ident).into());
                 }
+                // RetroArch runloop.c (69a4f0ea) reserves two of 32 bytes for
+                // the dot and terminator, and uses the same stem for every region.
+                let mut extensions = HashSet::new();
                 for region in slot.memory {
                     if region.id < 0x100
                         || !ids.insert(region.id)
-                        || !(1..=32).contains(&region.extension.len())
+                        || !(1..=30).contains(&region.extension.len())
                         || !region.extension.bytes().all(|c| c.is_ascii_alphanumeric())
+                        || !extensions.insert(region.extension.to_ascii_lowercase())
                     {
                         return Err(format!("invalid subsystem memory {}", region.id).into());
                     }

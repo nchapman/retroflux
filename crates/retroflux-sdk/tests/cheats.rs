@@ -1,5 +1,6 @@
 use retroflux_sdk::{
-    AvInfo, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, NativeSession, Step,
+    AvInfo, Cheats, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry, NativeSession,
+    Step,
 };
 
 #[derive(Default)]
@@ -39,7 +40,13 @@ impl Emulator for Machine {
     fn system_ram(&self) -> &[u8] {
         &self.slots
     }
-    fn set_cheat(&mut self, index: u32, enabled: bool, code: &str) -> Result<(), CoreError> {
+    fn cheats(&mut self) -> Option<&mut dyn Cheats> {
+        Some(self)
+    }
+}
+
+impl Cheats for Machine {
+    fn set(&mut self, index: u32, enabled: bool, code: &str) -> Result<(), CoreError> {
         assert!(!code.is_empty() && !code.contains('\0'));
         let slot = self.slots.get_mut(index as usize).ok_or("bad index")?;
         let value = match code {
@@ -47,20 +54,18 @@ impl Emulator for Machine {
             "B" => 2,
             "resize" => {
                 self.changed_mode = true;
-                return Ok(());
+                return Err("invalid resize".into());
             }
             _ => return Err("bad code".into()),
         };
         *slot = value | if enabled { 0x80 } else { 0 };
         Ok(())
     }
-    fn clear_cheats(&mut self) -> Result<(), CoreError> {
+    fn clear(&mut self) {
         if self.slots[0] == 2 {
             self.changed_mode = true;
-            return Err("invalid clear".into());
         }
         self.slots.fill(0);
-        Ok(())
     }
 }
 
@@ -79,10 +84,11 @@ fn replacement_and_rejection_preserve_other_slots() {
     session.clear_cheats().unwrap();
     assert_eq!(session.system_ram(), [0, 0]);
     session.set_cheat(1, true, "A").unwrap();
+    assert_eq!(session.system_ram(), [0, 0x81]);
 }
 
 #[test]
-fn mode_changes_are_fatal_even_on_rejection() {
+fn mode_changes_are_fatal_on_set_rejection_and_clear() {
     let mut session = NativeSession::<Machine>::load(Content::None).unwrap();
     assert!(session.set_cheat(1, true, "resize").is_err());
     assert!(session.is_failed());
@@ -93,7 +99,7 @@ fn mode_changes_are_fatal_even_on_rejection() {
     assert!(session.clear_cheats().is_err());
     assert!(session.is_failed());
     assert!(session.set_cheat(0, true, "A").is_err());
-    assert_eq!(session.system_ram(), [2, 0]);
+    assert_eq!(session.system_ram(), [0, 0]);
 }
 
 #[test]
@@ -114,7 +120,8 @@ fn unsupported_hooks_reject_without_ending_the_session() {
     }
 
     let mut session = NativeSession::<Plain>::load(Content::None).unwrap();
-    assert!(session.set_cheat(0, true, "A").is_err());
-    assert!(session.clear_cheats().is_err());
+    for result in [session.set_cheat(0, true, "A"), session.clear_cheats()] {
+        assert_eq!(result.unwrap_err().to_string(), "cheats are unsupported");
+    }
     session.reset().unwrap();
 }
