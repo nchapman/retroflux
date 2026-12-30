@@ -1,4 +1,4 @@
-"""Promote reviewed cartridge inputs, restore Lab replay files and compare a port."""
+"""Promote reviewed gameplay inputs, restore Lab replay files and compare a port."""
 
 import argparse
 import json
@@ -194,6 +194,7 @@ def restore(source, output, library, reference, jobs, firmware=()):
 _USA = 'retroflux_genesis_region=usa'
 CANDIDATE_OPTIONS = {
     'nes': ('retroflux_nes_audio=reference',),
+    'ng': ('retroflux_ng_clock=verification',),
     'snes': (), 'gb': (), 'gbc': (), 'gba': (),
     'segapico': ('retroflux_genesis_system=pico', 'retroflux_genesis_audio_filter=disabled'),
     'genesis': (_USA, 'retroflux_genesis_audio_filter=disabled'),

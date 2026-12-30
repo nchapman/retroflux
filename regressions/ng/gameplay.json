@@ -1,0 +1,540 @@
+{
+  "version": 1,
+  "reference_options": [
+    "fbneo-neogeo-mode=MVS_EUR",
+    "fbneo-memcard-mode=disabled",
+    "fbneo-cpu-speed-adjust=100%",
+    "fbneo-force-60hz=disabled",
+    "fbneo-fixed-frameskip=0",
+    "fbneo-samplerate=48000",
+    "fbneo-allow-patched-romsets=disabled"
+  ],
+  "cases": [
+    {
+      "id": "mslug",
+      "content": "roms/mslug.zip",
+      "recording": "recordings/mslug.rfr",
+      "goal": "Survive and interact: stay on screen, aim and fire at the nearest enemy, duck or jump away from bullets, and rescue POWs by shooting their ropes.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2664,
+          "label": "Marco jumps onto the boulder on the bridge with an enemy to the right."
+        }
+      ]
+    },
+    {
+      "id": "mslugx",
+      "content": "roms/mslugx.zip",
+      "recording": "recordings/mslugx.rfr",
+      "goal": "Stay alive in the opening desert area: move and shoot the nearest approaching soldiers to clear the way, collect dropped items, and keep pressing forward a little at a time.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1581,
+          "label": "The soldier fires right at an approaching enemy in the desert."
+        }
+      ]
+    },
+    {
+      "id": "mslug3",
+      "content": "roms/mslug3.zip",
+      "recording": "recordings/mslug3.rfr",
+      "goal": "Enter the first stage, move through the level, and jump or attack to get past an obstacle or enemy.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1518,
+          "label": "The soldier runs ashore toward two giant crabs."
+        }
+      ]
+    },
+    {
+      "id": "shocktro",
+      "content": "roms/shocktro.zip",
+      "recording": "recordings/shocktro.rfr",
+      "goal": "Enter the first stage, move through the level, and jump or attack to get past an obstacle or enemy.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3542,
+          "label": "The fighter swings at a nearby soldier beside the palms."
+        }
+      ]
+    },
+    {
+      "id": "cyberlip",
+      "content": "roms/cyberlip.zip",
+      "recording": "recordings/cyberlip.rfr",
+      "goal": "Enter the first stage, move through the level, and jump or attack to get past an obstacle or enemy.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2070,
+          "label": "The soldier jumps toward the rooftop above the street."
+        }
+      ]
+    },
+    {
+      "id": "ncommand",
+      "content": "roms/ncommand.zip",
+      "recording": "recordings/ncommand.rfr",
+      "goal": "Enter the first stage, move through the level, and jump or attack to get past an obstacle or enemy.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6042,
+          "label": "Joe has moved up and right from the bushes toward the stone wall and building."
+        }
+      ]
+    },
+    {
+      "id": "spinmast",
+      "content": "roms/spinmast.zip",
+      "recording": "recordings/spinmast.rfr",
+      "goal": "Stay alive and keep interacting: walk the starting area, attack the first enemies with your yo-yo, collect visible fruit/items, and keep moving left or right to find the exit.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3007,
+          "label": "The player attacks to the right from the upper warehouse platform."
+        }
+      ]
+    },
+    {
+      "id": "kof98",
+      "content": "roms/kof98.zip",
+      "recording": "recordings/kof98.rfr",
+      "goal": "Enter a real one-player bout, close distance and land attacks on the opponent.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2116,
+          "label": "The black-clad fighter is airborne as Shermie sits on the ground."
+        }
+      ]
+    },
+    {
+      "id": "samsho2",
+      "content": "roms/samsho2.zip",
+      "recording": "recordings/samsho2.rfr",
+      "goal": "Keep your life meter up: hold away from the opponent to guard, stay at mid range, then land a light slash and step back.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3379,
+          "label": "The swordsman crouches low as his opponent extends a kick."
+        }
+      ]
+    },
+    {
+      "id": "garou",
+      "content": "roms/garou.zip",
+      "recording": "recordings/garou.rfr",
+      "goal": "Enter a real one-player bout, close distance and land attacks on the opponent.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2852,
+          "label": "The red-jacketed fighter kicks the white-clad opponent backward."
+        }
+      ]
+    },
+    {
+      "id": "fatfursp",
+      "content": "roms/fatfursp.zip",
+      "recording": "recordings/fatfursp.rfr",
+      "goal": "Stay alive as the chosen fighter: move along the stage, hold back to guard high or down-back to guard low, and use light and heavy punches and kicks to keep the opponent away.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1488,
+          "label": "The fighter in blue jeans advances toward his opponent on the waterfront."
+        }
+      ]
+    },
+    {
+      "id": "lastbld2",
+      "content": "roms/lastbld2.zip",
+      "recording": "recordings/lastbld2.rfr",
+      "goal": "Keep your life bar above zero: stay in the visible arena and land a slash or kick on the nearby opponent.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3131,
+          "label": "The blue-robed swordsman swings his blade overhead."
+        }
+      ]
+    },
+    {
+      "id": "aof2",
+      "content": "roms/aof2.zip",
+      "recording": "recordings/aof2.rfr",
+      "goal": "Enter a real one-player bout, close distance and land attacks on the opponent.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2070,
+          "label": "The blue-clad fighter sweeps low as the orange-clad opponent falls backward."
+        }
+      ]
+    },
+    {
+      "id": "kof2002",
+      "content": "roms/kof2002.zip",
+      "recording": "recordings/kof2002.rfr",
+      "goal": "Pick any team, then stay alive by holding left or right away from the CPU to block; land a hit or hold back to see your fighter act and earn progress.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3100,
+          "label": "The blond fighter blocks a strike at the left edge of the arena."
+        }
+      ]
+    },
+    {
+      "id": "wakuwak7",
+      "content": "roms/wakuwak7.zip",
+      "recording": "recordings/wakuwak7.rfr",
+      "goal": "Immediately back away, jump, or guard to survive the first exchanges; stay in range only long enough to land a safe poke, then retreat again.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2263,
+          "label": "The fighter on the left lands a punch with a bright hit spark."
+        }
+      ]
+    },
+    {
+      "id": "breakrev",
+      "content": "roms/breakrev.zip",
+      "recording": "recordings/breakrev.rfr",
+      "goal": "Enter a real one-player bout, close distance and land attacks on the opponent.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4370,
+          "label": "The green fighter knocks the orange fighter into the air."
+        }
+      ]
+    },
+    {
+      "id": "wh2",
+      "content": "roms/wh2.zip",
+      "recording": "recordings/wh2.rfr",
+      "goal": "Stay alive and keep interacting: move in and out of range, block incoming strikes with the lever held away from your rival, and land a quick punch or kick to show you are in control.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3658,
+          "label": "Hanzo lands a close-range strike on Fuuma."
+        }
+      ]
+    },
+    {
+      "id": "blazstar",
+      "content": "roms/blazstar.zip",
+      "recording": "recordings/blazstar.rfr",
+      "goal": "Fly right into the stage with your ship on screen; shoot visible enemies and grab power-ups to keep your fighter alive and responsive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3844,
+          "label": "The ship fires a stream of orange shots across the clouds."
+        }
+      ]
+    },
+    {
+      "id": "pulstar",
+      "content": "roms/pulstar.zip",
+      "recording": "recordings/pulstar.rfr",
+      "goal": "Steer under player control while firing, dodge incoming fire and hit enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3220,
+          "label": "The ship fires to the right as an orange explosion blooms ahead."
+        }
+      ]
+    },
+    {
+      "id": "sonicwi2",
+      "content": "roms/sonicwi2.zip",
+      "recording": "recordings/sonicwi2.rfr",
+      "goal": "Steer under player control while firing, dodge incoming fire and hit enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1978,
+          "label": "The purple jet fires blue shots up the road as a target explodes."
+        }
+      ]
+    },
+    {
+      "id": "viewpoin",
+      "content": "roms/viewpoin.zip",
+      "recording": "recordings/viewpoin.rfr",
+      "goal": "Steer under player control while firing, dodge incoming fire and hit enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2484,
+          "label": "The ship fires diagonally up and right into a line of enemies."
+        }
+      ]
+    },
+    {
+      "id": "lresort",
+      "content": "roms/lresort.zip",
+      "recording": "recordings/lresort.rfr",
+      "goal": "Keep your fighter alive while staying able to interact: dodge incoming fire, fire back, and preserve your Unit weapon.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3224,
+          "label": "The ship advances to the right while firing over the city."
+        }
+      ]
+    },
+    {
+      "id": "gpilots",
+      "content": "roms/gpilots.zip",
+      "recording": "recordings/gpilots.rfr",
+      "goal": "Stay alive by flying your seaplane, shooting visible enemies, and collecting power-ups in an ordinary stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3658,
+          "label": "The plane banks right beside the bridge as an explosion fills the riverbank."
+        }
+      ]
+    },
+    {
+      "id": "twinspri",
+      "content": "roms/twinspri.zip",
+      "recording": "recordings/twinspri.rfr",
+      "goal": "Steer under player control while firing, dodge incoming fire and hit enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2300,
+          "label": "The left player fires a stream of blue shots at the colored orbs overhead."
+        }
+      ]
+    },
+    {
+      "id": "magdrop3",
+      "content": "roms/magdrop3.zip",
+      "recording": "recordings/magdrop3.rfr",
+      "goal": "Keep your clown under the columns and stay alive: grab colored drops and stack three or more of one color to burst them before any column reaches your clown at the bottom.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3410,
+          "label": "The left player pulls blue drops down the center column."
+        }
+      ]
+    },
+    {
+      "id": "puzzledp",
+      "content": "roms/puzzledp.zip",
+      "recording": "recordings/puzzledp.rfr",
+      "goal": "Pop same-colored balls and score without letting junk stack low in the center, keeping shots available while you aim.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2635,
+          "label": "An orange bubble travels up the right side of the board."
+        }
+      ]
+    },
+    {
+      "id": "bstars2",
+      "content": "roms/bstars2.zip",
+      "recording": "recordings/bstars2.rfr",
+      "goal": "Stay alive as a batter: read each pitch and tap b! to swing; foul off anything troublesome. Then move your fielder to the ball and press b! to catch, or press a! to throw it to a base.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3100,
+          "label": "The batter follows through on a swing."
+        }
+      ]
+    },
+    {
+      "id": "strhoop",
+      "content": "roms/strhoop.zip",
+      "recording": "recordings/strhoop.rfr",
+      "goal": "Keep a credit alive in the ordinary single-player match: move your 1P player around the court and take or challenge the ball. No need to win or finish the tournament.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3150,
+          "label": "The blue 1P player dribbles near the left baseline."
+        }
+      ]
+    },
+    {
+      "id": "neocup98",
+      "content": "roms/neocup98.zip",
+      "recording": "recordings/neocup98.rfr",
+      "goal": "Keep the ball near a teammate by staying close and passing with y! or b! so you can keep moving and passing without losing possession.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5670,
+          "label": "The blue player chases a loose ball toward goal as a red defender slides behind him."
+        }
+      ]
+    },
+    {
+      "id": "sdodgeb",
+      "content": "roms/sdodgeb.zip",
+      "recording": "recordings/sdodgeb.rfr",
+      "goal": "Stay alive and keep interacting: move around the court, catch or dodge incoming balls, and throw the ball back at opponents.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1800,
+          "label": "The white-clad 1P player strikes the ball on the left side of the court."
+        }
+      ]
+    },
+    {
+      "id": "tophuntr",
+      "content": "roms/tophuntr.zip",
+      "recording": "recordings/tophuntr.rfr",
+      "goal": "Stay alive by moving, using a! attacks and y! jumps, and switching lanes with x!; grab nearby items or enemies with a! to interact without winning the stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2925,
+          "label": "The fighter collides with a rolling boulder beneath two hanging enemies."
+        }
+      ]
+    },
+    {
+      "id": "bjourney",
+      "content": "roms/bjourney.zip",
+      "recording": "recordings/bjourney.rfr",
+      "goal": "Keep Blue alive by moving and jumping clear of nearby enemies and hazards, and use b! to stun a foe you can see.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2250,
+          "label": "The hero jumps above the grassy slope to the right of the stream."
+        }
+      ]
+    },
+    {
+      "id": "burningf",
+      "content": "roms/burningf.zip",
+      "recording": "recordings/burningf.rfr",
+      "goal": "Stay alive nearby: move along the street and use punch or kick to hit approaching thugs, keeping space so you can keep fighting visibly.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3870,
+          "label": "The fighter moves right up to the stacked barrels."
+        }
+      ]
+    },
+    {
+      "id": "roboarmy",
+      "content": "roms/roboarmy.zip",
+      "recording": "recordings/roboarmy.rfr",
+      "goal": "Move along the street and keep clear of oncoming robots; use punch or kick on a nearby enemy to interact and survive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4410,
+          "label": "The red player robot jumps above a purple enemy."
+        }
+      ]
+    },
+    {
+      "id": "overtop",
+      "content": "roms/overtop.zip",
+      "recording": "recordings/overtop.rfr",
+      "goal": "Keep the vehicle moving on the road: hold accelerate, steer around corners, and use the brake to avoid hazards while the timer runs.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2565,
+          "label": "The blue car skids past the starting line, leaving curved tire marks."
+        }
+      ]
+    },
+    {
+      "id": "neomrdo",
+      "content": "roms/neomrdo.zip",
+      "recording": "recordings/neomrdo.rfr",
+      "goal": "Stay alive in the maze: move through the tunnels, collect cherries, and throw the power ball at nearby enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4140,
+          "label": "Mr. Do moves right along the bottom tunnel."
+        }
+      ]
+    },
+    {
+      "id": "nam1975",
+      "content": "roms/nam1975.zip",
+      "recording": "recordings/nam1975.rfr",
+      "goal": "Stay alive and in control: keep moving the crosshair and soldier while tapping fire at visible enemies, and roll or run away whenever shots come toward your soldier.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3150,
+          "label": "The soldier fires from the left bank at troops across the river."
+        }
+      ]
+    },
+    {
+      "id": "crsword",
+      "content": "roms/crsword.zip",
+      "recording": "recordings/crsword.rfr",
+      "goal": "Fight the nearby visible enemy: hold a defensive direction to block its attack, step sideways, then attack to survive and keep interacting.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2340,
+          "label": "A sword strike flashes across the armored opponent."
+        }
+      ]
+    },
+    {
+      "id": "alpham2",
+      "content": "roms/alpham2.zip",
+      "recording": "recordings/alpham2.rfr",
+      "goal": "Stay alive and interact: steer the ship, shoot airborne enemies and ground targets, and grab the visible power-up letters to keep flying.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3015,
+          "label": "The pink fighter fires a blue blast at the central turret."
+        }
+      ]
+    },
+    {
+      "id": "zedblade",
+      "content": "roms/zedblade.zip",
+      "recording": "recordings/zedblade.rfr",
+      "goal": "Move around and hold fire to shoot visible enemies while dodging salvoes; bomb only when trapped, and grab nearby power-up orbs.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2565,
+          "label": "The fighter fires to the right as an enemy aircraft explodes."
+        }
+      ]
+    }
+  ],
+  "firmware": {
+    "neogeo.zip": {
+      "blake3": "c55f62372396577b15f987f30a28b101dd94c07e6c48fd582513087022516c41",
+      "size": 1950045
+    }
+  }
+}

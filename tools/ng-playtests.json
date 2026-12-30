@@ -1,0 +1,202 @@
+[
+  {
+    "id": "mslug",
+    "game": "mslug",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "mslugx",
+    "game": "mslugx",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "mslug3",
+    "game": "mslug3",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "shocktro",
+    "game": "shocktro",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "cyberlip",
+    "game": "cyberlip",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "ncommand",
+    "game": "ncommand",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "spinmast",
+    "game": "spinmast",
+    "genre": "run-and-gun"
+  },
+  {
+    "id": "kof98",
+    "game": "kof98",
+    "genre": "fighting"
+  },
+  {
+    "id": "samsho2",
+    "game": "samsho2",
+    "genre": "fighting"
+  },
+  {
+    "id": "garou",
+    "game": "garou",
+    "genre": "fighting"
+  },
+  {
+    "id": "fatfursp",
+    "game": "fatfursp",
+    "genre": "fighting"
+  },
+  {
+    "id": "lastbld2",
+    "game": "lastbld2",
+    "genre": "fighting"
+  },
+  {
+    "id": "aof2",
+    "game": "aof2",
+    "genre": "fighting"
+  },
+  {
+    "id": "kof2002",
+    "game": "kof2002",
+    "genre": "fighting"
+  },
+  {
+    "id": "wakuwak7",
+    "game": "wakuwak7",
+    "genre": "fighting"
+  },
+  {
+    "id": "breakrev",
+    "game": "breakrev",
+    "genre": "fighting"
+  },
+  {
+    "id": "wh2",
+    "game": "wh2",
+    "genre": "fighting"
+  },
+  {
+    "id": "blazstar",
+    "game": "blazstar",
+    "genre": "shooter"
+  },
+  {
+    "id": "pulstar",
+    "game": "pulstar",
+    "genre": "shooter"
+  },
+  {
+    "id": "sonicwi2",
+    "game": "sonicwi2",
+    "genre": "shooter"
+  },
+  {
+    "id": "viewpoin",
+    "game": "viewpoin",
+    "genre": "shooter"
+  },
+  {
+    "id": "lresort",
+    "game": "lresort",
+    "genre": "shooter"
+  },
+  {
+    "id": "gpilots",
+    "game": "gpilots",
+    "genre": "shooter"
+  },
+  {
+    "id": "twinspri",
+    "game": "twinspri",
+    "genre": "shooter"
+  },
+  {
+    "id": "magdrop3",
+    "game": "magdrop3",
+    "genre": "puzzle"
+  },
+  {
+    "id": "puzzledp",
+    "game": "puzzledp",
+    "genre": "puzzle"
+  },
+  {
+    "id": "bstars2",
+    "game": "bstars2",
+    "genre": "sports"
+  },
+  {
+    "id": "strhoop",
+    "game": "strhoop",
+    "genre": "sports"
+  },
+  {
+    "id": "neocup98",
+    "game": "neocup98",
+    "genre": "sports"
+  },
+  {
+    "id": "sdodgeb",
+    "game": "sdodgeb",
+    "genre": "sports"
+  },
+  {
+    "id": "tophuntr",
+    "game": "tophuntr",
+    "genre": "platform"
+  },
+  {
+    "id": "bjourney",
+    "game": "bjourney",
+    "genre": "platform"
+  },
+  {
+    "id": "burningf",
+    "game": "burningf",
+    "genre": "beat-em-up"
+  },
+  {
+    "id": "roboarmy",
+    "game": "roboarmy",
+    "genre": "beat-em-up"
+  },
+  {
+    "id": "overtop",
+    "game": "overtop",
+    "genre": "racing"
+  },
+  {
+    "id": "neomrdo",
+    "game": "neomrdo",
+    "genre": "maze"
+  },
+  {
+    "id": "nam1975",
+    "game": "nam1975",
+    "genre": "action"
+  },
+  {
+    "id": "crsword",
+    "game": "crsword",
+    "genre": "action"
+  },
+  {
+    "id": "alpham2",
+    "game": "alpham2",
+    "genre": "shooter"
+  },
+  {
+    "id": "zedblade",
+    "game": "zedblade",
+    "genre": "shooter"
+  }
+]

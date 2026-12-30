@@ -247,7 +247,11 @@ to the playtest campaign. Use the same procedure for these libraries:
 | `sms` | `tools/sms-playtests.json` | `--extension .sms --count 60` |
 | `gg` | `tools/gg-playtests.json` | `--extension .gg --extension .sms --count 60` |
 | `sg1000` | `tools/sg1000-playtests.json` | `--extension .sg --skip-sf7000 --count 40` |
+| `ng` | `tools/ng-playtests.json` | `--extension .zip --count 40 --frames 900` |
 | `segapico` | No selection or play queue | `--extension .md --boot-only` |
+
+For Neo Geo, use parent sets with their exact short names and keep the BIOS
+outside the game folder. See the [MVS firmware and clock requirements](regressions.md).
 
 `--bundles` also accepts `Title/Title.md` (optionally `.zst`) with an optional
 `Title (Lock-on).bin` companion. Only the primary cartridge is tested.

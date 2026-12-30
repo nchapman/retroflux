@@ -141,12 +141,13 @@ class LibraryTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.split()
 
-    def test_console_selections(self):
+    def test_system_selections(self):
         for system, count, pilot in [
             ('nes', 100, 'super-mario-bros'), ('snes', 100, 'super-mario-kart'),
             ('gb', 100, 'super-mario-land'), ('gbc', 100, 'tetris-dx'),
             ('gba', 100, 'sonic-advance'), ('genesis', 100, 'sonic-md'),
             ('sms', 60, 'alex-kidd'), ('gg', 60, 'sonic-gg'), ('sg1000', 40, 'star-jacker'),
+            ('ng', 40, 'mslug'),
         ]:
             with self.subTest(system=system):
                 path = Path(__file__).with_name(f'{system}-playtests.json')

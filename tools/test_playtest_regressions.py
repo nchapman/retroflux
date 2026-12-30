@@ -34,7 +34,11 @@ class RegressionTests(unittest.TestCase):
                 regressions.validate_split(gameplay, boot)
                 self.assertEqual(gameplay, regressions.portable(gameplay, True))
                 self.assertEqual(boot, regressions.portable(boot, False))
-                self.assertEqual(boot['frames'], 600)
+                self.assertEqual(boot['frames'], 900 if system == 'ng' else 600)
+                if system == 'ng':
+                    self.assertEqual(len(boot['cases']), 112)
+                    self.assertEqual(set(boot['firmware']), {'neogeo.zip'})
+                    self.assertEqual(regressions.CANDIDATE_OPTIONS[system], ('retroflux_ng_clock=verification',))
                 self.assertEqual(set(pins['boot_checksums']), {r['id'] for r in boot['cases']})
                 self.assertEqual(set(pins['reviewed']), {p['id'] for p in picks})
                 hashes = {}

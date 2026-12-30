@@ -96,7 +96,7 @@ exit 2. Add `--json` to any command for machine-readable output.
 
 Keep trials in an ignored workspace. In this repository only reviewed,
 shareable controller inputs in `regressions/<system>/recordings/` belong in
-Git. See [shared cartridge regressions](regressions.md) for promotion and replay.
+Git. See [shared gameplay and boot regressions](regressions.md) for promotion and replay.
 
 For a port's permanent collection:
 

@@ -1,10 +1,10 @@
-# Shared cartridge regressions
+# Shared gameplay and boot regressions
 
 Use a Git checkout of Retroflux, not a release archive. Under `regressions/`,
 we keep fresh AI gameplay recordings with reviewed events, neutral boot plans
 for the remaining titles, and compact reference fingerprints. A boot-only set
-has just `boot.json` and `baseline.json`; it makes no gameplay claim. No model, previous workspace or emulator project checkout is
-required. These are compatibility tests, not a requirement that a port already
+has just `boot.json` and `baseline.json`; it makes no gameplay claim.
+No model, previous workspace or emulator project checkout is required. These are compatibility tests, not a requirement that a port already
 matches every game.
 
 ## Run against a port
@@ -17,6 +17,7 @@ builds were macOS arm64:
 
 | System | Reference | SHA-256 |
 | --- | --- | --- |
+| ng | FBNeo-RTC-20180601 88e7f4a5 | `f3f431af71d1b5146498ea911cac12df4b09d6975c3b3f9e4915b890d9dd9b64` |
 | nes | FCEUmm (SVN) fb919fb | `f6a5441013fe5a807e8ad97273e3d980660f44aa632bd6af2079dfd392521fe8` |
 | snes | Snes9x 1.63 af870e0 | `f8176c8eb3df1a3bf7a537413e16f13d812227af4bfc8107f7868e427330293a` |
 | gb, gbc | Gambatte c0d68b5 | `fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1` |
@@ -29,6 +30,16 @@ Preserve any `Title/Title.md` subdirectories listed in the Genesis plan. The
 SG-1000 set excludes the SF-7000 disk. Lock-on combinations are not tested.
 Sega Pico (`segapico`, not PICO-8) gets 327 neutral 600-frame boots only:
 the model player doesn't operate its pen or storybook pages.
+
+Neo Geo (`ng`) covers 40 fresh MVS games plus 112 neutral 900-frame boots.
+Keep each parent ZIP intact under its original short name. Supply the BIOS
+separately with `--firmware "neogeo.zip=$BIOS"` on **both** commands below.
+Use the fixed-clock FBNeo build listed above, not stock FBNeo at the same
+revision. The wrapper selects `retroflux_ng_clock=verification` on the port.
+The candidate must advertise `block_extract = true` to receive whole ZIPs.
+The export at SDK revision `b849c518` always sets it to false, so builds using
+that export can stop before frame zero with `no matching archive member`.
+This is a blocked comparison, not a gameplay difference.
 
 Restore once per system into a new directory. This links the library as `roms/`,
 copies the inputs and replays the reference to reconstruct private per-frame
@@ -76,7 +87,8 @@ could not reliably reproduce the case. These cases stay in the plan as blocked:
 four NES mapper 547 titles, one SNES BS-X title, two GB and three GBC cartridges,
 and four GBA cases. The Daigassou DS expansion cartridge failed at frame zero;
 Rockman EXE 4.5, Boktai 2 and Shin Bokura no Taiyou produced inconsistent
-results across cold reference runs.
+results across cold reference runs. Five Neo Geo sets (`bakatono`, `irrmaze`,
+`janshin`, `mahretsu`, `minasan`) stopped at frame zero in the reference worker.
 Use the [diff tools](diff.md) to investigate a mismatch. Do not treat an
 existing candidate failure as the expected output.
 
