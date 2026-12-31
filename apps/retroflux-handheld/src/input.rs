@@ -1,3 +1,4 @@
+use retroflux_frontend::DeviceKey;
 use retroflux_input::{Button, Pad, Trigger};
 use sdl2::{event::Event, joystick::HatState, keyboard::Keycode};
 
@@ -7,6 +8,7 @@ use retroflux_handheld::Action;
 
 pub(super) struct Controls {
     device: Device,
+    pub device_keys: bool,
     keyboard: Pad,
     joystick: Pad,
     volume: [bool; 2],
@@ -17,11 +19,19 @@ impl Controls {
     pub fn new(device: Device) -> Self {
         Self {
             device,
+            device_keys: false,
             keyboard: Pad::default(),
             joystick: Pad::default(),
             volume: [false; 2],
             menu_pending: false,
         }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self {
+            device_keys: self.device_keys,
+            ..Self::new(self.device)
+        };
     }
 
     pub fn handle(&mut self, event: &Event, joystick: Option<u32>) -> Option<Action> {
@@ -75,6 +85,15 @@ impl Controls {
                     5 => Button::R,
                     6 => Button::Select,
                     7 => Button::Start,
+                    // SDL 2.26.1 Linux enumerates codes >= BTN_JOYSTICK first,
+                    // then ESC, VOLUMEDOWN and VOLUMEUP on this 17-button pad.
+                    8 if self.device_keys => return Some(Action::Device(DeviceKey::Menu, down)),
+                    15 if self.device_keys => {
+                        return Some(Action::Device(DeviceKey::VolumeDown, down));
+                    }
+                    16 if self.device_keys => {
+                        return Some(Action::Device(DeviceKey::VolumeUp, down));
+                    }
                     8 if self.device == Device::Rg40xxV => return down.then_some(Action::Menu),
                     8 => {
                         // Wait for release: LessUI owns Menu + volume for brightness.
@@ -316,6 +335,29 @@ mod tests {
         assert_eq!(send(press(13)), None);
         assert_eq!(send(press(8)), Some(Action::Menu));
         assert_eq!(send(release(8)), None);
+    }
+
+    #[test]
+    fn supervised_anbernic_keys_only_forward_edges_from_the_known_pad() {
+        use retroflux_frontend::DeviceKey::*;
+        let mut controls = Controls::new(Device::Rg40xxV);
+        controls.device_keys = true;
+        for (index, key) in [(8, Menu), (15, VolumeDown), (16, VolumeUp)] {
+            assert_eq!(controls.handle(&press(index), Some(43)), None);
+            assert_eq!(
+                controls.handle(&press(index), Some(42)),
+                Some(Action::Device(key, true))
+            );
+            assert_eq!(
+                controls.handle(&release(index), Some(42)),
+                Some(Action::Device(key, false))
+            );
+        }
+        for index in [13, 14] {
+            assert_eq!(controls.handle(&press(index), Some(42)), None);
+        }
+        assert_eq!(controls.handle(&press(0), Some(42)), pad(&[Button::A]));
+        assert_eq!(controls.handle(&release(0), Some(42)), pad(&[]));
     }
 
     #[test]

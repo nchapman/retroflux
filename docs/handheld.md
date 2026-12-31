@@ -296,6 +296,26 @@ retire the stream. Probes don't install either control. As in
 gain and mute are distinct frontend concerns. Here the supervisor owns the
 hardware mixer; there is no change to core audio or SDK sample processing.
 
+### Use the RG40XX V library shortcuts
+
+In a supervised library session with the matching 17-button `ANBERNIC-keys`
+layout and at least one level grant, tap **Volume −/+** for speaker volume
+or hold **Menu** and tap **Volume −/+** for brightness. Release either key
+first. Menu alone acts on release. A chord never opens the menu or falls
+back to the other control if its provider is absent. Pressing both volume
+directions together cancels the adjustment.
+
+Each release requests at most one step. The temporary indicator uses the
+same readback as **Device** and doesn't move focus. Wait for confirmation
+before stepping again. An unavailable control retries the read, not the
+write. Neither shortcut adjusts levels during a game, including pause.
+Stock launches keep their existing input handling.
+
+The SDL host supplies edges, not actions for cores. The shared frontend
+excludes simultaneous directions like [RetroArch v1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L6373-L6403),
+but doesn't accelerate holds. Scripted SDL events exercised this path;
+physical keys still need confirmation.
+
 ### Probe a fullscreen device without a library
 
 Run the device build with its bundled `Cores/` beside it. Turn down the volume

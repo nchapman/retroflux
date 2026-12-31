@@ -7,6 +7,34 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(50);
+const NOTICE: Duration = Duration::from_millis(1500);
+
+impl super::Menu {
+    pub(crate) fn adjust_device(&mut self, action: super::Message, up: bool) -> bool {
+        if self.suspended {
+            return false;
+        }
+        let Some(level) = self.preferences.level_mut(action) else {
+            return false;
+        };
+        if level.unavailable() {
+            level.retry();
+        } else {
+            level.step(up);
+        }
+        // Also show the confirmed value at a limit, without queuing a write.
+        self.device_notice = Some((action, Instant::now() + NOTICE));
+        true
+    }
+
+    pub(super) fn expire_notice(&mut self, now: Instant) -> bool {
+        if self.device_notice.is_some_and(|(_, until)| now >= until) {
+            self.device_notice = None;
+            return true;
+        }
+        false
+    }
+}
 
 pub(super) struct Level {
     requests: Sender<Option<u8>>,
@@ -127,6 +155,27 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(level.deadline().is_none());
+    }
+
+    #[test]
+    fn a_shortcut_at_the_limit_shows_then_retires_feedback_without_writing() {
+        use crate::menu::{Menu, Message};
+        let mut menu = Menu::default();
+        menu.set_brightness_provider(|_| Some((10, 10)));
+        finish(menu.preferences.brightness.as_mut().unwrap());
+        assert!(menu.adjust_device(Message::Brightness, true));
+        let deadline = menu.deadline().unwrap();
+        assert!(
+            menu.preferences
+                .brightness
+                .as_ref()
+                .unwrap()
+                .deadline()
+                .is_none()
+        );
+        assert!(!menu.expire_notice(deadline - Duration::from_millis(1)));
+        assert!(menu.expire_notice(deadline));
+        assert!(menu.deadline().is_none());
     }
 
     #[test]

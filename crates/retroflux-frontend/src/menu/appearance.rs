@@ -345,7 +345,7 @@ pub(super) struct Preferences {
 }
 
 impl Preferences {
-    fn level(&self, action: Message) -> Option<&Level> {
+    pub(super) fn level(&self, action: Message) -> Option<&Level> {
         match action {
             Message::Brightness => self.brightness.as_ref(),
             Message::SpeakerVolume => self.speaker_volume.as_ref(),

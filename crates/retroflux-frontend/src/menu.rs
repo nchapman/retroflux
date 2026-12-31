@@ -170,6 +170,7 @@ pub struct Menu {
     storage: Option<appearance::Storage>,
     picker: Option<appearance::Picker>,
     preferences: appearance::Preferences,
+    pub(super) device_notice: Option<(Message, std::time::Instant)>,
     play: bool,
     error: Option<(&'static str, String)>,
     /// A game that could use another's saves, and the answer in focus. The
@@ -434,9 +435,10 @@ impl Menu {
             .speaker_volume
             .as_mut()
             .is_some_and(|v| v.update(now));
+        let expired = self.expire_notice(now);
         let update = self.browser.as_mut().and_then(Browser::poll);
         (
-            animation || battery || brightness || volume || update.is_some(),
+            animation || battery || brightness || volume || expired || update.is_some(),
             update == Some(retroflux_browser::Update::Listing),
         )
     }
@@ -457,6 +459,7 @@ impl Menu {
                     .as_ref()
                     .and_then(level::Level::deadline),
             )
+            .chain(self.device_notice.map(|(_, until)| until))
             .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
             .min()
     }
@@ -938,6 +941,23 @@ impl Menu {
 
     /// Lay out a browser frame, including the optional absolute theme layer.
     pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
+        let mut frame = self.library_layout(ui, viewport);
+        if let Some((action, _)) = self.device_notice
+            && let Some(level) = self.preferences.level(action)
+        {
+            let (title, icon) = if action == Message::Brightness {
+                ("Brightness", Icon::Display)
+            } else {
+                ("Speaker volume", Icon::Volume)
+            };
+            let mut overlay = Screen::with_accent(ui, viewport, Style::Overlay, self.accent());
+            overlay.toast(&format!("{title}: {}", level.label()), icon);
+            frame.overlay(overlay.finish());
+        }
+        frame
+    }
+
+    fn library_layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
         if self.picker.is_none()
             && let Some(mut theme) = self.theme.take()
         {
@@ -967,7 +987,12 @@ impl Menu {
         let mut screen = Screen::with_accent(ui, viewport, style, self.accent());
         let percent = self.percent();
         let clock = chrono::Local::now().format("%H:%M").to_string();
-        let header = crate::ui::status(self.power.battery, &clock);
+        // The temporary device overlay occupies the clock and battery area.
+        let header = if self.device_notice.is_some() {
+            Header::default()
+        } else {
+            crate::ui::status(self.power.battery, &clock)
+        };
         if self.starting() {
             screen.message("Loading library…");
         } else if let Some((title, message)) = &self.error {

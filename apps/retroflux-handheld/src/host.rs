@@ -94,6 +94,20 @@ fn accepts_pad(device: Device, name: &str, buttons: u32, hats: u32) -> bool {
     }
 }
 
+fn device_keys(
+    device: Device,
+    granted: bool,
+    name: &str,
+    buttons: u32,
+    axes: u32,
+    hats: u32,
+) -> bool {
+    granted
+        && device == Device::Rg40xxV
+        && name == "ANBERNIC-keys"
+        && (buttons, axes, hats) == (17, 4, 1)
+}
+
 fn open(device: Device, joysticks: &sdl2::JoystickSubsystem, index: u32) -> Option<Joystick> {
     match joysticks.open(index) {
         Ok(stick) => {
@@ -172,7 +186,23 @@ pub fn run(
     let library_vulkan = screens.library_vulkan.clone();
     let (started, queued) = std::sync::mpsc::channel();
     let wakes = Wakes::default();
+    let granted = session
+        .as_ref()
+        .is_some_and(|reader| reader.has_brightness || reader.has_speaker_volume);
+    let shortcuts = |pad: Option<&Joystick>| {
+        pad.is_some_and(|pad| {
+            device_keys(
+                device,
+                granted,
+                &pad.name(),
+                pad.num_buttons(),
+                pad.num_axes(),
+                pad.num_hats(),
+            )
+        })
+    };
     let mut controls = Controls::new(device);
+    controls.device_keys = shortcuts(stick.as_ref());
     let mut host = Session::new(app, device.size(), ready, |launch| {
         let plan = resolver.plan(launch)?;
         let (game, display) = drivers::start(plan, library_vulkan.get(), wakes.sender(&events))?;
@@ -229,7 +259,7 @@ pub fn run(
             };
             if screens.window_id() != previous_window {
                 screens.drawable.reset();
-                controls = Controls::new(device);
+                controls.reset();
                 host.set_focused(input_active(&screens));
                 if host.focused() {
                     host.reset();
@@ -288,18 +318,19 @@ pub fn run(
                             _ => continue,
                         };
                         if host.focused() && !focused {
-                            controls = Controls::new(device);
+                            controls.reset();
                         }
                         host.set_focused(focused);
                         host.dirty = true;
                     }
                     SdlEvent::JoyDeviceRemoved { which, .. } if Some(which) == id => {
                         stick = None;
-                        controls = Controls::new(device);
+                        controls.reset();
                         host.reset();
                     }
                     SdlEvent::JoyDeviceAdded { which, .. } if stick.is_none() => {
-                        stick = open(device, &joysticks, which)
+                        stick = open(device, &joysticks, which);
+                        controls.device_keys = shortcuts(stick.as_ref());
                     }
                     _ if wakes.received(&event) => host.dirty |= host.app.playing(),
                     _ if host.focused() => {
@@ -387,6 +418,19 @@ mod tests {
         assert!(!accepts_pad(device, "ANBERNIC-keys", 8, 1));
         assert!(!accepts_pad(device, "ANBERNIC-keys", 12, 0));
         assert!(accepts_pad(Device::Brick, "USB gamepad", 8, 0));
+    }
+
+    #[test]
+    fn device_keys_require_the_supervised_controller_layout() {
+        let v = Device::Rg40xxV;
+        let name = "ANBERNIC-keys";
+        assert!(device_keys(v, true, name, 17, 4, 1));
+        assert!(!device_keys(v, false, name, 17, 4, 1));
+        assert!(!device_keys(Device::Brick, true, name, 17, 4, 1));
+        assert!(!device_keys(v, true, "ANBERNIC-keys USB", 17, 4, 1));
+        assert!(!device_keys(v, true, name, 18, 4, 1));
+        assert!(!device_keys(v, true, name, 17, 2, 1));
+        assert!(!device_keys(v, true, name, 17, 4, 2));
     }
 
     #[test]

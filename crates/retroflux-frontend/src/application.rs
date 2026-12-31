@@ -1,7 +1,9 @@
 //! One library → game → library lifecycle. The host supplies the selected
 //! playback backend, physical size and OS events, never screen layouts.
 mod activity;
+mod device;
 pub use activity::{Activity, WakeSources};
+pub use device::{DeviceKey, DeviceResponse};
 #[cfg(test)]
 mod tests;
 
@@ -114,6 +116,7 @@ pub struct Application<B> {
     frame: Option<Frame<Message>>,
     repaint: bool,
     press: Option<(Press<Message>, f32, f32)>,
+    keys: device::Keys,
     held: Option<Held<Button>>,
     wait_release: bool,
     game: Option<B>,
@@ -135,6 +138,7 @@ impl<B: Backend> Application<B> {
             frame: None,
             repaint: false,
             press: None,
+            keys: device::Keys::default(),
             held: None,
             wait_release: false,
             game: None,
@@ -192,6 +196,8 @@ impl<B: Backend> Application<B> {
     pub fn start(&mut self, result: Result<B, String>) {
         match result {
             Ok(game) => {
+                self.keys = device::Keys::default();
+                self.menu.device_notice = None;
                 self.game = Some(game);
                 self.wait_release = true;
                 self.held = None;
@@ -222,6 +228,7 @@ impl<B: Backend> Application<B> {
         let session = std::mem::take(&mut self.session);
         self.frame = None;
         self.system = None;
+        self.keys = device::Keys::default();
         if let Some(game) = self.game.take() {
             game.finish()?;
             if let LibrarySession::Playing(start) = session {
@@ -335,6 +342,7 @@ impl<B: Backend> Application<B> {
     }
 
     pub fn reset_input(&mut self) {
+        self.keys = device::Keys::default();
         self.held = None;
         self.cancel_pointer();
     }

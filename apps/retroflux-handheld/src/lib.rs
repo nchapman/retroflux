@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 pub use retroflux_frontend::environment::card::{Profile, Storage};
 use retroflux_frontend::playback::{Game, log_launch};
 use retroflux_frontend::{
-    Activity, AppResult, Application, Draw, Event, Launch, Presentation, Request, WakeSources,
+    Activity, AppResult, Application, DeviceKey, DeviceResponse, Draw, Event, Launch, Presentation,
+    Request, WakeSources,
 };
 use retroflux_input::{Button, Pad};
 
@@ -72,6 +73,7 @@ fn draw(
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Pad(Pad),
+    Device(DeviceKey, bool),
     Menu,
     LibrarySize,
     Quit,
@@ -128,6 +130,11 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
                 self.pad = pad;
                 self.sample();
             }
+            Action::Device(key, down) => match self.app.device_key(key, down) {
+                DeviceResponse::Menu => return self.handle(Action::Menu),
+                DeviceResponse::Redraw => self.dirty = true,
+                DeviceResponse::None => (),
+            },
             Action::LibrarySize => {
                 self.app.input(Event::Button(Button::Start, false));
                 self.dirty = true;
