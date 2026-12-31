@@ -92,7 +92,7 @@ impl Store {
             meta.map(|_| file.as_path()),
             &paths,
         )?;
-        let mut db = self.db()?;
+        let mut db = self.indexed_db(id)?;
         let tx = db.transaction()?;
         let mut needs = Vec::with_capacity(paths.len());
         for ((path, available), probe) in paths.into_iter().zip(available).zip(probes) {

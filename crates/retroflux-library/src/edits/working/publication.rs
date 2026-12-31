@@ -32,6 +32,102 @@ impl Stamp {
     }
 }
 
+struct Import {
+    prior: Snapshot,
+    stamp: Option<Stamp>,
+    hash: Option<Vec<u8>>,
+    label: Option<String>,
+    screen: Option<String>,
+}
+
+impl Import {
+    fn accept(&self, tx: &Connection, id: &str, through: i64, reserved: usize) -> Result<()> {
+        let Self {
+            prior,
+            stamp,
+            hash,
+            label,
+            screen,
+        } = self;
+        tx.execute("INSERT OR IGNORE INTO systems(system) VALUES(?)", [id])?;
+        require_one(tx.execute(
+            "UPDATE systems SET generation=generation+1+?,xml_state=?,xml_size=?,xml_mtime_ns=?,xml_hash=?,
+             alternative_emulator_label=?,launch_on_other_screen=?,published_through=?,prepared_through=NULL,prepared_hash=NULL
+             WHERE system=? AND generation=? AND revision=? AND prepared_through IS ?",
+            params![reserved as i64, if hash.is_some() {"present"} else {"missing"},stamp.as_ref().map(|s|s.size),
+                stamp.as_ref().and_then(|s|s.modified),hash,label,screen,through,id,prior.generation,prior.revision,
+                prior.prepared.as_ref().map(|p|p.0)])?)?;
+        Ok(())
+    }
+}
+
+// One system only. A clean import can be rebuilt from disk after any
+// interruption. Never defer recovery, a forced reload or an authored edit.
+pub(super) struct Listing {
+    pub(super) id: String,
+    pub(super) list: Arc<Gamelist>,
+    import: Option<Import>,
+    retry: bool,
+    pub(super) scans: Vec<inventory::Scan>,
+}
+
+impl Listing {
+    pub(super) fn indexed(id: &str, list: Arc<Gamelist>) -> Self {
+        Self {
+            id: id.to_owned(),
+            list,
+            import: None,
+            retry: false,
+            scans: Vec::new(),
+        }
+    }
+
+    pub(super) fn pending_scan(&self, id: &str) -> Option<(i64, i64)> {
+        let prior = &self.import.as_ref()?.prior;
+        // Reserve a generation for the import and each completed scan. A
+        // slower reader must not undo a newer observation, even after drain.
+        (self.id == id).then_some((
+            prior.generation.saturating_add(1 + self.scans.len() as i64),
+            prior.revision,
+        ))
+    }
+
+    // If the old system can't be indexed, keep it for an explicit retry
+    // (checkpoint or same-system SQL access). Serve other systems uncached
+    // rather than retrying a failing transaction on every folder read.
+    pub(super) fn try_index(&mut self, db: &mut Connection) -> bool {
+        !self.retry && self.index(db).is_ok()
+    }
+
+    pub(super) fn evict(slot: &mut Option<Self>, db: &mut Connection) -> bool {
+        if let Some(current) = slot
+            && !current.try_index(db)
+        {
+            return false;
+        }
+        *slot = None;
+        true
+    }
+
+    pub(super) fn index(&mut self, db: &mut Connection) -> Result<()> {
+        let Some(import) = &self.import else {
+            return Ok(());
+        };
+        self.retry = true;
+        let tx = db.transaction()?;
+        import.accept(&tx, &self.id, import.prior.published, self.scans.len())?;
+        projection::replace(&tx, &self.id, &self.list)?;
+        for scan in &mut self.scans {
+            scan.apply_import(&tx, &self.id)?;
+        }
+        tx.commit()?;
+        self.retry = false;
+        self.import = None;
+        self.scans.clear();
+        Ok(())
+    }
+}
+
 fn snapshot(db: &Connection, id: &str) -> Result<Option<Snapshot>> {
     Ok(db
         .query_row(
@@ -74,27 +170,30 @@ fn retire(db: &Connection, id: &str, through: i64) -> Result<()> {
 impl Store {
     // Caller holds the file gate, not the connection. A generation/revision
     // check discards the import if a listing or activity crossed this read.
-    pub(super) fn refresh(&self, catalog: &Catalog, system: &System, force: bool) -> Result<()> {
+    pub(super) fn refresh(&self, catalog: &Catalog, system: &System, mode: Refresh) -> Result<()> {
         // A local transaction can cross even the recovery read after an
         // acknowledgement error. Retry once, without starving other work.
-        match self.refresh_once(catalog, system, force) {
+        match self.refresh_once(catalog, system, mode) {
             Err(e)
                 if e.downcast_ref::<io::Error>()
                     .is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock) =>
             {
-                self.refresh_once(catalog, system, force)
+                self.refresh_once(catalog, system, mode)
             }
             result => result,
         }
     }
 
-    fn refresh_once(&self, catalog: &Catalog, system: &System, force: bool) -> Result<()> {
+    fn refresh_once(&self, catalog: &Catalog, system: &System, mode: Refresh) -> Result<()> {
         let id = system.id.as_str();
+        // Read the durable base, not a deferred clean import. A forced
+        // refresh supersedes that listing only after a successful commit.
+        // A racing drain advances generation, causing the usual retry.
         let old = snapshot(&*self.db()?, id)?;
         let (path, meta) = catalog.list_metadata(&Path::new("gamelists").join(id))?;
         let stamp = meta.as_ref().map(Stamp::read);
         if let Some(prior) = &old
-            && !force
+            && mode != Refresh::Force
             && prior.revision == prior.published
             && prior.stamp == stamp
             && stamp.as_ref().is_none_or(|s| s.modified.is_some())
@@ -103,6 +202,14 @@ impl Store {
         }
         *catalog.eligibility.lock().unwrap() = None;
         let prior = old.unwrap_or_default();
+        let defer = mode == Refresh::Browse
+            && prior.revision == prior.published
+            && prior.prepared.is_none();
+        if defer {
+            // Release the old system before allocating another XML index.
+            let mut db = self.db()?;
+            Listing::evict(&mut self.listing.lock().unwrap(), &mut db);
+        }
         let (list, label, screen, hash) = if meta.is_some() {
             let mut input = Checked::new(fs::File::open(&path)?);
             let (list, label, screen) =
@@ -157,15 +264,38 @@ impl Store {
         }
         self.check(catalog)?;
         let mut db = self.db()?;
+        let import = Import {
+            prior,
+            stamp,
+            hash,
+            label,
+            screen,
+        };
+        if defer {
+            // First use in this session, under the system gate. With no
+            // journal to replay the parsed XML is already the working view.
+            // A different system may have finished parsing in the meantime.
+            let mut listing = self.listing.lock().unwrap();
+            if Listing::evict(&mut listing, &mut db) {
+                *listing = Some(Listing {
+                    import: Some(import),
+                    ..Listing::indexed(id, Arc::new(list))
+                });
+                return Ok(());
+            }
+        }
+        // A forced reload replaces any uncommitted listing. Advance past
+        // its reserved generations so an in-flight scan cannot match.
+        let reserved = self
+            .listing
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|l| l.id == id && l.import.is_some())
+            .map_or(0, |l| 1 + l.scans.len());
         let tx = db.transaction()?;
-        tx.execute("INSERT OR IGNORE INTO systems(system) VALUES(?)", [id])?;
-        require_one(tx.execute(
-            "UPDATE systems SET generation=generation+1,xml_state=?,xml_size=?,xml_mtime_ns=?,xml_hash=?,
-             alternative_emulator_label=?,launch_on_other_screen=?,published_through=?,prepared_through=NULL,prepared_hash=NULL
-             WHERE system=? AND generation=? AND revision=? AND prepared_through IS ?",
-            params![if hash.is_some() {"present"} else {"missing"},stamp.as_ref().map(|s|s.size),
-                stamp.as_ref().and_then(|s|s.modified),hash,label,screen,through,id,prior.generation,prior.revision,
-                prior.prepared.as_ref().map(|p|p.0)])?)?;
+        import.accept(&tx, id, through, reserved)?;
+        let prior = &import.prior;
         if prior.prepared.is_some() {
             retire(&tx, id, through)?;
         } else if through < prior.revision {
@@ -195,7 +325,7 @@ impl Store {
             }
         }
         projection::replace(&tx, id, &list)?;
-        if prior.prepared.is_some() || hash == prior.hash {
+        if prior.prepared.is_some() || import.hash == prior.hash {
             // The suffix was authored on top of precisely this prefix.
             replay(&tx, id)?;
         } else if through < prior.revision {
@@ -249,7 +379,7 @@ impl Store {
             let prior = snapshot(&db, id)?.ok_or_else(|| invalid("unknown system"))?;
             if prior.prepared.is_some() {
                 drop(db);
-                return self.refresh(catalog, system, true);
+                return self.refresh(catalog, system, Refresh::Force);
             }
             let patches = journal::reduce(&db, id, prior.revision)?;
             (prior, patches)

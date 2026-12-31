@@ -60,7 +60,16 @@ impl Scan {
         false
     }
 
-    fn apply(mut self, db: &Connection, system: &str) -> Result<()> {
+    fn apply(&mut self, db: &Connection, system: &str) -> Result<()> {
+        self.apply_changes(db, system, false)
+    }
+
+    // The enclosing import already checked and advanced the generation.
+    pub(super) fn apply_import(&mut self, db: &Connection, system: &str) -> Result<()> {
+        self.apply_changes(db, system, true)
+    }
+
+    fn apply_changes(&mut self, db: &Connection, system: &str, importing: bool) -> Result<()> {
         let mut missing = Vec::new();
         {
             let mut query = db.prepare_cached(
@@ -96,11 +105,12 @@ impl Scan {
         if missing.is_empty() && additions.peek().is_none() {
             return Ok(());
         }
-        if db.execute(
-            "UPDATE systems SET generation=generation+1 WHERE system=? AND generation=?
+        if !importing
+            && db.execute(
+                "UPDATE systems SET generation=generation+1 WHERE system=? AND generation=?
              AND revision=? AND prepared_through IS NULL",
-            params![system, self.generation, self.revision],
-        )? == 0
+                params![system, self.generation, self.revision],
+            )? == 0
         {
             return Ok(());
         }
@@ -131,6 +141,20 @@ impl Store {
             prefix.push(std::path::MAIN_SEPARATOR);
         }
         let db = self.db().map_err(as_io)?;
+        if let Some((generation, revision)) = self
+            .listing
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|l| l.pending_scan(&system.id))
+        {
+            return Ok(Some(Scan {
+                generation,
+                revision,
+                prefix,
+                ..Scan::default()
+            }));
+        }
         db.query_row(
             "SELECT generation,revision FROM systems WHERE system=? AND prepared_through IS NULL",
             [&system.id],
@@ -147,7 +171,12 @@ impl Store {
         .map_err(io::Error::other)
     }
 
-    pub(crate) fn observe(&self, catalog: &Catalog, system: &System, scan: Scan) -> io::Result<()> {
+    pub(crate) fn observe(
+        &self,
+        catalog: &Catalog,
+        system: &System,
+        mut scan: Scan,
+    ) -> io::Result<()> {
         self.check(catalog).map_err(as_io)?;
         // A publisher may already be staging the prefix, before its prepared
         // receipt exists. Yield rather than invalidating that work or waiting
@@ -163,6 +192,27 @@ impl Store {
                 return Err(invalid("interrupted publication"));
             }
         };
+        if let Some(listing) = self.listing.lock().unwrap().as_mut()
+            && let Some(version) = listing.pending_scan(&system.id)
+        {
+            if version != (scan.generation, scan.revision) {
+                return Ok(());
+            }
+            // Keep at most the first two folder reads (e.g. system and
+            // subfolder). Cap total paths too, including empty folders.
+            let cost = |scan: &Scan| scan.children.len() + scan.listed.len();
+            if listing.scans.len() < 2
+                && listing.scans.iter().map(cost).sum::<usize>() + cost(&scan) <= 12 * 1024
+            {
+                listing.scans.push(scan);
+                return Ok(());
+            }
+            if !listing.try_index(&mut db) {
+                // Keep the retryable import, not another scan. The physical
+                // page is complete and does not depend on stored presence.
+                return Ok(());
+            }
+        }
         let tx = db.transaction().map_err(io::Error::other)?;
         scan.apply(&tx, &system.id).map_err(as_io)?;
         tx.commit().map_err(io::Error::other)
@@ -199,6 +249,7 @@ mod tests {
                 .next()
                 .is_none()
         );
+        catalog.checkpoint()?;
         let store = catalog.working.as_ref().unwrap();
         let count = || {
             store.db().unwrap().query_row(

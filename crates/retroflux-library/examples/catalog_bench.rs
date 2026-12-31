@@ -10,7 +10,7 @@ use retroflux_library::{Catalog, Entry, Game};
 
 const SYSTEMS: &[&str] = &["gb", "gba"];
 const GAMELIST: &str = "ES-DE/gamelists/gb/gamelist.xml";
-const USAGE: &str = "catalog_bench [games-per-system: 1..=50000, default 1000]";
+const USAGE: &str = "catalog_bench [games-per-system: 1..=50000, default 1000] [xml|working]";
 
 fn generate(home: &Path, count: usize) -> io::Result<()> {
     let gb = home.join("ROMs/gb");
@@ -55,18 +55,42 @@ fn measure<T>(label: &str, run: impl FnOnce() -> io::Result<T>) -> io::Result<T>
     Ok(result)
 }
 
-fn listing(catalog: &Catalog, systems: &[&str]) -> io::Result<Vec<Game>> {
+// Report complete, sorted pages, not the first row encountered by a scanner.
+// Model opening GB, then Shelf, with no user think time between requests.
+fn listing(catalog: &Catalog, systems: &[&str], start: Instant) -> io::Result<Vec<Game>> {
+    let roots = catalog.read_root(SYSTEMS)?;
+    let root_ready = start.elapsed();
     let mut games = Vec::new();
-    for entry in catalog.read_root(SYSTEMS)? {
-        if let Entry::Folder(root) = entry
-            && systems.contains(&root.system.id.as_str())
-        {
-            catalog.visit_tree(&root, SYSTEMS, |entry| {
-                if let Entry::Game(game) = entry {
-                    games.push(game);
-                }
-                true
-            })?;
+    for &id in systems {
+        let root = roots
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::Folder(folder) if folder.system.id == id => Some(folder),
+                _ => None,
+            })
+            .expect("fixture system");
+        let requested = Instant::now();
+        let mut system_ready = None;
+        let mut playable = None;
+        catalog.visit_tree(root, SYSTEMS, |entry| {
+            system_ready.get_or_insert_with(|| start.elapsed());
+            if let Entry::Game(game) = entry {
+                playable.get_or_insert_with(|| start.elapsed());
+                games.push(game);
+            }
+            true
+        })?;
+        if id == "gb" {
+            println!(
+                "  From open: root={root_ready:.3?}, GB={:.3?}, playable Shelf={:.3?}",
+                system_ready.unwrap(),
+                playable.unwrap()
+            );
+        } else {
+            println!(
+                "  Switch to GBA: {:.3?}",
+                system_ready.unwrap() - requested.duration_since(start)
+            );
         }
     }
     Ok(games)
@@ -119,8 +143,11 @@ fn benchmark(count: usize, working: bool) -> io::Result<()> {
         }
     );
     let open_and_list = |systems: &[&str]| {
+        let start = Instant::now();
         let catalog = open()?;
-        let games = listing(&catalog, systems)?;
+        let games = listing(&catalog, systems, start)?;
+        // Count all work, even derived rows saved after the first usable page.
+        catalog.checkpoint()?;
         Ok((catalog, games))
     };
     let (catalog, games) = measure("First open + listing/import", || open_and_list(SYSTEMS))?;
@@ -181,11 +208,11 @@ fn benchmark(count: usize, working: bool) -> io::Result<()> {
     let path = home.join(GAMELIST);
     let xml = fs::read_to_string(&path)?;
     fs::write(
-        path,
+        &path,
         xml.replace("Curated 0</name>", "External title</name>"),
     )?;
     fs::write(root.join("gb/Shelf/missing.gb"), [])?;
-    let (_catalog, games) = measure("Reopen + refresh changed GB", || open_and_list(&["gb"]))?;
+    let (catalog, games) = measure("Reopen + refresh changed GB", || open_and_list(&["gb"]))?;
     assert_eq!(games.len(), count + 1);
     let edited = target(&games, "gb");
     assert_eq!(edited.name, "External title");
@@ -199,6 +226,28 @@ fn benchmark(count: usize, working: bool) -> io::Result<()> {
         "{} GB games after refresh; 2 favorites and 2 recent before refresh",
         games.len()
     );
+    drop(games);
+    drop(catalog);
+
+    // Repeat with a different XML size. What if the player edits immediately
+    // instead of checkpointing or switching systems after the first page?
+    fs::write(&path, xml)?;
+    let start = Instant::now();
+    let catalog = open()?;
+    let games = listing(&catalog, &["gb"], start)?;
+    let game = target(&games, "gb");
+    assert_eq!(game.name, "Curated 0");
+    let saved = measure("Immediate edit on changed GB", || {
+        catalog.set_favorite(game, false)
+    })?;
+    assert!(!saved.is_favorite());
+    catalog.checkpoint()?;
+    drop(catalog);
+    let portable = Catalog::new(root, Default::default());
+    let favorites = portable.favorites_report(SYSTEMS)?;
+    assert_eq!(favorites.skipped_systems, 0);
+    assert_eq!(favorites.games.len(), 2);
+    assert!(!favorites.games.iter().any(|g| g.path == game.path));
     Ok(())
 }
 
@@ -212,12 +261,22 @@ fn main() -> io::Result<()> {
         }
         Some(value) => value.parse().unwrap_or(0),
     };
-    if !(1..=50_000).contains(&count) || args.next().is_some() {
+    let backend = args.next();
+    if !(1..=50_000).contains(&count)
+        || args.next().is_some()
+        || !matches!(backend.as_deref(), None | Some("xml" | "working"))
+    {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
     }
     println!("2 systems x {count} visible games; single-run wall times, warm OS cache");
-    benchmark(count, false)?;
-    benchmark(count, true)
+    match backend.as_deref() {
+        Some("xml") => benchmark(count, false),
+        Some("working") => benchmark(count, true),
+        _ => {
+            benchmark(count, false)?;
+            benchmark(count, true)
+        }
+    }
 }
 
 #[cfg(test)]

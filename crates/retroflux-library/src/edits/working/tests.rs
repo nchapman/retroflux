@@ -53,6 +53,163 @@ fn fill(catalog: &Catalog, game: &Game, state: &Path) -> io::Result<()> {
 }
 
 #[test]
+fn fresh_browsing_precedes_index_writes_and_checkpoint_retries_them() -> Result<()> {
+    let dir = fixture()?;
+    let home = dir.path();
+    external(home, "<name>Curated</name>")?;
+    let catalog = open(home)?;
+    let store = catalog.working.as_ref().unwrap();
+    store.db()?.execute_batch(
+        "CREATE TEMP TRIGGER reject_import BEFORE INSERT ON entries
+        BEGIN SELECT RAISE(ABORT,'disk full'); END",
+    )?;
+    let game = first(&catalog)?;
+    assert_eq!(game.name, "Curated");
+    // The third and fourth folder reads cross the observation bound.
+    assert_eq!(first(&catalog)?.name, "Curated");
+    assert!(!catalog.publication_pending()?);
+    assert!(catalog.checkpoint().is_err());
+    assert!(catalog.set_favorite(&game, true).is_err());
+    store.db()?.execute_batch("DROP TRIGGER reject_import")?;
+    catalog.checkpoint()?;
+    let count: i64 =
+        store
+            .db()?
+            .query_row("SELECT count(*) FROM entries WHERE present=1", [], |r| {
+                r.get(0)
+            })?;
+    assert_eq!(count, 2);
+    drop(catalog);
+    let reopened = open(home)?;
+    reopened.working.as_ref().unwrap().db()?.execute_batch(
+        "CREATE TEMP TRIGGER reject_reimport BEFORE UPDATE ON entries
+        BEGIN SELECT RAISE(ABORT,'unexpected update'); END",
+    )?;
+    let game = first(&reopened)?;
+    assert_eq!(game.name, "Curated");
+    assert!(!game.is_favorite());
+    reopened.flush_working()?;
+    Ok(())
+}
+
+#[test]
+fn an_unrelated_index_failure_does_not_prevent_activity_or_publication() -> Result<()> {
+    let dir = fixture()?;
+    let home = dir.path();
+    // An embedder can bring a validated game from a previous session.
+    let game = first(&Catalog::new(home.join("roms"), Default::default()))?;
+    let catalog = open(home)?;
+    fs::create_dir(home.join("roms/gba"))?;
+    fs::write(home.join("roms/gba/B.gba"), [])?;
+    let store = catalog.working.as_ref().unwrap();
+    store.db()?.execute_batch(
+        "CREATE TEMP TRIGGER reject_gba BEFORE INSERT ON entries WHEN new.system='gba'
+        BEGIN SELECT RAISE(ABORT,'index failed'); END",
+    )?;
+    let other = catalog
+        .metadata_games(&["gba"], Some("gba"))
+        .next()
+        .unwrap()?;
+    assert_eq!(other.name, "B");
+    catalog.set_favorite(&game, true)?;
+    assert!(catalog.checkpoint().is_err());
+    assert!(!catalog.publication_pending()?);
+    assert!(fs::read_to_string(home.join(LIST))?.contains("<favorite>true</favorite>"));
+    Ok(())
+}
+
+#[test]
+fn failed_import_does_not_hide_another_system() -> Result<()> {
+    for warm in [false, true] {
+        let dir = fixture()?;
+        let home = dir.path();
+        external(home, "<name>Curated</name>")?;
+        if warm {
+            let previous = open(home)?;
+            first(&previous)?;
+            previous.flush_working()?;
+        }
+        fs::create_dir(home.join("roms/gba"))?;
+        fs::write(home.join("roms/gba/B.gba"), [])?;
+        let catalog = open(home)?;
+        let store = catalog.working.as_ref().unwrap();
+        store.db()?.execute_batch(
+            "CREATE TEMP TRIGGER reject_gba BEFORE INSERT ON entries WHEN new.system='gba'
+            BEGIN SELECT RAISE(ABORT,'index failed'); END",
+        )?;
+        let game = |id| {
+            catalog
+                .metadata_games(&["gb", "gba"], Some(id))
+                .next()
+                .unwrap()
+        };
+        assert_eq!(game("gba")?.name, "B");
+        assert_eq!(game("gb")?.name, "Curated");
+        assert!(catalog.checkpoint().is_err());
+        store.db()?.execute_batch("DROP TRIGGER reject_gba")?;
+        catalog.flush_working()?;
+        drop(catalog);
+        let reopened = open(home)?;
+        assert_eq!(reopened.all_games_report(&["gb", "gba"])?.games.len(), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn late_inventory_cannot_undo_a_completed_scan_across_import() -> Result<()> {
+    for checkpoint in [false, true] {
+        let dir = fixture()?;
+        let catalog = open(dir.path())?;
+        let root = catalog.read_root(&["gb"])?;
+        let crate::Entry::Folder(folder) = &root[0] else {
+            panic!("expected system")
+        };
+        let system = &folder.system;
+        let store = catalog.working.as_ref().unwrap();
+        store.list(&catalog, system)?;
+        let scan = || -> io::Result<_> {
+            let mut scan = store.begin_scan(system, Path::new("sub"))?.unwrap();
+            scan.listed(Path::new("sub"));
+            Ok(scan)
+        };
+        let stale = scan()?;
+        let mut fresh = scan()?;
+        fresh.file(Path::new("sub/A.gb"), true);
+        fresh.file(Path::new("sub/B.gb"), true);
+        store.observe(&catalog, system, fresh)?;
+        if checkpoint {
+            catalog.checkpoint()?;
+        }
+        store.observe(&catalog, system, stale)?;
+        catalog.checkpoint()?;
+        let count: i64 = store.db()?.query_row(
+            "SELECT count(*) FROM entries WHERE present=1 AND kind='game'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(count, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn first_edit_includes_curated_base_before_any_checkpoint() -> Result<()> {
+    let dir = fixture()?;
+    let home = dir.path();
+    external(home, "<name>Original</name><playcount>7</playcount>")?;
+    let catalog = open(home)?;
+    let game = first(&catalog)?;
+    let played = catalog.record_play(&game, SystemTime::now())?;
+    assert_eq!(played.play_count(), 8);
+    drop(catalog);
+    let reopened = open(home)?;
+    assert_eq!(first(&reopened)?.play_count(), 8);
+    reopened.flush_working()?;
+    assert!(fs::read_to_string(home.join(LIST))?.contains("<name>Original</name>"));
+    Ok(())
+}
+
+#[test]
 fn rollback_journal_reopens_after_failed_transaction() -> Result<()> {
     let dir = fixture()?;
     let home = dir.path();
@@ -397,11 +554,61 @@ fn closed_library_can_reconcile_but_never_silently_reset() -> Result<()> {
 }
 
 #[test]
+fn forced_refresh_fences_an_observation_of_the_replaced_snapshot() -> Result<()> {
+    let dir = fixture()?;
+    let catalog = open(dir.path())?;
+    let root = catalog.read_root(&["gb"])?;
+    let crate::Entry::Folder(folder) = &root[0] else {
+        panic!("expected system")
+    };
+    let system = &folder.system;
+    let store = catalog.working.as_ref().unwrap();
+    store.list(&catalog, system)?;
+    let mut stale = store.begin_scan(system, Path::new("sub"))?.unwrap();
+    stale.listed(Path::new("sub"));
+    stale.file(Path::new("sub/stale.gb"), true);
+    catalog.invalidate();
+    store.list(&catalog, system)?;
+    store.observe(&catalog, system, stale)?;
+    let count: i64 =
+        store
+            .db()?
+            .query_row("SELECT count(*) FROM entries WHERE present=1", [], |r| {
+                r.get(0)
+            })?;
+    assert_eq!(count, 0);
+    Ok(())
+}
+
+#[test]
+fn forced_refresh_can_supersede_an_unindexable_clean_snapshot() -> Result<()> {
+    let dir = fixture()?;
+    let home = dir.path();
+    external(home, "<name>Old</name>")?;
+    let catalog = open(home)?;
+    assert_eq!(first(&catalog)?.name, "Old");
+    let store = catalog.working.as_ref().unwrap();
+    store.db()?.execute_batch(
+        "CREATE TEMP TRIGGER reject_old BEFORE INSERT ON entries WHEN new.name='Old'
+        BEGIN SELECT RAISE(ABORT,'stale row'); END",
+    )?;
+    assert!(catalog.checkpoint().is_err());
+    external(home, "<name>New</name>")?;
+    catalog.invalidate();
+    assert_eq!(first(&catalog)?.name, "New");
+    catalog.flush_working()?;
+    Ok(())
+}
+
+#[test]
 fn explicit_refresh_before_first_read_bypasses_same_stamp() -> Result<()> {
     let dir = fixture()?;
     let home = dir.path();
     external(home, "<name>Old</name>")?;
-    assert_eq!(first(&open(home)?)?.name, "Old");
+    let previous = open(home)?;
+    assert_eq!(first(&previous)?.name, "Old");
+    previous.flush_working()?;
+    drop(previous);
     let path = home.join(LIST);
     let modified = path.metadata()?.modified()?;
     external(home, "<name>New</name>")?;

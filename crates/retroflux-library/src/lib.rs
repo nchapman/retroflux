@@ -235,8 +235,9 @@ impl Catalog {
         false
     }
 
-    /// Publish the currently pending prefix. A concurrent activity commit
-    /// may still need a later checkpoint. Direct XML writes are already portable.
+    /// Publish the currently pending prefix, then persist deferred browse data.
+    /// A concurrent activity commit may still need a later checkpoint. Direct
+    /// XML writes are already portable.
     pub fn checkpoint(&self) -> io::Result<()> {
         #[cfg(feature = "sqlite-catalog")]
         if let Some(store) = &self.working {

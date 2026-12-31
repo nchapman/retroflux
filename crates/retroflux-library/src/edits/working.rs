@@ -66,6 +66,13 @@ impl Drop for Session {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refresh {
+    Browse,
+    Index,
+    Force,
+}
+
 #[derive(Default)]
 struct Gate {
     files: Mutex<()>,
@@ -77,7 +84,7 @@ pub(crate) struct Store {
     state: PathBuf,
     roots: [Vec<u8>; 3],
     gates: Mutex<HashMap<String, Arc<Gate>>>,
-    listing: Mutex<Option<(String, Arc<Gamelist>)>>,
+    listing: Mutex<Option<publication::Listing>>,
     _lock: fs::File,
     initial_epoch: usize,
     session: Session,
@@ -167,7 +174,7 @@ impl Store {
             |r| r.get(0),
         )?;
         db.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA synchronous=EXTRA; PRAGMA trusted_schema=OFF;",
+            "PRAGMA foreign_keys=ON; PRAGMA synchronous=EXTRA; PRAGMA trusted_schema=OFF; PRAGMA cache_size=-768;",
         )?;
         if journal != mode
             || db.query_row("PRAGMA synchronous", [], |r| r.get::<_, i64>(0))? != 3
@@ -232,6 +239,23 @@ impl Store {
         Ok(())
     }
 
+    // Don't force a potentially slow import for an unrelated activity save.
+    // Always take the connection before the listing, including on cache hits.
+    fn index_system(&self, db: &mut Connection, id: &str) -> Result<()> {
+        if let Some(listing) = self.listing.lock().unwrap().as_mut()
+            && listing.id == id
+        {
+            listing.index(db)?;
+        }
+        Ok(())
+    }
+
+    fn indexed_db(&self, id: &str) -> Result<MutexGuard<'_, Connection>> {
+        let mut db = self.db()?;
+        self.index_system(&mut db, id)?;
+        Ok(db)
+    }
+
     fn db(&self) -> Result<MutexGuard<'_, Connection>> {
         self.connection
             .lock()
@@ -240,7 +264,12 @@ impl Store {
 
     pub(crate) fn checkpoint(&self, catalog: &Catalog) -> io::Result<()> {
         self.flush(catalog).map_err(as_io)?;
-        self.flush_installed().map_err(as_io)
+        self.flush_installed().map_err(as_io)?;
+        let mut db = self.db().map_err(as_io)?;
+        if let Some(listing) = self.listing.lock().unwrap().as_mut() {
+            listing.index(&mut db).map_err(as_io)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn pending(&self) -> io::Result<bool> {
@@ -255,6 +284,10 @@ impl Store {
     }
 
     fn ensure(&self, catalog: &Catalog, system: &System) -> Result<Arc<Gate>> {
+        self.ensure_for(catalog, system, Refresh::Index)
+    }
+
+    fn ensure_for(&self, catalog: &Catalog, system: &System, mode: Refresh) -> Result<Arc<Gate>> {
         self.check(catalog)?;
         let gate = self
             .gates
@@ -275,7 +308,12 @@ impl Store {
                 if !directory(&system.root)? {
                     return Err(io::Error::from(io::ErrorKind::NotFound).into());
                 }
-                self.refresh(catalog, system, epoch != self.initial_epoch)?;
+                let refresh = if epoch == self.initial_epoch {
+                    mode
+                } else {
+                    Refresh::Force
+                };
+                self.refresh(catalog, system, refresh)?;
                 gate.ready.store(epoch, Ordering::Release);
             }
         }
@@ -283,24 +321,27 @@ impl Store {
     }
 
     pub(crate) fn list(&self, catalog: &Catalog, system: &System) -> io::Result<Arc<Gamelist>> {
-        self.ensure(catalog, system).map_err(as_io)?;
-        let db = self.db().map_err(as_io)?;
+        self.ensure_for(catalog, system, Refresh::Browse)
+            .map_err(as_io)?;
+        let mut db = self.db().map_err(as_io)?;
         let mut listing = self.listing.lock().unwrap();
-        if let Some((id, list)) = listing.as_ref()
-            && *id == system.id
+        if let Some(current) = listing.as_ref()
+            && current.id == system.id
         {
-            return Ok(list.clone());
+            return Ok(current.list.clone());
         }
-        *listing = None;
+        let cache = publication::Listing::evict(&mut listing, &mut db);
         let list = Arc::new(projection::load(&db, &system.id).map_err(io::Error::other)?);
-        *listing = Some((system.id.clone(), list.clone()));
+        if cache {
+            *listing = Some(publication::Listing::indexed(&system.id, list.clone()));
+        }
         Ok(list)
     }
 
     // Invalidate under the same connection lock as the transaction.
     fn changed(&self, system: &str) {
         let mut listing = self.listing.lock().unwrap();
-        if listing.as_ref().is_some_and(|(id, _)| id == system) {
+        if listing.as_ref().is_some_and(|current| current.id == system) {
             *listing = None;
         }
     }
@@ -341,6 +382,7 @@ impl Store {
         let mut db = self.db()?;
         #[cfg(feature = "metadata-bench")]
         crate::acquisition_stats::waited(start.elapsed());
+        self.index_system(&mut db, &system.id)?;
         let tx = db.transaction()?;
         let revision = Self::advance(&tx, &system.id)?;
         let metadata = journal::append(&tx, &system.id, revision, &edits[0], false)?;

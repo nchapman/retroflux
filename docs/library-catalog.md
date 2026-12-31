@@ -47,20 +47,91 @@ it cannot exclude other applications editing the portable files.
   The prototype loads one system's metadata at a time for existing collection
   and search logic. It doesn't yet accelerate these reads with SQL indexes.
 
-Single release runs, warm OS cache, milliseconds. Each row includes both
-systems; refresh measures just the changed system. XML edits include publication.
-The Brick used its stock synchronous FAT microSD, including private state.
+## What blocks the first page?
 
-| Machine / visible games | Writer | First listing | 10 edits | Flush + close | Warm reopen | Refresh |
+**Not a full import on every launch.** Opening verifies the private database
+and roots. The system picker probes physical directories, not gamelists.
+On first use of a system in a session:
+
+- If the clean gamelist still has the same size and modification time (or
+  is still absent), reuse the SQL metadata. Browsing still reads the physical
+  folder. Dropping in a ROM doesn't require reimporting the XML.
+- For a new or changed system, parse the whole gamelist before showing
+  anything in it: a hidden folder can appear at the end. Browse directly
+  from that snapshot instead of writing and rereading it first. A forced
+  refresh, pending edits or interrupted publication still requires synchronous
+  validation. Use `Catalog::invalidate` for changes that preserve both stamps.
+- Keep just one system's listing and at most two complete folder observations
+  (12,288 paths combined). Persist them together before eviction, exceeding
+  the bound, using that system's SQL rows or completing a checkpoint. There's
+  no timer or extra thread. Losing this derived work only costs a reimport.
+  It doesn't set `publication_pending()`. A failed index write is retryable;
+  checkpoint attempts outstanding publication first. If a failed import
+  holds the cache slot, other systems can still be read without caching.
+  Further observations beyond the bound are skipped on index failure;
+  a successful forced reload can supersede the failed clean snapshot.
+
+The benchmark times **complete sorted pages** from before open, not a first
+row or a rendered frame. GB contains a visible Shelf subfolder. Full listing
+includes the other system and drains deferred writes. Warm means reopening
+after a successful flush. Changed means reopening after editing GB XML and
+adding a ROM. Use `mise run library:catalog -- 10000 working` or replace
+`working` with `xml` for separate processes.
+
+Single release runs, warm OS cache, milliseconds. The Brick used its stock
+synchronous FAT microSD for everything. Before is the working catalog at
+`91aa2a0`. Each pair is **playable Shelf / complete listing**; changed
+includes GB only.
+
+| Machine / games per system | Backend | Fresh root | Fresh GB | Fresh | Warm | Changed |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Brick / 2,000 | XML | 67 | 553 | <1 | 62 | 44 |
-| Brick / 2,000 | Working | 936 | 330 | 443 | 107 | 307 |
-| Desktop / 20,000 | XML | 35 | 208 | <1 | 35 | 23 |
-| Desktop / 20,000 | Working | 105 | 4 | 46 | 48 | 52 |
+| Brick / 1,000 | XML | 6 | 26 | 48 / 70 | 42 / 64 | 46 / 47 |
+| Brick / 1,000 | Before | 124 | 345 | 592 / 892 | 92 / 143 | 299 / 299 |
+| Brick / 1,000 | Working | 123 | 147 | 175 / 668 | 89 / 140 | 85 / 281 |
+| Desktop / 10,000 | XML | <1 | 9 | 20 / 32 | 21 / 33 | 20 / 20 |
+| Desktop / 10,000 | Before | 11 | 40 | 78 / 108 | 32 / 57 | 61 / 62 |
+| Desktop / 10,000 | Working | 16 | 26 | 42 / 101 | 29 / 52 | 26 / 63 |
 
-Local edits were faster, but on the Brick this short burst cost **more**
-through portable handoff. These are not cold-cache startup, first-page or
-tail-latency measurements. Don't switch the player based on local commit time.
+**Some latency moved.** Without a checkpoint in between, switching from
+fresh GB to the GBA folder took 261 ms on the Brick and 33 ms on desktop.
+In a separate reopen after changing GB again, an immediate favorite edit
+took 207 and 35 ms respectively (direct XML: 71 and 29 ms). After indexing,
+ten working edits plus flush and close took 274 + 373 ms on the Brick versus
+473 ms for direct XML including publication. Don't switch the player on the
+strength of first-page or local commit time alone.
+
+### Why warm browsing still costs more
+
+Both paths enumerate physical folders and sort the results. The working
+catalog also builds an ordered map of physical paths and compares it with
+stored presence. That presence is currently used for inventory maintenance,
+not to answer the next browse. SQLite uses the `(system, path, kind)` key,
+but the [inventory query](../crates/retroflux-library/src/edits/working/inventory.rs)
+walks a whole subtree. In the warm desktop fixture, opening GB examined
+10,004 rows to list a single visible folder; entering Shelf examined 10,001
+more. A faster seek doesn't eliminate either traversal.
+
+In an isolated diagnostic build, 11 warm reopens of the same two-system
+fixture (10,000 games each) had median complete listing times of 31.9 ms
+for XML and 55.5 ms for working. Reading the metadata itself took about
+8.3 ms from XML versus 7.2 ms from SQL. Suppressing **only the extra physical
+inventory tracking after the initial import** brought working to 31.5 ms.
+That's a diagnostic, not equivalent functionality or a shipping option.
+A separate covering-index experiment still visited the same rows and grew
+the closed database by about a quarter. Investigate which reads actually
+need reconciliation before adding indexes. Keep physical visibility checks,
+removed-subtree handling and protection against incomplete or crossed scans.
+
+Two other queries merit separate index tests. On a sparse system the
+[metadata load](../crates/retroflux-library/src/metadata/projection.rs)
+examines inventory-only rows to find the few with XML or working values.
+A partial index on `entries(system)` with that exact predicate cut GBA
+metadata load from 1.75 ms to 0.01 ms in a separate desktop trial. During
+[acquisition](../crates/retroflux-library/src/edits/working/acquisition.rs),
+the pending-fill check can seek only by system: `revision` precedes `path`
+in the journal key. A partial index on `edits(system, path) WHERE operation='fill'`
+made the lookup use both keys in `EXPLAIN QUERY PLAN`. Neither experimental
+index is in the schema. Measure their write cost before adoption.
 
 ## Sustained acquisition
 
@@ -118,6 +189,13 @@ catalog on the Brick (selected art 519 versus 540 ms), and 22.59 versus
 above. The desktop result reversed for a fresh import of **10,000 already
 curated games**: XML took 189 ms versus 384 ms for the working catalog.
 There were no images to install or bulk fills to amortize the import.
+
+Those acquisition numbers predate deferred browse indexing. With it and
+SQLite's main page-cache target reduced to 768 KiB, a repeat of the Brick
+working run took 67.96 s (131 commits, 1,812 frames, 31 replacements), with
+21.5 MiB peak RSS. The desktop curated repeat took 328 ms for working and
+185 ms for XML. This measures a fresh **full acquisition pass**, not the
+cost to open a menu or reopen a previously indexed system.
 
 ## Ownership lasts for the application session
 
