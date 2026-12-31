@@ -17,16 +17,18 @@ pub(super) struct Client {
     systems: Option<Systems>,
 }
 
+fn agent_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .max_idle_age(Duration::from_secs(60))
+}
+
 impl Default for Client {
     fn default() -> Self {
-        let agent = Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(10)))
-            .build()
-            .into();
         Self {
-            agent,
+            agent: agent_config().build().into(),
             systems: None,
         }
     }
@@ -74,7 +76,12 @@ impl Client {
                 if !current() {
                     return Ok(None);
                 }
-                let response = self.agent.get(format!("{ORIGIN}{path}")).call();
+                // WebP is already compressed. Reserve gzip for the JSON endpoints.
+                let response = self
+                    .agent
+                    .get(format!("{ORIGIN}{path}"))
+                    .header("Accept-Encoding", "identity")
+                    .call();
                 let bytes = read(response, raster::MAX_FILE)?;
                 if !bytes.starts_with(b"RIFF")
                     || raster::decode(&bytes, raster::MAX_SIDE, |_, _| None).is_none()
@@ -293,6 +300,7 @@ mod tests {
                     2 => {
                         assert_eq!(req.method(), "GET");
                         assert_eq!(url, "https://db.retroflux.io/images/ab/mix.webp");
+                        assert_eq!(req.headers()["Accept-Encoding"], "identity");
                         return Ok(Response::builder()
                             .status(status)
                             .body(Body::builder().data(artwork.clone()))
@@ -316,6 +324,62 @@ mod tests {
             .encode(&[1, 2, 3], 1, 1, image_webp::ColorType::Rgb8)
             .unwrap();
         bytes
+    }
+
+    #[test]
+    fn gzip_responses_reuse_the_connection_and_limit_decoded_bytes() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        // Middleware runs before ureq negotiates encoding. Exercise the wire
+        // protocol on one loopback connection, never through a system proxy.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let timeout = Duration::from_secs(5);
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            drop(listener);
+            stream.set_read_timeout(Some(timeout)).unwrap();
+            let mut socket = BufReader::new(stream);
+            // gzip of 256 spaces followed by an empty JSON object.
+            let body = [
+                31, 139, 8, 0, 0, 0, 0, 0, 2, 19, 83, 80, 24, 217, 160, 186, 22, 0, 166, 81, 131,
+                117, 2, 1, 0, 0,
+            ];
+            for _ in 0..2 {
+                let mut gzip = false;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(socket.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    gzip |= line
+                        .to_ascii_lowercase()
+                        .starts_with("accept-encoding: gzip");
+                }
+                assert!(gzip, "missing gzip negotiation");
+                let stream = socket.get_mut();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+        let agent: Agent = agent_config()
+            .https_only(false)
+            .proxy(None)
+            .timeout_global(Some(timeout))
+            .build()
+            .into();
+        let bytes = read(agent.get(&url).call(), MAX_JSON).unwrap();
+        assert_eq!(bytes, format!("{}{{}}", " ".repeat(256)).as_bytes());
+        let response = agent.get(&url).call().unwrap();
+        assert!(read(Ok(response), 128).is_err());
+        server.join().unwrap();
     }
 
     #[test]
