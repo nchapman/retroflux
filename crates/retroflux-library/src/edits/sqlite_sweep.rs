@@ -4,13 +4,57 @@
 //! run on both sides. Pending image paths commit with their text, not in files.
 use super::*;
 use rusqlite::{Connection, Row, params};
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 pub(crate) struct Store {
-    db: Mutex<Connection>,
+    state: Mutex<State>,
     file: PathBuf,
+}
+
+// Keep only receipt keys, never image bytes or an open transaction between
+// worker results. The files themselves have already been synced and installed.
+const MAX_COMPLETED: usize = 64;
+
+struct State {
+    db: Connection,
+    completed: BTreeMap<String, String>,
+    text_commits: usize,
+    cleanup_commits: usize,
+    activity_commits: usize,
+    cleared: usize,
+}
+
+impl State {
+    // Attach completed receipts to the next text commit. Keep the entire
+    // buffer on any failure, including a failed COMMIT, for a later retry.
+    fn commit_batch<T>(&mut self, write: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let tx = self.db.transaction()?;
+        if !self.completed.is_empty() {
+            let mut clear =
+                tx.prepare_cached("UPDATE games SET pending=NULL WHERE path=? AND pending=?")?;
+            for (path, remote) in &self.completed {
+                if clear.execute([path, remote])? != 1 {
+                    return Err("unexpected receipt in sweep fixture".into());
+                }
+            }
+        }
+        let result = write(&tx)?;
+        tx.commit()?;
+        self.cleared += self.completed.len();
+        self.completed.clear();
+        Ok(result)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        if !self.completed.is_empty() {
+            self.commit_batch(|_| Ok(()))?;
+            self.cleanup_commits += 1;
+        }
+        Ok(())
+    }
 }
 
 fn open(file: &Path, journal: &str) -> Result<Connection> {
@@ -63,17 +107,44 @@ impl Catalog {
         db.close().map_err(|(_, e)| e)?;
         *self.cache.lock().unwrap() = None;
         self.sweep = Some(Arc::new(Store {
-            db: Mutex::new(open(&file, journal)?),
+            state: Mutex::new(State {
+                db: open(&file, journal)?,
+                completed: BTreeMap::new(),
+                text_commits: 0,
+                cleanup_commits: 0,
+                activity_commits: 0,
+                cleared: 0,
+            }),
             file,
         }));
         Ok(())
+    }
+
+    /// Drain the last partial batch inside the timed interval. Returns commit
+    /// counts for text, cleanup-only and activity, plus total receipts cleared.
+    #[doc(hidden)]
+    pub fn flush_sqlite_sweep(&self) -> Result<(usize, usize, usize, usize)> {
+        let store = self.sweep.as_ref().ok_or("no SQLite sweep")?;
+        let mut state = store.state.lock().unwrap();
+        state.flush()?;
+        Ok((
+            state.text_commits,
+            state.cleanup_commits,
+            state.activity_commits,
+            state.cleared,
+        ))
     }
 
     /// Report the last checkpoint separately, then verify on a new connection.
     #[doc(hidden)]
     pub fn finish_sqlite_sweep(&self, journal: &str) -> Result<()> {
         let store = self.sweep.as_ref().ok_or("no SQLite sweep")?;
-        let mut db = store.db.lock().unwrap();
+        let mut state = store.state.lock().unwrap();
+        assert!(
+            state.completed.is_empty(),
+            "flush the timed sweep before verification"
+        );
+        let db = &mut state.db;
         let start = Instant::now();
         let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
         assert_eq!(busy, 0);
@@ -97,14 +168,10 @@ impl Catalog {
     /// Count matching titles, not the cost of constructing or rendering a page.
     #[doc(hidden)]
     pub fn sqlite_sweep_matches(&self, pattern: &str) -> Result<usize> {
-        let db = self
-            .sweep
-            .as_ref()
-            .ok_or("no SQLite sweep")?
+        let store = self.sweep.as_ref().ok_or("no SQLite sweep")?;
+        let state = store.state.lock().unwrap();
+        Ok(state
             .db
-            .lock()
-            .unwrap();
-        Ok(db
             .prepare_cached("SELECT count(*) FROM games WHERE title GLOB ?")?
             .query_row([pattern], |r| r.get::<_, i64>(0))?
             .try_into()?)
@@ -153,13 +220,13 @@ fn snapshot(db: &Connection, game: &Game) -> Result<Game> {
 }
 
 impl Store {
-    fn run<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> io::Result<T> {
-        f(&mut self.db.lock().unwrap()).map_err(io::Error::other)
+    fn run<T>(&self, f: impl FnOnce(&mut State) -> Result<T>) -> io::Result<T> {
+        f(&mut self.state.lock().unwrap()).map_err(io::Error::other)
     }
 
     pub(crate) fn list(&self) -> io::Result<Gamelist> {
-        self.run(|db| {
-            let mut stmt = db.prepare(READ)?;
+        self.run(|state| {
+            let mut stmt = state.db.prepare(READ)?;
             let games = stmt
                 .query_map([], record)?
                 .collect::<rusqlite::Result<_>>()?;
@@ -168,25 +235,44 @@ impl Store {
     }
 
     pub(super) fn needs(&self, catalog: &Catalog, games: &[Game]) -> io::Result<Vec<MetadataNeed>> {
-        self.run(|db| {
+        let mut needs = self.run(|state| {
+            // One read snapshot per preflight, not one lock cycle per row.
+            let tx = state.db.transaction()?;
             let mut stmt =
-                db.prepare_cached("SELECT description IS NULL,pending FROM games WHERE path=?")?;
+                tx.prepare_cached("SELECT description IS NULL,pending FROM games WHERE path=?")?;
             let mut needs = Vec::with_capacity(games.len());
             for game in games {
                 // The fixture is immutable. A missing row is an invalid run,
                 // not a cache miss to hide by skipping or inserting a game.
+                let path = key(game)?;
+                if state.completed.contains_key(path) {
+                    needs.push(MetadataNeed::Present);
+                    continue;
+                }
                 let (empty, pending): (bool, Option<String>) =
-                    stmt.query_row([key(game)?], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    stmt.query_row([path], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 needs.push(if let Some(remote) = pending {
                     MetadataNeed::Artwork(remote)
-                } else if empty && !catalog.excluded(&game.system, catalog.check_game(game)?)? {
+                } else if empty {
                     MetadataNeed::Identify
                 } else {
                     MetadataNeed::Present
                 });
             }
+            drop(stmt);
+            tx.commit()?;
             Ok(needs)
-        })
+        })?;
+        // Keep the same catalog writer as the XML path, but don't pin a
+        // SQLite snapshot or connection across filesystem probes.
+        for (game, need) in games.iter().zip(&mut needs) {
+            if *need == MetadataNeed::Identify
+                && catalog.excluded(&game.system, catalog.check_game(game)?)?
+            {
+                *need = MetadataNeed::Present;
+            }
+        }
+        Ok(needs)
     }
 
     pub(super) fn publish(
@@ -197,20 +283,30 @@ impl Store {
         if updates.iter().any(|(_, data, _)| data.artwork.is_some()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.run(|db| {
-            let tx = db.transaction()?;
-            let mut saved = Vec::new();
-            for (game, data, remote) in updates {
-                if catalog.excluded(&game.system, catalog.check_game(game)?)? {
-                    continue;
-                }
-                let changed = tx.prepare_cached("UPDATE games SET title=?, description=?, pending=? WHERE path=? AND description IS NULL")?
-                    .execute(params![data.name, data.description, remote, key(game)?])?;
-                if changed == 1 {
-                    saved.push(snapshot(&tx, game)?);
-                }
+        let mut eligible = Vec::new();
+        for update in updates {
+            let game = &update.0;
+            if !catalog.excluded(&game.system, catalog.check_game(game)?)? {
+                eligible.push(update);
             }
-            tx.commit()?;
+        }
+        if eligible.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.run(|state| {
+            let saved = state.commit_batch(|db| {
+                let mut update = db.prepare_cached(
+                    "UPDATE games SET title=?, description=?, pending=? WHERE path=? AND description IS NULL",
+                )?;
+                let mut saved = Vec::new();
+                for (game, data, remote) in eligible {
+                    if update.execute(params![data.name, data.description, remote, key(game)?])? == 1 {
+                        saved.push(snapshot(db, game)?);
+                    }
+                }
+                Ok(saved)
+            })?;
+            state.text_commits += 1;
             Ok(saved)
         })
     }
@@ -222,25 +318,44 @@ impl Store {
         remote: &str,
         bytes: &[u8],
     ) -> io::Result<bool> {
-        self.run(|db| {
-            let path = key(game)?;
-            let relative = catalog.check_game(game)?;
-            let pending: Option<String> = db
-                .prepare_cached("SELECT pending FROM games WHERE path=?")?
-                .query_row([path], |r| r.get(0))?;
-            if pending.as_deref() != Some(remote) || catalog.excluded(&game.system, relative)? {
+        let path = key(game)?;
+        let matches = self.run(|state| {
+            if state.completed.len() >= MAX_COMPLETED {
+                state.flush()?;
+            }
+            if state.completed.contains_key(path) {
                 return Ok(false);
             }
-            let installed = catalog.install_artwork(game, relative, bytes)?;
-            db.prepare_cached("UPDATE games SET pending=NULL WHERE path=?")?
-                .execute([path])?;
-            Ok(installed)
-        })
+            let pending: Option<String> = state
+                .db
+                .prepare_cached("SELECT pending FROM games WHERE path=?")?
+                .query_row([path], |r| r.get(0))?;
+            Ok(pending.as_deref() == Some(remote))
+        })?;
+        // The caller holds the catalog writer throughout installation, so
+        // no publisher can replace this receipt while the connection is free.
+        if !matches {
+            return Ok(false);
+        }
+        let relative = catalog.check_game(game)?;
+        if catalog.excluded(&game.system, relative)?
+            || !catalog.install_artwork(game, relative, bytes)?
+        {
+            return Ok(false);
+        }
+        self.state
+            .lock()
+            .unwrap()
+            .completed
+            .insert(path.to_owned(), remote.to_owned());
+        Ok(true)
     }
 
     pub(super) fn activity(&self, game: &Game, change: Change) -> io::Result<Committed> {
-        self.run(|db| {
+        self.run(|state| {
             let path = key(game)?;
+            // User actions must commit immediately, independent of bulk work.
+            let db = state.db.transaction()?;
             let rows = match change {
                 Change::Favorite(on) => db.execute(
                     "UPDATE games SET favorite=? WHERE path=?",
@@ -258,10 +373,10 @@ impl Store {
             if rows != 1 {
                 return Err("activity target missing from sweep fixture".into());
             }
-            Ok(Committed {
-                game: snapshot(db, game)?,
-                parent: None,
-            })
+            let game = snapshot(&db, game)?;
+            db.commit()?;
+            state.activity_commits += 1;
+            Ok(Committed { game, parent: None })
         })
     }
 }

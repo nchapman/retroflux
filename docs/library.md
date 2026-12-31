@@ -625,10 +625,18 @@ mise run metadata:storage -- empty 1000 xml
 `synchronous=EXTRA` (equivalent to `FULL` for WAL). Both import the fixture
 once, close and reopen the database, then run the same physical discovery,
 job scheduler, local provider, image installer and two separate activity saves
-as `xml`. All modes skip the UI's selection delay. SQLite commits each text
-batch with its pending image paths, then clears each path after installing
-that image. This prototype handles only the flat test system and its fields;
-it does **not** export XML, reconcile edits or test crash recovery.
+as `xml`. All modes skip the UI's selection delay. The initial SQLite import
+uses one transaction. During the timed job each text batch commits its pending
+image paths and clears receipts for previously installed images together.
+Only the receipt cleanup is deferred: each image is still synced and installed
+individually. At most 64 completed receipts wait for a text batch; overflow
+and the final partial batch get their own transaction. The timer includes the
+last flush. Favorite and play each commit immediately, separately from bulk
+work. The reported write transaction count covers these timed database
+changes, not import, read transactions, checkpoints or filesystem writes.
+
+This prototype handles only the flat test system and its fields; it does
+**not** export XML, reconcile edits or test crash recovery.
 
 Compare sweep times separately from initial import and the final checkpoint;
 add those costs back for a first-run comparison. Automatic checkpoints during

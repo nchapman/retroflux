@@ -162,7 +162,20 @@ fn main() -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
+    #[cfg(feature = "sqlite-bench")]
+    let commits = (backend != "xml")
+        .then(|| catalog.flush_sqlite_sweep())
+        .transpose()?;
     let elapsed = start.elapsed();
+    #[cfg(feature = "sqlite-bench")]
+    if let Some((text, cleanup, activity, cleared)) = commits {
+        assert_eq!(activity, 2);
+        assert_eq!(cleared, if mode == "empty" { count } else { 0 });
+        println!(
+            "SQLite write transactions={} (text={text}, cleanup-only={cleanup}, activity={activity}); artwork receipts cleared={cleared}",
+            text + cleanup + activity
+        );
+    }
     let (scans, bytes, writes, wait) = acquisition_stats::snapshot();
     let (scans, bytes) = (scans - before.0, bytes - before.1);
     let peak = PEAK_QUEUED.load(Ordering::Relaxed);
