@@ -23,6 +23,7 @@ struct State {
     active: Option<bool>,
     hardware: bool,
     pending: Option<(Scale, NativeComposition)>,
+    deferred: Option<(Scale, NativeComposition)>,
     draws: usize,
     game_draws: usize,
     frame: NativeFrame,
@@ -31,7 +32,9 @@ struct State {
 
 impl State {
     fn take_pending(&mut self) -> Option<(Scale, NativeComposition)> {
-        let (scale, mut composition) = self.pending.take()?;
+        // Always retire the older snapshot, even when the newer swap misses.
+        let deferred = self.deferred.take();
+        let (scale, mut composition) = self.pending.take().or(deferred)?;
         // Once the worker takes an overlay it can outlive the request,
         // including when its first swap misses. Dismiss it with a real clear.
         if self.frame == NativeFrame::Cleared && composition.overlay.is_some() {
@@ -54,6 +57,7 @@ impl State {
         if draws == 0 {
             return false;
         }
+        self.deferred = None;
         if stepped {
             let first = self.frame != NativeFrame::Visible;
             self.frame = NativeFrame::Visible;
@@ -98,26 +102,57 @@ impl Changes {
         Ok(())
     }
 
+    fn take_redraw(&self, playing: bool) -> Option<(Scale, NativeComposition, bool)> {
+        let mut state = self.0.lock().unwrap();
+        if playing && state.pending.is_none() {
+            return None;
+        }
+        let (scale, composition) = state.take_pending()?;
+        // RetroArch 69a4f0e gfx/drivers/vulkan.c:5015–5030 draws messages
+        // in the game pass. An extra vsynced swap here can starve the same
+        // worker that feeds audio. Paused UI and clears have no frame due.
+        let redraw = !playing || state.frame != NativeFrame::Visible;
+        if !redraw {
+            state.deferred = Some((scale, composition.clone()));
+        }
+        Some((scale, composition, redraw))
+    }
+
     pub(super) fn redraw(
         &self,
         session: &mut LibretroSession,
         controls: &Controls,
+        playing: bool,
     ) -> Result<(), String> {
-        let pending = self.0.lock().unwrap().take_pending();
-        if let Some((scale, composition)) = pending {
+        if let Some((scale, composition, redraw)) = self.take_redraw(playing) {
             let cleared = composition.overlay.is_none();
             session
-                .compose_native(scale, composition, true)
+                .compose_native(scale, composition, redraw)
                 .map_err(|e| e.to_string())?;
-            if let Some(activity) = session.take_native_presentation() {
+            if redraw && let Some(activity) = session.take_native_presentation() {
                 self.record(controls, activity, false, cleared);
             }
         }
         Ok(())
     }
 
+    // A core can repeat the last image without swapping, or pause before
+    // its next step. In either case redraw the retained image once.
+    pub(super) fn flush_deferred(
+        &self,
+        session: &mut LibretroSession,
+        controls: &Controls,
+    ) -> Result<(), String> {
+        if self.0.lock().unwrap().deferred.is_some() {
+            self.redraw(session, controls, false)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn invalidate(&self) {
-        self.0.lock().unwrap().frame = NativeFrame::NeedsClear;
+        let mut state = self.0.lock().unwrap();
+        state.deferred = None;
+        state.frame = NativeFrame::NeedsClear;
     }
 
     /// Wake the library on the first drawable game frame, not on every swap.
@@ -216,6 +251,53 @@ impl NativeDisplay {
     }
 }
 
+// Keep the shared layout and rasterizer, but don't upload a full screen of
+// transparent pixels on the audio-producing thread for every toast change.
+fn hud_pixels(size: (u32, u32), rgba: Vec<u8>) -> ((u32, u32, u32, u32), Vec<u8>) {
+    let (width, height) = (size.0 as usize, size.1 as usize);
+    if width == 0 || width.checked_mul(height).and_then(|n| n.checked_mul(4)) != Some(rgba.len()) {
+        // Leave invalid extents for NativeOverlay::new to reject.
+        return ((0, 0, size.0, size.1), rgba);
+    }
+    let mut left = width;
+    let mut right = 0;
+    let mut top = height;
+    let mut bottom = 0;
+    for (y, row) in rgba.chunks_exact(width * 4).enumerate() {
+        let pixels = row.as_chunks::<4>().0;
+        if let Some(x) = pixels.iter().position(|p| p[3] != 0) {
+            left = left.min(x);
+            right = right.max(pixels.iter().rposition(|p| p[3] != 0).unwrap() + 1);
+            top = top.min(y);
+            bottom = y + 1;
+        }
+    }
+    if right == 0 {
+        return ((0, 0, 1, 1), vec![0; 4]);
+    }
+    // Vulkan can reuse the texture while the extent stays fixed. Bucket
+    // small width changes (e.g. 7% to 10%) rather than reallocating it.
+    const BUCKET: usize = 64;
+    left = left / BUCKET * BUCKET;
+    right = right.next_multiple_of(BUCKET).min(width);
+    if right - left == width && bottom - top == height {
+        return ((0, 0, size.0, size.1), rgba);
+    }
+    let mut data = Vec::with_capacity((right - left) * (bottom - top) * 4);
+    for row in rgba[top * width * 4..bottom * width * 4].chunks_exact(width * 4) {
+        data.extend_from_slice(&row[left * 4..right * 4]);
+    }
+    (
+        (
+            left as u32,
+            top as u32,
+            (right - left) as u32,
+            (bottom - top) as u32,
+        ),
+        data,
+    )
+}
+
 impl Presentation for NativeDisplay {
     fn game_transition(&self, preferred: Transition) -> Transition {
         if self.skip_transition {
@@ -280,9 +362,12 @@ impl Presentation for NativeDisplay {
         ui: &mut Ui,
         frame: &Frame<M>,
         _: &mut FrameReceiver,
-        before: impl FnOnce(),
+        _: impl FnOnce(),
     ) -> AppResult<Draw> {
-        self.draw_ui(size, ui, frame, None, before)?;
+        if size.0 != 0 && size.1 != 0 {
+            let (rect, rgba) = hud_pixels(size, self.renderer.draw_overlay(ui, frame)?);
+            self.submit(Some(NativeOverlay::new(rect, rgba)?));
+        }
         Ok(Draw::default())
     }
 
@@ -306,6 +391,109 @@ impl Presentation for NativeDisplay {
 mod tests {
     use super::*;
     use retroflux_ui::{Viewport, column, image};
+
+    #[test]
+    fn sparse_hud_upload_preserves_position_and_premultiplied_pixels() {
+        let mut pixels = vec![0; 640 * 480 * 4];
+        for (x, y, color) in [
+            (470, 26, [0, 0, 0, 1]),
+            (613, 58, [12, 7, 5, 32]),
+            (495, 56, [255; 4]),
+        ] {
+            let start = (640 * y + x) * 4;
+            pixels[start..start + 4].copy_from_slice(&color);
+        }
+        let ((left, top, width, height), upload) = hud_pixels((640, 480), pixels.clone());
+        assert!(
+            upload.len() < pixels.len() / 10,
+            "toast uploads the whole screen"
+        );
+        assert_eq!(upload.len(), (width * height * 4) as usize);
+        let mut restored = vec![0; pixels.len()];
+        for (i, row) in upload.chunks_exact(width as usize * 4).enumerate() {
+            let start = ((i + top as usize) * 640 + left as usize) * 4;
+            restored[start..start + row.len()].copy_from_slice(row);
+        }
+        assert!(restored == pixels);
+    }
+
+    #[test]
+    fn hud_clips_padding_at_the_right_edge_and_accepts_empty_layers() {
+        let mut pixels = vec![0; 65 * 4];
+        pixels[64 * 4 + 3] = 1;
+        assert_eq!(
+            hud_pixels((65, 1), pixels),
+            ((64, 0, 1, 1), vec![0, 0, 0, 1])
+        );
+        assert_eq!(hud_pixels((2, 2), vec![0; 16]), ((0, 0, 1, 1), vec![0; 4]));
+        let (rect, data) = hud_pixels((2, 2), vec![0; 15]);
+        assert!(NativeOverlay::new(rect, data).is_err());
+    }
+
+    #[test]
+    fn playing_hud_and_dismissal_do_not_swap_between_game_frames() {
+        let mut display = NativeDisplay::new(vec![]);
+        let changes = display.changes.clone();
+        let (_, mut frames) = retroflux_video::frame_channel();
+        let mut ui = crate::ui::new();
+        let frame = ui.layout(
+            Viewport::new(2, 2, 2., 1.).unwrap(),
+            image::<()>(2, 2, vec![255; 16].into()),
+        );
+        changes.0.lock().unwrap().record(1, true, false);
+        for playing in [true, false] {
+            display
+                .draw_overlay((2, 2), &mut ui, &frame, &mut frames, || {})
+                .unwrap();
+            let (_, update, swap) = changes.take_redraw(playing).unwrap();
+            assert!(update.overlay.is_some());
+            assert_eq!(
+                swap, !playing,
+                "HUD must share the next game swap only during play"
+            );
+            display.draw_latest((2, 2), &mut frames, || {}).unwrap();
+            let (_, update, swap) = changes.take_redraw(playing).unwrap();
+            assert!(update.overlay.is_none());
+            assert_eq!(swap, !playing);
+        }
+        changes.invalidate();
+        display.draw_latest((2, 2), &mut frames, || {}).unwrap();
+        assert!(
+            changes.take_redraw(true).unwrap().2,
+            "reset still needs a clear"
+        );
+    }
+
+    #[test]
+    fn a_repeated_frame_still_gets_the_deferred_overlay() {
+        let mut display = NativeDisplay::new(vec![]);
+        let changes = display.changes.clone();
+        changes.0.lock().unwrap().record(1, true, false);
+        for draws in [0, 1] {
+            display.submit(Some(
+                NativeOverlay::new((0, 0, 1, 1), vec![255; 4]).unwrap(),
+            ));
+            assert!(!changes.take_redraw(true).unwrap().2);
+            changes.0.lock().unwrap().record(draws, true, false);
+            assert_eq!(changes.take_redraw(false).is_some(), draws == 0);
+            assert!(changes.take_redraw(false).is_none());
+        }
+    }
+
+    #[test]
+    fn missed_dismissal_cannot_replay_an_older_deferred_toast() {
+        let mut display = NativeDisplay::new(vec![]);
+        let changes = display.changes.clone();
+        changes.0.lock().unwrap().record(1, true, false);
+        display.submit(Some(
+            NativeOverlay::new((0, 0, 1, 1), vec![255; 4]).unwrap(),
+        ));
+        assert!(!changes.take_redraw(true).unwrap().2);
+        display.submit(None);
+        assert!(changes.take_redraw(false).unwrap().1.overlay.is_none());
+        changes.0.lock().unwrap().record(0, false, true);
+        assert!(changes.take_redraw(false).is_none());
+    }
 
     #[test]
     fn rejected_effect_is_reported_once_without_an_extra_tick_or_stale_redraw() {

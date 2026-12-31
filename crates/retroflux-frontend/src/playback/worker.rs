@@ -362,7 +362,7 @@ fn run(
                 if session.presents_natively()
                     && let Some(display) = &controls.native
                 {
-                    display.redraw(session, controls)?;
+                    display.redraw(session, controls, player.state() == State::Playing)?;
                 }
             }
             Event::Action(action) => {
@@ -426,6 +426,11 @@ fn run(
                 player.set_speed(menu.speed(), Instant::now());
                 controls.publish(menu.status(true));
                 wake();
+                // Finish the pause checkpoint before another fallible swap.
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
+                if let Some(display) = &controls.native {
+                    display.flush_deferred(session, controls)?;
+                }
             }
             Event::Control(Command::Resume) => {
                 // Announce after the first step, even if it only repeats the last image.
@@ -485,10 +490,13 @@ fn run(
                     .map_err(|e| e.to_string())?;
                 let published = tick.published;
                 #[cfg(all(target_os = "linux", feature = "gpu"))]
-                let published = controls.native.as_ref().is_some_and(|display| {
-                    session.take_native_presentation().is_some_and(|activity| {
-                        display.record(controls, activity, tick.stepped, false)
-                    })
+                let native = controls
+                    .native
+                    .as_ref()
+                    .zip(session.take_native_presentation());
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
+                let published = native.is_some_and(|(display, activity)| {
+                    display.record(controls, activity, tick.stepped, false)
                 }) || published;
                 if published && first_frame {
                     log_launch("first frame published");
@@ -511,6 +519,14 @@ fn run(
                 }
                 if published || announce_now {
                     wake();
+                }
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
+                if tick.stepped
+                    && player.state() != State::Finished
+                    && let Some((display, activity)) = native
+                    && activity.draws == 0
+                {
+                    display.flush_deferred(session, controls)?;
                 }
             }
         }
