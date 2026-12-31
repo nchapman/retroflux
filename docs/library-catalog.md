@@ -12,6 +12,40 @@ now uses the [catalog schema](../schemas/es-de/catalog.sql) for real inventory,
 gamelist projection and pending writes. It is separate from the earlier flat
 [storage sweep](library.md#contracts-and-verification).
 
+## Target: virtual lists backed by SQLite
+
+**SQLite is the source of truth for browsing.** Design it for the questions
+on screen, not as a transcription of `gamelist.xml`. Filesystem discovery,
+XML and collection import publish complete revisions. They don't run as a
+side effect of scrolling, opening a folder, changing sort or pressing Back.
+The physical files still matter at import, launch, media read and export.
+This is the target, not what the current player does.
+
+The [browser](../crates/retroflux-browser/src/lib.rs) currently waits for a
+`Vec<Entry>` before either menu can display one game. [Clean](../crates/retroflux-frontend/src/menu/browser_view.rs)
+and [themed views](../crates/retroflux-frontend/src/menu/theme/data.rs) already
+know which rows they draw. Move that boundary back to the query:
+
+- A list has an order, revision, length and selected identity. The layout
+  requests a range, not every `Game`. Give it titles and card fields first;
+  fetch the selected details and visible artwork separately. A theme survey
+  should read counts from the catalog, not walk the ROM tree.
+- Keep a small window either side of the viewport. Reuse overlapping rows,
+  prefetch on the worker before crossing an edge and discard obsolete replies
+  after a jump. A frame must never wait for a query. On Back, restore by
+  identity and viewport, not by retaining every parent list in memory.
+- Support jumps as well as sequential scrolling. Seek directly to the target;
+  don't walk from row zero with a deep `OFFSET`. Use a stable tiebreaker for
+  equal titles. A position is meaningful only within one ordered revision;
+  never launch a different game that moved into a stale position.
+- Update changed cards in place. Requery membership or order only when an
+  edit affects that view. Don't rewrite every position after a favorite toggle
+  or keep a separate copy of the library for every possible filter.
+
+[RetroArch Ozone at 4e43908](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/menu/drivers/ozone.c#L5902-L5944)
+likewise captures just visible rows for transitions. Extending that idea to
+storage is a Retroflux choice, not a libretro requirement.
+
 ## Try it on a disposable library
 
 Run `mise run library:catalog -- 1000` for two synthetic systems, one without
@@ -46,6 +80,43 @@ it cannot exclude other applications editing the portable files.
   more device workloads and power-loss tests.
   The prototype loads one system's metadata at a time for existing collection
   and search logic. It doesn't yet accelerate these reads with SQL indexes.
+
+### How fast is a SQLite-only viewport?
+
+Run `mise run library:catalog -- 10000 viewport` (games per system, two
+systems). The [experiment](../crates/retroflux-library/examples/catalog_bench/viewport.rs)
+uses a single immutable All Games revision. Time the current working import
+and sort, then save dense positions, identities and titles in the disposable
+database. Drop the full list. Reopen SQLite read-only, seek by integer primary
+key and join just that range to the working rows for favorite, plays and
+rating. Look up identity by system and relative path. Finally compare every
+card and its position against an independent direct XML listing.
+
+Single release runs with warm OS cache, milliseconds. First view includes
+length and a 16-row screen with overscan, **after** DB open. Jump p95 is
+from 100 jumps alternating between distant regions outside the row window,
+not cold disk reads. XML is the current full All Games read and sort needed
+before its first row can be shown. Neither path measures rendering, artwork,
+thread delivery or full player startup.
+
+| Machine / games | DB reopen | First view | 256 one-row moves, total | Jump to end | Jump p95 | XML full list |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Brick / 2,000 | 28.123 | 1.815 | 4.754 | 1.147 | 0.786 | 78.285 |
+| Desktop / 20,000 | 0.245 | 0.070 | 0.162 | 0.057 | 0.046 | 43.528 |
+| Desktop / 100,000 | 0.356 | 0.080 | 0.171 | 0.086 | 0.062 | 245.609 |
+
+Each run retained at most 48 cards between requests. The first screen plus
+256 steps needed 15 range queries and decoded 286 cards. Hits issued no SQL.
+The benchmark refills synchronously on a miss to measure the underlying work;
+the menu needs worker delivery before a miss, not a DB call in the draw loop.
+
+**Build cost matters.** On the Brick the working import and sort took 880 ms,
+then the order table added 296 ms and 128 KiB. At 100,000 games on desktop
+those costs were 669 ms, 90 ms and 6.24 MiB. This proves bounded reads, not
+cheap maintenance. The experiment still materializes all games at import and
+verification. Don't add this second pass to every launch or renumber an entire
+live library on edits. Before adoption, measure incremental maintenance,
+concurrent writes, live selection and frame times in both menus.
 
 ## What blocks the first page?
 

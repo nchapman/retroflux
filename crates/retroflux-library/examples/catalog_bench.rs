@@ -8,9 +8,13 @@ use std::{env, fs};
 
 use retroflux_library::{Catalog, Entry, Game};
 
+#[path = "catalog_bench/viewport.rs"]
+mod viewport;
+
 const SYSTEMS: &[&str] = &["gb", "gba"];
 const GAMELIST: &str = "ES-DE/gamelists/gb/gamelist.xml";
-const USAGE: &str = "catalog_bench [games-per-system: 1..=50000, default 1000] [xml|working]";
+const USAGE: &str =
+    "catalog_bench [games-per-system: 1..=50000, default 1000] [xml|working|viewport]";
 
 fn generate(home: &Path, count: usize) -> io::Result<()> {
     let gb = home.join("ROMs/gb");
@@ -264,7 +268,10 @@ fn main() -> io::Result<()> {
     let backend = args.next();
     if !(1..=50_000).contains(&count)
         || args.next().is_some()
-        || !matches!(backend.as_deref(), None | Some("xml" | "working"))
+        || !matches!(
+            backend.as_deref(),
+            None | Some("xml" | "working" | "viewport")
+        )
     {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
     }
@@ -272,6 +279,7 @@ fn main() -> io::Result<()> {
     match backend.as_deref() {
         Some("xml") => benchmark(count, false),
         Some("working") => benchmark(count, true),
+        Some("viewport") => viewport::benchmark(count),
         _ => {
             benchmark(count, false)?;
             benchmark(count, true)
