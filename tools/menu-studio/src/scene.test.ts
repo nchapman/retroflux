@@ -9,14 +9,20 @@ function run(...actions: SceneAction[]) {
   );
 }
 
+test("Opening a system skips the launch effect; Try launch still demos a game", () => {
+  const root = run({ screen: "Library" });
+  assert.equal(step(root, "select", "Iris").effect, undefined);
+  assert.ok(step(root, "try", "Iris").pending?.playing);
+});
+
 test("launch keeps the library until closed and ignores input until fully open", () => {
-  const library = run({ screen: "Library" }, "down");
+  const library = run({ screen: "Library" }, { row: 2 }, "down");
   const closing = step(library, "select", "Iris");
   assert.equal(closing.state, library.state);
   assert.equal(closing.effect, "Iris");
   assert.equal(step(closing, "back", "Iris"), closing);
   const opening = step(closing, "advance", "Iris");
-  assert.equal(opening.state.game, "Star Circuit");
+  assert.equal(opening.state.game, "Harbor Lights");
   assert.equal(opening.state.playing, true);
   assert.equal(step(opening, "select", "Iris"), opening);
   const ready = step(opening, "advance", "Iris");
@@ -25,13 +31,13 @@ test("launch keeps the library until closed and ignores input until fully open",
 });
 
 test("Reveal opens over the library and finishes in a single pass", () => {
-  const library = run({ screen: "Library" }, "down");
+  const library = run({ screen: "Library" }, { row: 2 }, "down");
   const launch = step(library, "select", "Reveal");
   assert.equal(launch.state, library.state);
   assert.equal(launch.pending?.playing, true);
   assert.equal(step(launch, "back", "Reveal"), launch);
   const ready = step(launch, "advance", "Reveal");
-  assert.equal(ready.state.game, "Star Circuit");
+  assert.equal(ready.state.game, "Harbor Lights");
   assert.equal(ready.state.playing, true);
   assert.equal(ready.effect, undefined);
 });

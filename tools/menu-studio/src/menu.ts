@@ -48,13 +48,14 @@ const option = (label: string, ...choices: string[]): Choice => ({
 });
 const actions = (...labels: string[]) =>
   labels.map((label) => ({ kind: "action" as const, label }));
+const byTitle = (a: Label, b: Label) => a.label.localeCompare(b.label);
 
 // Studio fixtures: largest non-neutral cluster covering at least 5% of
 // the 64×36 system artwork sample (Art Book Next d772d07, Screenshots).
 // GBA has no such cluster. Never take the hue from a game's cover.
-const systems = [
+export const systems = [
   {
-    name: "Super Nintendo",
+    name: "Nintendo SNES (Super Nintendo)",
     artBook: "#547c71",
     rows: actions(
       "Summit Trail",
@@ -66,26 +67,41 @@ const systems = [
     ),
   },
   {
-    name: "Game Boy",
+    name: "Nintendo Game Boy",
     artBook: "#9bc008",
     rows: actions("Tiny Peak", "Pocket Race", "Mint Quest"),
   },
   {
-    name: "Game Boy Advance",
+    name: "Nintendo Game Boy Advance",
     artBook: null,
     rows: actions("Ember Coast", "Night Rally", "Paper Wings"),
   },
   {
-    name: "PlayStation",
+    name: "Sony PlayStation",
     artBook: null,
     rows: actions("Skybound", "Ocean Circuit"),
   },
   {
-    name: "PICO-8",
+    name: "PICO-8 Fantasy Console",
     artBook: "#813e40",
     rows: actions("Orbit Dash", "Lemon Loop", "Wild Skies"),
   },
+]
+  .map((system) => ({ ...system, rows: system.rows.sort(byTitle) }))
+  .sort((a, b) => a.name.localeCompare(b.name));
+export const folders = [
+  ...systems,
+  {
+    name: "All Games",
+    rows: systems.flatMap((system) => system.rows).sort(byTitle),
+  },
 ];
+// Studio titles are unique across the fixture catalog, even when filtered.
+export function gameSystem(title: string) {
+  return systems.findIndex((system) =>
+    system.rows.some((row) => row.label === title),
+  );
+}
 const buttons = [
   "A",
   "B",
@@ -263,7 +279,9 @@ export const pages: Record<Screen, Category[]> = {
       ],
     },
   ],
-  Library: systems,
+  Library: [
+    { name: "Library", rows: actions(...folders.map((folder) => folder.name)) },
+  ],
 };
 export type Input =
   | "up"
@@ -296,8 +314,10 @@ export type State = {
   row: number;
   game: string;
   system: number;
-  // The studio can switch screens without launching the highlighted game.
-  previewSystem: number;
+  // Keep the library position independent of settings and the simulated game.
+  folder?: number;
+  libraryRow: number;
+  gameCursors: Record<number, string>;
   values: Values;
   slots: Record<string, boolean>;
   slot: number;
@@ -314,8 +334,9 @@ export const initial: State = {
   tab: 0,
   row: 0,
   game: "Summit Trail",
-  system: 0,
-  previewSystem: 0,
+  system: gameSystem("Summit Trail"),
+  libraryRow: 0,
+  gameCursors: {},
   values: {},
   slot: 0,
   slots: {},
@@ -335,7 +356,8 @@ export function accent(s: State) {
 export const slotKey = (s: State, slot = s.slot) => s.game + "/" + slot;
 export function menuRows(s: State): Row[] {
   const category = pages[s.screen][s.tab];
-  if (s.screen === "Library" && s.games) return s.games;
+  if (s.screen === "Library" && s.folder !== undefined)
+    return s.games ?? folders[s.folder].rows;
   if (
     s.screen === "App settings" &&
     s.tab === 0 &&
@@ -378,7 +400,11 @@ export function value(s: State, index: number) {
 }
 
 function visibleSystem(s: State) {
-  return s.screen === "Library" ? s.tab : s.previewSystem;
+  const row = s.screen === "Library" ? s.row : s.libraryRow;
+  if (s.folder === undefined) return row;
+  if (s.folder < systems.length) return s.folder;
+  const game = (s.games ?? folders[s.folder].rows)[row];
+  return game ? gameSystem(game.label) : s.system;
 }
 
 // Stock follows the studio accent. A theme without a usable tint gets graphite.
@@ -391,7 +417,7 @@ export function surfaceSeed(s: State): string | undefined {
         ? "#334ff0"
         : "#0afdca";
     case "Art Book Next":
-      return systems[visibleSystem(s)].artBook ?? "#303034";
+      return systems[visibleSystem(s)]?.artBook ?? "#303034";
     default:
       return "#303034";
   }
@@ -403,16 +429,16 @@ function stepSetting(row: Setting, next: number) {
     : wrap(next, row.choices.length);
 }
 function open(s: State, screen: Screen, row = 0): State {
+  const libraryRow = s.screen === "Library" ? s.row : s.libraryRow;
   return {
     ...s,
     screen,
-    row,
+    libraryRow,
+    row: screen === "Library" ? libraryRow : row,
     group: undefined,
     picker: undefined,
-    games: undefined,
     actions: false,
-    previewSystem: visibleSystem(s),
-    tab: screen === "Library" ? visibleSystem(s) : 0,
+    tab: 0,
     dialog: undefined,
     playing: false,
     notice: undefined,
@@ -439,15 +465,28 @@ function apply(s: State, row: Row, index: number): State {
   return updated;
 }
 
+function gameRow(rows: Row[], title: string | undefined) {
+  return Math.max(
+    0,
+    rows.findIndex((row) => row.label === title),
+  );
+}
 function activate(s: State, label: string): State {
-  if (s.screen === "Library")
+  if (s.screen === "Library") {
+    if (s.folder === undefined)
+      return {
+        ...s,
+        folder: s.row,
+        row: gameRow(folders[s.row].rows, s.gameCursors[s.row]),
+      };
     return {
       ...open(s, "Pause menu"),
-      system: s.tab,
+      system: gameSystem(label),
       game: label,
       playing: true,
       slot: 0,
     };
+  }
   switch (label) {
     case "Resume":
       return { ...s, playing: true };
@@ -490,6 +529,18 @@ function confirm(s: State): State {
     };
   return { ...s, dialog: undefined, playing: true, notice: "Game reset" };
 }
+function filterGames(s: State, games?: string[]): State {
+  if (s.screen !== "Library" || s.folder === undefined) return s;
+  const title = menuRows(s)[s.row]?.label ?? s.gameCursors[s.folder];
+  const filtered = games && actions(...games);
+  return {
+    ...s,
+    gameCursors: { ...s.gameCursors, [s.folder]: title },
+    games: filtered,
+    row: gameRow(filtered ?? folders[s.folder].rows, title),
+    actions: false,
+  };
+}
 function back(s: State): State {
   if (s.picker !== undefined) return { ...s, picker: undefined };
   if (s.group !== undefined) return { ...s, row: s.group, group: undefined };
@@ -501,9 +552,14 @@ function back(s: State): State {
     case "App settings":
       return open(s, "Library");
     case "Library":
-      return s.games
-        ? { ...s, games: undefined, row: 0 }
-        : { ...s, notice: "At library root" };
+      if (s.games) return filterGames(s);
+      if (s.folder === undefined) return { ...s, notice: "At library root" };
+      return {
+        ...s,
+        gameCursors: { ...s.gameCursors, [s.folder]: menuRows(s)[s.row].label },
+        row: s.folder,
+        folder: undefined,
+      };
   }
 }
 export function move(state: State, action: Action): State {
@@ -530,22 +586,15 @@ export function move(state: State, action: Action): State {
       };
     if ("slot" in action) return { ...s, slot: wrap(action.slot, 10) };
     if ("focus" in action) return { ...s, row: action.focus };
-    if ("games" in action)
-      return {
-        ...s,
-        games: action.games && actions(...action.games),
-        row: !action.games && !s.games ? s.row : 0,
-        actions: false,
-      };
+    if ("games" in action) return filterGames(s, action.games);
     if ("tab" in action)
-      return pages[s.screen][action.tab]
+      return s.screen !== "Library" && pages[s.screen][action.tab]
         ? {
             ...s,
             tab: action.tab,
             group: undefined,
             picker: undefined,
             row: 0,
-            games: undefined,
           }
         : s;
     if ("choose" in action) {
@@ -579,22 +628,19 @@ export function move(state: State, action: Action): State {
   }
   if (action === "start" && s.screen === "Library")
     return open(s, "App settings");
-  if (
-    action === "prev" ||
-    action === "next" ||
-    (s.screen === "Library" && (action === "left" || action === "right"))
-  ) {
+  if (action === "prev" || action === "next") {
     const count = pages[s.screen].length;
     return count === 1 ? s : move(s, { tab: wrap(s.tab + delta, count) });
   }
   if (!row) return action === "select" ? back(s) : s;
   if (action === "up" || action === "down")
     return { ...s, row: wrap(s.row + delta, rows.length) };
-  if (action === "actions" && s.screen === "Library")
+  if (action === "actions" && s.screen === "Library" && s.folder !== undefined)
     return { ...s, actions: true };
   if (action === "clear") {
     if (isDisc(row)) return s;
-    if (s.screen === "Library") return activate(s, row.label);
+    if (s.screen === "Library" && s.folder !== undefined)
+      return activate(s, row.label);
     return "choices" in row
       ? apply(s, row, isBinding(row) ? 0 : (row.defaultIndex ?? 0))
       : s;

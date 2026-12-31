@@ -54,12 +54,88 @@ test("Reassigning a button swaps conflicts only for that player", () => {
   assert.equal(value(move(controls, { row: 0, delta: 1 }), 1), 1);
   assert.equal(value(move(controls, "clear"), 1), 0);
 });
+test("Library opens systems vertically and remembers each game cursor", () => {
+  const root = run({ screen: "Library" });
+  assert.deepEqual(
+    menuRows(root).map((row) => row.label),
+    [
+      "Nintendo Game Boy",
+      "Nintendo Game Boy Advance",
+      "Nintendo SNES (Super Nintendo)",
+      "PICO-8 Fantasy Console",
+      "Sony PlayStation",
+      "All Games",
+    ],
+  );
+  for (const input of [
+    "actions",
+    "clear",
+    "right",
+    "next",
+    { tab: 1 },
+  ] as const) {
+    const next = move(root, input);
+    assert.equal(next.folder, undefined);
+    assert.equal(next.tab, 0);
+    assert.ok(!next.actions && !next.playing);
+  }
+  const games = move(move(root, "down"), "select");
+  assert.equal(menuRows(games)[0].label, "Ember Coast");
+  const selected = move(games, "down");
+  assert.equal(move(move(selected, "start"), "back").row, 1);
+  const back = move(selected, "back");
+  assert.equal(back.row, 1);
+  assert.equal(back.folder, undefined);
+  const other = move(back, { row: 0 });
+  assert.equal(other.row, 0);
+  assert.equal(move(move(other, "back"), { row: 1 }).row, 1);
+});
+test("All Games launches with the right system and returns to the same list", () => {
+  const all = run({ screen: "Library" }, "up", "select");
+  const index = menuRows(all).findIndex((row) => row.label === "Skybound");
+  const game = move(all, { row: index });
+  assert.ok(game.playing);
+  assert.equal(game.system, 4);
+  const inputs: Action[] = ["back", "up", "select", "select"];
+  const quit = inputs.reduce(move, game);
+  assert.equal(quit.folder, all.folder);
+  assert.equal(quit.row, index);
+  assert.equal(move(quit, "back").row, 5);
+  const emulator = move(move(game, { screen: "Game settings" }), "next");
+  assert.ok(menuRows(emulator).some((row) => row.label === "Disc"));
+});
 test("An empty search can be cleared without launching a game", () => {
-  const empty = run({ screen: "Library" }, { games: [] });
+  const games = run({ screen: "Library" }, "select", "down");
+  assert.equal(games.folder, 0);
+  const empty = move(games, { games: [] });
   assert.equal(menuRows(empty).length, 0);
   assert.deepEqual(move(empty, { choose: 0 }), empty);
   assert.equal(value(empty, 0), 0);
-  assert.equal(menuRows(move(empty, "back"))[0].label, "Summit Trail");
+  const cleared = move(empty, "back");
+  assert.equal(menuRows(cleared)[cleared.row].label, "Pocket Race");
+});
+test("Back clears the filter before leaving a system and restores the game", () => {
+  const games = run({ screen: "Library" }, "select", "down");
+  const filtered = move(games, { games: ["Mint Quest"] });
+  const settings = move(filtered, "start");
+  const restored = move(settings, "back");
+  assert.deepEqual(menuRows(restored), menuRows(filtered));
+  const cleared = move(restored, "back");
+  assert.equal(menuRows(cleared)[cleared.row].label, "Mint Quest");
+  assert.equal(move(cleared, "back").folder, undefined);
+});
+test("Game lists start alphabetically and sorting tracks the highlighted title", () => {
+  const games = run({ screen: "Library" }, "select");
+  assert.deepEqual(
+    menuRows(games).map((row) => row.label),
+    ["Mint Quest", "Pocket Race", "Tiny Peak"],
+  );
+  const sorted = move(games, {
+    games: ["Tiny Peak", "Pocket Race", "Mint Quest"],
+  });
+  assert.equal(sorted.row, 2);
+  const restored = move(move(sorted, "down"), "back");
+  assert.equal(menuRows(restored)[restored.row].label, "Tiny Peak");
 });
 test("Ignore invalid studio slider and swatch values", () => {
   assert.deepEqual(run({ scale: 99 }, { accent: -1 }), initial);
@@ -82,7 +158,8 @@ test("UI Size is a bounded percentage choice with the same picker as other setti
 test("Disc navigation previews a choice and inserts only on confirmation", () => {
   const game = run(
     { screen: "Library" },
-    { tab: 3 },
+    { row: 4 },
+    "down",
     "select",
     "back",
     { row: 3 },
@@ -99,13 +176,13 @@ test("Art Book uses the browsing system, not the highlighted game", () => {
     { screen: "App settings" },
     "right",
     { screen: "Library" },
-    "next",
+    "select",
   );
   const settings = move(library, { screen: "App settings" });
   assert.equal(surfaceSeed(settings), "#9bc008");
   assert.equal(surfaceSeed(move(library, "down")), surfaceSeed(settings));
-  assert.equal(move(settings, "back").tab, library.tab);
-  assert.equal(surfaceSeed(move(library, "next")), "#303034");
+  assert.equal(move(settings, "back").folder, library.folder);
+  assert.equal(surfaceSeed(move(move(library, "back"), "down")), "#303034");
   const launched = move(library, "select");
   assert.equal(
     surfaceSeed(move(launched, { screen: "Game settings" })),
@@ -117,13 +194,13 @@ test("studio screen shortcuts carry the preview palette without launching a game
     { screen: "App settings" },
     "right",
     { screen: "Library" },
-    "prev",
+    { row: 3 },
   );
   const game = move(library, { screen: "Game settings" });
   assert.equal(surfaceSeed(game), "#813e40");
   const pause = move(library, { screen: "Pause menu" });
   assert.equal(surfaceSeed(move(pause, { row: 3 })), surfaceSeed(library));
-  assert.equal(move(game, { screen: "Library" }).tab, library.tab);
+  assert.equal(move(game, { screen: "Library" }).folder, library.folder);
 });
 test("shoulders wrap categories and picking a tab resets the row, not values", () => {
   const state = run({ screen: "Game settings" }, "right", "down", "prev");
@@ -139,7 +216,9 @@ test("pause settings return to the invoking row", () => {
 test("cancel leaves the game selected; confirming quit opens its system", () => {
   const state = run(
     { screen: "Library" },
-    "next",
+    "down",
+    "select",
+    "down",
     "select",
     "back",
     "up",
@@ -149,14 +228,16 @@ test("cancel leaves the game selected; confirming quit opens its system", () => 
   assert.equal(move(state, "back").screen, "Pause menu");
   const library = move(state, "select");
   assert.equal(library.screen, "Library");
-  assert.equal(library.tab, 1);
+  assert.equal(library.folder, 1);
+  assert.equal(menuRows(library)[library.row].label, "Night Rally");
 });
 test("simulated save slots belong to individual games", () => {
   const saved = run({ row: 1 }, { row: 2 });
   assert.ok(saved.playing);
   assert.equal(
-    run({ row: 1 }, { screen: "Library" }, { row: 1 }, "back", { row: 2 })
-      .notice,
+    run({ row: 1 }, { screen: "Library" }, { row: 1 }, "select", "back", {
+      row: 2,
+    }).notice,
     "Slot 0 is empty",
   );
 });

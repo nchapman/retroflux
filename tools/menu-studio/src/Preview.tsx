@@ -25,6 +25,9 @@ import {
 } from "lucide-react";
 import {
   pages,
+  systems,
+  folders,
+  gameSystem,
   surfaceSeed,
   menuRows,
   isBinding,
@@ -68,6 +71,9 @@ export function Preview({
   const tabs = pages[s.screen];
   const pause = s.screen === "Pause menu";
   const library = s.screen === "Library";
+  const folder =
+    library && s.folder !== undefined ? folders[s.folder] : undefined;
+  const root = library && !folder;
   const rows = menuRows(s);
   const current = rows[s.row];
   const slots = current?.kind === "action" && current.slots;
@@ -75,7 +81,7 @@ export function Preview({
   const gameSettings = s.screen === "Game settings";
   const Identity = pause ? Gamepad2 : gameSettings ? Cartridge : Layers;
   const overlay = !!s.dialog || s.picker !== undefined || s.actions;
-  const filtered = s.games !== undefined;
+  const filtered = library && s.games !== undefined;
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const box = list.current;
@@ -97,21 +103,23 @@ export function Preview({
     observer.observe(box);
     observer.observe(active);
     return () => observer.disconnect();
-  }, [s.row, s.tab, s.screen, s.playing, s.group, s.games]);
+  }, [s.row, s.tab, s.screen, s.playing, s.group, s.games, s.folder]);
   useEffect(() => {
     if (!s.notice) return;
     const timer = setTimeout(() => send("dismiss"), 1900);
     return () => clearTimeout(timer);
   }, [s.notice, send]);
   const subtitle = pause
-    ? pages.Library[s.system].name
+    ? systems[s.system].name
     : s.screen === "Game settings"
       ? s.game
       : "Retroflux";
   const confirm = !current
     ? "Clear"
     : library
-      ? "Play"
+      ? root
+        ? "Open"
+        : "Play"
       : isBinding(current)
         ? "Assign"
         : "choices" in current
@@ -139,17 +147,16 @@ export function Preview({
                   <Identity />
                   {subtitle}
                 </div>
-                <h1>{pause ? s.game : (group?.label ?? s.screen)}</h1>
+                <h1>
+                  {pause ? s.game : (folder?.name ?? group?.label ?? s.screen)}
+                </h1>
               </div>
               <div className="status">
                 10:24 <BatteryFull />
               </div>
             </div>
-            {!pause && (
-              <nav
-                className={"categories" + (library ? " systems" : "")}
-                aria-label="Categories"
-              >
+            {!pause && !library && (
+              <nav className="categories" aria-label="Categories">
                 <button
                   aria-label="Previous category"
                   onClick={() => send("prev")}
@@ -162,9 +169,7 @@ export function Preview({
                     aria-pressed={i === s.tab}
                     onClick={() => send({ tab: i })}
                   >
-                    {library
-                      ? ["SNES", "GB", "GBA", "PS1", "PICO-8"][i]
-                      : tab.name}
+                    {tab.name}
                   </button>
                 ))}
                 <button aria-label="Next category" onClick={() => send("next")}>
@@ -176,7 +181,13 @@ export function Preview({
               <div className="choices" ref={list}>
                 {rows.map((row, i) => {
                   const { label } = row;
-                  const Icon = pause ? icons[i] : Cartridge;
+                  const Icon = pause
+                    ? icons[i]
+                    : root
+                      ? i < systems.length
+                        ? Gamepad2
+                        : Layers
+                      : Cartridge;
                   return (
                     <div
                       className="choice"
@@ -195,13 +206,18 @@ export function Preview({
                       >
                         {(pause || library) && <Icon />}
                         {label}
+                        {s.folder === systems.length && library && (
+                          <span className="game-system">
+                            {systems[gameSystem(label)].name}
+                          </span>
+                        )}
                       </button>
                       <RowControl
                         state={s}
                         send={send}
                         row={row}
                         index={i}
-                        favorite={library && view.favorites.includes(label)}
+                        favorite={!!folder && view.favorites.includes(label)}
                       />
                     </div>
                   );
@@ -217,12 +233,12 @@ export function Preview({
                   <button onClick={() => send("start")}>
                     <b>+</b> Settings
                   </button>
-                  {filtered && (
+                  {folder && (
                     <button onClick={() => send("back")}>
-                      <b>B</b> Clear
+                      <b>B</b> {filtered ? "Clear" : "Back"}
                     </button>
                   )}
-                  {current && (
+                  {folder && current && (
                     <button onClick={() => send("actions")}>
                       <b>Y</b> Actions
                     </button>
@@ -251,11 +267,11 @@ export function Preview({
           {s.picker !== undefined && current?.kind === "choice" && (
             <Picker row={current} state={s} send={send} />
           )}
-          {s.actions && (
+          {s.actions && folder && current && (
             <LibraryActions
               ref={panel}
               game={current.label}
-              system={tabs[s.tab].name}
+              system={systems[gameSystem(current.label)].name}
               view={
                 filtered ? view : { ...defaultView, favorites: view.favorites }
               }
@@ -267,7 +283,7 @@ export function Preview({
               onSettings={() => send({ screen: "App settings" })}
               onChange={(next) => {
                 setView(next);
-                const all = tabs[s.tab].rows.map((row) => row.label);
+                const all = folder.rows.map((row) => row.label);
                 send({
                   games:
                     next.sort === defaultView.sort

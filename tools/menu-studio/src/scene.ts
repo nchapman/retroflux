@@ -14,8 +14,10 @@ export type SceneAction = Action | "try" | "advance";
 
 function demo(state: State): State {
   if (state.playing) return move(state, { screen: "Library" });
-  if (state.screen === "Library" && menuRows(state)[state.row])
-    return move({ ...state, actions: false }, "select");
+  if (state.screen === "Library" && menuRows(state)[state.row]) {
+    const games = state.folder === undefined ? move(state, "select") : state;
+    return move({ ...games, actions: false }, "select");
+  }
   return { ...move(state, { screen: "Pause menu" }), playing: true };
 }
 
