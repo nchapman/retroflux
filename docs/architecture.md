@@ -845,8 +845,10 @@ estimates mean depth from the pre-step trough plus half a frame. A filtered PI
 controller adjusts the output/input ratio (more output if low), limited to
 ±0.5% and 0.2 percentage points per second during normal tracking. This can
 slightly shift pitch; it never changes the emulation rate. Reset feedback on
-discontinuities. On a clock resync, discard stale queued frames by sequence
-number and reset filter history. This compensates for oscillator drift, not
+discontinuities. When a deadline slips by more than three frame periods,
+rebase the schedule without flushing audio. Only count this as a stall and
+discard queued frames and filter history if the gap between steps also
+exceeds three periods. This compensates for oscillator drift, not
 sustained overload, display refresh mismatch or constant hardware latency.
 With a separate presenter, a blocked drawable delays painting, not core
 steps. A stall in same-device presentation can delay both the next step
