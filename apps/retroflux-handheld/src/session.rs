@@ -1,9 +1,9 @@
-//! Read-only supervisor session. Only the power monitor calls `read`.
+//! Private supervisor session shared by the battery and brightness workers.
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use retroflux_frontend::menu::Battery;
@@ -12,21 +12,42 @@ use serde_json::Value;
 #[cfg(test)]
 mod tests;
 
-const REQUEST: &[u8] = b"{\"v\":1,\"get\":\"battery\"}\n";
+const BATTERY_REQUEST: &[u8] = b"{\"v\":1,\"get\":\"battery\"}\n";
 const TIMEOUT: Duration = Duration::from_millis(500);
 
-pub struct Reader(Mutex<Option<UnixStream>>);
-
-pub fn inherited() -> Option<Reader> {
-    from_env(std::env::var_os("RETROFLUX_SESSION_FD").as_deref())
+#[derive(Clone)]
+pub struct Reader {
+    connection: Arc<Mutex<Option<Connection>>>,
+    pub has_brightness: bool,
 }
 
-fn from_env(value: Option<&OsStr>) -> Option<Reader> {
+struct Connection {
+    stream: UnixStream,
+    brightness_id: u64,
+}
+
+pub fn inherited() -> Option<Reader> {
+    from_env(
+        std::env::var_os("RETROFLUX_SESSION_FD").as_deref(),
+        std::env::var_os("RETROFLUX_SESSION_BRIGHTNESS").as_deref(),
+    )
+}
+
+fn from_env(value: Option<&OsStr>, brightness: Option<&OsStr>) -> Option<Reader> {
     // Only absence selects the unsupervised host default. Invalid grants
     // disable the indicator rather than silently polling local hardware.
     let value = value?;
-    let stream = value.to_str().and_then(take_stream);
-    Some(Reader(Mutex::new(stream)))
+    let connection = value
+        .to_str()
+        .and_then(take_stream)
+        .map(|stream| Connection {
+            stream,
+            brightness_id: 0,
+        });
+    Some(Reader {
+        has_brightness: connection.is_some() && brightness == Some(OsStr::new("1")),
+        connection: Arc::new(Mutex::new(connection)),
+    })
 }
 
 #[allow(unsafe_code)]
@@ -71,14 +92,30 @@ fn take_stream(value: &str) -> Option<UnixStream> {
 }
 
 impl Reader {
-    pub fn read(&self) -> Option<Battery> {
-        let mut slot = self.0.lock().ok()?;
-        // Restore the stream only after a complete, valid exchange. A late
-        // response must never be mistaken for the next sample.
-        let mut stream = slot.take()?;
-        let sample = query(&mut stream)?;
-        *slot = Some(stream);
-        let battery = sample?;
+    // Serialize whole exchanges, restoring the connection only for valid
+    // replies (including null). A late reply must not become the next sample.
+    fn exchange<T>(&self, request: impl FnOnce(&mut Connection) -> Option<Option<T>>) -> Option<T> {
+        let mut slot = self.connection.lock().ok()?;
+        let mut connection = slot.take()?;
+        let sample = request(&mut connection)?;
+        *slot = Some(connection);
+        sample
+    }
+
+    pub fn battery(&self) -> Option<Battery> {
+        let battery = self.exchange(|connection| {
+            let response = query(&mut connection.stream, BATTERY_REQUEST)?;
+            let battery = response.get("battery")?;
+            if battery.is_null() {
+                return Some(None);
+            }
+            let percent = battery.get("percent")?.as_u64()?;
+            let charging = battery.get("charging")?.as_bool()?;
+            (percent <= 100).then_some(Some(Battery {
+                percent: percent as u8,
+                charging,
+            }))
+        })?;
         if std::env::var("RETROFLUX_LAUNCH_LOG").as_deref() == Ok("1") {
             let _ = writeln!(
                 std::io::stderr(),
@@ -89,13 +126,42 @@ impl Reader {
         }
         Some(battery)
     }
+
+    pub fn brightness(&self, requested: Option<u8>) -> Option<(u8, u8)> {
+        if !self.has_brightness {
+            return None;
+        }
+        self.exchange(|connection| {
+            let id = connection.brightness_id.checked_add(1)?;
+            connection.brightness_id = id;
+            let request = match requested {
+                None => format!("{{\"v\":1,\"id\":{id},\"get\":\"brightness\"}}\n"),
+                Some(level) => {
+                    format!("{{\"v\":1,\"id\":{id},\"set\":\"brightness\",\"level\":{level}}}\n")
+                }
+            };
+            let response = query(&mut connection.stream, request.as_bytes())?;
+            if response.get("id")?.as_u64()? != id {
+                return None;
+            }
+            let brightness = response.get("brightness")?;
+            if brightness.is_null() {
+                return Some(None);
+            }
+            let level = u8::try_from(brightness.get("level")?.as_u64()?).ok()?;
+            let max = u8::try_from(brightness.get("max")?.as_u64()?).ok()?;
+            if std::env::var("RETROFLUX_LAUNCH_LOG").as_deref() == Ok("1") {
+                let _ = writeln!(std::io::stderr(), "Brightness: level={level} max={max}");
+            }
+            (max > 0 && level <= max && requested.is_none_or(|target| level == target))
+                .then_some(Some((level, max)))
+        })
+    }
 }
 
-// Only a valid null response (Some(None)) keeps the connection open without a sample.
-fn query(stream: &mut UnixStream) -> Option<Option<Battery>> {
+fn query(stream: &mut UnixStream, mut pending: &[u8]) -> Option<Value> {
     let deadline = Instant::now() + TIMEOUT;
     // Retry only unsent bytes, never the request, within the same deadline.
-    let mut pending = REQUEST;
     while !pending.is_empty() {
         let remaining = deadline.checked_duration_since(Instant::now())?;
         stream.set_write_timeout(Some(remaining)).ok()?;
@@ -125,19 +191,7 @@ fn query(stream: &mut UnixStream) -> Option<Option<Battery>> {
                 return None;
             }
             let response: Value = serde_json::from_slice(&line[..used]).ok()?;
-            if response.get("v")?.as_u64()? != 1 {
-                return None;
-            }
-            let battery = response.get("battery")?;
-            if battery.is_null() {
-                return Some(None);
-            }
-            let percent = battery.get("percent")?.as_u64()?;
-            let charging = battery.get("charging")?.as_bool()?;
-            return (percent <= 100).then_some(Some(Battery {
-                percent: percent as u8,
-                charging,
-            }));
+            return (response.get("v")?.as_u64()? == 1).then_some(response);
         }
     }
     None

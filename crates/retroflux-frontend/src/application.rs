@@ -301,6 +301,17 @@ impl<B: Backend> Application<B> {
         self.menu.set_battery_reader(read);
     }
 
+    /// Install once before the first frame. On a worker, `None` reads and
+    /// `Some(level)` sets an absolute logical level. Return the confirmed
+    /// (level, maximum) with 0 <= level <= maximum and maximum > 0, or None
+    /// if unavailable. Without a provider there is no Device tab.
+    pub fn set_brightness_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8)> + Send + Sync + 'static,
+    ) {
+        self.menu.set_brightness_provider(provider);
+    }
+
     /// Drop menu media work and release its audio device while hidden.
     /// On return, rebuild even if no user input has arrived.
     pub fn set_menu_active(&mut self, active: bool) -> bool {

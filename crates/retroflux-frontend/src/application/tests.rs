@@ -1153,3 +1153,84 @@ fn clean_swipes_page_the_size_picker_without_applying_zoom() {
         Some(&Message::Zoom(125))
     );
 }
+
+#[test]
+fn brightness_is_opt_in_and_updates_the_focused_device_row_off_thread() {
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Desktop, Menu::default());
+    app.size = (640, 480);
+    let button = |button| Event::Button(button, false);
+    app.input(button(Button::Start));
+    app.input(button(Button::L));
+    app.layout();
+    assert_eq!(
+        app.frame.as_ref().unwrap().confirm(),
+        Some(&Message::AppOption(crate::menu::AppSetting::GameTransition))
+    );
+    assert!(app.deadline().is_none());
+
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Rg40xxV, Menu::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let caller = std::thread::current().id();
+    let replies = std::sync::Mutex::new(
+        [
+            Some((8, 10)),
+            Some((10, 10)), // Confirmed value differs from the request.
+            None,
+            Some((7, 10)),
+        ]
+        .into_iter(),
+    );
+    app.set_brightness_provider(move |request| {
+        assert_ne!(caller, std::thread::current().id());
+        tx.send(request).unwrap();
+        replies.lock().unwrap().next().unwrap()
+    });
+    app.size = (640, 480);
+    app.input(button(Button::Start));
+    app.input(button(Button::L));
+    let finish = |app: &mut Application<GameScreen<Recorder>>, expected| {
+        app.layout();
+        assert_eq!(
+            app.frame.as_ref().unwrap().confirm(),
+            Some(&Message::Brightness)
+        );
+        assert!(app.deadline().is_some());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), expected);
+        let end = Instant::now() + Duration::from_secs(2);
+        while !app.update() {
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        assert!(app.repaint);
+        assert!(app.deadline().is_none());
+        app.layout();
+        assert_eq!(
+            app.frame.as_ref().unwrap().confirm(),
+            Some(&Message::Brightness)
+        );
+    };
+    app.input(button(Button::Left)); // The initial read has not been processed.
+    finish(&mut app, None);
+    app.input(button(Button::X));
+    assert!(app.deadline().is_none());
+    app.input(button(Button::Right));
+    app.input(button(Button::Left)); // No second request while applying.
+    finish(&mut app, Some(9));
+    app.input(button(Button::Right));
+    assert!(app.deadline().is_none());
+
+    let frame = app.frame.as_ref().unwrap();
+    let (x, y) = (0..480)
+        .step_by(4)
+        .flat_map(|y| (0..640).step_by(4).map(move |x| (x as f32, y as f32)))
+        .find(|&(x, y)| frame.hit_test(x, y) == Some(&Message::Step(0, false)))
+        .unwrap();
+    for down in [true, false] {
+        app.input(Event::Pointer { down, x, y });
+    }
+    finish(&mut app, Some(9));
+    app.input(button(Button::Left)); // A failed write must not reuse the old level.
+    assert!(app.deadline().is_none());
+    app.input(button(Button::A));
+    finish(&mut app, None);
+}

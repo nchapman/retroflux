@@ -253,6 +253,31 @@ This is a host protocol, not a libretro requirement. [RetroArch v1.22.2](https:/
 queues frontend power queries and stores the latest result globally. Retroflux
 keeps the reader and result in the application's own asynchronous monitor.
 
+### Adjust session brightness
+
+With a valid session stream, an interactive `--device` supervisor can grant
+`RETROFLUX_SESSION_BRIGHTNESS=1`. From the library press **Start → L** to
+wrap to **Device**. Left and Right change Brightness one step at a time.
+The value is a confirmed level / maximum, not a percentage. Pending steps
+don't queue. If unavailable, **A** requests a fresh reading, never a replay
+of the write. There is no reset or saved brightness preference. Without
+the grant, including in probes, Handheld doesn't install this control.
+
+The [brightness fixture](../apps/retroflux-handheld/tests/fixtures/brightness-v1.jsonl)
+alternates requests and responses. The host serializes battery and brightness
+exchanges off the UI thread. Brightness IDs start at 1; read before setting
+an absolute level. The supervisor owns calibration, limits and restoration.
+Null clears the value; wrong IDs, inconsistent readback, invalid levels and
+transport failures retire the shared connection. Launch logging includes
+received levels.
+
+[RetroArch v1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/menu/menu_setting.c#L13789-L13805)
+also gates brightness on frontend support. Its
+[driver dispatch](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/frontend/frontend_driver.c#L530-L543)
+is a frontend choice, not a core or libretro API. The shared Retroflux
+frontend uses an optional asynchronous provider. Desktop, Android and Miyoo
+don't supply one; the SDK, cores and rendering paths are unchanged.
+
 ### Probe a fullscreen device without a library
 
 Run the device build with its bundled `Cores/` beside it. Turn down the volume

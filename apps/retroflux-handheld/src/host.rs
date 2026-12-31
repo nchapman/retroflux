@@ -150,7 +150,7 @@ pub fn run(
     fullscreen: bool,
     ready: Option<PathBuf>,
     trusted: Option<(PathBuf, String)>,
-    battery: Option<crate::battery::Reader>,
+    session: Option<crate::session::Reader>,
 ) -> AppResult<()> {
     let device = storage.device;
     eprintln!("Retroflux device: {device:?}");
@@ -179,8 +179,13 @@ pub fn run(
         started.send(display).map_err(|_| "display closed")?;
         Ok(game)
     });
-    if let Some(reader) = battery {
-        host.app.set_battery_reader(move || reader.read());
+    if let Some(reader) = session {
+        if reader.has_brightness {
+            let brightness = reader.clone();
+            host.app
+                .set_brightness_provider(move |level| brightness.brightness(level));
+        }
+        host.app.set_battery_reader(move || reader.battery());
     }
     let keyboard = sdl.keyboard();
     let input_active = |screens: &Screens| {

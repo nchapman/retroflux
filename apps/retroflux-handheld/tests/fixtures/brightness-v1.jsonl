@@ -1,0 +1,6 @@
+{"v":1,"id":1,"get":"brightness"}
+{"v":1,"id":1,"brightness":{"level":10,"max":10}}
+{"v":1,"id":2,"set":"brightness","level":9}
+{"v":1,"id":2,"brightness":{"level":9,"max":10}}
+{"v":1,"id":3,"get":"brightness"}
+{"v":1,"id":3,"brightness":null}

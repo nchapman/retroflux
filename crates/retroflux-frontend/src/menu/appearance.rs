@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use retroflux_theme::{Capabilities, Choice, Settings};
 use retroflux_ui::{Color, ListState, Navigation};
 
+use super::brightness::Brightness;
 use super::{AppSetting, Library, Menu, Message, Movement, checked, controls};
 use retroflux_ui::clean::{
     Header, Hint, Icon, MINT, Row as CleanRow, Screen, Trailing, Transition,
@@ -337,6 +338,7 @@ const ACCENTS: [(&str, Color); 6] = [
 
 #[derive(Default)]
 pub(super) struct Preferences {
+    pub(super) brightness: Option<Brightness>,
     transition: usize,
     accent: usize,
 }
@@ -405,10 +407,9 @@ impl Panel {
     }
 }
 
-const TABS: [&str; 3] = ["Appearance", "Display", "General"];
-
 pub(super) struct Picker {
-    tabs: [Vec<Message>; 3],
+    tabs: Vec<Vec<Message>>,
+    names: Vec<&'static str>,
     tab: usize,
     /// Name of the Retroflux folder, if the player can change it here.
     folder: Option<String>,
@@ -455,25 +456,38 @@ fn step(current: Option<usize>, count: usize, right: bool) -> usize {
 }
 
 impl Picker {
-    pub fn new(options: Option<&Options>, folder: Option<String>) -> Self {
+    pub fn new(options: Option<&Options>, folder: Option<String>, device: bool) -> Self {
         use ThemeSetting::*;
         let mut tabs = [
-            vec![
-                Message::Themes,
-                Message::Sizes,
-                Message::AppOption(AppSetting::AccentColor),
-            ],
-            vec![Message::AppOption(AppSetting::GameTransition)],
-            folder
-                .as_ref()
-                .map(|_| Message::LibraryFolder)
-                .into_iter()
-                .collect(),
+            (
+                "Appearance",
+                vec![
+                    Message::Themes,
+                    Message::Sizes,
+                    Message::AppOption(AppSetting::AccentColor),
+                ],
+            ),
+            (
+                "Display",
+                vec![Message::AppOption(AppSetting::GameTransition)],
+            ),
+            (
+                "General",
+                folder
+                    .as_ref()
+                    .map(|_| Message::LibraryFolder)
+                    .into_iter()
+                    .collect(),
+            ),
+            (
+                "Device",
+                device.then_some(Message::Brightness).into_iter().collect(),
+            ),
         ];
         // Resolve once per theme. Keep the runtime's option indices independent
         // of tab order and of the other choices present in the manifest.
         if let Some(options) = options {
-            for (tab, settings) in tabs.iter_mut().zip([
+            for ((_, tab), settings) in tabs.iter_mut().zip([
                 &[ColorScheme, Variant, FontSize][..],
                 &[AspectRatio, Transitions, VideoPreviews, Animations],
                 &[Language, NavigationSounds],
@@ -487,10 +501,15 @@ impl Picker {
                 }));
             }
         }
+        let (names, tabs): (Vec<_>, Vec<_>) = tabs
+            .into_iter()
+            .filter(|(_, rows)| !rows.is_empty())
+            .unzip();
         let mut root = ListState::default();
         root.fit(tabs[0].len(), 1);
         Self {
             tabs,
+            names,
             tab: 0,
             folder,
             root,
@@ -499,7 +518,7 @@ impl Picker {
     }
 
     fn count(&self) -> usize {
-        if self.tabs[2].is_empty() { 2 } else { 3 }
+        self.tabs.len()
     }
 
     pub fn select_tab(&mut self, index: usize) {
@@ -601,7 +620,7 @@ impl Picker {
             icon: Icon::Layers,
             ..header
         });
-        screen.tabs(&TABS[..self.count()], self.tab, Message::AppTab);
+        screen.tabs(&self.names, self.tab, Message::AppTab);
         let help = match self.selected() {
             Message::AppOption(AppSetting::AccentColor) => {
                 "Stock uses this color for both the selection and background tint."
@@ -615,15 +634,43 @@ impl Picker {
         let reset = match self.selected() {
             Message::ThemeOption(i) => rows[i].default.is_some(),
             Message::Themes => themes.available() || options.is_none(),
-            Message::LibraryFolder => false,
+            Message::LibraryFolder | Message::Brightness => false,
             _ => true,
         };
         let default = reset.then_some(Hint::new("X", "Default", Message::AppDefault));
-        screen.footer(help, default.into_iter().chain(controls("Change")));
+        if self.selected() == Message::Brightness {
+            let brightness = prefs.brightness.as_ref().unwrap();
+            let retry =
+                brightness
+                    .unavailable()
+                    .then_some(Hint::new("A", "Retry", Message::Confirm));
+            let help = if brightness.unavailable() {
+                "Retry to read the current brightness."
+            } else {
+                "Left and right adjust screen brightness."
+            };
+            screen.footer(
+                help,
+                [Hint::new("B", "Back", Message::Back)]
+                    .into_iter()
+                    .chain(retry),
+            );
+        } else {
+            screen.footer(help, default.into_iter().chain(controls("Change")));
+        }
         let actions = &self.tabs[self.tab];
         screen.list(&mut self.root, actions.len(), |i| {
             let action = actions[i];
             let row = match action {
+                Message::Brightness => {
+                    let brightness = prefs.brightness.as_ref().unwrap();
+                    let row = CleanRow::new("Brightness", action)
+                        .trailing(Trailing::Value(brightness.label().into()));
+                    if brightness.ready().is_none() {
+                        return row;
+                    }
+                    row
+                }
                 Message::Themes => CleanRow::new("Theme", action)
                     .trailing(Trailing::Value(themes.name(current, options).into())),
                 Message::LibraryFolder => {
@@ -719,10 +766,20 @@ impl Menu {
         }
     }
 
+    pub(crate) fn set_brightness_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8)> + Send + Sync + 'static,
+    ) {
+        self.preferences
+            .brightness
+            .get_or_insert_with(|| Brightness::new(provider));
+    }
+
     pub(super) fn open_settings(&mut self) {
         self.picker = Some(Picker::new(
             self.theme.as_ref().map(|t| &t.options),
             self.folder.clone(),
+            self.preferences.brightness.is_some(),
         ));
     }
 
@@ -777,6 +834,11 @@ impl Menu {
     // selectable default; don't silently replace it with the first visible one.
     pub(super) fn adjust_setting(&mut self, right: Option<bool>) -> bool {
         match self.picker.as_ref().unwrap().selected() {
+            Message::Brightness => {
+                return right.is_some_and(|right| {
+                    self.preferences.brightness.as_mut().unwrap().step(right)
+                });
+            }
             Message::Sizes => {
                 let size = self.percent();
                 let next = right.map_or(100, |right| {

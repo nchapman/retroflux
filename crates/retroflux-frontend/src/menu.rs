@@ -1,4 +1,5 @@
 mod appearance;
+mod brightness;
 mod browser_view;
 mod demo;
 mod emulator;
@@ -97,6 +98,7 @@ pub enum Message {
     Settings,
     AppTab(usize),
     AppDefault,
+    Brightness,
     AppOption(AppSetting),
     AppValue(usize),
     Step(usize, bool),
@@ -421,9 +423,14 @@ impl Menu {
         let now = std::time::Instant::now();
         let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
         let battery = self.browser.is_some() && self.power.update(now);
+        let brightness = self
+            .preferences
+            .brightness
+            .as_mut()
+            .is_some_and(|b| b.update(now));
         let update = self.browser.as_mut().and_then(Browser::poll);
         (
-            animation || battery || update.is_some(),
+            animation || battery || brightness || update.is_some(),
             update == Some(retroflux_browser::Update::Listing),
         )
     }
@@ -432,6 +439,12 @@ impl Menu {
         self.power
             .deadline()
             .into_iter()
+            .chain(
+                self.preferences
+                    .brightness
+                    .as_ref()
+                    .and_then(brightness::Brightness::deadline),
+            )
             .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
             .min()
     }
@@ -735,6 +748,11 @@ impl Menu {
                     picker.select_tab(index);
                     return None;
                 }
+                Message::Brightness if picker.at_root() => {
+                    picker.focus(message)?;
+                    self.preferences.brightness.as_mut()?.retry();
+                    return None;
+                }
                 Message::AppDefault if picker.at_root() => {
                     self.adjust_setting(None);
                     return None;
@@ -796,6 +814,7 @@ impl Menu {
             Message::Settings => self.open_settings(),
             Message::AppTab(_)
             | Message::AppDefault
+            | Message::Brightness
             | Message::AppOption(_)
             | Message::AppValue(_)
             | Message::Step(..)

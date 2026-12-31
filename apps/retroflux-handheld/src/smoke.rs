@@ -43,15 +43,15 @@ fn check_frame(screens: &Screens, mode: &Mode) -> AppResult<()> {
 pub fn run(
     mode: Mode,
     fullscreen: Option<Device>,
-    battery: Option<crate::battery::Reader>,
+    session: Option<crate::session::Reader>,
 ) -> AppResult<()> {
     let window = mode != Mode::Headless;
     let sdl = sdl2::init()?;
     let temp = tempfile::tempdir()?;
     let storage = Storage::local(fullscreen.unwrap_or(Device::Brick), temp.path())?;
     let mut library = storage.application([])?;
-    if let Some(reader) = battery {
-        library.set_battery_reader(move || reader.read());
+    if let Some(reader) = session {
+        library.set_battery_reader(move || reader.battery());
     }
     let mut screens = window
         .then(|| Screens::open(storage.device, fullscreen.is_some(), &mut library))
