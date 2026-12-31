@@ -82,6 +82,13 @@ and the [recording format](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc
 | [retroflux-frontend](../crates/retroflux-frontend/src/lib.rs) | Application composition, library browsing, emulator selection, playback, input policy, settings and presentation |
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
 
+In the [target catalog design](catalog-schema.md), `retroflux-library` owns
+SQLite, import, reconciliation and portable export. `retroflux-browser` owns
+selection and requests revisioned windows on workers. Clean and themed layouts
+supply the visible range, not separate queries or visibility rules. Hosts
+supply trusted roots and lifecycle facts. The [working catalog](library-catalog.md)
+is opt-in; the player hasn't switched to windowed queries yet.
+
 `retroflux_core::Session` describes an **already initialized** machine. Its
 only operation is `step(&mut Host)`. Loading, reset and teardown are adapter
 operations. `SaveRam`, `Rtc` and `SaveState` are separate capabilities. A

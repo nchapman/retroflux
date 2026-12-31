@@ -15,9 +15,10 @@ field fails validation but doesn't break browsing.
 | [theme](../schemas/es-de/theme.xsd) | `es-core/src/ThemeData.cpp`, `THEMES-DEV.md` | Views, conditional nesting, required attributes, component-specific properties and literal types |
 
 For the complete game, folder and document mapping, see the
-[working catalog design](library-catalog.md#xml-to-sql-contract). The
-[SQL schema](../schemas/es-de/catalog.sql) models the library, not XML
-syntax. It's not another portable format.
+[ES-DE mapping](library-catalog.md#xml-to-sql-contract). The opt-in
+[v1 SQL schema](../schemas/es-de/catalog.sql) uses XML field names directly.
+That is not a requirement on the [application schema](catalog-schema.md).
+Test the adapter against ES-DE, not the shape of the database.
 
 ## Validate files
 
@@ -80,8 +81,8 @@ ESDE=/path/to/emulationstation-de THEME=/path/to/art-book-next-es-de mise run xm
 ```
 
 The first command uses offline positive and negative fixtures and checks
-for drift from the Rust theme vocabulary. It also exercises the proposed
-catalog in memory with Python's SQLite (3.37+ for STRICT tables), including
+for drift from the Rust theme vocabulary. It also exercises the opt-in v1
+catalog schema in memory with Python's SQLite (3.37+ for STRICT tables), including
 every gamelist field by scope, mixed inventory and pending edits. The
 optional `ESDE` check reads
 pinned Git objects, not the working tree. It validates seven system lists,

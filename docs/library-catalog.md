@@ -1,4 +1,4 @@
-# An ES-DE library with a SQLite working catalog
+# SQLite browsing and ES-DE interchange
 
 **Design decision, not a storage migration.** Keep the [ES-DE layout](library.md#library-layout)
 as the portable library. No conversion wizard, second collection format,
@@ -11,6 +11,11 @@ The player still reads and patches XML directly. The opt-in **working catalog**
 now uses the [catalog schema](../schemas/es-de/catalog.sql) for real inventory,
 gamelist projection and pending writes. It is separate from the earlier flat
 [storage sweep](library.md#contracts-and-verification).
+
+See the [schema review and target data model](catalog-schema.md) for what
+to keep from v1, how to separate activity, relationships and publication,
+and which indexes need measurement. The field table below describes the
+**ES-DE adapter**, not a required list of database columns.
 
 ## Target: virtual lists backed by SQLite
 
@@ -304,7 +309,8 @@ unreadable journal or move unflushed work to a different card. Make pending,
 failed and **portable** (flushed) states distinguishable to callers. Never treat
 an ordinary copy of an open SQLite file as a backup.
 
-A row is keyed by **system ID, system-relative path and kind**. Preserve case,
+The portable entry key is **system ID, system-relative path and kind**.
+Local joins can use integer IDs. Preserve case,
 subdirectories and extension. Use exactly the scanner's physical spelling, not a
 lowercased filename, display name, content hash, playlist position or database ID.
 Only the scanner establishes presence. The accepted XML establishes membership
@@ -318,13 +324,14 @@ in that document. Local transactions change the working values, not those facts.
 | Missing | No entry | No browse result. Don't cascade-delete unresolved collection lines or pending work. |
 | Unknown or failed scan | Either | Not evidence of deletion. Retain the last complete snapshot; don't authorize access from stale rows. |
 
-`entries.present` is nullable (not yet observed), `in_xml` describes the last
+In v1, `entries.present` is nullable (not yet observed), `in_xml` describes the last
 accepted document, and `systems.xml_state` distinguishes unread from confirmed
 absence. An offline root, I/O error or malformed XML is **not** an empty list.
 Fence reads on a valid current system snapshot; skip affected systems with a
 warning rather than revealing hidden games. Respect ancestors, `noload.txt`,
 flattening, supported extensions, playlist grouping and physical path checks
-before returning results, even from search. Recheck before launch or acquisition.
+when building the eligible snapshot. Browse and search that snapshot without
+reopening the tree. Recheck physical targets before launch or acquisition.
 A kind mismatch can't transfer folder metadata to a game. Treat a rename as
 missing plus new unless identity has been explicitly resolved.
 
@@ -336,6 +343,10 @@ game. Unfavoriting a game can remove its last meaningful XML field without
 removing the physical game.
 
 ## XML to SQL contract
+
+This is the import and export boundary. SQL names in this section refer to
+v1. Keep the same portable behavior when [internal relations](catalog-schema.md#what-belongs-together)
+change.
 
 Audited against ES-DE [0b2897d][pin], the [library oracle](library.md#contracts-and-verification)
 revision. `MetaData.cpp`, `GamelistFileParser.cpp`, `SystemData.cpp`, `FileData.cpp`,
@@ -371,8 +382,8 @@ runtime reads. Don't reject a whole library for an unknown field.
 ### Field coverage
 
 The [declarations and defaults][fields] give **17 shared fields, seven game-only
-and one folder-only** (24 game, 18 folder, excluding `path`). Column names match
-XML exactly. The table groups fields by meaning, not serialization order.
+and one folder-only** (24 game, 18 folder, excluding `path`). In v1 the column
+names match XML exactly. The table groups fields by meaning, not serialization order.
 
 | Scope | XML children / `entries` columns | Default | Interpretation |
 | --- | --- | --- | --- |
@@ -396,10 +407,10 @@ retain unmatched XML rather than reclassifying it. [Play metadata][play] can
 update folders, including an ES-DE linked cursor. Preserve those records even
 where Retroflux only authors the immediate non-root parent timestamp.
 
-Store decoded field **text** in nullable columns, not a blob, a key/value table
-or SQLite's lossy numeric casts. Missing/empty reads use the declared default;
-`NULL` means no override. Keep non-default spellings, including leading zeros.
-Use the library's typed conversions for filtering and arithmetic. Index candidate
+V1 stores decoded field **text** in nullable columns. Missing/empty reads use
+the declared default; `NULL` means no override. Preserve observable spellings,
+including leading zeros, when introducing [typed values](catalog-schema.md#value-rules).
+Use the library's conversions, not SQLite's lossy numeric casts. Index candidate
 sets, then apply eligibility, order and limits. Recent candidates require a
 stored `playcount`, **not** a timestamp. Filter for a positive `u64` before
 limiting; `007` qualifies even with no `lastplayed` (sort as `0`), unlike
@@ -420,6 +431,10 @@ opposite-kind records alongside the new kind as the runtime does, even though
 cross-kind path duplicates fail the strict XSD. Keep parser and verification limits.
 
 ## Refresh and publish
+
+This is the target protocol. V1 implements the gamelist journal and publication
+steps, but still observes inventory during browsing and resolves collections
+and playlists from files.
 
 Use a per-system transition guard in the shared writer. `generation` tracks
 changes of accepted base or publication state; `revision` tracks local edits.
@@ -442,8 +457,9 @@ Exclusive access rules out competing applications, not stale work from our
 own threads.
 
 1. **Refresh as needed.** Discover ROMs from directory listings. Only mark
-   absences after a complete listing. Resolve media, collections and playlists
-   on demand. Don't maintain a separate file index or scan files for hashes.
+   absences after a complete listing. Import collection nominations and resolve
+   playlist grouping as part of reconciliation. Resolve media on demand.
+   Don't maintain a parallel file index or hash ROM contents.
    Use gamelist size and modification time to reuse unchanged metadata; an
    explicit refresh bypasses that shortcut for edits that preserve both.
    Reconcile pending edits before trusting the affected system. Compute XML
@@ -544,7 +560,7 @@ image write.
   System definitions, capabilities and theme XML
   are [separate contracts](xml-contracts.md), not game columns.
 - Run `mise run xml:check` with `ESDE` set to a checkout containing the pin.
-  This checks vocabulary, defaults, scope and SQL storage, not synchronization.
+  This checks vocabulary, defaults, scope and v1 SQL storage, not synchronization.
   Before adoption, compare the actual reader and writer with `library:oracle`,
   and rebuild from published files. Test mixed and empty systems, orphaned
   entries, missing roots, edits between sessions, hidden ancestors, interrupted scans,

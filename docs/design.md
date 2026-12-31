@@ -66,6 +66,14 @@ user's work when a scan fails. Assume [exclusive access to the active library](l
 while Retroflux runs. Reconcile external changes on open and flush portable
 changes on close. A local SQLite commit is not yet a successful handoff.
 
+For the [target library database](catalog-schema.md), **SQLite is the source
+of truth during use; ES-DE is the interchange format**. Import and reconcile
+on workers. Both menus request [ordered windows](library-catalog.md#target-virtual-lists-backed-by-sqlite)
+from the same catalog, not directory walks or whole collections. Store each
+fact once and measure the cost of any derived index on handhelds. Keep XML
+names, defaults and preservation rules in the adapter, not in the application
+model. The current player still uses the direct file path.
+
 ## Our emulators and yours
 
 For each system we take on, aim for one Retroflux emulator we can recommend
