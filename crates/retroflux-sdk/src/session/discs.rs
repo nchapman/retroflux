@@ -75,7 +75,8 @@ impl<E: Emulator> NativeSession<E> {
         })
     }
 
-    /// Match the saved path exactly. A stale record selects image zero instead.
+    /// Before the first step or successful state restore, match the saved path
+    /// exactly. A stale record selects image zero instead.
     pub fn set_initial_disc(&mut self, index: u32, path: &str) -> Result<(), CoreError> {
         if self.started || path.is_empty() || path.contains('\0') {
             return Err("invalid or late initial disc request".into());

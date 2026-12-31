@@ -483,6 +483,8 @@ fn exported_step_error_fails_without_saving_but_shutdown_commits() {
     let guest = support::build_cdylib("retroflux-libretro-export", Some("save_guest"));
     // With persistence disabled, no final RAM read can mask a mistaken clean stop.
     for (content, flags, code) in [
+        ("panic", OPT_OUT, 1),
+        ("panic", HEADLESS, 1),
         ("fail", OPT_OUT, 1),
         ("fail", HEADLESS, 1),
         ("shutdown", HEADLESS, 0),
@@ -504,7 +506,12 @@ fn exported_step_error_fails_without_saving_but_shutdown_commits() {
         } else {
             assert!(game.files().is_empty());
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(stderr.contains("save guest step error"), "{stderr}");
+            let detail = if content == "panic" {
+                "save guest panic"
+            } else {
+                "save guest step error"
+            };
+            assert!(stderr.contains(detail), "{stderr}");
             assert!(stderr.contains("exported emulator step failed"), "{stderr}");
         }
     }

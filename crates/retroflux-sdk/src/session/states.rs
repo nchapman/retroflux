@@ -42,9 +42,7 @@ impl<E: Emulator> NativeSession<E> {
         if context != StateContext::Normal {
             for region in self.persistent_regions() {
                 let (dst, rest) = storage.split_at_mut(region.len());
-                for (out, cell) in dst.iter_mut().zip(region) {
-                    *out = cell.get();
-                }
+                crate::read_cells(region, dst)?;
                 storage = rest;
             }
         }
@@ -66,12 +64,13 @@ impl<E: Emulator> NativeSession<E> {
         self.apply_fixed_av(E::ATOMIC_RESTORE, |emu| {
             emu.unserialize_for(context, machine)
         })?;
+        // A resumed machine is no longer at power-on, even before its
+        // first local step. Never overwrite a restored tray with a boot hint.
+        self.started = true;
         if context != StateContext::Normal {
             for region in self.persistent_regions() {
                 let (src, rest) = storage.split_at(region.len());
-                for (cell, &byte) in region.iter().zip(src) {
-                    cell.set(byte);
-                }
+                crate::write_cells(region, src)?;
                 storage = rest;
             }
         }

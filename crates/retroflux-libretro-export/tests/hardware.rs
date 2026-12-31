@@ -35,6 +35,7 @@ enum Event {
     Refresh(usize, u32, u32, usize),
     Software,
     Destroy,
+    Failed,
     Shutdown,
 }
 use Event::*;
@@ -243,6 +244,10 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
                 log(Pixels(data.cast::<u32>().read()));
                 true
             }
+            sys::RETROFLUX_ENVIRONMENT_STEP_FAILED => {
+                log(Failed);
+                true
+            }
             sys::RETRO_ENVIRONMENT_SHUTDOWN => {
                 log(Shutdown);
                 true
@@ -363,7 +368,7 @@ fn negotiation_generation_and_commit_through_foreign_callbacks() {
 
         start();
         retro_run(); // negotiated, not attached; never fall back
-        assert_eq!(LOG.take(), [Register, Shutdown]);
+        assert_eq!(LOG.take(), [Register, Failed, Shutdown]);
         retro_unload_game();
         retro_deinit();
 
@@ -378,7 +383,10 @@ fn negotiation_generation_and_commit_through_foreign_callbacks() {
         retro_run();
         retro_unload_game();
         retro_deinit();
-        assert_eq!(LOG.take(), [Register, Create, Create, Create, Shutdown]);
+        assert_eq!(
+            LOG.take(),
+            [Register, Create, Create, Create, Failed, Shutdown]
+        );
         FAIL_CREATE.set(false);
 
         start();
@@ -388,7 +396,7 @@ fn negotiation_generation_and_commit_through_foreign_callbacks() {
         retro_run();
         retro_run();
         destroy();
-        assert_eq!(LOG.take(), [Shutdown]);
+        assert_eq!(LOG.take(), [Failed, Shutdown]);
         retro_unload_game();
         retro_deinit();
         FAIL_CREATE.set(false);
@@ -400,7 +408,15 @@ fn negotiation_generation_and_commit_through_foreign_callbacks() {
         destroy();
         assert_eq!(
             LOG.take(),
-            [Register, Create, Poll, Render(5, true), Shutdown, Destroy]
+            [
+                Register,
+                Create,
+                Poll,
+                Render(5, true),
+                Failed,
+                Shutdown,
+                Destroy
+            ]
         );
         retro_unload_game();
         retro_deinit();
@@ -411,7 +427,7 @@ fn negotiation_generation_and_commit_through_foreign_callbacks() {
         REENTER.set(true);
         retro_run();
         destroy();
-        assert_eq!(LOG.take(), [Register, Create, Poll, Shutdown]);
+        assert_eq!(LOG.take(), [Register, Create, Poll, Failed, Shutdown]);
         retro_unload_game();
         retro_deinit();
         REENTER.set(false);
@@ -479,6 +495,7 @@ fn negotiation_generation_and_commit_through_foreign_callbacks() {
                 Work(true),
                 Update(sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO),
                 Updated,
+                Failed,
                 Shutdown
             ]
         );
@@ -489,7 +506,7 @@ fn negotiation_generation_and_commit_through_foreign_callbacks() {
         start();
         std::thread::spawn(move || reset()).join().unwrap();
         retro_run();
-        assert_eq!(LOG.take(), [Register, Shutdown]);
+        assert_eq!(LOG.take(), [Register, Failed, Shutdown]);
         retro_unload_game();
         retro_deinit();
     }

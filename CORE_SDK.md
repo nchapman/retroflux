@@ -364,7 +364,9 @@ in an emulator.
   `submit`. Invalidate it on reset and restore; never serialize this host cache.
   Never make guest execution depend on the answer. Hosts opt in
   through `AvSink`, and must silence active motors on pause and teardown.
-  The export negotiates libretro's rumble interface. For bounded tests,
+  If a host independently stops a motor, `AvSink::rumble_needs_refresh`
+  can request the next nonzero submission even at unchanged strength.
+  The export uses this on controller disconnect and reconnect. For bounded tests,
   `TestHost::load` records requests in `host.av.rumble()`.
 - **Notifications.** `frame.message(text, frames)` returns false when the
   host doesn't offer messages. The libretro frontend prints to stderr.

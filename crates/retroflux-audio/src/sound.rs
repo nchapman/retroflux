@@ -253,6 +253,10 @@ impl AvSink for Modes<'_> {
         self.clock.supports_rumble()
     }
 
+    fn rumble_needs_refresh(&self, port: u32, motor: RumbleMotor) -> bool {
+        self.clock.rumble_needs_refresh(port, motor)
+    }
+
     fn set_rumble(&mut self, port: u32, motor: RumbleMotor, strength: u16) -> bool {
         self.clock.set_rumble(port, motor, strength)
     }

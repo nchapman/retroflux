@@ -90,6 +90,10 @@ impl<F: AvSink> AvSink for Output<F> {
         self.feedback.supports_rumble()
     }
 
+    fn rumble_needs_refresh(&self, port: u32, motor: RumbleMotor) -> bool {
+        self.feedback.rumble_needs_refresh(port, motor)
+    }
+
     fn set_rumble(&mut self, port: u32, motor: RumbleMotor, strength: u16) -> bool {
         self.feedback.set_rumble(port, motor, strength)
     }

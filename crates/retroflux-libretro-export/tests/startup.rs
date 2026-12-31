@@ -1,7 +1,7 @@
 //! Startup options through the generated libretro entry points.
 #![allow(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_void};
 use std::ptr;
 
@@ -43,6 +43,9 @@ impl Emulator for Display {
         }
     }
     fn set_options(&mut self, updates: &[retroflux_sdk::OptionUpdate]) -> Result<(), CoreError> {
+        if REJECT.get() {
+            return Err("rejected live update".into());
+        }
         let [brightness, contrast] = updates else {
             return Err("expected both live values together, without width".into());
         };
@@ -83,12 +86,21 @@ unsafe extern "C" {
 }
 
 thread_local! {
+    static END: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    static REJECT: Cell<bool> = const { Cell::new(false) };
     static BATCHES: Cell<u32> = const { Cell::new(0) };
     static STEPS: Cell<u32> = const { Cell::new(0) };
     static RESPONSE: Cell<(bool, Option<&'static CStr>)> = const { Cell::new((false, None)) };
 }
 
 unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool {
+    if matches!(
+        cmd,
+        sys::RETROFLUX_ENVIRONMENT_STEP_FAILED | sys::RETRO_ENVIRONMENT_SHUTDOWN
+    ) {
+        END.with_borrow_mut(|events| events.push(cmd));
+        return true;
+    }
     if cmd == sys::RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE {
         // SAFETY: the frontend receives a writable update flag.
         unsafe { *data.cast::<bool>() = true };
@@ -141,6 +153,22 @@ fn live_notifications_are_batched_without_reapplying_startup_geometry() {
             assert_eq!(av.geometry.base_width, width);
             retro_unload_game();
         }
+        // A rejected live update fails the step before run_frame.
+        RESPONSE.set((true, Some(c"2")));
+        assert!(retro_load_game(ptr::null()));
+        STEPS.set(0);
+        REJECT.set(true);
+        retro_run();
+        retro_run();
+        retro_unload_game();
         retro_deinit();
+        assert_eq!(STEPS.get(), 0);
+        assert_eq!(
+            END.take(),
+            [
+                sys::RETROFLUX_ENVIRONMENT_STEP_FAILED,
+                sys::RETRO_ENVIRONMENT_SHUTDOWN
+            ]
+        );
     }
 }

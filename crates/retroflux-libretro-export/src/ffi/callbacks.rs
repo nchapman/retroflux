@@ -58,7 +58,20 @@ pub(super) struct Callbacks {
     pub input: sys::retro_input_state_t,
     pub bitmasks: OnceCell<bool>,
     rumble: sys::retro_set_rumble_state_t,
-    active_motors: RefCell<Vec<(u32, sys::retro_rumble_effect)>>,
+    active_motors: RefCell<Vec<Motor>>,
+}
+
+struct Motor {
+    port: u32,
+    motor: RumbleMotor,
+    stopping: bool,
+}
+
+fn effect(motor: RumbleMotor) -> sys::retro_rumble_effect {
+    match motor {
+        RumbleMotor::Weak => sys::RETRO_RUMBLE_WEAK,
+        RumbleMotor::Strong => sys::RETRO_RUMBLE_STRONG,
+    }
 }
 
 impl Callbacks {
@@ -209,13 +222,16 @@ impl Callbacks {
 
     pub fn stop_rumble(&mut self, port: Option<u32>) {
         let Some(set) = self.rumble else { return };
-        self.active_motors.get_mut().retain(|&(p, effect)| {
-            if port.is_some_and(|port| port != p) {
+        self.active_motors.get_mut().retain_mut(|active| {
+            if port.is_some_and(|port| port != active.port) {
                 return true;
             }
+            // Even a rejected stop can reach the device. Invalidate the
+            // cached start but retain the cleanup obligation.
+            active.stopping = true;
             // Retry rejected stops at the next boundary while the interface is live.
             // SAFETY: owner-thread callback with scalar arguments, valid through deinit.
-            !unsafe { set(p, effect, 0) }
+            !unsafe { set(active.port, effect(active.motor), 0) }
         });
     }
 
@@ -261,6 +277,15 @@ impl AvSink for &Bridge<'_> {
         !self.failed.load(Relaxed) && self.cb.rumble.is_some()
     }
 
+    fn rumble_needs_refresh(&self, port: u32, motor: RumbleMotor) -> bool {
+        !self
+            .cb
+            .active_motors
+            .borrow()
+            .iter()
+            .any(|active| active.port == port && active.motor == motor && !active.stopping)
+    }
+
     fn set_rumble(&mut self, port: u32, motor: RumbleMotor, strength: u16) -> bool {
         if self.failed.load(Relaxed) || self.disconnected.contains(&port) {
             return false;
@@ -268,23 +293,25 @@ impl AvSink for &Bridge<'_> {
         let Some(set) = self.cb.rumble else {
             return false;
         };
-        let effect = match motor {
-            RumbleMotor::Weak => sys::RETRO_RUMBLE_WEAK,
-            RumbleMotor::Strong => sys::RETRO_RUMBLE_STRONG,
-        };
         // SAFETY: negotiated owner-thread callback with scalar arguments only.
-        let accepted = unsafe { set(port, effect, strength) };
+        let accepted = unsafe { set(port, effect(motor), strength) };
         // RetroArch 4e439082 input_set_rumble_state_inst queues the new value
         // before reporting the previous driver result. Even an unconfirmed
         // start (or a reentrant failure) may need a stop at the next boundary.
         let mut active = self.cb.active_motors.borrow_mut();
-        let key = (port, effect);
-        if strength == 0 {
-            if accepted {
-                active.retain(|&motor| motor != key);
+        let matches = |m: &Motor| m.port == port && m.motor == motor;
+        if let Some(i) = active.iter().position(matches) {
+            if strength == 0 && accepted {
+                active.remove(i);
+            } else {
+                active[i].stopping = strength == 0;
             }
-        } else if !active.contains(&key) {
-            active.push(key);
+        } else if strength != 0 {
+            active.push(Motor {
+                port,
+                motor,
+                stopping: false,
+            });
         }
         accepted && !self.failed.load(Relaxed)
     }

@@ -504,7 +504,7 @@ Rebuilding the toolkit, NES and PSX pairs with the same gate helpers and
 comparing the full Mach-O `__text` sections showed byte-identical code
 within each pair. These are not evidence of a dispatch slowdown.
 
-The starter and all nine ports now pin SDK and Lab `d612c4b`. All nine
+The starter and all nine ports moved to SDK and Lab `d612c4b`. All nine
 port checks passed. In 12 native pairs against their previous revisions,
 Genesis `698800b` and Neo Geo `4126ce8` matched all eight probe digests.
 Median changes: −0.47% on Genesis, +0.59% on its 68000 EA probe, −0.19%
@@ -577,7 +577,7 @@ the device **and restoring a snapshot** does not test unexpected loss
 with a pending surface. The Dreamcast synthetic SDK/export probes also
 matched across reset and restore.
 
-The ports still build on published pin `d612c4b`, which has both shared
+At this stage the ports built on published pin `d612c4b`, which has both shared
 operations. Disposable builds with the candidate SDK passed the port
 recorder and Vulkan tests and all-feature workspace checks. Dreamcast's
 12 native benchmark pairs matched all three digests. The standard PSX
@@ -603,25 +603,88 @@ GL state including rasterizer discard, and automatic fallback when Vulkan
 opens but painter creation fails. These port-specific paths need separate
 device and guest coverage, not changes to the shared graphics contract.
 
+### Contracts and generated exports
+
+All nine emulator workspaces depend on all four packages in their
+normal/build graphs when including exports and optional targets. Keep
+them separate. A native machine implements `Emulator`; it need not
+define C symbols. A host can step a `Session` without implementing a
+machine. Both libretro directions use the generated 25-entry table,
+not each other. The [raw diagnostic core](../tests/test-core/src/abi.rs)
+and [C smoke test](../tests/test-core/smoke.c) stay independent.
+`mise run bindings:check` matched the vendored header and native C
+layouts. All six [oracle scenarios](compatibility.md#phase-3-retroarch-oracle)
+passed against RetroArch 1.22.2 (`69a4f0e`, macOS ARM64). Those fixtures
+don't cover port gameplay or validate handwritten Vulkan layouts.
+
+- **Failed runs.** [RetroArch](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L1895)
+  treats shutdown as a stop. The existing private marker tells Retroflux
+  when a run failed. Send it at the guarded run boundary, including a caught
+  panic, failed live update or pending context failure. Still request shutdown
+  if the marker is declined. With saving disabled, a [panicking export](../apps/retroflux/tests/saves.rs)
+  used to exit successfully. It now fails through the loader; genuine shutdown
+  still permits final saves. Lab conformance requires continued stepping,
+  so its rejection alone doesn't distinguish these cases.
+- **Feedback.** GB and Dreamcast use `MotorState`. Disconnect stops motors
+  outside the machine. `AvSink` can now invalidate a cached start, including
+  after an unconfirmed stop. The GB MBC5 test exercises both motors through
+  the loaded cdylib: disconnect, step and reconnect at unchanged strength.
+  This tests virtual controller routing, not physical hotplug.
+- **Storage.** Use the same exact cell transfers in native battery and RTC
+  operations, temporary snapshots and GBA's cartridge mirror. A wrong-sized
+  GBA destination previously received a prefix. Keep cartridge size policy
+  local (mGBA `26b7884`, `retro_get_memory_size`); don't infer a protocol from
+  the size. Lab conformance passed with GB's generated test cartridge and
+  a candidate release export: 60 frames, 8 KiB save RAM, state continuation,
+  reset and reload. That cartridge doesn't exercise RTC.
+- **Drives.** Genesis and PSX use [fixed SDK drives](sdk-discs.md).
+  Initial selection ends at the first step **or successful state restore**.
+  The export registers during init and consumes a remembered index/path at
+  load. The loader and frontend support switching and remembered discs;
+  Lab doesn't drive tray changes. The older options remain usable.
+  Genesis uses `OptionUpdate::changed` to ignore resends. Missing later
+  files fall back to disc one only for startup hints. Malformed images
+  still fail, even when the remembered path matches. Synthetic Sega CD
+  tests cover declined registration, legacy and extended tables and reload.
+  PSX keeps retries and status commands, suppresses stale selections and
+  models the lid separately from the selected slot. Only an open tray with
+  no selection needs a new bit in the existing snapshot byte. Synthetic
+  tests cover selection, empty close, restore and boot overrides. The real
+  PSX export handoff requires private media and wasn't run.
+
+[Subsystems](../crates/retroflux-libretro-export/tests/subsystems.rs),
+[cheats](../crates/retroflux-libretro-export/tests/cheats.rs) and
+[editable playlists](../crates/retroflux-libretro-export/tests/discs.rs)
+have tested author, native and generated ABI paths. None of the nine ports
+uses them. Keep those documented integrations without promoting them to
+required session methods or claiming frontend controls.
+
+**Separate Neo Geo lead.** MVS reset executes a hidden interval like FBNeo
+`88e7f4a` (`retro_reset` → `ForceFrameStep`). Its backup mirror synchronizes
+only around ordinary frames. Test restoring a changed card immediately
+before reset, reads during that interval and publication of writes on the
+next step. Resolve the [immediate preservation requirement](export-conformance.md)
+before changing the reset contract.
+
 ## Retained packages and follow-ups
 
-The source review covers all 42 original packages. The current pass is
-limited to production dependencies of the nine emulator workspaces,
-including optional backends and exports, not dev dependencies. Four of
-the 14 SDK packages in those graphs remain: `core`, `sdk`, `libretro-export`
-and `libretro-sys`. The loader (`libretro`) and other host-only rows are
-deferred. The last column lists open verification work, not completed
-tests or known failures.
+The source review covers all 42 original packages. The nine machines
+and their exports use **14 shared packages** across their production
+graphs, including optional backends. All 14 have had a cross-port pass.
+Count the NES workspace's separate `tools/export-host` as a host: it
+brings in the loader (`libretro`) and `archive`, neither of which ships in
+the NES core. Host-only packages below are outside this pass. The last
+column lists open verification work, not completed tests or known failures.
 
 ### Contracts and playback
 
 | Package | Decision and evidence | Next proof before changing behavior |
 | --- | --- | --- |
-| `core` | Keep. Runtime, loader, Lab and frontend can handle host I/O and session traits without implementing an emulator. | Check optional capability rejection without adding SDK or OS policy. |
-| `sdk` | Keep. All nine implement `Emulator`. Genesis uses a fixed `DiscDrive`; PSX uses its own tray commands. Subsystem loads, cheats and editable disc lists have ABI tests, not demonstrated adoption by these ports. | Compare initial selection, eject, empty close, restore and legacy commands before sharing tray policy. Don't infer host controls from export support. |
-| `libretro-export` | Keep. Port cdylibs use the export macro, native builds need no exported symbols. [Special loads](../crates/retroflux-libretro-export/tests/subsystems.rs) and [cheats](../crates/retroflux-libretro-export/tests/cheats.rs) exercise the ABI lifecycle. | Check declined callbacks, unload and restart against a real port, not just fixture acceptance. |
+| `core` | Keep. Runtime, loader, Lab and frontend can handle host I/O and session traits without implementing an emulator. | Verify feedback refresh across physical remaps and hotplug. |
+| `sdk` | Keep. All nine implement `Emulator`. Genesis and PSX expose fixed drives; keep spin-up and legacy commands local. | Investigate Neo Geo reset storage ordering before changing the shared contract. |
+| `libretro-export` | Keep. Export failures and feedback cleanup belong at the ABI boundary, not in nine machines. | Replay a real PSX handoff through both controls with authorized media. |
 | `libretro` | Keep. Frontend sessions, Lab peers and port parity tests load dynamic cores. Offscreen hardware tests also use it. | Check negotiation, ownership and failure paths against the header, pinned RetroArch and a real export. |
-| `libretro-sys` | Keep. Loader and export share generated declarations and the export completeness table without depending on each other. | Run `mise run bindings:check` against the vendored header; retain an independent oracle. |
+| `libretro-sys` | Keep. The loader and export share generated declarations without depending on each other. | Verify handwritten Vulkan layouts against C headers on supported targets. |
 | `runtime` | Keep. Desktop persistence and frontend saves share file ownership, recovery and rotation. [Interruption tests](../crates/retroflux-runtime/src/save/tests.rs) use disposable saves. | Compare bounded stepping and recovery across headless and interactive hosts. |
 | `player` | Keep. The frontend worker controls playback on the session thread, independently of devices and the event loop. Remove the unused mutable feedback accessor; the host still forwards feedback. | [Test pause, advance and resume](../crates/retroflux-player/tests/playback.rs) alongside redraw and shutdown across hosts. |
 | `input` | Keep. Hosts use physical sources; the test host uses scripts. Both answer device, port and control queries. | Compare disconnect, remap, analog normalization and motor routing; scripts don't establish physical behavior. |

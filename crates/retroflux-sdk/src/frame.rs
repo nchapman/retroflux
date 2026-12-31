@@ -74,7 +74,10 @@ impl MotorState {
         motor: crate::RumbleMotor,
         strength: u16,
     ) {
-        if frame.execution().phase == crate::ExecutionPhase::Retained && self.0 != Some(strength) {
+        if frame.execution().phase == crate::ExecutionPhase::Retained
+            && (self.0 != Some(strength)
+                || (strength != 0 && frame.av.rumble_needs_refresh(port, motor)))
+        {
             self.0 = frame.set_rumble(port, motor, strength).then_some(strength);
         }
     }

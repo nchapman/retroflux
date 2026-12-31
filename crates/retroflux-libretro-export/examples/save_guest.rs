@@ -5,7 +5,14 @@ use retroflux_sdk::{
 
 struct Guest {
     counter: u8,
-    outcome: Result<Step, &'static str>,
+    outcome: Outcome,
+}
+
+enum Outcome {
+    Run,
+    Shutdown,
+    Fail,
+    Panic,
 }
 
 impl Emulator for Guest {
@@ -21,9 +28,10 @@ impl Emulator for Guest {
 
     fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         let outcome = match content {
-            LoadContent::Bytes(b"fail") => Err("save guest step error"),
-            LoadContent::Bytes(b"shutdown") => Ok(Step::Shutdown),
-            _ => Ok(Step::Continue),
+            LoadContent::Bytes(b"panic") => Outcome::Panic,
+            LoadContent::Bytes(b"fail") => Outcome::Fail,
+            LoadContent::Bytes(b"shutdown") => Outcome::Shutdown,
+            _ => Outcome::Run,
         };
         Ok(Self {
             counter: 0,
@@ -50,7 +58,12 @@ impl Emulator for Guest {
         self.counter = self.counter.wrapping_add(1);
         ram.set(ram.get().wrapping_add(2));
         rtc.set(rtc.get().wrapping_add(3));
-        self.outcome.map_err(Into::into)
+        match self.outcome {
+            Outcome::Run => Ok(Step::Continue),
+            Outcome::Shutdown => Ok(Step::Shutdown),
+            Outcome::Fail => Err("save guest step error".into()),
+            Outcome::Panic => panic!("save guest panic"),
+        }
     }
 
     fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {

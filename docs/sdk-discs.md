@@ -58,10 +58,11 @@ without opening companions. The SDK doesn't parse playlists or discover files.
 
 ## Use a native session
 
-Call `set_initial_disc` after load, before the first step. An out-of-range
+Call `set_initial_disc` after load, before the first step or successful
+state restore. Restoring a checkpoint resumes its drive state even in a
+fresh session. Reset doesn't reopen this startup window. An out-of-range
 index or changed path falls back to slot zero if available. The saved path
-is a comparison key, never an instruction to open a file. Reset doesn't
-reopen this startup window.
+is a comparison key, never an instruction to open a file.
 
 ```rust
 use retroflux_sdk::{CoreError, Emulator, NativeSession};

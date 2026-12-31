@@ -28,6 +28,23 @@ impl<const FILE: bool, const EDITABLE: bool> Emulator for Changer<FILE, EDITABLE
         DiscControl::Fixed
     };
     const SAVE_RAM_BYTES: usize = 1;
+    const STATE_BYTES: usize = if FILE || EDITABLE { 0 } else { 2 };
+
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        bytes[0] = u8::from(self.open);
+        bytes[1] = self.selected.map_or(255, |i| i as u8);
+        Ok(())
+    }
+
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        let index = u32::from(bytes[1]);
+        if bytes[0] > 1 || (index != 255 && self.image(index).is_none()) {
+            return Err("invalid tray state".into());
+        }
+        self.open = bytes[0] != 0;
+        self.selected = (index != 255).then_some(index);
+        Ok(())
+    }
 
     fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
         let enabled = !matches!(content, LoadContent::Bytes(_));

@@ -240,7 +240,8 @@ and the release gates below before shipping any binaries.
 
 1. From a clean candidate run `mise run check`, `mise run coverage` and
    `mise run scaffold:check`. Check that the [starter](scaffold.md) works
-   against both this source and the published revision. Review the changes
+   against both this source and the published revision. For libretro ABI changes
+   run `mise run bindings:check` against the vendored header. Review the changes
    since the previous release and record any changed SDK contracts.
 2. Build each [emulator core](#emulator-cores) against the candidate in
    an isolated checkout. Until the revision is public, test overrides only

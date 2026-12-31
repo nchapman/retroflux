@@ -587,8 +587,9 @@ persistence. The [SDK test host](../crates/retroflux-test-host/src/lib.rs) uses
 and stop at the budget, shutdown or first error. Never resume stepping after
 shutdown or failure.
 
-Libretro's `retro_run` has no return value. On a failed emulator step the
-Retroflux exporter logs the error and sends a private, payload-free
+Libretro's `retro_run` has no return value. If a run fails, including a
+caught panic, a rejected live option hook or a pending context failure,
+the Retroflux exporter sends a private, payload-free
 [`STEP_FAILED` marker](../crates/retroflux-libretro-sys/src/lib.rs) before
 requesting standard shutdown. The Retroflux loader reports a failed step
 rather than finalizing a recording. Other frontends may ignore the marker;

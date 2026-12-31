@@ -14,7 +14,7 @@ use retroflux_sdk::{
 
 static PAIRS: [[i16; 2]; 3] = [[i16::MIN, i16::MAX], [5, -7], [-8, 0]];
 
-struct Probe(u8);
+struct Probe(u8, retroflux_sdk::MotorState);
 
 impl Emulator for Probe {
     const INFO: CoreInfo = CoreInfo {
@@ -37,12 +37,15 @@ impl Emulator for Probe {
     }
 
     fn load(content: LoadContent<'_>, _: LoadConfig<'_>) -> Result<Self, CoreError> {
-        Ok(Self(match content {
-            LoadContent::None => 0,
-            LoadContent::Bytes([]) => 1,
-            LoadContent::Bytes([mode]) => *mode,
-            _ => return Err("invalid".into()),
-        }))
+        Ok(Self(
+            match content {
+                LoadContent::None => 0,
+                LoadContent::Bytes([]) => 1,
+                LoadContent::Bytes([mode]) => *mode,
+                _ => return Err("invalid".into()),
+            },
+            Default::default(),
+        ))
     }
 
     fn av_info(&self) -> AvInfo {
@@ -67,6 +70,9 @@ impl Emulator for Probe {
         for (port, motor, strength) in requests {
             let honored = frame.set_rumble(port, motor, strength);
             LOG.with_borrow_mut(|log| log.results.push(honored));
+        }
+        if self.0 == 9 {
+            self.1.submit(frame, 2, RumbleMotor::Strong, 42);
         }
         match self.0 {
             2 => panic!("frame panic"),
@@ -430,6 +436,31 @@ fn rumble_stops_even_unconfirmed_starts_per_motor_and_port() {
 }
 
 #[test]
+fn reconnect_resubmits_an_unchanged_motor_request_once() {
+    let _guard = SERIAL.lock().unwrap();
+    for reject_stop in [false, true] {
+        start(false);
+        enable_rumble();
+        assert!(load(&[9]));
+        // SAFETY: owner-thread calls with static callbacks.
+        unsafe {
+            retro_run();
+            retro_run();
+            LOG.with_borrow_mut(|log| log.reject_stop = reject_stop);
+            retro_set_controller_port_device(2, sys::RETRO_DEVICE_NONE);
+            retro_run();
+            LOG.with_borrow_mut(|log| log.reject_stop = false);
+            retro_set_controller_port_device(2, sys::RETRO_DEVICE_JOYPAD);
+            retro_run();
+            retro_run();
+            retro_unload_game();
+            retro_deinit();
+        }
+        assert_eq!(motors(), [(2, 0, 42), (2, 0, 0), (2, 0, 42), (2, 0, 0)]);
+    }
+}
+
+#[test]
 fn rumble_is_optional_and_renegotiated_on_each_load() {
     let _guard = SERIAL.lock().unwrap();
     start(false);
@@ -489,7 +520,7 @@ fn panic_shutdown_error_wrong_format_and_invalid_calls_stop_once() {
         if mode != 7 {
             expected.extend(FIRST_FRAME_QUERIES);
         }
-        if matches!(mode, 4..=6) {
+        if mode != 3 {
             // This frontend rejects private commands; shutdown must still follow.
             expected.push(sys::RETROFLUX_ENVIRONMENT_STEP_FAILED);
         }

@@ -171,6 +171,7 @@ pub struct Export<E: 'static> {
 enum Operation {
     Register,
     Active,
+    Run,
     Context,
     Unload,
     Deinit,
@@ -258,7 +259,7 @@ impl<E: Emulator> Export<E> {
             let result = self.contain(|| {
                 self.state.with_borrow_mut(|state| {
                     if self.failed.load(Relaxed)
-                        && matches!(op, Operation::Active | Operation::Register)
+                        && matches!(op, Operation::Active | Operation::Run | Operation::Register)
                     {
                         return R::default();
                     }
@@ -270,8 +271,14 @@ impl<E: Emulator> Export<E> {
                 self.failed.store(false, Relaxed);
             } else if op != Operation::Context && self.failed.load(Relaxed) {
                 // Never request shutdown from inside a frontend driver callback.
-                self.state
-                    .with_borrow_mut(|state| state.callbacks.shutdown());
+                self.state.with_borrow_mut(|state| {
+                    // Include panics, rejected live updates and pending context
+                    // failures, not just errors returned by the machine.
+                    if op == Operation::Run {
+                        state.callbacks.step_failed();
+                    }
+                    state.callbacks.shutdown();
+                });
                 return R::default();
             }
             result.unwrap_or_default()
@@ -856,7 +863,7 @@ impl<E: Emulator> Export<E> {
     }
 
     pub fn run(&self) {
-        self.call(Operation::Active, |state| {
+        self.call(Operation::Run, |state| {
             let Some(machine) = &mut state.machine else {
                 return;
             };
@@ -909,12 +916,12 @@ impl<E: Emulator> Export<E> {
             );
             match result {
                 Ok(Step::Continue) => {}
-                Ok(Step::Shutdown) if !machine.session.is_shutdown() => {}
+                Ok(Step::Shutdown)
+                    if !machine.session.is_shutdown() || self.failed.load(Relaxed) => {}
                 // The frontend still needs save RAM and state before unload.
                 Ok(Step::Shutdown) => state.callbacks.shutdown(),
                 Err(error) => {
                     self.failed.store(true, Relaxed);
-                    state.callbacks.step_failed();
                     if let Some(hw) = &state.hardware {
                         eprintln!("video: {:?} frame failed: {error}", hw.api);
                     } else {

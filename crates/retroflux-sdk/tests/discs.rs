@@ -61,6 +61,23 @@ fn initial_selection_is_checked_before_the_first_frame_only() {
 }
 
 #[test]
+fn a_restore_before_the_first_step_ends_initial_selection() {
+    let mut s = NativeSession::<Changer<false>>::load(Content::None).unwrap();
+    assert!(s.unserialize(&[]).is_err());
+    s.set_initial_disc(1, "two.bin").unwrap();
+    s.set_disc_ejected(true).unwrap();
+    let mut state = [0; 2];
+    s.serialize(&mut state).unwrap();
+
+    let mut resumed = NativeSession::<Changer<false>>::load(Content::None).unwrap();
+    resumed.unserialize(&state).unwrap();
+    assert!(resumed.set_initial_disc(0, "one.bin").is_err());
+    let drive = resumed.disc_drive().unwrap();
+    assert!(drive.ejected());
+    assert_eq!(drive.selected(), Some(1));
+}
+
+#[test]
 fn open_selection_empty_and_playlist_are_independent() {
     let mut s = Player::load(Content::None).unwrap();
     assert!(s.supports_disc_edits());

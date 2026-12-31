@@ -65,6 +65,13 @@ pub trait AvSink {
         false
     }
 
+    /// Does a previously acknowledged nonzero request need to be sent again?
+    /// Hosts that stop a motor independently (e.g. on disconnect) can invalidate
+    /// the delivery cache without changing the emulated controller.
+    fn rumble_needs_refresh(&self, _port: u32, _motor: RumbleMotor) -> bool {
+        false
+    }
+
     /// Set one controller motor (zero stops it, u16::MAX is full strength).
     /// Returns true when accepted. Hosts must silence motors when playback ends.
     fn set_rumble(&mut self, _port: u32, _motor: RumbleMotor, _strength: u16) -> bool {

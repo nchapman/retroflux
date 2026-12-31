@@ -609,12 +609,12 @@ impl<E: Emulator> SaveRam for NativeSession<E> {
 
     fn read_save_ram(&mut self, _: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), CoreError> {
         self.require_readable()?;
-        read_memory(self.battery(), bytes, "save RAM")
+        crate::read_cells(self.battery(), bytes).map_err(|_| "save RAM size mismatch".into())
     }
 
     fn restore_save_ram(&mut self, _: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
         self.require_active()?;
-        restore_memory(self.battery(), bytes, "save RAM")
+        crate::write_cells(self.battery(), bytes).map_err(|_| "save RAM size mismatch".into())
     }
 }
 
@@ -626,12 +626,12 @@ impl<E: Emulator> Rtc for NativeSession<E> {
 
     fn read_rtc(&mut self, _: &mut Host<'_>, bytes: &mut [u8]) -> Result<(), CoreError> {
         self.require_readable()?;
-        read_memory(self.rtc(), bytes, "RTC")
+        crate::read_cells(self.rtc(), bytes).map_err(|_| "RTC size mismatch".into())
     }
 
     fn restore_rtc(&mut self, _: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
         self.require_active()?;
-        restore_memory(self.rtc(), bytes, "RTC")
+        crate::write_cells(self.rtc(), bytes).map_err(|_| "RTC size mismatch".into())
     }
 }
 
@@ -641,26 +641,6 @@ fn power_on_memory(size: usize, init: impl FnOnce(&mut [u8])) -> Box<[Cell<u8>]>
         init(&mut bytes);
     }
     bytes.into_iter().map(Cell::new).collect()
-}
-
-fn read_memory(memory: &[Cell<u8>], bytes: &mut [u8], name: &str) -> Result<(), CoreError> {
-    if bytes.len() != memory.len() {
-        return Err(format!("{name} size mismatch").into());
-    }
-    for (byte, cell) in bytes.iter_mut().zip(memory) {
-        *byte = cell.get();
-    }
-    Ok(())
-}
-
-fn restore_memory(memory: &[Cell<u8>], bytes: &[u8], name: &str) -> Result<(), CoreError> {
-    if bytes.len() != memory.len() {
-        return Err(format!("{name} size mismatch").into());
-    }
-    for (cell, &byte) in memory.iter().zip(bytes) {
-        cell.set(byte);
-    }
-    Ok(())
 }
 
 fn require_persistent_states<E: Emulator>() -> Result<(), CoreError> {
