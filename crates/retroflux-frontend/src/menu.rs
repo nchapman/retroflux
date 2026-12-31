@@ -1,8 +1,8 @@
 mod appearance;
-mod brightness;
 mod browser_view;
 mod demo;
 mod emulator;
+mod level;
 mod organize;
 mod panels;
 mod theme;
@@ -99,6 +99,7 @@ pub enum Message {
     AppTab(usize),
     AppDefault,
     Brightness,
+    SpeakerVolume,
     AppOption(AppSetting),
     AppValue(usize),
     Step(usize, bool),
@@ -428,9 +429,14 @@ impl Menu {
             .brightness
             .as_mut()
             .is_some_and(|b| b.update(now));
+        let volume = self
+            .preferences
+            .speaker_volume
+            .as_mut()
+            .is_some_and(|v| v.update(now));
         let update = self.browser.as_mut().and_then(Browser::poll);
         (
-            animation || battery || brightness || update.is_some(),
+            animation || battery || brightness || volume || update.is_some(),
             update == Some(retroflux_browser::Update::Listing),
         )
     }
@@ -443,7 +449,13 @@ impl Menu {
                 self.preferences
                     .brightness
                     .as_ref()
-                    .and_then(brightness::Brightness::deadline),
+                    .and_then(level::Level::deadline),
+            )
+            .chain(
+                self.preferences
+                    .speaker_volume
+                    .as_ref()
+                    .and_then(level::Level::deadline),
             )
             .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
             .min()
@@ -748,9 +760,9 @@ impl Menu {
                     picker.select_tab(index);
                     return None;
                 }
-                Message::Brightness if picker.at_root() => {
+                Message::Brightness | Message::SpeakerVolume if picker.at_root() => {
                     picker.focus(message)?;
-                    self.preferences.brightness.as_mut()?.retry();
+                    self.preferences.level_mut(message)?.retry();
                     return None;
                 }
                 Message::AppDefault if picker.at_root() => {
@@ -815,6 +827,7 @@ impl Menu {
             Message::AppTab(_)
             | Message::AppDefault
             | Message::Brightness
+            | Message::SpeakerVolume
             | Message::AppOption(_)
             | Message::AppValue(_)
             | Message::Step(..)

@@ -1,0 +1,6 @@
+{"v":1,"id":1,"get":"volume","output":"speaker"}
+{"v":1,"id":1,"volume":{"output":"speaker","level":0,"max":6,"muted":true}}
+{"v":1,"id":2,"set":"volume","output":"speaker","level":1}
+{"v":1,"id":2,"volume":{"output":"speaker","level":1,"max":6,"muted":true}}
+{"v":1,"id":3,"get":"volume","output":"speaker"}
+{"v":1,"id":3,"volume":null}

@@ -1,4 +1,4 @@
-//! Private supervisor session shared by the battery and brightness workers.
+//! Private supervisor session shared by the battery and device control workers.
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{FromRawFd, RawFd};
@@ -19,21 +19,28 @@ const TIMEOUT: Duration = Duration::from_millis(500);
 pub struct Reader {
     connection: Arc<Mutex<Option<Connection>>>,
     pub has_brightness: bool,
+    pub has_speaker_volume: bool,
 }
 
 struct Connection {
     stream: UnixStream,
     brightness_id: u64,
+    volume_id: u64,
 }
 
 pub fn inherited() -> Option<Reader> {
     from_env(
         std::env::var_os("RETROFLUX_SESSION_FD").as_deref(),
         std::env::var_os("RETROFLUX_SESSION_BRIGHTNESS").as_deref(),
+        std::env::var_os("RETROFLUX_SESSION_SPEAKER_VOLUME").as_deref(),
     )
 }
 
-fn from_env(value: Option<&OsStr>, brightness: Option<&OsStr>) -> Option<Reader> {
+fn from_env(
+    value: Option<&OsStr>,
+    brightness: Option<&OsStr>,
+    speaker_volume: Option<&OsStr>,
+) -> Option<Reader> {
     // Only absence selects the unsupervised host default. Invalid grants
     // disable the indicator rather than silently polling local hardware.
     let value = value?;
@@ -43,9 +50,11 @@ fn from_env(value: Option<&OsStr>, brightness: Option<&OsStr>) -> Option<Reader>
         .map(|stream| Connection {
             stream,
             brightness_id: 0,
+            volume_id: 0,
         });
     Some(Reader {
         has_brightness: connection.is_some() && brightness == Some(OsStr::new("1")),
+        has_speaker_volume: connection.is_some() && speaker_volume == Some(OsStr::new("1")),
         connection: Arc::new(Mutex::new(connection)),
     })
 }
@@ -148,15 +157,51 @@ impl Reader {
             if brightness.is_null() {
                 return Some(None);
             }
-            let level = u8::try_from(brightness.get("level")?.as_u64()?).ok()?;
-            let max = u8::try_from(brightness.get("max")?.as_u64()?).ok()?;
+            let (level, max) = confirmed_level(brightness, requested)?;
             if std::env::var("RETROFLUX_LAUNCH_LOG").as_deref() == Ok("1") {
                 let _ = writeln!(std::io::stderr(), "Brightness: level={level} max={max}");
             }
-            (max > 0 && level <= max && requested.is_none_or(|target| level == target))
-                .then_some(Some((level, max)))
+            Some(Some((level, max)))
         })
     }
+
+    pub fn speaker_volume(&self, requested: Option<u8>) -> Option<(u8, u8, bool)> {
+        if !self.has_speaker_volume {
+            return None;
+        }
+        self.exchange(|connection| {
+            let id = connection.volume_id.checked_add(1)?;
+            connection.volume_id = id;
+            let request = match requested {
+                None => format!("{{\"v\":1,\"id\":{id},\"get\":\"volume\",\"output\":\"speaker\"}}\n"),
+                Some(level) => format!("{{\"v\":1,\"id\":{id},\"set\":\"volume\",\"output\":\"speaker\",\"level\":{level}}}\n"),
+            };
+            let response = query(&mut connection.stream, request.as_bytes())?;
+            if response.get("id")?.as_u64()? != id {
+                return None;
+            }
+            let volume = response.get("volume")?;
+            if volume.is_null() {
+                return Some(None);
+            }
+            if volume.get("output")?.as_str()? != "speaker" {
+                return None;
+            }
+            let (level, max) = confirmed_level(volume, requested)?;
+            let muted = volume.get("muted")?.as_bool()?;
+            if std::env::var("RETROFLUX_LAUNCH_LOG").as_deref() == Ok("1") {
+                let _ = writeln!(std::io::stderr(), "Speaker volume: level={level} max={max} muted={muted}");
+            }
+            Some(Some((level, max, muted)))
+        })
+    }
+}
+
+fn confirmed_level(sample: &Value, requested: Option<u8>) -> Option<(u8, u8)> {
+    let level = u8::try_from(sample.get("level")?.as_u64()?).ok()?;
+    let max = u8::try_from(sample.get("max")?.as_u64()?).ok()?;
+    (max > 0 && level <= max && requested.is_none_or(|target| level == target))
+        .then_some((level, max))
 }
 
 fn query(stream: &mut UnixStream, mut pending: &[u8]) -> Option<Value> {

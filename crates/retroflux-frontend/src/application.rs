@@ -304,12 +304,24 @@ impl<B: Backend> Application<B> {
     /// Install once before the first frame. On a worker, `None` reads and
     /// `Some(level)` sets an absolute logical level. Return the confirmed
     /// (level, maximum) with 0 <= level <= maximum and maximum > 0, or None
-    /// if unavailable. Without a provider there is no Device tab.
+    /// if unavailable. The provider must bound its own I/O.
     pub fn set_brightness_provider(
         &mut self,
         provider: impl Fn(Option<u8>) -> Option<(u8, u8)> + Send + Sync + 'static,
     ) {
         self.menu.set_brightness_provider(provider);
+    }
+
+    /// Install once before the first frame. On a worker, `None` reads and
+    /// `Some(level)` sets the absolute logical speaker level, even when muted.
+    /// Return `Some((confirmed_level, positive_max, output_muted))` with level
+    /// at most the maximum, or `None` if unavailable. Mute is read-only.
+    /// The provider must bound its own I/O.
+    pub fn set_speaker_volume_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8, bool)> + Send + Sync + 'static,
+    ) {
+        self.menu.set_speaker_volume_provider(provider);
     }
 
     /// Drop menu media work and release its audio device while hidden.

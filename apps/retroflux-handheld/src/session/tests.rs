@@ -18,16 +18,17 @@ fn make_inheritable(fd: RawFd) {
 }
 
 fn pair() -> (Reader, UnixStream) {
-    pair_with(None)
+    pair_with(None, None)
 }
 
-fn pair_with(brightness: Option<&str>) -> (Reader, UnixStream) {
+fn pair_with(brightness: Option<&str>, volume: Option<&str>) -> (Reader, UnixStream) {
     let (client, peer) = UnixStream::pair().unwrap();
     let fd = client.into_raw_fd();
     make_inheritable(fd);
     let reader = from_env(
         Some(OsStr::new(&fd.to_string())),
         brightness.map(OsStr::new),
+        volume.map(OsStr::new),
     )
     .unwrap();
     #[allow(unsafe_code)]
@@ -50,9 +51,11 @@ fn expect_line(peer: &mut UnixStream, expected: &str) {
 
 #[test]
 fn absence_preserves_default_and_invalid_grants_never_take_ownership() {
-    assert!(from_env(None, Some(OsStr::new("1"))).is_none());
+    let granted = Some(OsStr::new("1"));
+    assert!(from_env(None, granted, granted).is_none());
     let reject = |s: &str| {
-        let reader = from_env(Some(OsStr::new(s)), Some(OsStr::new("1"))).unwrap();
+        let reader = from_env(Some(OsStr::new(s)), granted, granted).unwrap();
+        assert!(!reader.has_speaker_volume);
         assert!(!reader.has_brightness);
         assert!(reader.connection.lock().unwrap().is_none());
     };
@@ -165,7 +168,7 @@ fn brightness_fixture() -> [&'static str; 6] {
 #[test]
 fn brightness_requires_an_explicit_grant() {
     for flag in [None, Some("0"), Some("true"), Some("1 ")] {
-        let (reader, mut peer) = pair_with(flag);
+        let (reader, mut peer) = pair_with(flag, Some("1"));
         assert!(!reader.has_brightness);
         assert_eq!(reader.brightness(Some(9)), None);
         peer.write_all(fixture()[1].as_bytes()).unwrap();
@@ -176,7 +179,7 @@ fn brightness_requires_an_explicit_grant() {
 
 #[test]
 fn brightness_exchanges_share_the_battery_connection_but_not_request_ids() {
-    let (reader, mut peer) = pair_with(Some("1"));
+    let (reader, mut peer) = pair_with(Some("1"), None);
     let battery = reader.clone();
     let server = std::thread::spawn(move || {
         let [get, initial, set, changed, refresh, unavailable] = brightness_fixture();
@@ -212,7 +215,7 @@ fn bad_set_replies_never_reuse_the_last_level_or_retry_the_write() {
         "{\"v\":1,\"id\":2,\"brightness\":null}",
         "",
     ] {
-        let (reader, mut peer) = pair_with(Some("1"));
+        let (reader, mut peer) = pair_with(Some("1"), None);
         peer.write_all(initial.as_bytes()).unwrap();
         assert_eq!(reader.brightness(None), Some((10, 10)));
         expect_line(&mut peer, get);
@@ -229,10 +232,95 @@ fn bad_set_replies_never_reuse_the_last_level_or_retry_the_write() {
 #[test]
 fn zero_level_requires_a_positive_maximum() {
     for (max, expected) in [(0, None), (10, Some((0, 10)))] {
-        let (reader, mut peer) = pair_with(Some("1"));
+        let (reader, mut peer) = pair_with(Some("1"), None);
         let reply = format!("{{\"v\":1,\"id\":1,\"brightness\":{{\"level\":0,\"max\":{max}}}}}\n");
         peer.write_all(reply.as_bytes()).unwrap();
         assert_eq!(reader.brightness(None), expected);
         expect_line(&mut peer, brightness_fixture()[0]);
+    }
+}
+
+fn volume_fixture() -> [&'static str; 6] {
+    include_str!("../../tests/fixtures/volume-v1.jsonl")
+        .split_inclusive('\n')
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+}
+
+#[test]
+fn speaker_volume_requires_its_own_explicit_grant() {
+    for flag in [None, Some("0"), Some("true"), Some("1 ")] {
+        let (reader, mut peer) = pair_with(Some("1"), flag);
+        assert!(!reader.has_speaker_volume);
+        assert_eq!(reader.speaker_volume(None), None);
+        assert_eq!(reader.speaker_volume(Some(1)), None);
+        peer.write_all(brightness_fixture()[1].as_bytes()).unwrap();
+        assert_eq!(reader.brightness(None), Some((10, 10)));
+        expect_line(&mut peer, brightness_fixture()[0]);
+    }
+}
+
+#[test]
+fn interleaved_controls_keep_independent_ids_and_muted_speaker_levels() {
+    let (reader, mut peer) = pair_with(Some("1"), Some("1"));
+    let volume = reader.clone();
+    let server = std::thread::spawn(move || {
+        let [get, initial, set, changed, refresh, unavailable] = volume_fixture();
+        let [read, bright, dim, dimmed, _, _] = brightness_fixture();
+        let [power, sample, _] = fixture();
+        for (request, response) in [
+            (get, initial),
+            (read, bright),
+            (power, sample),
+            (set, changed),
+            (refresh, unavailable),
+            (dim, dimmed),
+            (
+                &get.replace("\"id\":1", "\"id\":4"),
+                &initial
+                    .replace("\"id\":1", "\"id\":4")
+                    .replace("true", "false"),
+            ),
+        ] {
+            expect_line(&mut peer, request);
+            peer.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    assert_eq!(volume.speaker_volume(None), Some((0, 6, true)));
+    assert_eq!(reader.brightness(None), Some((10, 10)));
+    assert_eq!(reader.battery().unwrap().percent, 73);
+    assert_eq!(volume.speaker_volume(Some(1)), Some((1, 6, true)));
+    assert_eq!(volume.speaker_volume(None), None);
+    assert_eq!(reader.brightness(Some(9)), Some((9, 10)));
+    assert_eq!(volume.speaker_volume(None), Some((0, 6, false)));
+    server.join().unwrap();
+}
+
+#[test]
+fn invalid_volume_confirmations_retire_the_session_without_replay() {
+    let [get, initial, set, changed, _, unavailable] = volume_fixture();
+    for reply in [
+        unavailable.to_owned(),
+        changed.replace("speaker", "headphones"),
+        changed.replace("\"output\":\"speaker\",", ""),
+        changed.replace("\"level\":1", "\"level\":0"),
+        changed.replace("\"max\":6", "\"max\":0"),
+        changed.replace("\"max\":6", "\"max\":256"),
+        changed.replace(",\"muted\":true", ""),
+        changed.replace("true", "1"),
+        changed.trim_end().to_owned(),
+    ] {
+        let (reader, mut peer) = pair_with(None, Some("1"));
+        peer.write_all(initial.as_bytes()).unwrap();
+        assert_eq!(reader.speaker_volume(None), Some((0, 6, true)));
+        expect_line(&mut peer, get);
+        peer.write_all(reply.as_bytes()).unwrap();
+        peer.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(reader.speaker_volume(Some(1)), None, "{reply}");
+        expect_line(&mut peer, set);
+        assert_eq!(reader.speaker_volume(None), None);
+        assert_eq!(reader.battery(), None);
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     }
 }

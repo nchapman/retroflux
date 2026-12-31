@@ -1,25 +1,28 @@
-//! Host display controls, not a core setting. RetroArch 1.22.2 (69a4f0e)
-//! menu/menu_setting.c:13789–13803 also gates brightness on frontend support.
+//! Host device controls, not libretro settings. RetroArch v1.22.2
+//! (69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576) gates brightness on frontend
+//! support (menu/menu_setting.c:13789–13803) and separates gain from mute
+//! (audio/audio_driver.c:449–464,1794–1804). Here the host reports speaker
+//! mute independently of the adjustable level.
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(50);
 
-pub(super) struct Brightness {
+pub(super) struct Level {
     requests: Sender<Option<u8>>,
-    replies: Receiver<Option<(u8, u8)>>,
+    replies: Receiver<Option<(u8, u8, bool)>>,
     wake: Option<Instant>,
-    confirmed: Option<(u8, u8)>,
+    confirmed: Option<(u8, u8, bool)>,
 }
 
-impl Brightness {
-    pub fn new(provider: impl Fn(Option<u8>) -> Option<(u8, u8)> + Send + 'static) -> Self {
+impl Level {
+    pub fn new(provider: impl Fn(Option<u8>) -> Option<(u8, u8, bool)> + Send + 'static) -> Self {
         let (requests, rx) = mpsc::channel();
         let (tx, replies) = mpsc::channel();
         // Dropping the menu closes the request channel. A failed worker leaves
         // the control unavailable rather than blocking the event thread.
         let _ = std::thread::Builder::new()
-            .name("retroflux-brightness".into())
+            .name("retroflux-level".into())
             .spawn(move || {
                 for request in rx {
                     if tx.send(provider(request)).is_err() {
@@ -64,16 +67,20 @@ impl Brightness {
         self.wake = None;
         // Even a failed write might have reached the device. Never base the
         // next step on a stale value: require a successful read first.
-        self.confirmed = reply.filter(|&(level, max)| max > 0 && level <= max);
+        self.confirmed = reply.filter(|&(level, max, _)| max > 0 && level <= max);
         true
     }
 
-    pub fn ready(&self) -> Option<(u8, u8)> {
+    pub fn ready(&self) -> Option<(u8, u8, bool)> {
         self.confirmed.filter(|_| self.wake.is_none())
     }
 
+    pub fn muted(&self) -> bool {
+        matches!(self.confirmed, Some((_, _, true)))
+    }
+
     pub fn step(&mut self, right: bool) -> bool {
-        let Some((level, max)) = self.ready() else {
+        let Some((level, max, _)) = self.ready() else {
             return false;
         };
         let next = level
@@ -101,7 +108,10 @@ impl Brightness {
             (Some(_), None) => "Reading…".into(),
             (Some(_), Some(_)) => "Applying…".into(),
             (None, None) => "Unavailable".into(),
-            (None, Some((level, max))) => format!("{level} / {max}"),
+            (None, Some((level, max, _))) => {
+                let status = if self.muted() { " (muted)" } else { "" };
+                format!("{level} / {max}{status}")
+            }
         }
     }
 }
@@ -110,19 +120,60 @@ impl Brightness {
 mod tests {
     use super::*;
 
-    fn finish(brightness: &mut Brightness) {
+    fn finish(level: &mut Level) {
         let end = Instant::now() + Duration::from_secs(2);
-        while !brightness.update(Instant::now()) {
+        while !level.update(Instant::now()) {
             assert!(Instant::now() < end);
             std::thread::yield_now();
         }
-        assert!(brightness.deadline().is_none());
+        assert!(level.deadline().is_none());
+    }
+
+    #[test]
+    fn one_menu_poll_drains_both_ready_replies() {
+        let pending = |reply| {
+            let (tx, replies) = mpsc::channel();
+            tx.send(reply).unwrap();
+            Level {
+                requests: mpsc::channel().0,
+                replies,
+                wake: Some(Instant::now()),
+                confirmed: None,
+            }
+        };
+        let mut menu = crate::menu::Menu::default();
+        menu.preferences.brightness = Some(pending(None));
+        menu.preferences.speaker_volume = Some(pending(Some((2, 6, true))));
+        assert!(menu.update());
+        assert!(menu.deadline().is_none());
+        assert!(menu.preferences.brightness.unwrap().unavailable());
+        assert!(menu.preferences.speaker_volume.unwrap().muted());
+    }
+
+    #[test]
+    fn muted_volume_steps_from_confirmed_levels_and_only_readback_changes_mute() {
+        let mut volume = Level::new(|request| match request {
+            None => Some((2, 6, true)),
+            Some(3) => Some((5, 6, true)),
+            Some(6) => Some((6, 6, false)),
+            _ => None,
+        });
+        finish(&mut volume);
+        assert_eq!(volume.label(), "2 / 6 (muted)");
+        assert!(volume.step(true));
+        assert!(!volume.step(false));
+        finish(&mut volume);
+        assert_eq!(volume.label(), "5 / 6 (muted)");
+        assert!(volume.step(true));
+        finish(&mut volume);
+        assert_eq!(volume.label(), "6 / 6");
+        assert!(!volume.step(true));
     }
 
     #[test]
     fn failed_brightness_write_requires_readback_before_another_step() {
-        let mut brightness = Brightness::new(|level| match level {
-            None => Some((0, 10)),
+        let mut brightness = Level::new(|level| match level {
+            None => Some((0, 10, false)),
             Some(1) => None,
             _ => panic!("unexpected write"),
         });
@@ -143,8 +194,8 @@ mod tests {
 
     #[test]
     fn absent_or_invalid_brightness_never_enables_writes_or_idle_polling() {
-        for reply in [None, Some((0, 0)), Some((11, 10))] {
-            let mut brightness = Brightness::new(move |_| reply);
+        for reply in [None, Some((0, 0, true)), Some((11, 10, false))] {
+            let mut brightness = Level::new(move |_| reply);
             finish(&mut brightness);
             assert!(brightness.unavailable());
             assert!(!brightness.step(true));

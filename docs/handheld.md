@@ -278,6 +278,24 @@ is a frontend choice, not a core or libretro API. The shared Retroflux
 frontend uses an optional asynchronous provider. Desktop, Android and Miyoo
 don't supply one; the SDK, cores and rendering paths are unchanged.
 
+### Adjust speaker volume without changing mute
+
+The independent `RETROFLUX_SESSION_SPEAKER_VOLUME=1` grant adds **Speaker
+volume** to the library's Device tab, below Brightness when both are present.
+This is an output level, not the game's Sound preference. The supervisor
+reports mute separately: **5 / 6 (muted)** means a confirmed step of five
+and no speaker output. Left and Right never request an unmute. A failed
+exchange doesn't imply zero or mute. The same pending and retry rules as
+brightness apply. Neither control requires the other.
+
+The [volume transcript](../apps/retroflux-handheld/tests/fixtures/volume-v1.jsonl)
+uses a separate sequence starting at 1 on the same stream. Both directions
+identify the speaker; mismatched output, missing mute flags and stale replies
+retire the stream. Probes don't install either control. As in
+[RetroArch v1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/audio/audio_driver.c#L449-L464),
+gain and mute are distinct frontend concerns. Here the supervisor owns the
+hardware mixer; there is no change to core audio or SDK sample processing.
+
 ### Probe a fullscreen device without a library
 
 Run the device build with its bundled `Cores/` beside it. Turn down the volume

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use retroflux_theme::{Capabilities, Choice, Settings};
 use retroflux_ui::{Color, ListState, Navigation};
 
-use super::brightness::Brightness;
+use super::level::Level;
 use super::{AppSetting, Library, Menu, Message, Movement, checked, controls};
 use retroflux_ui::clean::{
     Header, Hint, Icon, MINT, Row as CleanRow, Screen, Trailing, Transition,
@@ -338,12 +338,29 @@ const ACCENTS: [(&str, Color); 6] = [
 
 #[derive(Default)]
 pub(super) struct Preferences {
-    pub(super) brightness: Option<Brightness>,
+    pub(super) brightness: Option<Level>,
+    pub(super) speaker_volume: Option<Level>,
     transition: usize,
     accent: usize,
 }
 
 impl Preferences {
+    fn level(&self, action: Message) -> Option<&Level> {
+        match action {
+            Message::Brightness => self.brightness.as_ref(),
+            Message::SpeakerVolume => self.speaker_volume.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn level_mut(&mut self, action: Message) -> Option<&mut Level> {
+        match action {
+            Message::Brightness => self.brightness.as_mut(),
+            Message::SpeakerVolume => self.speaker_volume.as_mut(),
+            _ => None,
+        }
+    }
+
     pub fn transition(&self) -> Transition {
         Transition::ALL[self.transition]
     }
@@ -456,7 +473,7 @@ fn step(current: Option<usize>, count: usize, right: bool) -> usize {
 }
 
 impl Picker {
-    pub fn new(options: Option<&Options>, folder: Option<String>, device: bool) -> Self {
+    pub fn new(options: Option<&Options>, folder: Option<String>, prefs: &Preferences) -> Self {
         use ThemeSetting::*;
         let mut tabs = [
             (
@@ -481,7 +498,10 @@ impl Picker {
             ),
             (
                 "Device",
-                device.then_some(Message::Brightness).into_iter().collect(),
+                [Message::Brightness, Message::SpeakerVolume]
+                    .into_iter()
+                    .filter(|&action| prefs.level(action).is_some())
+                    .collect(),
             ),
         ];
         // Resolve once per theme. Keep the runtime's option indices independent
@@ -634,18 +654,20 @@ impl Picker {
         let reset = match self.selected() {
             Message::ThemeOption(i) => rows[i].default.is_some(),
             Message::Themes => themes.available() || options.is_none(),
-            Message::LibraryFolder | Message::Brightness => false,
+            Message::LibraryFolder | Message::Brightness | Message::SpeakerVolume => false,
             _ => true,
         };
         let default = reset.then_some(Hint::new("X", "Default", Message::AppDefault));
-        if self.selected() == Message::Brightness {
-            let brightness = prefs.brightness.as_ref().unwrap();
-            let retry =
-                brightness
-                    .unavailable()
-                    .then_some(Hint::new("A", "Retry", Message::Confirm));
-            let help = if brightness.unavailable() {
-                "Retry to read the current brightness."
+        if let Some(level) = prefs.level(self.selected()) {
+            let retry = level
+                .unavailable()
+                .then_some(Hint::new("A", "Retry", Message::Confirm));
+            let help = if level.unavailable() {
+                "Retry to read the current level."
+            } else if level.muted() {
+                "Speaker muted. Left and right adjust volume only."
+            } else if self.selected() == Message::SpeakerVolume {
+                "Left and right adjust speaker volume."
             } else {
                 "Left and right adjust screen brightness."
             };
@@ -662,11 +684,16 @@ impl Picker {
         screen.list(&mut self.root, actions.len(), |i| {
             let action = actions[i];
             let row = match action {
-                Message::Brightness => {
-                    let brightness = prefs.brightness.as_ref().unwrap();
-                    let row = CleanRow::new("Brightness", action)
-                        .trailing(Trailing::Value(brightness.label().into()));
-                    if brightness.ready().is_none() {
+                Message::Brightness | Message::SpeakerVolume => {
+                    let level = prefs.level(action).unwrap();
+                    let title = if action == Message::Brightness {
+                        "Brightness"
+                    } else {
+                        "Speaker volume"
+                    };
+                    let row = CleanRow::new(title, action)
+                        .trailing(Trailing::Value(level.label().into()));
+                    if level.ready().is_none() {
                         return row;
                     }
                     row
@@ -770,16 +797,25 @@ impl Menu {
         &mut self,
         provider: impl Fn(Option<u8>) -> Option<(u8, u8)> + Send + Sync + 'static,
     ) {
+        self.preferences.brightness.get_or_insert_with(|| {
+            Level::new(move |request| provider(request).map(|(value, max)| (value, max, false)))
+        });
+    }
+
+    pub(crate) fn set_speaker_volume_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8, bool)> + Send + Sync + 'static,
+    ) {
         self.preferences
-            .brightness
-            .get_or_insert_with(|| Brightness::new(provider));
+            .speaker_volume
+            .get_or_insert_with(|| Level::new(provider));
     }
 
     pub(super) fn open_settings(&mut self) {
         self.picker = Some(Picker::new(
             self.theme.as_ref().map(|t| &t.options),
             self.folder.clone(),
-            self.preferences.brightness.is_some(),
+            &self.preferences,
         ));
     }
 
@@ -834,10 +870,9 @@ impl Menu {
     // selectable default; don't silently replace it with the first visible one.
     pub(super) fn adjust_setting(&mut self, right: Option<bool>) -> bool {
         match self.picker.as_ref().unwrap().selected() {
-            Message::Brightness => {
-                return right.is_some_and(|right| {
-                    self.preferences.brightness.as_mut().unwrap().step(right)
-                });
+            action @ (Message::Brightness | Message::SpeakerVolume) => {
+                let level = self.preferences.level_mut(action).unwrap();
+                return right.is_some_and(|right| level.step(right));
             }
             Message::Sizes => {
                 let size = self.percent();

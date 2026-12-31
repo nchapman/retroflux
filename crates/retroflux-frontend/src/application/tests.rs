@@ -1219,18 +1219,100 @@ fn brightness_is_opt_in_and_updates_the_focused_device_row_off_thread() {
     app.input(button(Button::Right));
     assert!(app.deadline().is_none());
 
-    let frame = app.frame.as_ref().unwrap();
-    let (x, y) = (0..480)
-        .step_by(4)
-        .flat_map(|y| (0..640).step_by(4).map(move |x| (x as f32, y as f32)))
-        .find(|&(x, y)| frame.hit_test(x, y) == Some(&Message::Step(0, false)))
-        .unwrap();
-    for down in [true, false] {
-        app.input(Event::Pointer { down, x, y });
-    }
+    tap_device_row(&mut app, Message::Step(0, false));
     finish(&mut app, Some(9));
     app.input(button(Button::Left)); // A failed write must not reuse the old level.
     assert!(app.deadline().is_none());
     app.input(button(Button::A));
     finish(&mut app, None);
+}
+
+fn tap_device_row(app: &mut Application<GameScreen<Recorder>>, action: Message) {
+    let frame = app.frame.as_ref().unwrap();
+    let (x, y) = (0..480)
+        .step_by(4)
+        .flat_map(|y| (0..640).step_by(4).map(move |x| (x as f32, y as f32)))
+        .find(|&(x, y)| frame.hit_test(x, y) == Some(&action))
+        .unwrap();
+    for down in [true, false] {
+        app.input(Event::Pointer { down, x, y });
+    }
+}
+
+fn finish_device_updates(app: &mut Application<GameScreen<Recorder>>, focus: Message) {
+    assert!(app.deadline().is_some());
+    let end = Instant::now() + Duration::from_secs(2);
+    while app.deadline().is_some() {
+        app.update();
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    app.layout();
+    assert_eq!(app.frame.as_ref().unwrap().confirm(), Some(&focus));
+}
+
+#[test]
+fn speaker_volume_alone_wraps_to_device_and_retries_invalid_writes_by_reading() {
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Desktop, Menu::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.set_speaker_volume_provider(move |request| {
+        tx.send(request).unwrap();
+        match request {
+            None => Some((2, 6, true)),
+            Some(_) => Some((7, 6, false)),
+        }
+    });
+    app.size = (640, 480);
+    let button = |button| Event::Button(button, false);
+    app.input(button(Button::Start));
+    app.input(button(Button::L));
+    finish_device_updates(&mut app, Message::SpeakerVolume);
+    app.input(button(Button::A));
+    app.input(button(Button::X));
+    assert!(app.deadline().is_none());
+    app.input(button(Button::Right));
+    app.input(button(Button::Right));
+    finish_device_updates(&mut app, Message::SpeakerVolume);
+    app.input(button(Button::Left));
+    assert!(app.deadline().is_none());
+    app.input(button(Button::A));
+    finish_device_updates(&mut app, Message::SpeakerVolume);
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [None, Some(3), None]);
+}
+
+#[test]
+fn device_rows_keep_focus_and_step_independently_across_a_brightness_failure() {
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Rg40xxV, Menu::default());
+    let (tx, volume) = std::sync::mpsc::channel();
+    app.set_speaker_volume_provider(move |request| {
+        tx.send(request).unwrap();
+        Some((request.unwrap_or(2), 6, true))
+    });
+    let (tx, brightness) = std::sync::mpsc::channel();
+    app.set_brightness_provider(move |request| {
+        tx.send(request).unwrap();
+        request.is_none().then_some((8, 10))
+    });
+    app.size = (640, 480);
+    let button = |button| Event::Button(button, false);
+    app.input(button(Button::Start));
+    app.input(button(Button::L));
+    finish_device_updates(&mut app, Message::Brightness);
+    app.input(button(Button::Right));
+    app.input(button(Button::Down));
+    app.input(button(Button::Left));
+    finish_device_updates(&mut app, Message::SpeakerVolume);
+    app.input(button(Button::Up));
+    app.layout();
+    assert_eq!(
+        app.frame.as_ref().unwrap().confirm(),
+        Some(&Message::Brightness)
+    );
+    tap_device_row(&mut app, Message::Step(1, true));
+    finish_device_updates(&mut app, Message::SpeakerVolume);
+    assert_eq!(brightness.try_iter().collect::<Vec<_>>(), [None, Some(9)]);
+    assert_eq!(
+        volume.try_iter().collect::<Vec<_>>(),
+        [None, Some(1), Some(2)]
+    );
 }

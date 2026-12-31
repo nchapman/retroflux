@@ -185,6 +185,11 @@ pub fn run(
             host.app
                 .set_brightness_provider(move |level| brightness.brightness(level));
         }
+        if reader.has_speaker_volume {
+            let volume = reader.clone();
+            host.app
+                .set_speaker_volume_provider(move |level| volume.speaker_volume(level));
+        }
         host.app.set_battery_reader(move || reader.battery());
     }
     let keyboard = sdl.keyboard();
