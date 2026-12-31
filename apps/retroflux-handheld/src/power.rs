@@ -1,4 +1,4 @@
-//! One supervised lifecycle transition per inherited stream. No device
+//! Supervised lifecycle transitions over a private stream. No device
 //! operations, no implicit retries, and no blocking I/O on the SDL thread.
 #[cfg(test)]
 mod tests;
@@ -22,6 +22,11 @@ enum Stage {
 }
 
 enum Event {
+    Heartbeat(SyncSender<()>),
+    RestoreLive {
+        user_wake: bool,
+        ack: SyncSender<()>,
+    },
     Prepare {
         stage: Stage,
         reply: SyncSender<Option<Barrier>>,
@@ -32,11 +37,17 @@ enum Event {
     Close,
 }
 
+struct Restoring {
+    end: Instant,
+    user_wake: bool,
+    ack: Option<SyncSender<()>>,
+}
+
 pub struct Client {
     events: Receiver<Event>,
     input: SyncSender<()>,
     last_input: Instant,
-    restoring: Option<(Instant, bool)>,
+    restoring: Option<Restoring>,
 }
 
 impl Client {
@@ -97,8 +108,23 @@ impl Client {
                     let _ = reply.send(barrier);
                     return Ok(true);
                 }
+                Ok(Event::Heartbeat(ack)) => {
+                    let _ = ack.send(());
+                    return Ok(true);
+                }
+                Ok(Event::RestoreLive { user_wake, ack }) => {
+                    this.restoring = Some(Restoring {
+                        end: Instant::now() + Duration::from_secs(30),
+                        user_wake,
+                        ack: Some(ack),
+                    });
+                }
                 Ok(Event::Restore { user_wake }) => {
-                    this.restoring = Some((Instant::now() + Duration::from_secs(5), user_wake))
+                    this.restoring = Some(Restoring {
+                        end: Instant::now() + Duration::from_secs(5),
+                        user_wake,
+                        ack: None,
+                    });
                 }
                 Err(mpsc::TryRecvError::Empty) => return Ok(true),
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -106,17 +132,28 @@ impl Client {
                 }
             }
         }
-        let (end, user_wake) = this.restoring.expect("terminal event");
-        if !host.inhibited() {
-            *client = None;
-        } else if Instant::now() >= end {
-            return Err("Display or neutral controls unavailable after power trial".into());
-        } else if ready && neutral() {
-            if user_wake {
+        let restore = this.restoring.as_ref().expect("terminal event");
+        if host.inhibited() || restore.ack.is_some() {
+            if Instant::now() >= restore.end {
+                return Err("Display or neutral controls unavailable after power trial".into());
+            }
+            if !ready || !neutral() {
+                return Ok(true);
+            }
+        }
+        if host.inhibited() {
+            if restore.user_wake {
                 host.wake_doze();
+                if host.inhibited() {
+                    return Err("Cannot rearm Power while playback is inhibited".into());
+                }
             } else {
                 host.restore();
             }
+        }
+        if let Some(ack) = this.restoring.take().and_then(|restore| restore.ack) {
+            let _ = ack.send(());
+        } else {
             *client = None;
         }
         Ok(true)
@@ -129,6 +166,9 @@ fn run(
     notify: impl Fn(Event) -> Option<()>,
 ) -> Option<()> {
     let arm = exchange(&mut stream, b"{\"v\":1,\"op\":\"hello\"}\n", IO)?;
+    if arm.get("op")? == "watch-live" {
+        return live(&mut stream, notify);
+    }
     if arm.get("op")? == "watch" {
         return button(&mut stream, notify);
     }
@@ -158,7 +198,7 @@ fn run(
     let stage = Stage::Sleep {
         idle_since: (reason == "idle").then_some(since),
     };
-    checkpoint(&mut stream, stage, &notify)?;
+    checkpoint(&mut stream, stage, &notify, 1, false)?;
     notify(Event::Restore { user_wake: false })
 }
 
@@ -176,13 +216,56 @@ fn button(stream: &mut UnixStream, notify: impl Fn(Event) -> Option<()>) -> Opti
         "doze" => (),
         _ => return None,
     }
-    let response = match checkpoint(stream, Stage::Warm, &notify)? {
-        Response::Deepen => checkpoint(stream, Stage::Deep, &notify)?,
+    let response = match checkpoint(stream, Stage::Warm, &notify, 1, false)? {
+        Response::Deepen => checkpoint(stream, Stage::Deep, &notify, 1, false)?,
         response => response,
     };
     notify(Event::Restore {
         user_wake: matches!(response, Response::Wake),
     })
+}
+
+// Re-arm only after the SDL thread has finished restoring input. A live
+// heartbeat proves that thread is responsive, not just the socket worker.
+fn live(stream: &mut UnixStream, notify: impl Fn(Event) -> Option<()>) -> Option<()> {
+    for id in 1..=u64::MAX {
+        if wait_live(stream, &notify, id, "listening")?.get("op")? != "doze" {
+            return None;
+        }
+        let response = match checkpoint(stream, Stage::Warm, &notify, id, true)? {
+            Response::Deepen => checkpoint(stream, Stage::Deep, &notify, id, true)?,
+            response => response,
+        };
+        let (ack, restored) = mpsc::sync_channel(1);
+        notify(Event::RestoreLive {
+            user_wake: matches!(response, Response::Wake),
+            ack,
+        })?;
+        restored.recv_timeout(Duration::from_secs(33)).ok()?;
+    }
+    None
+}
+
+fn wait_live(
+    stream: &mut UnixStream,
+    notify: &impl Fn(Event) -> Option<()>,
+    id: u64,
+    mut op: &str,
+) -> Option<serde_json::Value> {
+    loop {
+        let line = format!("{{\"v\":1,\"op\":\"{op}\",\"id\":{id}}}\n");
+        let response = exchange(stream, line.as_bytes(), Duration::from_secs(45))?;
+        if response.get("id")?.as_u64()? != id {
+            return None;
+        }
+        if response.get("op")? != "heartbeat" {
+            return Some(response);
+        }
+        let (ack, alive) = mpsc::sync_channel(1);
+        notify(Event::Heartbeat(ack))?;
+        alive.recv_timeout(Duration::from_secs(5)).ok()?;
+        op = "listening";
+    }
 }
 
 enum Response {
@@ -195,6 +278,8 @@ fn checkpoint(
     stream: &mut UnixStream,
     stage: Stage,
     notify: &impl Fn(Event) -> Option<()>,
+    id: u64,
+    live: bool,
 ) -> Option<Response> {
     // Leave time for the second barrier and recovery before the independent
     // ten-second backlight guard. No timeout can authorize automatic play.
@@ -213,9 +298,13 @@ fn checkpoint(
     } else {
         outcome
     };
-    let line = format!("{{\"v\":1,\"op\":\"{op}\",\"id\":1}}\n");
-    let response = exchange(stream, line.as_bytes(), timeout)?;
-    if response.get("id")?.as_u64()? != 1 {
+    let line = format!("{{\"v\":1,\"op\":\"{op}\",\"id\":{id}}}\n");
+    let response = if live && ok && matches!(stage, Stage::Deep) {
+        wait_live(stream, notify, id, op)?
+    } else {
+        exchange(stream, line.as_bytes(), timeout)?
+    };
+    if response.get("id")?.as_u64()? != id {
         return None;
     }
     match response.get("op")?.as_str()? {

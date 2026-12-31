@@ -86,6 +86,41 @@ fn button_trial_requires_quiet_before_deepening_and_allows_early_wake() {
 }
 
 #[test]
+fn live_power_keeps_the_same_session_across_standby_and_quick_wake() {
+    let (stream, mut server) = UnixStream::pair().unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut client = Some(
+        Client::start(stream, move || {
+            let _ = wake.send(());
+        })
+        .unwrap(),
+    );
+    let mut host = Session::new(
+        Application::new(Platform::Rg40xxV, Menu::default()),
+        (640, 480),
+        None,
+        |_| unreachable!(),
+    );
+    server.set_read_timeout(Some(IO)).unwrap();
+    for (index, line) in include_str!("../../tests/fixtures/power-live-v1.jsonl")
+        .split_inclusive('\n')
+        .enumerate()
+    {
+        if index % 2 == 0 {
+            assert_eq!(read(&server), line);
+        } else {
+            server.write_all(line.as_bytes()).unwrap();
+            if index > 1 {
+                wakes.recv_timeout(IO).unwrap();
+                assert!(Client::service(&mut client, &mut host, true, || true).unwrap());
+                assert_eq!(host.inhibited(), matches!(index, 5 | 7 | 9 | 13));
+            }
+        }
+    }
+    assert!(client.is_some());
+}
+
+#[test]
 fn failed_doze_never_allows_wake_or_a_second_stage() {
     for op in ["wake", "prepare", "cancel"] {
         let (stream, mut server) = UnixStream::pair().unwrap();
@@ -204,6 +239,36 @@ fn idle_loses_to_a_new_press_even_after_the_timer_fires() {
 }
 
 #[test]
+fn cancelled_busy_live_cycle_rearms_only_when_ready_and_neutral() {
+    let (tx, events) = mpsc::sync_channel(1);
+    let (input, _activity) = mpsc::sync_channel(1);
+    let mut client = Some(Client {
+        events,
+        input,
+        last_input: Instant::now(),
+        restoring: None,
+    });
+    let mut host = Session::new(
+        Application::new(Platform::Rg40xxV, Menu::default()),
+        (640, 480),
+        None,
+        |_| unreachable!(),
+    );
+    let (ack, restored) = mpsc::sync_channel(1);
+    tx.send(Event::RestoreLive {
+        user_wake: false,
+        ack,
+    })
+    .unwrap();
+    for (ready, neutral) in [(false, true), (true, false)] {
+        assert!(Client::service(&mut client, &mut host, ready, || neutral).unwrap());
+        assert_eq!(restored.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+    assert!(Client::service(&mut client, &mut host, true, || true).unwrap());
+    assert_eq!(restored.try_recv(), Ok(()));
+}
+
+#[test]
 fn missing_controller_on_restore_fails_closed_instead_of_waiting_forever() {
     let (_tx, events) = mpsc::sync_channel(2);
     let (input, _activity) = mpsc::sync_channel(1);
@@ -211,7 +276,11 @@ fn missing_controller_on_restore_fails_closed_instead_of_waiting_forever() {
         events,
         input,
         last_input: Instant::now(),
-        restoring: Some((Instant::now(), false)),
+        restoring: Some(Restoring {
+            end: Instant::now(),
+            user_wake: false,
+            ack: None,
+        }),
     });
     let mut host = Session::new(
         Application::new(Platform::Rg40xxV, Menu::default()),

@@ -373,6 +373,13 @@ running play. A manual pause survives. Timeout, failure or cancellation
 never grants automatic resume. The supervisor can also disarm an unused
 watch with `done`. This protocol grants no kernel power authority.
 
+For [interactive trials](../apps/retroflux-handheld/tests/fixtures/power-live-v1.jsonl),
+`watch-live` keeps the same session across Power cycles. After the second
+checkpoint, stay paused until another tap, not a timer. A heartbeat while
+playing or waiting for wake requires an SDL thread acknowledgement. After
+restore the client sends `listening` with the next ticket only when input
+is ready. This is backlight-off standby, **not kernel suspend**.
+
 ### Probe a fullscreen device without a library
 
 Run the device build with its bundled `Cores/` beside it. Turn down the volume
