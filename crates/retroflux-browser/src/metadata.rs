@@ -69,8 +69,10 @@ impl Page {
     // Poll-only embedders may not send another layout after a failure.
     // Replay only the exact physical paths still in the current page.
     fn retry_games(&self, paths: &[PathBuf]) -> Vec<Game> {
-        let Listing::Ready(entries) = &self.listing else {
-            return vec![];
+        let entries: &mut dyn Iterator<Item = &Entry> = match &self.listing {
+            Listing::Ready(entries) => &mut entries.iter(),
+            Listing::Window(window) => &mut window.rows.values(),
+            _ => return vec![],
         };
         if paths.is_empty() {
             return vec![];
@@ -90,9 +92,7 @@ impl Page {
     }
 
     fn metadata_games(&self, window: Window<'_>) -> (Vec<&Game>, usize) {
-        let Listing::Ready(entries) = &self.listing else {
-            return (vec![], 0);
-        };
+        let entries = &self.listing;
         let indices = match window {
             Window::Library(indices) => indices,
             // A scoped request from a folder doesn't authorize its neighbours.
@@ -285,6 +285,10 @@ impl Browser {
                 .iter()
                 .filter_map(|change| change.descriptions.as_ref()),
         );
+        #[cfg(feature = "sqlite-catalog")]
+        if changes.iter().any(|change| change.descriptions.is_some()) {
+            self.refresh_indexed();
+        }
         for change in changes {
             if change.artwork {
                 self.artwork.invalidate(&change.path);
@@ -317,12 +321,15 @@ impl Browser {
         }
         for page in self.parents.iter_mut().chain([&mut self.page]) {
             link(&mut page.location);
-            if let Listing::Ready(entries) = &mut page.listing {
-                for entry in entries {
-                    match entry {
-                        Entry::Game(game) => merge(game),
-                        Entry::Folder(location) => link(location),
-                    }
+            let entries: &mut dyn Iterator<Item = &mut Entry> = match &mut page.listing {
+                Listing::Ready(entries) => &mut entries.iter_mut(),
+                Listing::Window(window) => &mut window.rows.values_mut(),
+                _ => continue,
+            };
+            for entry in entries {
+                match entry {
+                    Entry::Game(game) => merge(game),
+                    Entry::Folder(location) => link(location),
                 }
             }
         }

@@ -12,22 +12,20 @@ use super::super::browser_view::{entry_name, location_name, rating};
 use super::super::{Message, SYSTEMS, demo_name};
 
 pub(super) enum Page<'a> {
-    Library(&'a Browser, &'a [Entry]),
+    Library(&'a Browser, &'a Listing),
     Demo(Option<usize>, &'a HashSet<(usize, usize)>),
 }
 
 impl<'a> Page<'a> {
     pub fn library(browser: &'a Browser) -> Option<Self> {
-        let Listing::Ready(entries) = browser.listing() else {
-            return None;
-        };
-        (browser.details().is_none() && browser.notice().is_none() && !entries.is_empty())
+        let entries = browser.listing();
+        (browser.details().is_none() && browser.notice().is_none() && entries.count()? > 0)
             .then_some(Self::Library(browser, entries))
     }
 
     pub fn len(&self) -> usize {
         match self {
-            Self::Library(_, entries) => entries.len(),
+            Self::Library(_, entries) => entries.count().unwrap(),
             Self::Demo(None, _) => SYSTEMS.len(),
             Self::Demo(Some(_), _) => super::super::demo::GAME_COUNT,
         }
@@ -45,7 +43,7 @@ impl<'a> Page<'a> {
         let (id, theme, name, collection) = match self {
             Self::Library(browser, entries) => {
                 let location = if systems {
-                    let Entry::Folder(place) = &entries[index] else {
+                    let Some(Entry::Folder(place)) = entries.get(index) else {
                         unreachable!("library root contains only systems and shortcuts")
                     };
                     place
@@ -110,7 +108,7 @@ impl<'a> Page<'a> {
 
     pub fn name(&self, index: usize) -> Cow<'_, str> {
         match self {
-            Self::Library(_, entries) => entry_name(&entries[index]).into(),
+            Self::Library(_, entries) => entries.get(index).map_or("…", entry_name).into(),
             Self::Demo(None, _) => SYSTEMS[index].1.into(),
             Self::Demo(Some(_), _) => demo_name(index).into(),
         }
@@ -118,6 +116,7 @@ impl<'a> Page<'a> {
 
     pub fn action(&self, index: usize) -> Message {
         match self {
+            Self::Library(_, entries) if entries.get(index).is_none() => Message::PendingRow,
             Self::Library(..) => Message::Browse(index),
             Self::Demo(None, _) => Message::Open(index),
             Self::Demo(Some(system), _) => Message::Favorite(*system, index),
@@ -125,12 +124,12 @@ impl<'a> Page<'a> {
     }
 
     pub fn folder(&self, index: usize) -> bool {
-        matches!(self, Self::Library(_, entries) if matches!(entries[index], Entry::Folder(_)))
+        matches!(self, Self::Library(_, entries) if matches!(entries.get(index), Some(Entry::Folder(_))))
     }
 
     pub fn favorite(&self, index: usize) -> Option<bool> {
         match self {
-            Self::Library(_, entries) => match &entries[index] {
+            Self::Library(_, entries) => match entries.get(index)? {
                 Entry::Game(game) => Some(game.is_favorite()),
                 Entry::Folder(Location::Folder(folder)) if !self.systems() => {
                     Some(folder.metadata.is_favorite())
@@ -146,7 +145,7 @@ impl<'a> Page<'a> {
         let Self::Library(_, entries) = self else {
             return None;
         };
-        match &entries[index] {
+        match entries.get(index)? {
             Entry::Game(game) => game.media(kind),
             Entry::Folder(Location::Folder(folder)) if !self.systems() => folder.media(kind),
             _ => None,
@@ -157,7 +156,7 @@ impl<'a> Page<'a> {
         let Self::Library(_, entries) = self else {
             return None;
         };
-        match &entries[index] {
+        match entries.get(index)? {
             Entry::Game(g) => Some((&g.path, &g.system, &g.metadata)),
             Entry::Folder(Location::Folder(f)) => Some((&f.path, &f.system, &f.metadata)),
             _ => None,

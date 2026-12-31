@@ -564,6 +564,7 @@ Unix registry across hosts rather than copying platform launch rules.
 The [opt-in working catalog](library-catalog.md) keeps this layout and
 separates inventory from metadata. The [database design](catalog-schema.md)
 describes the [SQLite-only All Games worker](library-catalog.md#use-the-virtual-all-games-worker).
+Both menus can [opt into indexed navigation](library-catalog.md#browse-the-index-in-either-menu).
 The private database is not part of the portable library. Try `mise run library:catalog -- 1000` for
 a disposable import, edit, flush and reopen comparison. For a full offline
 download through publication and close, compare

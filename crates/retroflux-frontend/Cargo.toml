@@ -7,6 +7,7 @@ publish.workspace = true
 
 [features]
 default = ["gpu"]
+sqlite-catalog = ["retroflux-browser/sqlite-catalog"]
 playback = ["dep:retroflux-audio", "dep:retroflux-libretro", "dep:retroflux-player"]
 device-audio = ["playback", "theme-sounds"]
 gles = ["playback", "retroflux-libretro/gles", "retroflux-video/gles"]

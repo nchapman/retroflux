@@ -4,7 +4,7 @@ use super::{
     CleanRow, Icon, ListState, Message, Movement, Screen, appearance, checked, swipe_list,
 };
 use crate::emulators::{Candidate, Resolver};
-use retroflux_browser::{Browser, Entry, Listing, Location};
+use retroflux_browser::{Browser, Entry, Location};
 use retroflux_library::Game;
 use retroflux_ui::clean::PanelRow;
 
@@ -25,10 +25,7 @@ enum Page {
 
 impl Panel {
     pub fn open(browser: &Browser, resolver: &Resolver) -> Option<Self> {
-        let Listing::Ready(entries) = browser.listing() else {
-            return None;
-        };
-        let game = match entries.get(browser.index())? {
+        let game = match browser.listing().get(browser.index())? {
             Entry::Game(game) => game,
             Entry::Folder(Location::Folder(folder)) => folder.linked_game.as_deref()?,
             _ => return None,

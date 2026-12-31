@@ -248,6 +248,11 @@ impl Catalog {
         Ok(())
     }
 
+    /// ROM root, using the original spelling supplied by the caller.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn data_dir(&self) -> &Path {
         &self.data
     }

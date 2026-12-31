@@ -717,6 +717,83 @@ fn grid_image_and_video_still_use_derived_folder_and_game_art() {
     }
 }
 
+#[cfg(all(feature = "sqlite-catalog", unix))]
+#[test]
+fn indexed_clean_grid_and_carousel_share_logical_targets_and_never_launch_placeholders() {
+    use crate::environment::catalog::{Mode, Policy};
+    use retroflux_browser::Listing;
+    use retroflux_library::Catalog;
+    for primary in [
+        "",
+        r#"<grid name="games"><pos>0 0</pos><size>1 1</size><itemSize>0.125 0.125</itemSize><itemScale>1</itemScale></grid>"#,
+        r#"<carousel name="games"><pos>0 0</pos><size>1 1</size><maxItemCount>3</maxItemCount><itemSize>0.2 0.2</itemSize></carousel>"#,
+    ] {
+        let dir = fixture(&format!(r#"<view name="gamelist">{primary}</view>"#));
+        let root = dir.path().join("roms");
+        let state = dir.path().join("state");
+        fs::create_dir(&state).unwrap();
+        fs::create_dir(dir.path().join("ES-DE")).unwrap();
+        fs::create_dir_all(root.join("gb")).unwrap();
+        for i in 0..200 {
+            fs::write(root.join(format!("gb/Game {i:03}.gb")), []).unwrap();
+        }
+        let catalog = Catalog::open_working(root.clone(), Default::default(), &state).unwrap();
+        let policy = Policy::new(Mode::RequestLaunch, []);
+        catalog.index_all_games(policy.extensions()).unwrap();
+        let mut menu = Menu::indexed(catalog.clone(), dir.path().into(), &policy).unwrap();
+        if !primary.is_empty() {
+            menu.set_theme(dir.path(), Settings::default()).unwrap();
+        }
+        let mut ui = crate::ui::new();
+        settle(&mut menu, &mut ui);
+        menu.apply(Message::Browse(1));
+        let frame = settle(&mut menu, &mut ui);
+        assert_eq!(frame.confirm(), Some(&Message::Browse(0)));
+        let listing = menu.browser.as_ref().unwrap().listing();
+        assert!(matches!(listing, Listing::Window(_)));
+        assert!(listing.get(100).is_none());
+        assert!(menu.visible_rows.iter().all(|&i| listing.get(i).is_some()));
+        if primary.contains("carousel") {
+            assert!(menu.visible_rows.contains(&199));
+        } else if primary.contains("grid") {
+            assert!(menu.visible_rows.contains(&40));
+        }
+        assert!(menu.navigate(Movement::List(Navigation::Last), false));
+        let pending = if !primary.contains("carousel") {
+            assert!(!menu.playable());
+            assert!(menu.apply(Message::Browse(199)).is_none());
+            menu.layout(&mut ui, viewport()).confirm().copied()
+        } else {
+            None
+        };
+        let frame = settle(&mut menu, &mut ui);
+        if let Some(pending) = pending {
+            assert!(
+                menu.apply(pending).is_none(),
+                "a placeholder must stay inert after the row arrives"
+            );
+        }
+        assert_eq!(frame.confirm(), Some(&Message::Browse(199)));
+        assert!(menu.playable());
+        assert_eq!(
+            menu.apply(*frame.confirm().unwrap()).unwrap().path,
+            root.join("gb/Game 199.gb")
+        );
+        menu.apply(Message::Details);
+        settle(&mut menu, &mut ui);
+        assert_eq!(
+            menu.browser.as_ref().unwrap().details().unwrap().name,
+            "Game 199"
+        );
+        menu.apply(Message::Back);
+        menu.apply(Message::Back);
+        assert_eq!(
+            settle(&mut menu, &mut ui).confirm(),
+            Some(&Message::Browse(1))
+        );
+    }
+}
+
 #[test]
 fn metadata_rows_follow_clipped_primary_geometry_not_stacking_order() {
     for (primary, expected) in [

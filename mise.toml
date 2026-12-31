@@ -278,7 +278,7 @@ run = [
     { task = "xml:check" },
     "cargo test --locked --release -p retroflux-library -p retroflux-metadata -p retroflux-browser -p retroflux-frontend",
     "cargo test --locked --release -p retroflux-library --example library_bench",
-    "cargo test --locked --release -p retroflux-library -p retroflux-metadata -p retroflux-browser --features sqlite-catalog --lib --example catalog_bench",
+    "cargo test --locked --release -p retroflux-library -p retroflux-metadata -p retroflux-browser -p retroflux-frontend --features sqlite-catalog --lib --example catalog_bench",
     "cargo test --locked --release -p retroflux-metadata --features metadata-bench --lib --example metadata_bench client::",
 ]
 

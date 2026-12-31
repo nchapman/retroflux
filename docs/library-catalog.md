@@ -26,12 +26,11 @@ XML and collection import publish complete revisions. They don't run as a
 side effect of scrolling, opening a folder, changing sort or pressing Back.
 The physical files still matter at import, launch, media read and export.
 The [virtual All Games reader](#use-the-virtual-all-games-worker) implements
-this boundary. Other views and the current player don't yet use it.
-
-The [browser](../crates/retroflux-browser/src/lib.rs) currently waits for a
-`Vec<Entry>` before either menu can display one game. [Clean](../crates/retroflux-frontend/src/menu/browser_view.rs)
-and [themed views](../crates/retroflux-frontend/src/menu/theme/data.rs) already
-know which rows they draw. Move that boundary back to the query:
+this boundary. [Clean](../crates/retroflux-frontend/src/menu/browser_view.rs)
+and [themed views](../crates/retroflux-frontend/src/menu/theme/data.rs) now
+share an [opt-in indexed browser](#browse-the-index-in-either-menu). Other
+pages, including temporary sorts and searches, still wait for a full
+`Vec<Entry>`. The design goals for the remaining work:
 
 - A list has an order, revision, length and selected identity. The layout
   requests a range, not every `Game`. Give it titles and card fields first;
@@ -82,17 +81,68 @@ it cannot exclude other applications editing the portable files.
   for another batch. Neither artwork dispatch nor text-only completion
   precedes acknowledgement. The caller still owns final handoff, including
   activity.
-- This is **not enabled in either menu**. The remaining adoption gate below
+- Shipped hosts **do not opt in**. The remaining adoption gate below
   includes host shutdown and storage-loss fencing, timed activity checkpoints,
   more device workloads and power-loss tests.
   The prototype loads one system's metadata at a time for existing collection
   and search logic. It doesn't yet accelerate these reads with SQL indexes.
 
+### Browse the index in either menu
+
+Enable `sqlite-catalog` in `retroflux-frontend`. Use the same
+[policy](../crates/retroflux-frontend/src/environment/catalog.rs) for index
+maintenance and [menu construction](../crates/retroflux-frontend/src/menu.rs):
+
+1. On a worker, open a working catalog and call
+   `catalog.index_all_games(policy.extensions())`.
+2. Pass `Menu::indexed(catalog.clone(), storage, &policy)?` to the ordinary
+   layout, navigation and polling loop. Keep the owner for publication.
+   Clean, grid, text list and wrapped carousel use the same logical offsets.
+   The feature alone doesn't change `Menu::catalog` or any host.
+3. Maintain the index explicitly. Retry reopens the published view, not the
+   ROM tree. A missing or incompatible index fails closed. Use the shutdown
+   and flush protocol above; this API does not own the host lifecycle.
+
+For a UI-independent embedder, use
+[`Browser::indexed`](../crates/retroflux-browser/src/indexed.rs).
+`Listing::count()` includes nonresident rows. Draw `Listing::get(index)`
+when present, otherwise an inert placeholder. Report visible logical indices
+with `request_rows` after layout, including wrapped tiles. Keep polling while
+loading. `Update::Rows` fills gaps without changing offsets. `Update::Listing`
+can change identities: discard old targets. A missing row cannot be opened;
+the host must still validate the actual file and authorize launch.
+
+The worker resolves cards to full games for visible rows and a halo of up to
+16 on each side, so previews, media, actions and metadata use ordinary game
+snapshots. This costs more than the card-only measurements below. In-session
+restoration seeks by system and path. Cold history restoration streams paths
+once to match the existing opaque key without saving filenames. Title jumps
+scan initials from the cursor, not full game records. Theme counts use SQL;
+explicit media overrides can still probe files across the collection.
+
+Run a synthetic 2,000-game input-to-settled-layout probe (includes worker
+delivery and local history, excludes index construction and rasterization):
+
+```sh
+cargo run --locked --release -p retroflux-frontend --no-default-features --features sqlite-catalog --example theme_bench -- --indexed --clean
+```
+
+Replace `--clean` with a trusted theme directory to exercise its primary.
+On the Brick's synchronous SD mount, one release run at 640×480 gave:
+
+| Menu | First settled layout | Scroll median / p95 | Jump median / p95 |
+|---|---:|---:|---:|
+| Clean | 52.69 ms | 12.97 / 15.81 ms | 16.67 / 18.46 ms |
+| Four-column grid | 59.53 ms | 12.50 / 14.82 ms | 16.47 / 17.79 ms |
+
+Each run took 100 downward steps then alternated between the ends 100 times,
+waiting for pending work including history writes after each input. The
+fixture has **no artwork**. These are not frame times or image-loading costs.
+
 ### Use the virtual All Games worker
 
-Enable `sqlite-catalog` in `retroflux-browser`. Use clones of a single working
-catalog. This new worker doesn't replace the normal browser's navigation,
-history, artwork or startup policy.
+Enable `sqlite-catalog` in `retroflux-browser`. For card-only consumers that
+don't need browser navigation, use the same worker directly:
 
 1. **Maintain separately.** Call `catalog.index_all_games(extensions)` on a
    maintenance worker for the initial build, a changed filter or a full

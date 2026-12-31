@@ -33,6 +33,8 @@ mod history;
 use history::History;
 
 #[cfg(feature = "sqlite-catalog")]
+mod indexed;
+#[cfg(feature = "sqlite-catalog")]
 pub mod virtual_list;
 
 #[cfg(test)]
@@ -43,6 +45,8 @@ mod tests;
 pub enum Update {
     Listing,
     Artwork,
+    /// More rows arrived in the same logical order.
+    Rows,
     /// Descriptive fields and possibly media changed without moving rows.
     Metadata,
 }
@@ -174,7 +178,37 @@ pub enum Listing {
     Queued,
     Reading,
     Ready(Vec<Entry>),
+    /// Logical offsets are stable; only the requested rows are resident.
+    Window(Window),
     Failed(io::ErrorKind),
+}
+
+#[derive(Debug)]
+pub struct Window {
+    total: usize,
+    rows: std::collections::BTreeMap<usize, Entry>,
+    #[cfg(feature = "sqlite-catalog")]
+    revision: i64,
+}
+
+impl Listing {
+    /// Logical length, including unloaded rows. None while reading or failed.
+    pub fn count(&self) -> Option<usize> {
+        match self {
+            Self::Ready(entries) => Some(entries.len()),
+            Self::Window(window) => Some(window.total),
+            _ => None,
+        }
+    }
+
+    /// Look up a resident row by logical index, never by cache offset.
+    pub fn get(&self, index: usize) -> Option<&Entry> {
+        match self {
+            Self::Ready(entries) => entries.get(index),
+            Self::Window(window) => window.rows.get(&index),
+            _ => None,
+        }
+    }
 }
 
 struct Page {
@@ -205,10 +239,7 @@ impl Page {
     }
 
     fn selected(&self) -> Option<&Entry> {
-        let Listing::Ready(entries) = &self.listing else {
-            return None;
-        };
-        entries.get(self.index)
+        self.listing.get(self.index)
     }
 
     fn refresh_folder(&mut self, saved: &Folder) {
@@ -241,6 +272,16 @@ impl Page {
             && link.path == game.path
         {
             apply_activity(link, game);
+        }
+        if let Listing::Window(window) = &mut self.listing {
+            for entry in window.rows.values_mut() {
+                if let Entry::Game(row) = entry
+                    && row.path == game.path
+                {
+                    apply_activity(row, game);
+                }
+            }
+            return;
         }
         let Listing::Ready(entries) = &mut self.listing else {
             return;
@@ -304,6 +345,8 @@ pub struct Browser {
     page: Page,
     details: Option<Game>,
     pending: Option<Receiver<ReadResult>>,
+    #[cfg(feature = "sqlite-catalog")]
+    indexed: Option<indexed::Indexed>,
     base: PathBuf,
     root: PathBuf,
     extensions: Arc<[String]>,
@@ -340,12 +383,18 @@ impl Browser {
         extensions: &[&str],
         options: ListingOptions,
     ) -> Self {
+        Self::with_catalog(Catalog::new(root, options), local_base, extensions)
+    }
+
+    fn with_catalog(catalog: Catalog, local_base: PathBuf, extensions: &[&str]) -> Self {
         Self {
             parents: vec![],
             cursors: Default::default(),
             page: Page::new(Location::Root),
-            catalog: Catalog::new(root.clone(), options),
-            root,
+            root: catalog.root().to_owned(),
+            catalog,
+            #[cfg(feature = "sqlite-catalog")]
+            indexed: None,
             details: None,
             pending: None,
             base: local_base,
@@ -378,6 +427,10 @@ impl Browser {
 
     /// Whether discovery, artwork or a requested metadata lookup needs more updates.
     pub fn loading(&self) -> bool {
+        #[cfg(feature = "sqlite-catalog")]
+        if self.indexed_loading() {
+            return true;
+        }
         self.artwork.pending()
             || self.metadata.pending()
             || matches!(self.page.listing, Listing::Queued | Listing::Reading)
@@ -413,6 +466,10 @@ impl Browser {
                 self.notice = Some(saves::failure(done.action));
             }
             return Some(Update::Listing);
+        }
+        #[cfg(feature = "sqlite-catalog")]
+        if let Some(update) = self.poll_indexed() {
+            return Some(update);
         }
         if let Some(update) = self.poll_metadata() {
             return Some(update);
@@ -468,6 +525,10 @@ impl Browser {
                 .as_ref()
                 .is_some_and(|s| s.affects(&self.page.location))
             {
+                return false;
+            }
+            #[cfg(feature = "sqlite-catalog")]
+            if self.start_indexed() {
                 return false;
             }
             let (tx, rx) = mpsc::channel();
@@ -534,12 +595,30 @@ impl Browser {
         }
     }
 
+    /// Request visible logical rows, including wrapped carousel tiles. Safe
+    /// to repeat every frame. Fully resident pages need no extra work.
+    pub fn request_rows(&mut self, indices: &[usize]) {
+        #[cfg(feature = "sqlite-catalog")]
+        self.prefetch(indices);
+        #[cfg(not(feature = "sqlite-catalog"))]
+        let _ = indices;
+    }
+
+    /// Request an asynchronous title jump on a windowed page.
+    pub fn window_group(&mut self, forward: bool) -> bool {
+        #[cfg(feature = "sqlite-catalog")]
+        return self.seek_group(forward);
+        #[cfg(not(feature = "sqlite-catalog"))]
+        {
+            let _ = forward;
+            false
+        }
+    }
+
     /// Change the logical selection without opening a game or folder. Returns
     /// true only if the index changed. Invalid rows and details mode are ignored.
     pub fn select(&mut self, index: usize) -> bool {
-        if self.details.is_some()
-            || !matches!(&self.page.listing, Listing::Ready(entries) if index < entries.len())
-        {
+        if self.details.is_some() || index >= self.page.listing.count().unwrap_or_default() {
             return false;
         }
         self.notice = None;
@@ -547,7 +626,11 @@ impl Browser {
             return false;
         }
         self.page.index = index;
-        self.remember();
+        #[cfg(feature = "sqlite-catalog")]
+        self.moved();
+        if self.page.selected().is_some() {
+            self.remember();
+        }
         true
     }
 
@@ -555,11 +638,8 @@ impl Browser {
     /// Otherwise enter the folder or show game details. Invalid rows return `None`.
     /// The caller, not the browser, is responsible for permission to play.
     pub fn open(&mut self, index: usize, play: bool) -> Option<Game> {
-        let Listing::Ready(entries) = &self.page.listing else {
-            return None;
-        };
         self.notice = None;
-        let entry = entries.get(index)?;
+        let entry = self.page.listing.get(index)?;
         self.page.index = index;
         let launch = entry.play_target().filter(|_| play).cloned();
         if launch.is_none() {
@@ -568,6 +648,8 @@ impl Browser {
                 Entry::Folder(location) => self.enter(location.clone()),
             }
         }
+        #[cfg(feature = "sqlite-catalog")]
+        self.moved();
         self.remember();
         launch
     }
@@ -575,7 +657,11 @@ impl Browser {
     /// Queue a fresh read of the current page, resetting its index. Reloading
     /// the root also reloads preferences and restores the saved position.
     pub fn reload(&mut self) {
-        self.catalog.invalidate();
+        // Index maintenance is an explicit owner operation. Invalidating a
+        // shared working session here would fence its own published order.
+        if !self.catalog.defers_publication() {
+            self.catalog.invalidate();
+        }
         self.artwork.clear();
         self.revision = self.revision.wrapping_add(1);
         if let Some(key) = self.page.location.cursor_key() {
@@ -747,6 +833,8 @@ impl Browser {
             self.page.refresh_folder(folder);
         }
         self.page.refresh_game(&game, action);
+        #[cfg(feature = "sqlite-catalog")]
+        self.refresh_indexed();
     }
 
     // Keep the committed snapshot in its original slot while a later toggle
@@ -842,18 +930,15 @@ impl Browser {
     /// is false. Invalid or oversized images count as missing.
     pub fn artwork(&mut self, visible: bool) -> Option<Image> {
         if visible
-            && let Listing::Ready(entries) = &self.page.listing
+            && let Some(count) = self.page.listing.count()
             && let Some(Entry::Game(game)) = self.page.selected()
         {
             let index = self.page.index;
-            let neighbours = [
-                (index + 1) % entries.len(),
-                (index + entries.len() - 1) % entries.len(),
-            ];
+            let neighbours = [(index + 1) % count, (index + count - 1) % count];
             self.artwork.select(
                 game,
-                neighbours.map(|i| match &entries[i] {
-                    Entry::Game(game) if i != index => Some(game),
+                neighbours.map(|i| match self.page.listing.get(i) {
+                    Some(Entry::Game(game)) if i != index => Some(game),
                     _ => None,
                 }),
             );

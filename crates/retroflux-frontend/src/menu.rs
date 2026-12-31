@@ -77,6 +77,8 @@ pub enum AppSetting {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Message {
+    /// Inert even if the row arrives between pointer down and release.
+    PendingRow,
     Browse(usize),
     Retry,
     Open(usize),
@@ -211,9 +213,7 @@ fn metadata_visible(browser: &Browser, rows: &[usize], paths: &[PathBuf]) -> boo
     {
         return true;
     }
-    let retroflux_browser::Listing::Ready(entries) = browser.listing() else {
-        return false;
-    };
+    let entries = browser.listing();
     rows.iter().copied().chain([browser.index()]).any(|i| {
         matches!(entries.get(i), Some(retroflux_browser::Entry::Game(game)) if paths.contains(&game.path))
     })
@@ -255,6 +255,29 @@ impl Menu {
             policy.mode == Mode::RequestLaunch,
             &policy.extensions,
         )
+    }
+
+    /// Browse a caller-owned working session with a prebuilt All Games index.
+    /// Build with policy.extensions() off the UI thread. Keep the owner alive
+    /// through shutdown and flush after stopping producers, before handoff.
+    #[cfg(feature = "sqlite-catalog")]
+    pub fn indexed(
+        catalog: retroflux_library::Catalog,
+        storage: PathBuf,
+        policy: &Policy<'_>,
+    ) -> std::io::Result<Self> {
+        let library = Library {
+            root: catalog.root().to_owned(),
+            options: retroflux_library::ListingOptions {
+                data_dir: Some(catalog.data_dir().to_owned()),
+            },
+        };
+        Ok(Self {
+            storage: Some(appearance::Storage::new(&library, &storage)),
+            browser: Some(Browser::indexed(catalog, storage, policy.extensions())?),
+            play: policy.mode == Mode::RequestLaunch,
+            ..Self::default()
+        })
     }
 
     /// Store navigation history and UI size in `storage/.retroflux`.
@@ -586,11 +609,11 @@ impl Menu {
             return false;
         }
         if let Some(browser) = &mut self.browser {
-            let retroflux_browser::Listing::Ready(entries) = browser.listing() else {
+            let Some(count) = browser.listing().count() else {
                 return false;
             };
             let cursor = self.browser_view.cursor(browser);
-            return swipe_list(cursor, entries.len(), forward)
+            return swipe_list(cursor, count, forward)
                 && browser.select(cursor.selected().unwrap());
         }
         match self.system {
@@ -912,6 +935,7 @@ impl Menu {
                         .open(browser.index(), self.play && message == Message::StartFresh);
                 }
             }
+            Message::PendingRow => (),
             Message::Browse(index) => {
                 let browser = self.browser.as_mut()?;
                 return browser.open(index, self.play);
@@ -990,6 +1014,14 @@ impl Menu {
 
     /// Lay out a browser frame, including the optional absolute theme layer.
     pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
+        let frame = self.layout_frame(ui, viewport);
+        if let Some(browser) = &mut self.browser {
+            browser.request_rows(&self.visible_rows);
+        }
+        frame
+    }
+
+    fn layout_frame(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
         self.visible_rows.clear();
         if self.picker.is_none()
             && let Some(mut theme) = self.theme.take()

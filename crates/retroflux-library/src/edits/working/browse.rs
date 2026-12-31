@@ -6,6 +6,7 @@ use rusqlite::OpenFlags;
 
 mod blocks;
 mod index;
+mod navigation;
 pub(super) use index::{dirty, retitle};
 #[cfg(all(test, unix))]
 mod tests;

@@ -71,8 +71,81 @@ fn motion(
     Ok(())
 }
 
+// Measure the actual shared navigation, not just SQL reads. Include worker
+// completion, history and artwork in settled times; don't time index building.
+#[cfg(feature = "sqlite-catalog")]
+fn indexed(
+    theme: Option<&Path>,
+    settings: ThemeSettings,
+    viewport: Viewport,
+) -> retroflux_frontend::AppResult<()> {
+    use retroflux_frontend::environment::catalog::{Mode, Policy};
+    use retroflux_library::Catalog;
+    use std::fs;
+    let home = tempfile::tempdir()?;
+    let root = home.path().join("roms");
+    let state = home.path().join("state");
+    fs::create_dir(&state)?;
+    fs::create_dir(home.path().join("ES-DE"))?;
+    fs::create_dir_all(root.join("gb"))?;
+    for i in 0..2000 {
+        fs::write(root.join(format!("gb/Game {i:04}.gb")), [])?;
+    }
+    let catalog = Catalog::open_working(root, Default::default(), &state)?;
+    let policy = Policy::new(Mode::BrowseOnly, []);
+    catalog.index_all_games(policy.extensions())?;
+    let mut menu = Menu::indexed(catalog.clone(), home.path().into(), &policy)?;
+    if let Some(path) = theme {
+        menu.set_theme(path, settings)?;
+    }
+    let mut ui = retroflux_frontend::ui::new();
+    settle(&mut menu, &mut ui, viewport);
+    let start = Instant::now();
+    menu.apply(Message::Browse(1));
+    let frame = settle(&mut menu, &mut ui, viewport);
+    assert_eq!(frame.confirm(), Some(&Message::Browse(0)));
+    println!(
+        "All Games (2000), first settled frame: {:?}",
+        start.elapsed()
+    );
+    for (name, jump) in [("scroll", false), ("jump", true)] {
+        let mut times = Vec::new();
+        for i in 0..100 {
+            let nav = if !jump {
+                Navigation::Down
+            } else if i % 2 == 0 {
+                Navigation::Last
+            } else {
+                Navigation::First
+            };
+            let start = Instant::now();
+            assert!(menu.navigate(Movement::List(nav), false));
+            let frame = settle(&mut menu, &mut ui, viewport);
+            times.push(start.elapsed());
+            if jump {
+                assert_eq!(
+                    frame.confirm(),
+                    Some(&Message::Browse(if i % 2 == 0 { 1999 } else { 0 }))
+                );
+            }
+        }
+        times.sort_unstable();
+        println!(
+            "{name}, input to settled layout: median {:?}, p95 {:?}",
+            times[50], times[95]
+        );
+    }
+    drop(menu);
+    catalog.flush_working()?;
+    Ok(())
+}
+
 fn main() -> retroflux_frontend::AppResult<()> {
     let mut args = std::env::args().skip(1);
+    #[cfg(feature = "sqlite-catalog")]
+    let mut args = args.by_ref().peekable();
+    #[cfg(feature = "sqlite-catalog")]
+    let use_index = args.next_if(|s| s == "--indexed").is_some();
     let dir = args
         .next()
         .ok_or("usage: theme_bench (THEME_DIR [VARIANT] | --clean) [WIDTH HEIGHT]")?;
@@ -91,6 +164,10 @@ fn main() -> retroflux_frontend::AppResult<()> {
     let w = args.next().map(|s| s.parse()).transpose()?.unwrap_or(640);
     let h = args.next().map(|s| s.parse()).transpose()?.unwrap_or(480);
     let viewport = Viewport::new(w, h, 480., 1.).ok_or("invalid viewport")?;
+    #[cfg(feature = "sqlite-catalog")]
+    if use_index {
+        return indexed((!stock).then_some(path), settings, viewport);
+    }
     let aspect = w as f32 / h as f32;
     let mut menu = Menu::new(None, false);
     if !stock {

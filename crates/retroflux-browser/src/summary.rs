@@ -111,6 +111,35 @@ impl Survey {
                     }
                 }
             }
+            #[cfg(feature = "sqlite-catalog")]
+            Location::AllGames if catalog.defers_publication() => {
+                let mut view = catalog.all_games_view(&extensions, 16)?;
+                if let Some(totals) = &mut summary.counts {
+                    totals.games = view.len();
+                    totals.favorites = view.favorites()?;
+                }
+                // Only explicit media overrides need physical probes. Do not
+                // rediscover eligibility or import XML to answer a binding.
+                let mut remaining = kinds.iter().collect::<Vec<_>>();
+                if !remaining.is_empty() {
+                    'screens: for first in (0..view.len()).step_by(16) {
+                        for card in view.show(first)?.to_vec() {
+                            let game = view.game(&card)?;
+                            remaining.retain(|kind| {
+                                if game.media(kind).and_then(|media| media.resolve()).is_some() {
+                                    summary.media.push((*kind).clone());
+                                    false
+                                } else {
+                                    true
+                                }
+                            });
+                            if remaining.is_empty() {
+                                break 'screens;
+                            }
+                        }
+                    }
+                }
+            }
             Location::AllGames => {
                 for root in catalog.read_root(&extensions)? {
                     let Physical::Folder(folder) = root else {

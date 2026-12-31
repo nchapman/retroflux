@@ -58,7 +58,21 @@ pub(super) fn location_key(location: &Location) -> Hash {
     }
 }
 
+pub(super) fn game_key(path: &Path) -> Hash {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"game\0");
+    hash.update(path.as_os_str().as_encoded_bytes());
+    hash.finalize()
+}
+
 impl History {
+    #[cfg(feature = "sqlite-catalog")]
+    pub(super) fn take_game_cursor(&mut self) -> Option<Hash> {
+        let key = self.restore.is_empty().then_some(self.cursor).flatten();
+        self.cancel();
+        key
+    }
+
     pub fn load(root: &Path, local: &LocalDir) -> io::Result<Self> {
         let dir = local.dir.clone();
         let navigation = local.path("library");
@@ -111,10 +125,7 @@ impl History {
             Entry::Folder(location) => location_key(location),
             Entry::Game(game) => {
                 let path = game.path.strip_prefix(&self.root).unwrap_or(&game.path);
-                let mut hash = blake3::Hasher::new();
-                hash.update(b"game\0");
-                hash.update(path.as_os_str().as_encoded_bytes());
-                hash.finalize()
+                game_key(path)
             }
         }
     }

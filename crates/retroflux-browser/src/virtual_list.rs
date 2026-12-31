@@ -1,4 +1,4 @@
-//! Opt-in, SQL-only All Games browsing. This does not change [`crate::Browser`].
+//! Opt-in, SQL-only All Games browsing. [`crate::Browser::indexed`] shares this worker.
 //!
 //! Prepare a working catalog and its index separately. Submit a [`Request`] on
 //! navigation, then call [`VirtualList::poll`] each tick while loading. Keep the
@@ -68,27 +68,70 @@ fn read(view: &mut AllGamesView, request: Request) -> io::Result<Reply> {
     })
 }
 
-struct Job {
+struct Job<Q> {
     reopen: bool,
-    request: Request,
+    request: Q,
 }
 
 /// Single-owner, nonblocking request/poll handle. Dropping it disconnects the
 /// worker without waiting. Use [`Self::shutdown`] for an explicit handoff.
-pub struct VirtualList {
-    requests: SyncSender<Job>,
-    results: Receiver<io::Result<Reply>>,
+pub struct VirtualList(Worker<Request, Reply>);
+
+pub(super) struct Worker<Q, R> {
+    requests: SyncSender<Job<Q>>,
+    results: Receiver<io::Result<R>>,
     worker: JoinHandle<()>,
     active: bool,
-    pending: Option<Job>,
+    pending: Option<Job<Q>>,
 }
 
 impl VirtualList {
     /// Start an idle worker. The first request opens the view using the indexed
     /// extension policy and `screen` size (1..=256). Open errors arrive via poll.
     pub fn new(catalog: Catalog, extensions: &[&str], screen: usize) -> io::Result<Self> {
+        Worker::new(catalog, extensions, screen, read).map(Self)
+    }
+
+    /// Replace any outstanding request, including a reply not yet polled.
+    pub fn request(&mut self, request: Request) {
+        self.0.submit(request, false);
+    }
+
+    /// Discard the old view before serving this or any superseding request.
+    /// Use after known edits or a `WouldBlock` result. Prefer restoring by
+    /// identity because offsets are meaningful only within one revision.
+    pub fn reopen(&mut self, request: Request) {
+        self.0.submit(request, true);
+    }
+
+    /// Whether the caller should keep polling.
+    pub fn loading(&self) -> bool {
+        self.0.active
+    }
+
+    /// Advance queued work and return only the latest reply, once. `None`
+    /// means idle or still loading. A missing index or mismatched extension
+    /// policy yields `NotFound`; this worker never performs maintenance.
+    pub fn poll(&mut self) -> Option<io::Result<Reply>> {
+        self.0.poll()
+    }
+
+    /// Cancel pending work and **wait** for any active read to finish and the
+    /// worker to release its catalog. Call off the UI thread before handoff.
+    pub fn shutdown(self) -> thread::Result<()> {
+        self.0.shutdown()
+    }
+}
+
+impl<Q: Send + 'static, R: Send + 'static> Worker<Q, R> {
+    pub(super) fn new(
+        catalog: Catalog,
+        extensions: &[&str],
+        screen: usize,
+        read: fn(&mut AllGamesView, Q) -> io::Result<R>,
+    ) -> io::Result<Self> {
         let extensions: Vec<String> = extensions.iter().map(|s| s.to_string()).collect();
-        let (requests, jobs) = mpsc::sync_channel::<Job>(1);
+        let (requests, jobs) = mpsc::sync_channel::<Job<Q>>(1);
         let (results_tx, results) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("retroflux-all-games".into())
@@ -120,19 +163,7 @@ impl VirtualList {
         })
     }
 
-    /// Replace any outstanding request, including a reply not yet polled.
-    pub fn request(&mut self, request: Request) {
-        self.submit(request, false);
-    }
-
-    /// Discard the old view before serving this or any superseding request.
-    /// Use after known edits or a `WouldBlock` result. Prefer restoring by
-    /// identity because offsets are meaningful only within one revision.
-    pub fn reopen(&mut self, request: Request) {
-        self.submit(request, true);
-    }
-
-    fn submit(&mut self, request: Request, reopen: bool) {
+    pub(super) fn submit(&mut self, request: Q, reopen: bool) {
         let reopen = reopen || self.pending.as_ref().is_some_and(|job| job.reopen);
         self.pending = Some(Job { reopen, request });
         if !self.active {
@@ -148,15 +179,7 @@ impl VirtualList {
         let _ = self.requests.try_send(self.pending.take().unwrap());
     }
 
-    /// Whether the caller should keep polling.
-    pub fn loading(&self) -> bool {
-        self.active
-    }
-
-    /// Advance queued work and return only the latest reply, once. `None`
-    /// means idle or still loading. A missing index or mismatched extension
-    /// policy yields `NotFound`; this worker never performs maintenance.
-    pub fn poll(&mut self) -> Option<io::Result<Reply>> {
+    pub(super) fn poll(&mut self) -> Option<io::Result<R>> {
         if !self.active {
             return None;
         }
@@ -179,9 +202,7 @@ impl VirtualList {
         Some(result)
     }
 
-    /// Cancel pending work and **wait** for any active read to finish and the
-    /// worker to release its catalog. Call off the UI thread before handoff.
-    pub fn shutdown(self) -> thread::Result<()> {
+    pub(super) fn shutdown(self) -> thread::Result<()> {
         drop(self.requests);
         drop(self.results);
         self.worker.join()
