@@ -1,113 +1,130 @@
 # Retroflux
 
-[Download v0.2.0](https://github.com/nchapman/retroflux/releases/tag/v0.2.0) · [Emulator cores](docs/releases.md#emulator-cores) · [Installation and build instructions](docs/releases.md)
+Retroflux is a Rust frontend for playing games with libretro emulator cores.
+Browse your library with a keyboard or gamepad, change settings without leaving
+a game, and resume where you left off on cores that support save states.
+You don't need RetroArch.
 
-Retroflux is a Rust frontend for libretro cores. Open a [trusted library](docs/library.md)
-with `retroflux ui ROOT`, use a [keyboard or gamepad](docs/cli.md#controls),
-adjust [in-game options](docs/ui.md#in-game-options) and resume supported
-games where you left off.
+[Download Retroflux](https://github.com/nchapman/retroflux/releases/tag/v0.2.0) · [Get emulator cores](docs/releases.md#emulator-cores) · [Build from source](#quick-start)
 
-To write emulators, build cores or compare recordings with Retroflux Lab,
-use the separate [Retroflux SDK](https://github.com/nchapman/retroflux-sdk).
+Writing an emulator or comparing two builds? The [Retroflux SDK and Lab](https://github.com/nchapman/retroflux-sdk)
+live in a separate repository.
 
-Retroflux is in development. The [Apple Silicon compatibility report](docs/compatibility.md)
-separates pinned core tests from a [250-core startup survey](docs/compatibility.md#macos-arm64-buildbot-survey).
-Starting a core doesn't establish gameplay accuracy. RetroArch isn't required.
+## Play the desktop release
 
-[Retroflux Handheld](docs/handheld.md) is the experimental Linux frontend for
-the TrimUI Brick and Anbernic RG40XX V (SDL2 and GLES 2) and the
-[Miyoo Mini and Mini Plus](docs/miyoo-mini.md) (SDL 1.2 and software rendering).
-The Mini build has been tested locally and under QEMU, not on hardware.
+Download the **v0.2.0** ZIP for Apple Silicon, Linux x86-64 or Windows x86-64.
+[Verify the checksum](docs/releases.md), extract it into a new folder and keep
+its files together.
+
+Try **Pulse**, the included test core. Turn the volume down and run the command
+for your platform from the extracted folder. You'll see a moving bar and hear
+a stereo tone. No game or firmware is needed.
+
+| Platform | Open Pulse in a window (v0.2.0 only) |
+| --- | --- |
+| macOS | `./retroflux run --core ./retroflux_pulse_libretro.dylib` |
+| Linux | `./retroflux run --core ./retroflux_pulse_libretro.so` |
+| Windows PowerShell | `.\retroflux.exe run --core .\retroflux_pulse_libretro.dll` |
+
+To play your own games, download a [core for your system](docs/releases.md#emulator-cores)
+and follow the [v0.2.0 launcher instructions](https://github.com/nchapman/retroflux/blob/v0.2.0/docs/cli.md#launch-from-a-library).
+**Only load trusted cores.** They run native code inside Retroflux, not in a
+sandbox. Use games and firmware you have the right to use.
 
 ## Quick start
 
-Install [mise](https://mise.jdx.dev/), Python 3 and a C11 compiler and linker (Xcode
-Command Line Tools on macOS). Linux builds also need `pkg-config` and the
-development headers for libudev and ALSA. From a checkout of this repository,
-review [mise.toml](mise.toml), then build the player:
+The rest of this README covers **current source (`main`)**. The launcher has
+changed since v0.2.0: `ui` now takes the folder **containing** `ROMs/`, and
+`run` is for headless tests only.
+
+On macOS or Linux, install Git, [mise](https://mise.jdx.dev/), Python 3.12+ and a
+C/C++ toolchain (Xcode Command Line Tools on macOS). Linux also needs
+`pkg-config` and the development headers for libudev and ALSA. Review
+[mise.toml](mise.toml) before trusting it. mise installs Rust, and the build
+fetches the [pinned SDK](Cargo.toml) automatically. No second checkout is needed.
 
 ```sh
-mise trust
-mise install
-mise run build
-rf=target/debug/retroflux
-"$rf" ui --help
+git clone https://github.com/nchapman/retroflux.git && cd retroflux
+mise trust && mise install
 ```
 
-The [pinned SDK](Cargo.toml) builds the diagnostic core and Pulse export
-in the player’s target directory. No sibling checkout is needed.
-To try the player without a game or firmware, use [Pulse](https://github.com/nchapman/retroflux-sdk/tree/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/cores/pulse),
-a tiny test machine with a moving bar and a stereo tone. These examples use
-macOS; on Linux use `.so` instead of `.dylib`:
+If you're reusing a checkout from before the SDK split, use a fresh build
+directory to avoid stale artifacts: `export CARGO_TARGET_DIR="$PWD/target/player"`.
+
+Create a temporary library with one [Pulse](https://github.com/nchapman/retroflux-sdk/tree/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/cores/pulse)
+cartridge. `mise run ui` builds the player and puts the Pulse core beside it.
 
 ```sh
-pulse=target/debug/libretroflux_pulse_libretro.dylib
-"$rf" run --headless --frames 60 --core "$pulse"
+demo=$(mktemp -d) &&
+  mkdir -p "$demo/ROMs/pulse" &&
+  printf '\007' > "$demo/ROMs/pulse/Demo.pulse" &&
+  mise run ui -- "$demo"
 ```
 
-To **play Pulse**, create a small library. A one-byte `.pulse` file sets
-its starting column. The launcher expects the core name without `lib`:
-
-```sh
-root=$(mktemp -d)
-mkdir -p "$root/ROMs/pulse" "$root/Cores"
-cp "$pulse" "$root/Cores/retroflux_pulse_libretro.${pulse##*.}"
-printf '\007' > "$root/ROMs/pulse/Demo.pulse"
-"$rf" ui "$root"
-```
-
-Set the volume low, then open **pulse** and **Demo** with **Enter**.
-Hold **Z** to turn the green bar red and reverse its direction. **F1** opens
-the game menu; **Quit Game** returns to the library. Use a permanent
-[library root](docs/library.md#library-layout) for games whose saves you want to keep.
+Select **Demo** in the **pulse** tab and press **Enter**. Hold **Z** to turn the
+bar red and reverse its direction. **F1** opens the game menu. **Esc** returns
+to the library.
 
 ## Run a core
 
-**Only load trusted cores.** Even inspecting a library executes native code.
-Retroflux is not a sandbox. Supply your own core and content you have the right
-to use. For interactive play, put games under `ROMs/` by system, install
-[matching cores](docs/library.md#launch-games) under `Cores/` and place any
-required firmware in `BIOS/`. Pass the parent of `ROMs/` to the frontend:
+For a permanent library, group your games by system under `ROMs/` and install
+[matching cores](docs/releases.md#emulator-cores) in `Cores/`. For example,
+here’s a Game Boy library on Linux:
 
-```sh
-"$rf" ui "$HOME/Retroflux"
+```text
+Retroflux/
+├── Cores/
+│   └── retroflux_gb_libretro.so
+└── ROMs/
+    └── gb/
+        └── My Game.gb
 ```
 
-For diagnostics, `info` reads metadata and `run` executes a bounded,
-headless session. Replace the paths below with your files:
+Use `.dylib` on macOS or `.dll` on Windows. Systems that require firmware
+look for it in `BIOS/` alongside `ROMs/`. From the checkout, open the parent
+folder, not the `gb/` or `ROMs/` folder:
 
 ```sh
-core=/path/to/gambatte_libretro.dylib
-game=/path/to/game.gb
-"$rf" info --core "$core"
-"$rf" run --headless --frames 120 --core "$core" "$game"
+mise run ui -- "$HOME/Retroflux"
 ```
 
-An [input recording](docs/recordings.md) can supply the step limit instead.
-Pass it to [both builds](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/diff.md) with `retroflux-lab diff --replay-input`
-to compare a playthrough. See the [CLI guide](docs/cli.md) for headless saves,
-[core options](docs/cli.md#core-options) and controller inspection.
+Use a library you control: the launcher trusts its cores and emulator settings.
+Add `--browse-only` to ignore both and disable playback. Retroflux can also
+read an [existing ES-DE library](docs/library.md#library-layout).
 
-## Development
+- [Choose a core for each system](docs/library.md#launch-games) · [Find and move saves](docs/library.md#find-and-move-saves)
+- [Keyboard and gamepad controls](docs/cli.md#controls) · [In-game options](docs/ui.md#in-game-options) · [Shaders](docs/shaders.md)
+- [macOS app](docs/macos.md) · [Android development build](docs/android.md) · [Experimental Linux handhelds](docs/handheld.md) · [Miyoo Mini](docs/miyoo-mini.md)
 
-See the [release gates](docs/releases.md) for build targets and qualification.
-Run `mise run run -- --help` for frontend commands.
+## Test without a display
 
-- [Architecture](docs/architecture.md) · [Design principles](docs/design.md) · [Roadmap](PLAN.md)
-- [Build your own frontend](docs/frontends.md) · [Write a core](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/CORE_SDK.md)
-- [Compatibility research policy](docs/clean-room.md) · [Compatibility checks](docs/compatibility.md)
+From the checkout, build Pulse and run 60 frames. On Linux, change
+`.dylib` to `.so`.
 
-Run `mise run check` for local documentation links, formatting, Clippy, the
-locked build and tests. The link check (`mise run docs:check`) uses Git and
-Python 3.8+ with no third-party packages. It checks tracked Markdown files
-against the working tree, so stage new link targets first. No external cores,
-ROMs or devices are required. When reporting a bug, include
-the platform, core version, options and steps to reproduce. Keep game images,
-firmware, saves and raw captures private.
+```sh
+bin="${CARGO_TARGET_DIR:-target}/debug"
+mise run build &&
+  "$bin/retroflux" run --headless --frames 60 --core "$bin/libretroflux_pulse_libretro.dylib"
+```
+
+Expect 60 video presentations and 48,000 stereo frames. See the [CLI guide](docs/cli.md)
+for core inspection, saves and [input replay](docs/recordings.md). The
+[compatibility report](docs/compatibility.md) distinguishes startup checks
+from gameplay tests. Loading a core doesn't establish accuracy.
+
+## Contributing
+
+Run `mise run check` for the locked build, tests, lints and documentation checks,
+or `mise run docs:check` for Markdown only. See the [architecture](docs/architecture.md),
+[frontend guide](docs/frontends.md) and [roadmap](PLAN.md).
+
+When [reporting a bug](https://github.com/nchapman/retroflux/issues), include
+your platform, player and core versions, settings and steps to reproduce.
+Keep games, firmware, saves and private captures out of reports.
 
 ## License
 
-Retroflux's original code and documentation are licensed under the
-[MIT License](LICENSE). The SDK’s [libretro header](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h)
-retains its own MIT notice. [Emulator cores](docs/releases.md#emulator-cores)
-have their own licenses and attribution requirements.
+Original Retroflux code and documentation are [MIT licensed](LICENSE).
+The SDK's [libretro header](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h)
+retains its own MIT notice. [Emulator cores](docs/releases.md#emulator-cores) have their own licenses and
+attribution requirements.
