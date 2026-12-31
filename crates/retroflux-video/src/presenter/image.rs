@@ -50,6 +50,7 @@ impl Image {
         (width, height): (u32, u32),
         label: &str,
         usage: wgpu::TextureUsages,
+        view_formats: &[wgpu::TextureFormat],
     ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
@@ -63,7 +64,7 @@ impl Image {
             dimension: wgpu::TextureDimension::D2,
             format,
             usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
+            view_formats,
             texture_binding_view_dimension: None,
         });
         Self::bind(device, layout, &texture)

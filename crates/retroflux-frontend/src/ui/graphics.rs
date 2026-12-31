@@ -176,7 +176,7 @@ impl Presentation for WgpuDisplay {
         } else {
             wgpu::LoadOp::Clear(wgpu::Color::BLACK)
         };
-        let drawn = self.video.draw_composite(
+        let drawn = self.video.draw_ui(
             size,
             background,
             |device, queue, format, view| {

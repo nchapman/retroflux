@@ -172,3 +172,170 @@ fn choice_panel_keeps_destination_weights_across_the_accent() {
     });
     assert_slices(&moving, &settled, [0, 0]);
 }
+
+#[test]
+fn short_settings_share_centered_buttons_and_full_height_step_targets() {
+    let mut ui = ui();
+    let view = Viewport::new(1920, 1080, 1080., 1.).unwrap();
+    let mut screen = Screen::new(&mut ui, view, Style::Settings);
+    let unit = screen.em * 0.94;
+    screen.list(&mut ListState::default(), 4, |i| {
+        let row = Row::new("Setting", i).steps(i + 4, i + 8);
+        match i {
+            2 => row.swatch(MINT).trailing(Trailing::Value("Mint".into())),
+            3 => row.trailing(Trailing::Binding("L", Some("R"))),
+            _ => row.trailing(Trailing::Value(["Stock", "1"][i].into())),
+        }
+    });
+    let frame = screen.finish();
+    let target = |i| frame.targets.iter().find(|t| t.action == i).unwrap().bounds;
+    for i in 0..4 {
+        let (row, left, right) = (target(i), target(i + 4), target(i + 8));
+        assert_eq!(left.x, target(4).x);
+        assert_eq!(right.x + right.width, row.x + row.width);
+        assert!((right.x - left.x - left.width - 5.6 * unit).abs() <= 1.);
+        let center = (left.x + left.width + right.x) * 0.5;
+        assert_eq!(frame.hit_test(center, row.y + 1.), Some(&i));
+        for button in [left, right] {
+            assert_eq!((button.y, button.height), (row.y, row.height));
+            assert!((button.width - 2.55 * unit).abs() <= 1.);
+            let (arrow, image) = frame
+                .paint
+                .iter()
+                .find_map(|p| match p {
+                    Primitive::Image { bounds, image, .. }
+                        if button.intersect(*bounds) == Some(*bounds) =>
+                    {
+                        Some((bounds, image))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!((arrow.width - 1.15 * unit).abs() <= 1.);
+            assert_eq!(
+                image.pixels.as_chunks::<4>().0.iter().map(|p| p[3]).max(),
+                Some(191)
+            );
+        }
+        if i < 3 {
+            let text = frame
+                .paint
+                .iter()
+                .find_map(|p| match p {
+                    Primitive::Glyph { clip, .. } if clip.y == row.y && clip.x > left.x => {
+                        Some(clip)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let start = if i == 2 {
+                let tone = frame
+                    .paint
+                    .iter()
+                    .find_map(|p| match p {
+                        Primitive::Rect { bounds, color, .. }
+                            if *color == MINT && bounds.intersect(row).is_some() =>
+                        {
+                            Some(bounds)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!((tone.width - unit).abs() <= 1.);
+                assert!((text.x - tone.x - 1.45 * unit).abs() <= 1.);
+                tone.x
+            } else {
+                text.x
+            };
+            assert!(((start + text.x + text.width) * 0.5 - center).abs() <= 1.);
+        }
+    }
+}
+
+#[test]
+fn list_text_uses_the_whole_row_without_overlapping_step_buttons() {
+    let mut ui = ui();
+    for style in [Style::Library, Style::Settings, Style::Pause] {
+        let view = Viewport::new(320, 240, 240., 1.25).unwrap();
+        let mut screen = Screen::new(&mut ui, view, style);
+        screen.list(&mut ListState::default(), 1, |_| {
+            let row = Row::new("A very long localized title for this row", 0);
+            if style == Style::Library {
+                row.trailing(Trailing::Game {
+                    system: "System".into(),
+                    favorite: false,
+                })
+            } else {
+                row.steps(1, 2)
+                    .swatch(MINT)
+                    .trailing(Trailing::Value("A very long localized value".into()))
+            }
+        });
+        let frame = screen.finish();
+        let row = frame.targets[0].bounds;
+        let mut clips = frame
+            .paint
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Glyph { clip, .. } => Some(*clip),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        clips.dedup();
+        clips.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(clips.len(), 2);
+        for clip in &clips {
+            assert_eq!((clip.y, clip.height), (row.y, row.height));
+            assert!(clip.width > 0.);
+            for step in &frame.targets[1..] {
+                assert!(clip.intersect(step.bounds).is_none());
+            }
+        }
+        assert!(clips[0].intersect(clips[1]).is_none());
+        assert!(clips[0].width >= row.width * 0.2);
+    }
+}
+
+#[test]
+fn portrait_settings_cap_the_minimum_and_picker_keeps_a_leading_sample() {
+    let mut ui = ui();
+    let view = Viewport::new(320, 480, 480., 1.25).unwrap();
+    let mut screen = Screen::new(&mut ui, view, Style::Settings);
+    screen.list(&mut ListState::default(), 1, |_| {
+        Row::new("Scale", 0)
+            .steps(1, 2)
+            .trailing(Trailing::Value("1".into()))
+    });
+    let frame = screen.finish();
+    let left = frame.targets[1].bounds;
+    let right = frame.targets[2].bounds;
+    assert!((right.x - left.x - left.width - 320. * 0.16).abs() <= 1.);
+
+    let mut screen = Screen::new(&mut ui, view, Style::Settings);
+    let em = screen.em * 0.95 * view.scale();
+    let sample = Color::rgb(255, 0, 0);
+    screen.picker(
+        "Accent",
+        &mut ListState::default(),
+        1,
+        |_| {
+            Row::new("A long localized color name", 0)
+                .swatch(sample)
+                .trailing(Trailing::Check)
+        },
+        [],
+    );
+    let frame = screen.finish();
+    assert_eq!(frame.targets.len(), 1);
+    let row = frame.targets[0].bounds;
+    let tone = frame
+        .paint
+        .iter()
+        .find_map(|p| match p {
+            Primitive::Rect { bounds, color, .. } if *color == sample => Some(bounds),
+            _ => None,
+        })
+        .unwrap();
+    assert!((tone.x - row.x - 0.81 * em).abs() <= 1.);
+    assert!((tone.width - 0.82 * em).abs() <= 1.);
+}

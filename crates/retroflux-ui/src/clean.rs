@@ -75,9 +75,11 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
 fn label(size: f32, weight: u16, color: Color) -> TextStyle<'static> {
     TextStyle {
         size,
-        weight,
+        // Swash draws lighter stems than Studio at the same Geist weight.
+        // Compensate in Clean, tightening advances to keep the same line fits.
+        weight: weight + 80,
         color,
-        tracking: -0.02,
+        tracking: -0.03,
         line_spacing: 1.15,
         ..Default::default()
     }

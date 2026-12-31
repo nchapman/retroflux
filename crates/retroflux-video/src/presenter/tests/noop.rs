@@ -176,6 +176,59 @@ fn surface_config() -> wgpu::SurfaceConfiguration {
 }
 
 #[test]
+fn ui_views_follow_device_capabilities_without_changing_video_format() {
+    use ui::Target as Ui;
+    use wgpu::DownlevelFlags as Flags;
+    let mut config = surface_config();
+    assert!(matches!(
+        Ui::configure(&mut config, Flags::all()),
+        Ui::Native
+    ));
+    config.format = Bgra8UnormSrgb;
+    assert!(matches!(
+        Ui::configure(&mut config, Flags::empty()),
+        Ui::Native
+    ));
+    assert!(matches!(
+        Ui::configure(&mut config, Flags::VIEW_FORMATS),
+        Ui::Staged(None)
+    ));
+    assert!(config.view_formats.is_empty());
+    assert!(matches!(
+        Ui::configure(&mut config, Flags::all()),
+        Ui::SurfaceView
+    ));
+    assert_eq!(config.view_formats, [Bgra8Unorm]);
+    assert_eq!(config.format, Bgra8UnormSrgb);
+}
+
+#[test]
+fn failed_ui_allocation_does_not_render_present_or_poison_the_cache() -> Result<()> {
+    let renderer = noop_renderer(Rgba8UnormSrgb)?;
+    let mut presenter = Presenter {
+        target: Target::Texture(render_target(&renderer, Rgba8UnormSrgb, 4, 4)),
+        ui: ui::Target::Staged(None),
+        renderer,
+        scale: Scale::Fit,
+    };
+    // Force real bind group validation: integer images cannot supply float texels.
+    presenter.renderer.output_format = wgpu::TextureFormat::Rgba8Uint;
+    let error = presenter
+        .draw_ui(
+            (4, 4),
+            None,
+            |_, _, _, _| panic!("render"),
+            || panic!("present"),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("UI composition"), "{error}");
+    assert!(matches!(presenter.ui, ui::Target::Staged(None)));
+    presenter.renderer.output_format = Rgba8UnormSrgb;
+    assert!(presenter.draw_ui((4, 4), None, |_, _, _, _| Ok(()), || {})?);
+    Ok(())
+}
+
+#[test]
 fn failed_surface_rebuild_stops_before_acquiring_or_consuming_a_frame() -> Result<()> {
     let renderer = noop_renderer(Bgra8Unorm)?;
     let (mut tx, mut rx) = crate::frame_channel();
@@ -499,6 +552,7 @@ fn lost_device_takes_priority_over_pending_surface_replacement() -> Result<()> {
     let lost = window.lost.clone();
     let mut presenter = Presenter {
         target: Target::Window(Box::new(window)),
+        ui: ui::Target::Native,
         renderer,
         scale: Scale::Fit,
     };

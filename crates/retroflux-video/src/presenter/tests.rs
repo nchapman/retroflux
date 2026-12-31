@@ -221,6 +221,100 @@ fn select_after_a_blocked_drawable_keeps_the_freshest_upload() -> Result<()> {
 
 #[test]
 #[ignore = "requires a GPU; run mise run video:check"]
+fn gpu_ui_uses_encoded_values_without_changing_shaded_video() -> Result<()> {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    if !adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::VIEW_FORMATS)
+    {
+        return Err("GPU test requires alternate texture views".into());
+    }
+    for ui in [ui::Target::SurfaceView, ui::Target::Staged(None)] {
+        check_ui_blending(&adapter, ui)?;
+    }
+    Ok(())
+}
+
+fn check_ui_blending(adapter: &wgpu::Adapter, ui: ui::Target) -> Result<()> {
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let renderer = Renderer::new(adapter, format)?;
+    let size = (4, 4);
+    let views = if matches!(ui, ui::Target::SurfaceView) {
+        &[wgpu::TextureFormat::Rgba8Unorm][..]
+    } else {
+        &[]
+    };
+    let target = render_target_with_views(&renderer, format, 4, 4, views);
+    let mut presenter = Presenter {
+        target: Target::Texture(target.clone()),
+        ui,
+        renderer,
+        scale: Scale::Fit,
+    };
+    // The UI pass must see the stored bytes, not decoded light intensity.
+    // Writing the Studio row color catches sRGB encoding even with no video.
+    presenter.draw_ui(
+        size,
+        None,
+        |device, queue, _, view| {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 35. / 255.,
+                            g: 37. / 255.,
+                            b: 43. / 255.,
+                            a: 1.,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            queue.submit([encoder.finish()]);
+            Ok(())
+        },
+        || {},
+    )?;
+    let pixel = |p: &Presenter| -> Result<[u8; 4]> {
+        let buffer = readback(&p.renderer, &target)?;
+        Ok(buffer.slice(..).get_mapped_range()?[..4].try_into()?)
+    };
+    assert_eq!(pixel(&presenter)?, [35, 37, 43, 255]);
+
+    let mut video = SoftwareVideo::default();
+    video.submit_frame(VideoFrame {
+        data: &0x004080c0_u32.to_ne_bytes(),
+        width: 1,
+        height: 1,
+        pitch: 4,
+        format: PixelFormat::Xrgb8888,
+    });
+    presenter.set_shader_passes(&[SWAP])?;
+    presenter.draw(size, &mut video, SQUARE, || {})?;
+    assert_eq!(pixel(&presenter)?, [192, 128, 64, 255]);
+    presenter.draw_ui(
+        size,
+        Some((&mut video, SQUARE)),
+        |_, _, ui_format, _| {
+            assert_eq!(ui_format, wgpu::TextureFormat::Rgba8Unorm);
+            Ok(())
+        },
+        || {},
+    )?;
+    assert_eq!(pixel(&presenter)?, [192, 128, 64, 255]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU; run mise run video:check"]
 fn gpu_output_preserves_colors_orientation_and_black_bars() -> Result<()> {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let adapter =
@@ -463,6 +557,7 @@ fn gpu_bgra_leases_match_rgba_uploads_with_and_without_srgb() -> Result<()> {
             (1, 1),
             "BGRA slot",
             wgpu::TextureUsages::COPY_DST,
+            &[],
         );
         image.write(&renderer.queue, &[0, 128, 255, 255]);
         renderer.set_texture(Arc::new(image.view.texture().clone()))?;
@@ -520,6 +615,16 @@ fn render_target(
     width: u32,
     height: u32,
 ) -> wgpu::Texture {
+    render_target_with_views(renderer, format, width, height, &[])
+}
+
+fn render_target_with_views(
+    renderer: &Renderer,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+    view_formats: &[wgpu::TextureFormat],
+) -> wgpu::Texture {
     renderer.device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -532,7 +637,7 @@ fn render_target(
         dimension: wgpu::TextureDimension::D2,
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
+        view_formats,
         texture_binding_view_dimension: None,
     })
 }

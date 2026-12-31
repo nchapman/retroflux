@@ -68,7 +68,7 @@ impl<M> Screen<'_, M> {
         let em = self.em;
         let pause = self.style == Style::Pause;
         let mut title = label(em * 1.66, 650, WHITE);
-        title.tracking = -0.04;
+        title.tracking = -0.05;
         title.line_spacing = 1.12;
         let height = title.size * title.line_spacing;
         let size = em * 0.85;

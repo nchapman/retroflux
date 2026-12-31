@@ -40,7 +40,7 @@ impl<M> Screen<'_, M> {
             .min(self.viewport.width * 0.05);
         let mut font = label(size, 550, WHITE);
         font.line_spacing = 1.35;
-        font.tracking = -0.01;
+        font.tracking = -0.02;
         let width = self.canvas.text_width(text, font) + self.pixel;
         let full = self.viewport;
         let edge = self.edge;

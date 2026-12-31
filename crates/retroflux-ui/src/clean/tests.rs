@@ -1,6 +1,37 @@
 use super::*;
 use crate::Navigation;
 
+#[cfg(feature = "software")]
+#[test]
+fn clean_body_matches_studio_ink_without_widening_rows() {
+    let mut ui = ui();
+    let viewport = Viewport::new(1920, 1080, 480., 1.).unwrap();
+    let mut canvas = ui.canvas::<()>(viewport);
+    let scale = viewport.scale();
+    let style = label(34.776 / scale, 520, WHITE);
+    let width = canvas.text_width("Accent Color", style) * scale;
+    canvas.text(
+        rect(0., 0., 300. / scale, 75. / scale),
+        "Accent Color",
+        style,
+    );
+    let frame = canvas.finish();
+    let pixels = crate::SoftwareRenderer::default()
+        .draw_overlay(&mut ui, &frame)
+        .unwrap();
+    // Sum coverage, not a bitmap hash: allow subpixel and hinting differences
+    // around Studio's 1,981 opaque-equivalent pixels at 1080p and 100%.
+    let ink = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| u32::from(p[3]))
+        .sum::<u32>()
+        / 255;
+    assert!((1900..=2070).contains(&ink), "ink: {ink}");
+    assert!((201.0..=207.0).contains(&width), "width: {width}");
+}
+
 #[test]
 fn modal_replaces_the_lower_targets_and_focus() {
     let mut ui = ui();

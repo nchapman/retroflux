@@ -165,20 +165,13 @@ impl<M> Screen<'_, M> {
             }
             return;
         }
-        let em = self.em;
         let steps = self.row_content(bounds, &row, selected, picker, rows);
         self.canvas
             .row_target(bounds, row.action, selected, rows.area, index, 0);
         if let Some(actions) = row.steps {
-            for (i, (x, msg)) in steps.into_iter().zip(actions).enumerate() {
-                self.canvas.row_target(
-                    rect(x - em * 0.9, bounds.y, 1.8 * em, bounds.height),
-                    msg,
-                    false,
-                    rows.area,
-                    index,
-                    i + 1,
-                );
+            for (i, (button, msg)) in steps.into_iter().zip(actions).enumerate() {
+                self.canvas
+                    .row_target(button, msg, false, rows.area, index, i + 1);
             }
         }
     }
@@ -190,26 +183,34 @@ impl<M> Screen<'_, M> {
         selected: bool,
         picker: bool,
         rows: &super::motion::Rows,
-    ) -> [f32; 2] {
+    ) -> [Rect; 2] {
         // Lay out the destination once. The moving band changes contrast,
         // never the text metrics, visible controls or their hit areas.
         let em = self.em;
         let center = bounds.y + bounds.height * 0.5;
         let inset = if picker { 0.72 * em } else { 0.86 * em };
         let mut start = bounds.x + inset;
-        let end = bounds.x + bounds.width
-            - if row.steps.is_some() {
-                2.36 * em
-            } else {
-                inset
-            };
+        let unit = em * 0.94;
+        let stepped = row.steps.is_some();
+        let button = (1.15 + 2. * 0.7) * unit;
+        let end = bounds.x + bounds.width - if stepped { button } else { inset };
         let leading = row.icon.map(|icon| {
             let size = em * 1.15;
             let bounds = rect(start, center - size * 0.5, size, size);
             start += size + 0.7 * em;
             (icon, bounds)
         });
-        let (control, mut value) = match &row.trailing {
+        // Reserve both arrows and the label's end padding before sharing
+        // space. Studio's current-value has only 0.08em inline padding.
+        let padding = 0.08 * unit;
+        let room = if stepped {
+            end - button - inset - start - 2. * padding
+        } else {
+            end - start
+        };
+        let limit = (room * 0.5).max(0.);
+        let mut swatch = None;
+        let (mut control, mut value) = match &row.trailing {
             Trailing::Game { .. } | Trailing::Chevron => {
                 let chevron = if selected || self.style == Style::Settings {
                     Control::Icon(Icon::Chevron, end - em)
@@ -220,24 +221,45 @@ impl<M> Screen<'_, M> {
             }
             Trailing::Check => (Control::Icon(Icon::Check, end - em), 1.45 * em),
             Trailing::Switch(on) => (Control::Switch(*on), 2.8 * em),
-            Trailing::Value(value) if !value.is_empty() => {
-                let mut font = label(em * 0.94, 520, WHITE);
-                font.align = TextAlign::Right;
+            Trailing::Value(value) => {
+                let mut font = label(unit, 520, WHITE);
+                font.align = if stepped {
+                    TextAlign::Center
+                } else {
+                    TextAlign::Right
+                };
+                let tone = if row.swatch.is_some() {
+                    1.45 * unit
+                } else {
+                    0.
+                };
                 let width =
-                    (self.canvas.text_width(value, font) + self.pixel).min((end - start) * 0.5);
-                let area = rect(end - width, bounds.y - em * 0.08, width, bounds.height);
+                    (self.canvas.text_width(value, font) + self.pixel).min((limit - tone).max(0.));
+                let area = rect(end - width, bounds.y, width, bounds.height);
+                swatch = row
+                    .swatch
+                    .map(|fill| (area.x - tone, unit, 0.095 * unit, fill));
                 let text = Control::Text(area, Cow::Borrowed(value.as_ref()), font);
-                (text, width + em * 0.65)
+                (text, width + tone)
             }
             Trailing::Binding(first, second) => {
                 let mut keys = [None; 2];
+                let gap = 0.45 * unit;
+                let cap_limit = if second.is_some() {
+                    (limit - gap) * 0.5
+                } else {
+                    limit
+                };
                 let mut width = 0.;
                 for (cap, key) in keys.iter_mut().zip(second.iter().chain([first])) {
-                    let area = self.keycap_bounds(end - width, center, key);
+                    if width > 0. {
+                        width += gap;
+                    }
+                    let area = self.keycap_bounds(end - width, center, key, cap_limit);
                     *cap = Some((area, *key));
-                    width += area.width + em * 0.4;
+                    width += area.width;
                 }
-                (Control::Keys(keys), width + em * 0.25)
+                (Control::Keys(keys), width)
             }
             Trailing::Slot(slot) => {
                 let mut font = label(em * 0.9, 650, WHITE);
@@ -248,28 +270,45 @@ impl<M> Screen<'_, M> {
             }
             _ => (Control::None, 0.),
         };
-        let swatch = row.swatch.map(|fill| {
-            let x = if matches!(row.trailing, Trailing::Value(_)) {
-                let x = end - value - em;
-                value += em * 1.5;
-                x
-            } else {
-                let x = start;
-                start += em * 1.5;
-                x
-            };
-            (x, fill)
-        });
-        let steps = [end - value - 0.56 * em, end + em * 1.21];
-        if row.steps.is_some() {
-            value += em * 1.5;
+        if let Some(fill) = row.swatch
+            && swatch.is_none()
+        {
+            swatch = Some((start + 0.09 * em, 0.82 * em, 0.09 * em, fill));
+            start += em * 1.5;
         }
-        let y = if picker || self.style == Style::Pause {
-            bounds.y
-        } else {
-            bounds.y - em * 0.08
-        };
-        let mut area = rect(start, y, end - start - value, bounds.height);
+        let mut steps = [Rect::default(); 2];
+        if stepped {
+            // Center the entire group, including any tone or keycaps, in
+            // the same button that separates the two pointer targets.
+            // On a narrow pause list even the minimum must leave label space.
+            let minimum = (5.6 * unit)
+                .min(self.viewport.width * 0.16)
+                .min(limit + 2. * padding);
+            let width = (value + 2. * padding).max(minimum);
+            let shift = (width - value) * 0.5;
+            match &mut control {
+                Control::Text(area, ..) => area.x -= shift,
+                Control::Keys(keys) => {
+                    for (area, _) in keys.iter_mut().flatten() {
+                        area.x -= shift;
+                    }
+                }
+                _ => {}
+            }
+            if let Some((x, ..)) = &mut swatch {
+                *x -= shift;
+            }
+            steps = [end - width - button, end].map(|x| rect(x, bounds.y, button, bounds.height));
+            value = width + button + inset;
+        } else if matches!(row.trailing, Trailing::Value(_) | Trailing::Binding(..)) {
+            value += 0.65 * em;
+        }
+        let mut area = rect(
+            start,
+            bounds.y,
+            (end - start - value).max(0.),
+            bounds.height,
+        );
         let weight = if picker { 530 } else { 520 };
         let favorite = matches!(row.trailing, Trailing::Game { favorite: true, .. });
         if favorite {
@@ -287,7 +326,7 @@ impl<M> Screen<'_, M> {
                 let width = (self.canvas.text_width(system, font) + self.pixel)
                     .min((room - title).max(room * 0.4));
                 area.width = title.min(room - width);
-                let tag = rect(start + area.width + gap, y, width, bounds.height);
+                let tag = rect(start + area.width + gap, bounds.y, width, bounds.height);
                 Some((tag, system, font))
             }
             _ => None,
@@ -337,22 +376,27 @@ impl<M> Screen<'_, M> {
                     }
                 }
             }
-            if let Some((x, fill)) = swatch {
+            if let Some((x, size, rim, fill)) = swatch {
+                let outer = size + 2. * rim;
+                screen.canvas.fill(
+                    rect(x - rim, center - outer * 0.5, outer, outer),
+                    color,
+                    outer * 0.5,
+                );
                 screen
                     .canvas
-                    .fill(rect(x, center - em * 0.5, em, em), color, em * 0.5);
-                screen.canvas.fill(
-                    rect(x + em * 0.09, center - em * 0.41, em * 0.82, em * 0.82),
-                    fill,
-                    em * 0.41,
-                );
+                    .fill(rect(x, center - size * 0.5, size, size), fill, size * 0.5);
             }
-            if row.steps.is_some() {
-                for (x, icon) in steps.into_iter().zip([Icon::Back, Icon::Chevron]) {
+            if stepped {
+                let size = 1.15 * unit;
+                let mut tint = color;
+                tint.0[3] = 191;
+                for (button, icon) in steps.into_iter().zip([Icon::Back, Icon::Chevron]) {
+                    let x = button.x + (button.width - size) * 0.5;
                     icon.draw(
                         &mut screen.canvas,
-                        rect(x - em * 0.5, center - em * 0.5, em, em),
-                        color,
+                        rect(x, center - size * 0.5, size, size),
+                        tint,
                     );
                 }
             }
@@ -363,10 +407,12 @@ impl<M> Screen<'_, M> {
         steps
     }
 
-    fn keycap_bounds(&mut self, end: f32, center: f32, key: &str) -> Rect {
+    fn keycap_bounds(&mut self, end: f32, center: f32, key: &str, limit: f32) -> Rect {
         let size = self.em * 0.81;
         let width = self.canvas.text_width(key, label(size, 680, WHITE));
-        let w = (width + size * 0.88).clamp(size * 1.9, size * 5.);
+        let w = (width + size * 0.88)
+            .clamp(size * 1.9, size * 5.)
+            .min(limit.max(0.));
         rect(end - w, center - size * 0.77, w, size * 1.54)
     }
 

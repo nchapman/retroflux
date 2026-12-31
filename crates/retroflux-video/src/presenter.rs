@@ -8,6 +8,7 @@ use crate::surface::{Failure, Rebuild, Recovery};
 use crate::{Scale, SoftwareVideo, Upload, Viewport};
 
 mod image;
+mod ui;
 use crate::notification;
 mod shader;
 #[cfg(feature = "slang")]
@@ -24,6 +25,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 /// A window surface and its most recent software or GPU frame.
 pub struct Presenter {
     target: Target,
+    ui: ui::Target,
     renderer: Renderer,
     scale: Scale,
 }
@@ -65,6 +67,21 @@ fn window_image(
     }
 }
 
+// Pop all scopes in reverse order, including on an early application error.
+fn checked<T>(device: &wgpu::Device, create: impl FnOnce() -> Result<T>) -> Result<T> {
+    let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let result = create();
+    let error = pollster::block_on(validation.pop())
+        .or(pollster::block_on(internal.pop()))
+        .or(pollster::block_on(allocation.pop()));
+    if let Some(error) = error {
+        return Err(error.into());
+    }
+    result
+}
+
 fn acquire_image(
     renderer: &Renderer,
     config: &mut wgpu::SurfaceConfiguration,
@@ -81,23 +98,18 @@ fn acquire_image(
         .map_err(|e| (Failure::Fatal, e.to_string()))?;
     let mut next = config.clone();
     (next.width, next.height) = size;
-    let device = &renderer.device;
     // Unlike acquisition, configure reports even a lost surface through
     // device error scopes, without a reliable retry classification.
-    let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    configure(&next);
-    // Pop every scope in reverse order even if the first one caught an error.
-    if let Some(error) = pollster::block_on(validation.pop())
-        .or(pollster::block_on(internal.pop()))
-        .or(pollster::block_on(allocation.pop()))
-    {
-        return Err((
+    checked(&renderer.device, || {
+        configure(&next);
+        Ok(())
+    })
+    .map_err(|error| {
+        (
             Failure::Fatal,
             format!("GPU surface configuration failed: {error}"),
-        ));
-    }
+        )
+    })?;
     *config = next;
     window_image(acquire())
 }
@@ -284,6 +296,7 @@ impl Presenter {
             .ok_or("no compatible GPU window format")?;
         config.present_mode =
             present_mode(wayland, &surface.get_capabilities(&adapter).present_modes);
+        let ui = ui::Target::configure(&mut config, adapter.get_downlevel_capabilities().flags);
         let renderer = Renderer::new(&adapter, config.format)?;
         let lost = Arc::new(std::sync::OnceLock::new());
         let signal = lost.clone();
@@ -291,6 +304,7 @@ impl Presenter {
             let _ = signal.set(message);
         });
         Ok(Self {
+            ui,
             target: Target::Window(Box::new(Window {
                 surface: Some(surface),
                 config,
@@ -367,6 +381,7 @@ impl Presenter {
         Ok((
             Self {
                 target: Target::Texture(texture.clone()),
+                ui: ui::Target::Native,
                 renderer,
                 scale: Scale::Fit,
             },
@@ -494,23 +509,7 @@ impl Presenter {
         ) -> Result<()>,
         pre_present: impl FnOnce(),
     ) -> Result<bool> {
-        let Some(output) = self.acquire(size)? else {
-            return Ok(false);
-        };
-        if let Some((video, geometry)) = background {
-            self.renderer.update(video)?;
-            self.renderer
-                .render(&output.view, size, geometry, self.scale)?;
-        }
-        render(
-            &self.renderer.device,
-            &self.renderer.queue,
-            self.renderer.output_format,
-            &output.view,
-        )?;
-        pre_present();
-        self.present(output);
-        Ok(true)
+        self.composite(size, background, false, render, pre_present)
     }
 
     fn acquire(&mut self, size: (u32, u32)) -> Result<Option<Drawable>> {
@@ -778,6 +777,7 @@ impl Renderer {
             size,
             label,
             wgpu::TextureUsages::COPY_DST,
+            &[],
         )
     }
 
@@ -793,14 +793,12 @@ impl Renderer {
         #[cfg(feature = "slang")]
         if self.slang.as_ref().is_some_and(|chain| chain.enabled()) && self.frame.is_some() {
             let device = self.device.clone();
-            match slang::checked(&device, || self.render_once(target, size, geometry, scale)) {
+            match checked(&device, || self.render_once(target, size, geometry, scale)) {
                 Ok(()) => return Ok(()),
                 Err(error) => {
                     self.slang.as_mut().unwrap().disable();
                     retroflux_core::log!("Disabling shader until the next game: {error}");
-                    return slang::checked(&device, || {
-                        self.render_once(target, size, geometry, scale)
-                    });
+                    return checked(&device, || self.render_once(target, size, geometry, scale));
                 }
             }
         }
@@ -874,6 +872,7 @@ impl Renderer {
                             size,
                             "Shader target",
                             wgpu::TextureUsages::RENDER_ATTACHMENT,
+                            &[],
                         )
                     }),
                 };

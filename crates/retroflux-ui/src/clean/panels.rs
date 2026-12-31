@@ -57,7 +57,7 @@ impl<M: Copy> Screen<'_, M> {
             label(0.78 * em, 500, MUTED),
         );
         let mut font = label(1.55 * em, 640, WHITE);
-        font.tracking = -0.04;
+        font.tracking = -0.05;
         self.canvas
             .text(rect(left, y + 2.54 * em, width, 1.79 * em), title, font);
         let body = rect(left, y + 5.07 * em, width, height);

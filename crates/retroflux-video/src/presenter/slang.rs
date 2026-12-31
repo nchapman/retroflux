@@ -27,28 +27,12 @@ impl Presenter {
 
 impl Renderer {
     pub(super) fn set_shader_preset(&mut self, path: &Path) -> Result<()> {
-        let result = checked(&self.device, || Chain::load(self, path));
+        let result = super::checked(&self.device, || Chain::load(self, path));
         let chain = result.map_err(|e| format!("loading shader {}: {e}", path.display()))?;
         self.slang = Some(Box::new(chain));
         self.shaders = Default::default();
         Ok(())
     }
-}
-
-// Driver validation is asynchronous. Pop every scope even if the compiler
-// rejected the preset before creating its final pipeline.
-pub(super) fn checked<T>(device: &wgpu::Device, create: impl FnOnce() -> Result<T>) -> Result<T> {
-    let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let result = create();
-    let error = pollster::block_on(validation.pop())
-        .or(pollster::block_on(internal.pop()))
-        .or(pollster::block_on(allocation.pop()));
-    if let Some(error) = error {
-        return Err(error.into());
-    }
-    result
 }
 
 pub(super) struct Gpu<'a> {
