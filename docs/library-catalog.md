@@ -164,6 +164,20 @@ Refuse unsafe edits, including mixed markup that would be lost. Preserve stale
 opposite-kind records alongside the new kind as the runtime does, even though
 cross-kind path duplicates fail the strict XSD. Keep parser and verification limits.
 
+## File freshness
+
+Hash only files the library writes, not every file the OS lets us modify.
+Use full BLAKE3 for gamelists we may patch, including the original bytes
+before our first edit. Apply the same rule when adding collection writes.
+For newly acquired artwork, hash during publication, not on every open.
+The pending artwork description hash checks metadata, not image bytes.
+
+For files we only reference (ROMs, CHDs, M3U playlists, existing media),
+compare modification time and size on discovery. Don't open them for full
+or sampled hashes, even on coarse-timestamp cards. A same-size replacement
+with the same timestamp can escape detection; an explicit rescan must bypass
+cached observations and refresh derived data without hashing the library.
+
 ## Refresh and publish
 
 Use a per-system transition guard in the shared writer. `generation` tracks
@@ -189,9 +203,9 @@ own threads.
 1. **Refresh on open.** Prioritize the selected system and visible
    folders. Enumerate changed directories, not just XML paths. A top-level
    timestamp cannot cover a nested change. Stage complete per-directory results
-   before marking absences. Treat stamps as hints: fingerprint files on coarse
-   or suspect volumes and offer a full verification path for same-size,
-   same-stamp edits. Report bytes read separately from parsing. Apply changed
+   before marking absences. Follow the [file freshness policy](#file-freshness);
+   verify gamelist hashes on coarse or suspect volumes even if stamps match.
+   Report bytes read separately from parsing. Apply changed
    XML, including removals and settings, without clearing discovery or marking
    imported fields dirty. Reconcile outstanding edits here, not on each save.
 2. **Commit locally.** One serialized writer per library. In one transaction
