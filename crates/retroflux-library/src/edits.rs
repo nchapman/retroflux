@@ -18,6 +18,7 @@ pub use enrichment::Enrichment;
 // without races, timers, or replacing any of the filesystem operations.
 #[cfg(test)]
 pub(super) enum SavePoint<'a> {
+    Inspecting(&'a Path),
     Written(&'a Path),
     Verified(&'a Path),
     Replaced,
@@ -111,7 +112,11 @@ impl Catalog {
     }
 
     fn save(&self, game: &Game, update: Update<'_>) -> io::Result<Option<Committed>> {
-        let _writer = self.writer.lock().unwrap();
+        #[cfg(feature = "metadata-bench")]
+        let start = std::time::Instant::now();
+        let _writer = self.lock_writer()?;
+        #[cfg(feature = "metadata-bench")]
+        crate::acquisition_stats::waited(start.elapsed());
         let relative = self.check_game(game)?;
         let system = &game.system;
         let list_dir = Path::new("gamelists").join(&system.id);
@@ -171,6 +176,9 @@ impl Catalog {
     ) -> io::Result<()> {
         let mut cache = self.cache.lock().unwrap();
         let published_image = publish(temp, path, existing, artwork)?;
+        self.invalidate();
+        #[cfg(feature = "metadata-bench")]
+        crate::acquisition_stats::replaced();
         #[cfg(test)]
         (self.on_save)(SavePoint::Replaced);
         // Rename is the commit point. Even a size/mtime match can't prove

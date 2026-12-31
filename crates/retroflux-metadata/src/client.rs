@@ -60,10 +60,9 @@ impl Client {
         if names.is_empty() {
             return Ok(matches);
         }
-        if self.systems.is_none() {
-            self.load_systems()?;
-        }
-        let Some(id) = self.systems.as_ref().and_then(|s| s.resolve(system)) else {
+        // System discovery is a separate scheduling turn. Never issue a
+        // filename-bearing request as a continuation of a cold GET.
+        let Some(id) = self.systems.as_ref().ok_or(())?.resolve(system) else {
             return Ok(matches);
         };
         let answer = self.identify(id, &names)?;
@@ -79,7 +78,10 @@ impl Client {
         Ok(matches)
     }
 
-    fn load_systems(&mut self) -> Result<(), ()> {
+    pub(super) fn load_systems(&mut self) -> Result<(), ()> {
+        if self.systems.is_some() {
+            return Ok(());
+        }
         let response = self.agent.get(format!("{ORIGIN}/v1/systems")).call();
         self.systems = Some(Arc::new(
             serde_json::from_slice(&read(response, MAX_JSON)?).map_err(|_| ())?,
@@ -278,6 +280,89 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn cold_requests_recheck_consumers_after_system_discovery() {
+        use crate::{Mode, Scope, Service, Status};
+        use std::sync::{Mutex, mpsc};
+        use std::{fs, time::Instant};
+        for shared in [false, true] {
+            let base = tempfile::tempdir().unwrap();
+            let root = base.path().join("roms");
+            for (system, name) in [("gb", "First"), ("nes", "Next")] {
+                fs::create_dir_all(root.join(system)).unwrap();
+                fs::write(root.join(system).join(format!("{name}.{system}")), []).unwrap();
+            }
+            let catalog = retroflux_library::Catalog::new(root.clone(), Default::default());
+            let first = catalog
+                .games(&["*"])
+                .find_map(|g| g.ok().filter(|g| g.system.id == "gb"))
+                .unwrap();
+            let (started, start_rx) = mpsc::channel();
+            let (release, release_rx) = mpsc::channel();
+            let release_rx = Mutex::new(release_rx);
+            let timeout = Duration::from_secs(5);
+            let posts = Arc::new(Mutex::new(vec![]));
+            let seen = posts.clone();
+            let agent = Agent::config_builder()
+                .middleware(move |req: Request<SendBody>, _: MiddlewareNext| {
+                    let data = if req.method() == "GET" {
+                        started.send(()).unwrap();
+                        release_rx.lock().unwrap().recv_timeout(timeout).unwrap();
+                        json!({"systems":[{"id":"gb","aliases":[]},{"id":"nes","aliases":[]}]})
+                    } else {
+                        let data: Value =
+                            serde_json::from_reader(req.into_body().into_reader()).unwrap();
+                        seen.lock()
+                            .unwrap()
+                            .push(data["roms"][0]["name"].as_str().unwrap().to_owned());
+                        json!({"results":[{"identified_by":null,"game":null,"candidates":[]}]})
+                    };
+                    Ok(Response::new(Body::builder().data(data.to_string())))
+                })
+                .build()
+                .into();
+            let mut service = Service::with_provider(
+                catalog,
+                root,
+                base.path().into(),
+                vec!["*".to_owned()].into(),
+                Mode::Jobs,
+                Client {
+                    agent,
+                    systems: None,
+                },
+                Duration::ZERO,
+                Duration::ZERO,
+            )
+            .unwrap();
+            let ack = |reply: crate::Reply| reply.recv_timeout(timeout).unwrap().unwrap();
+            let job = ack(service.download(Scope::System("gb".into())).unwrap());
+            start_rx.recv_timeout(timeout).unwrap();
+            if shared {
+                service.viewport(vec![first]);
+            }
+            ack(service.cancel(job).unwrap());
+            let next = ack(service.download(Scope::System("nes".into())).unwrap());
+            release.send(()).unwrap();
+            let start = Instant::now();
+            while !service
+                .progress()
+                .iter()
+                .any(|p| p.id == next && p.status == Status::Finished)
+                || service.pending()
+            {
+                assert!(start.elapsed() < timeout);
+                std::thread::yield_now();
+            }
+            let expected = if shared {
+                vec!["First", "Next"]
+            } else {
+                vec!["Next"]
+            };
+            assert_eq!(*posts.lock().unwrap(), expected);
+        }
+    }
+
     pub(super) fn identified() -> Value {
         json!({"results": [{"identified_by":"name", "candidates":[], "game":{
             "system":"snes", "title":"Example", "description":{"text":"A game."},
@@ -408,6 +493,7 @@ mod tests {
         for stem in ["folder/file", "folder\\file", "", &"x".repeat(256)] {
             assert!(client.identify_games("sfc", &[stem]).unwrap()[0].is_none());
         }
+        client.load_systems().unwrap();
         assert!(client.identify_games("unknown", &["Example"]).unwrap()[0].is_none());
         let (game, path) = client
             .identify_games("sfc", &["Example (World)"])
@@ -472,6 +558,7 @@ mod tests {
                 agent,
                 systems: None,
             };
+            client.load_systems().unwrap();
             let result =
                 client.identify_games("sfc", &["First", "private/path", "Unknown", "Last"]);
             if count != 3 {
@@ -518,6 +605,7 @@ mod tests {
         assert_eq!(Client::default().agent.config().max_redirects(), 0);
         for (status, bytes) in [(200, b"RIFFinvalid".to_vec()), (302, webp()), (503, webp())] {
             let mut client = mock(status, bytes);
+            client.load_systems().unwrap();
             let (_, path) = client
                 .identify_games("snes", &["Example (World)"])
                 .unwrap()

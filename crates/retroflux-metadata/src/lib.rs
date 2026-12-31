@@ -1,6 +1,10 @@
 //! Session-owned acquisition of missing game information and static artwork.
 //! See docs/metadata-service.md. Pass clones of the *same* catalog to all writers.
 mod client;
+
+#[cfg(feature = "metadata-bench")]
+#[doc(hidden)]
+pub static PEAK_QUEUED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 mod jobs;
 mod queue;
 pub mod raster;
@@ -63,16 +67,35 @@ pub struct Progress {
     pub discovery_errors: usize,
 }
 
+/// Only a text commit carries descriptive fields. Artwork may be recovered
+/// long after the discovery snapshot was taken.
+#[derive(Debug)]
+pub struct Change {
+    pub path: PathBuf,
+    pub descriptions: Option<Game>,
+    pub artwork: bool,
+}
+
 pub type Match = (Enrichment, Option<String>);
 
 /// A trusted provider returns one exact match (or miss) per stem and validates
 /// image locations and image bytes, including locations recovered from disk.
 pub trait Provider: Clone + Send + 'static {
+    /// One-time discovery without filenames. Return to the scheduler before
+    /// starting any request that discloses a game name.
+    fn prepare(&mut self) -> io::Result<()> {
+        Ok(())
+    }
     fn identify(&mut self, system: &str, stems: &[&str]) -> io::Result<Vec<Option<Match>>>;
     fn artwork(&self, path: &str) -> io::Result<Vec<u8>>;
 }
 
 impl Provider for client::Client {
+    fn prepare(&mut self) -> io::Result<()> {
+        self.load_systems()
+            .map_err(|_| io::Error::other("system discovery failed"))
+    }
+
     fn identify(&mut self, system: &str, stems: &[&str]) -> io::Result<Vec<Option<Match>>> {
         self.identify_games(system, stems)
             .map_err(|_| io::Error::other("metadata request failed"))
@@ -104,7 +127,8 @@ struct Mailbox {
     viewport: Option<Vec<Game>>,
     pending: bool,
     deadline: Option<Instant>,
-    changes: Vec<Game>,
+    changes: Vec<Change>,
+    recovery_error: Option<io::ErrorKind>,
     overflow: bool,
     progress: Vec<Progress>,
     error: Option<io::ErrorKind>,
@@ -253,7 +277,7 @@ impl Service {
             .min()
     }
 
-    pub fn changes(&mut self) -> Vec<Game> {
+    pub fn changes(&mut self) -> Vec<Change> {
         self.next_drain = Instant::now() + Duration::from_millis(500);
         std::mem::take(&mut self.shared.lock().unwrap().changes)
     }
@@ -265,6 +289,11 @@ impl Service {
 
     pub fn progress(&self) -> Vec<Progress> {
         self.shared.lock().unwrap().progress.clone()
+    }
+
+    /// Invalid saved intent prevents explicit jobs, not automatic acquisition.
+    pub fn recovery_error(&self) -> Option<io::ErrorKind> {
+        self.shared.lock().unwrap().recovery_error
     }
 
     pub fn error(&self) -> Option<io::ErrorKind> {

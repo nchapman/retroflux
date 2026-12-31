@@ -307,7 +307,11 @@ fn stream<T>(
                 decl.xml_version().map_err(invalid)?;
             }
             Event::Comment(_) | Event::PI(_) => state.text.boundary(),
-            Event::Eof if depth == 0 && state.seen_list => return Ok(None),
+            Event::Eof if depth == 0 && state.seen_list => {
+                #[cfg(feature = "metadata-bench")]
+                crate::acquisition_stats::scan(reader.buffer_position());
+                return Ok(None);
+            }
             Event::Eof => return Err(invalid("incomplete gamelist")),
             Event::DocType(_) | Event::Decl(_) => {
                 return Err(invalid("unexpected XML declaration or DTD"));

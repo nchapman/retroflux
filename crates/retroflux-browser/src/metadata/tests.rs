@@ -552,3 +552,175 @@ fn out_of_order_activity_and_description_snapshots_repair_details_and_cached_par
     assert!(game.is_favorite());
     assert_eq!(game.name, "Downloaded");
 }
+
+fn metadata_storage(home: &Path) -> PathBuf {
+    fs::read_dir(home.join(".retroflux"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("metadata-")
+        })
+        .unwrap()
+}
+
+#[test]
+fn resumed_artwork_cannot_replace_committed_text_with_a_stale_viewport() {
+    let (home, mut b) = library(|_, _| Ok(None));
+    // Wait for private storage to be initialized, then simulate a text commit
+    // that happened after the viewport snapshot, leaving a pending receipt.
+    b.select(1);
+    b.request_metadata(true);
+    drain(&mut b);
+    let state = metadata_storage(home.path());
+    let game = b.open(0, true).unwrap();
+    b.artwork(true);
+    drain(&mut b);
+    assert!(b.artwork(true).is_none());
+    let mut text = matched();
+    text.artwork = None;
+    let saved = b
+        .catalog
+        .publish_metadata(&[(game.clone(), text, Some("/gb/A.webp".into()))], &state)
+        .unwrap();
+    b.open(0, false);
+    b.request_metadata(true);
+    b.merge_descriptions(&saved);
+    let end = Instant::now() + Duration::from_secs(5);
+    while b.poll() != Some(Update::Metadata) {
+        assert!(Instant::now() < end);
+        thread::yield_now();
+    }
+    assert_eq!(b.metadata_changes(), [game.path]);
+    assert_eq!(b.details().unwrap().name, matched().name);
+    drain(&mut b);
+    assert!(b.artwork(true).is_some());
+}
+
+#[test]
+fn text_only_commit_keeps_the_cached_artwork_miss() {
+    let (_home, mut b) = library(|_, _| {
+        Ok(Some(Enrichment {
+            artwork: None,
+            ..matched()
+        }))
+    });
+    b.artwork(true);
+    drain(&mut b);
+    b.request_metadata(true);
+    let updates = drain(&mut b);
+    assert!(updates.contains(&Update::Metadata));
+    assert!(!updates.contains(&Update::Artwork));
+}
+
+#[test]
+fn blocked_listings_defer_expired_wakes_without_dropping_changes() {
+    let (home, mut b) = library(|_, _| Ok(Some(matched())));
+    b.request_metadata(true);
+    let end = Instant::now() + Duration::from_secs(5);
+    let art = home
+        .path()
+        .join("ES-DE/downloaded_media/gb/miximages/A.webp");
+    while !art.exists() || b.metadata_deadline().is_none_or(|at| at > Instant::now()) {
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(1));
+    }
+    let ready = std::mem::replace(&mut b.page.listing, Listing::Reading);
+    assert_eq!(b.metadata_deadline(), None);
+    b.page.listing = Listing::Queued;
+    assert_eq!(b.metadata_deadline(), None);
+    b.page.listing = ready;
+    assert!(drain(&mut b).contains(&Update::Metadata));
+    assert_eq!(b.open(0, true).unwrap().name, matched().name);
+}
+
+#[test]
+fn asynchronous_start_failure_retires_the_handle_and_backs_off() {
+    let (home, mut b) = library(|_, _| unreachable!());
+    b.metadata.service = None;
+    b.base = home.path().join("invalid-base");
+    fs::write(&b.base, []).unwrap();
+    b.request_metadata(true);
+    let end = Instant::now() + Duration::from_secs(5);
+    while b.metadata_service().unwrap().error().is_none() {
+        assert!(Instant::now() < end);
+        thread::yield_now();
+    }
+    assert!(b.loading());
+    b.poll();
+    assert_eq!(b.metadata_error(), Some(io::ErrorKind::PermissionDenied));
+    assert!(b.metadata_service().is_none());
+    let retry = b.metadata_deadline().unwrap();
+    assert!(retry > Instant::now());
+    b.request_metadata(false);
+    assert_eq!(b.metadata_deadline(), None);
+    b.request_metadata(true);
+    assert_eq!(b.metadata_deadline(), Some(retry));
+    assert!(b.metadata_service().is_none());
+    assert!(!b.metadata.library);
+    // No physical games can reach the provider on the real retry.
+    fs::remove_dir_all(home.path().join("roms/gb")).unwrap();
+    b.base = home.path().to_owned();
+    b.metadata.retry_start = Some(Instant::now());
+    b.poll();
+    assert!(b.loading());
+    drain(&mut b);
+    assert_eq!(b.metadata_error(), None);
+    assert_eq!(
+        b.metadata_service().unwrap().pause(1).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+}
+
+#[test]
+fn failed_upgrade_drains_completed_changes_and_retries_with_library_authorization() {
+    let (home, mut b) = library(|_, _| {
+        Ok(Some(Enrichment {
+            artwork: None,
+            ..matched()
+        }))
+    });
+    b.request_metadata(true);
+    let end = Instant::now() + Duration::from_secs(5);
+    while !home.path().join("ES-DE/gamelists/gb/gamelist.xml").exists() {
+        assert!(Instant::now() < end);
+        thread::yield_now();
+    }
+    let jobs = metadata_storage(home.path()).join("jobs.json");
+    fs::create_dir(&jobs).unwrap();
+    b.request_library_metadata(true, &[]);
+    while b.metadata_error().is_none() {
+        assert!(Instant::now() < end);
+        thread::yield_now();
+    }
+    assert_eq!(b.poll(), Some(Update::Metadata));
+    assert_eq!(b.open(0, true).unwrap().name, matched().name);
+    assert!(b.metadata_service().is_none());
+    assert!(b.metadata_deadline().unwrap() > Instant::now());
+    // Retry from the root via a scoped call. No unidentified games remain.
+    fs::remove_dir(jobs).unwrap();
+    fs::remove_dir_all(home.path().join("roms/gb")).unwrap();
+    b.back();
+    drain(&mut b);
+    b.metadata.retry_start = Some(Instant::now());
+    b.request_metadata(true);
+    assert!(b.metadata_service().unwrap().pause(1).is_ok());
+    through_retry(&mut b);
+    assert_eq!(b.metadata_error(), None);
+}
+
+#[test]
+fn damaged_job_intent_is_diagnostic_but_does_not_restart_a_working_session() {
+    let (home, mut b) = library(|_, stem| Ok((stem == "B").then(matched)));
+    b.request_metadata(true);
+    drain(&mut b);
+    fs::write(metadata_storage(home.path()).join("jobs.json"), "invalid").unwrap();
+    b.select(1);
+    b.request_library_metadata(true, &[]);
+    assert!(through_retry(&mut b).contains(&Update::Metadata));
+    assert_eq!(b.metadata_error(), Some(io::ErrorKind::InvalidData));
+    assert_eq!(b.metadata_service().unwrap().error(), None);
+    assert_eq!(b.open(1, true).unwrap().name, matched().name);
+}

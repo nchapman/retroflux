@@ -181,3 +181,96 @@ fn restart_after_interrupted_save() {
         }
     }
 }
+
+#[test]
+fn reopened_catalog_observes_same_stamp_publications() {
+    let home = tempfile::tempdir().unwrap();
+    let old = library(home.path(), &["gb/A.gb"]);
+    let when = SystemTime::now();
+    let game = old.record_play(&first(&old), when).unwrap();
+    let new = Catalog::new(old.root.clone(), Default::default());
+    assert_eq!(first(&new).play_count(), 1);
+    let path = home.path().join(LIST);
+    let before = path.metadata().unwrap();
+    old.record_play(&game, when).unwrap();
+    let file = fs::File::options().write(true).open(path).unwrap();
+    assert_eq!(before.len(), file.metadata().unwrap().len());
+    file.set_modified(before.modified().unwrap()).unwrap();
+    assert_eq!(first(&new).play_count(), 2);
+}
+
+#[test]
+fn independent_data_trees_do_not_block_each_others_catalog_reads() {
+    let home = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let a = library(home.path(), &["gb/A.gb"]);
+    let b = library(other.path(), &["gb/B.gb"]);
+    let _edit = a.lock_writer().unwrap();
+    let independent = b.ownership().unwrap().writer.try_lock().is_ok();
+    drop(_edit);
+    assert!(independent);
+}
+
+#[test]
+fn metadata_lease_fences_reopen_but_not_activity_or_other_libraries() {
+    let home = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let old = library(home.path(), &["gb/A.gb"]);
+    let catalog = Catalog::new(old.root.canonicalize().unwrap(), Default::default());
+    let lease = old.metadata_lease().unwrap();
+    assert!(!old.data.exists());
+    let _independent = library(other.path(), &["gb/B.gb"])
+        .metadata_lease()
+        .unwrap();
+    let busy = |c: &Catalog| {
+        assert!(matches!(c.metadata_lease(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    };
+    busy(&old.clone());
+    busy(&catalog);
+    drop(old);
+    catalog.set_favorite(&first(&catalog), true).unwrap();
+    let reopened = Catalog::new(catalog.root.clone(), Default::default());
+    busy(&reopened);
+    drop(lease);
+    let _next = reopened.metadata_lease().unwrap();
+    busy(&catalog);
+}
+
+#[test]
+fn metadata_lease_refreshes_a_reused_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    let lease = catalog.metadata_lease().unwrap();
+    let path = home.path().join(LIST);
+    // Use an equal-length edit between sessions on a coarse timestamp volume.
+    let old = "<game><path>./A.gb</path><name>Old</name></game>";
+    gamelist(home.path(), old);
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    assert_eq!(first(&catalog).name, "Old");
+    drop(lease);
+    gamelist(home.path(), &old.replace("Old", "New"));
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let _next = catalog.metadata_lease().unwrap();
+    assert_eq!(first(&catalog).name, "New");
+}
+
+#[cfg(unix)]
+#[test]
+fn metadata_lease_resolves_aliases_before_the_data_tree_exists() {
+    let home = tempfile::tempdir().unwrap();
+    let original = library(home.path(), &["gb/A.gb"]);
+    let alias = home.path().join("alias");
+    std::os::unix::fs::symlink(home.path(), &alias).unwrap();
+    let reopened = Catalog::new(alias.join("ROMs"), Default::default());
+    let _lease = original.metadata_lease().unwrap();
+    assert_eq!(
+        reopened.metadata_lease().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(!original.data.exists());
+}

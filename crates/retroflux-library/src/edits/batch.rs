@@ -30,7 +30,7 @@ impl Catalog {
         let Some(first) = games.first() else {
             return Ok(Vec::new());
         };
-        let _writer = self.writer.lock().unwrap();
+        let _writer = self.lock_writer()?;
         let batch = self.inspect_batch(&first.system, games.iter(), state)?;
         Ok(batch.rows.into_iter().map(|row| row.need).collect())
     }
@@ -57,7 +57,7 @@ impl Catalog {
         }
         let present = directory(&system.root)?;
         let (path, existing) = self.list_metadata(&Path::new("gamelists").join(&system.id))?;
-        let probes = metadata::inspect(&path, existing.as_ref(), &system.root, &paths)?;
+        let probes = self.inspect(&path, existing.as_ref(), &system.root, &paths)?;
         let mut rows = Vec::with_capacity(paths.len());
         for (relative, probe) in paths.into_iter().zip(probes) {
             let blocked = probe.blocked
@@ -95,7 +95,7 @@ impl Catalog {
         let Some((first, _, _)) = updates.first() else {
             return Ok(Vec::new());
         };
-        let _writer = self.writer.lock().unwrap();
+        let _writer = self.lock_writer()?;
         let system = &first.system;
         let batch = self.inspect_batch(system, updates.iter().map(|u| &u.0), state)?;
         let mut seen = HashSet::new();
@@ -161,7 +161,7 @@ impl Catalog {
         if bytes.is_empty() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let _writer = self.writer.lock().unwrap();
+        let _writer = self.lock_writer()?;
         let batch = self.inspect_batch(&game.system, std::iter::once(game), state)?;
         let Row {
             relative,

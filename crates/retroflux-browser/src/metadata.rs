@@ -14,6 +14,8 @@ const MAX_VIEWPORT: usize = 256;
 pub(super) struct Downloads {
     service: Option<Service>,
     retry_start: Option<Instant>,
+    error: Option<io::ErrorKind>,
+    active: bool,
     library: bool,
     // Avoid cloning game metadata on every layout of an unchanged viewport.
     paths: Vec<PathBuf>,
@@ -23,7 +25,36 @@ pub(super) struct Downloads {
 
 impl Downloads {
     pub(super) fn pending(&self) -> bool {
-        self.service.as_ref().is_some_and(Service::pending)
+        self.service
+            .as_ref()
+            .is_some_and(|service| service.pending() || (self.active && service.error().is_some()))
+    }
+
+    fn start(&mut self, catalog: &Catalog, root: &Path, base: &Path, extensions: &Arc<[String]>) {
+        match Service::new(
+            catalog.clone(),
+            root.to_owned(),
+            base.to_owned(),
+            extensions.clone(),
+            if self.library {
+                Mode::Library
+            } else {
+                Mode::Scoped
+            },
+        ) {
+            Ok(service) => {
+                self.retry_start = None;
+                self.error = None;
+                self.service = Some(service);
+            }
+            Err(error) => self.failed(error.kind()),
+        }
+    }
+
+    fn failed(&mut self, error: io::ErrorKind) {
+        self.service = None;
+        self.error = Some(error);
+        self.retry_start = Some(Instant::now() + Duration::from_secs(60));
     }
 }
 
@@ -35,6 +66,29 @@ enum Window<'a> {
 }
 
 impl Page {
+    // Poll-only embedders may not send another layout after a failure.
+    // Replay only the exact physical paths still in the current page.
+    fn retry_games(&self, paths: &[PathBuf]) -> Vec<Game> {
+        let Listing::Ready(entries) = &self.listing else {
+            return vec![];
+        };
+        if paths.is_empty() {
+            return vec![];
+        }
+        let mut wanted: HashMap<_, _> = paths.iter().map(|path| (path, None)).collect();
+        for entry in entries {
+            if let Entry::Game(game) = entry
+                && let Some(row) = wanted.get_mut(&game.path)
+            {
+                *row = Some(game);
+            }
+        }
+        paths
+            .iter()
+            .filter_map(|path| wanted[path].cloned())
+            .collect()
+    }
+
     fn metadata_games(&self, window: Window<'_>) -> (Vec<&Game>, usize) {
         let Listing::Ready(entries) = &self.listing else {
             return (vec![], 0);
@@ -103,48 +157,38 @@ impl Browser {
                 service.set_active(false);
                 service.viewport(Vec::new());
             }
-            downloads.retry_start = None;
+            downloads.active = false;
             downloads.paths.clear();
             downloads.visible = 0;
             return;
         }
-        let library = matches!(window, Window::Library(_));
         let (games, count) = self.page.metadata_games(window);
-        if downloads.service.is_none() {
-            if !library && games.is_empty() {
-                downloads.retry_start = None;
-                return;
-            }
-            if downloads.retry_start.is_some_and(|at| at > Instant::now()) {
-                return;
-            }
-            let Ok(service) = Service::new(
-                self.catalog.clone(),
-                self.root.clone(),
-                self.base.clone(),
-                self.extensions.clone(),
-                if library { Mode::Library } else { Mode::Scoped },
-            ) else {
-                downloads.retry_start = Some(Instant::now() + Duration::from_secs(60));
-                return;
-            };
-            downloads.retry_start = None;
-            downloads.service = Some(service);
-            downloads.library = library;
-        }
-        let Some(service) = &mut downloads.service else {
-            return;
-        };
-        if library && !downloads.library {
-            service.enable_library();
+        if matches!(window, Window::Library(_)) && !downloads.library {
+            // Authorization belongs to the browser, not a particular worker.
             downloads.library = true;
+            if let Some(service) = &mut downloads.service {
+                service.enable_library();
+            }
         }
+        downloads.active = downloads.library || !games.is_empty();
         downloads.visible = count;
-        if !downloads.paths.iter().eq(games.iter().map(|g| &g.path)) {
+        let changed = !downloads.paths.iter().eq(games.iter().map(|g| &g.path));
+        if changed {
             downloads.paths = games.iter().map(|g| g.path.clone()).collect();
-            service.viewport(games.into_iter().cloned().collect());
         }
-        service.set_active(true);
+        let starting = downloads.service.is_none();
+        if starting
+            && downloads.active
+            && downloads.retry_start.is_none_or(|at| at <= Instant::now())
+        {
+            downloads.start(&self.catalog, &self.root, &self.base, &self.extensions);
+        }
+        if let Some(service) = &mut downloads.service {
+            if changed || starting {
+                service.viewport(games.into_iter().cloned().collect());
+            }
+            service.set_active(true);
+        }
     }
 
     /// The existing session for explicit jobs, without implicitly starting one.
@@ -152,8 +196,24 @@ impl Browser {
         self.metadata.service.as_ref()
     }
 
+    /// The last startup or terminal service failure, or a nonfatal problem
+    /// restoring saved jobs. Automatic downloads can continue in the latter case.
+    pub fn metadata_error(&self) -> Option<io::ErrorKind> {
+        let service = self.metadata_service();
+        self.metadata
+            .error
+            .or_else(|| service?.error())
+            .or_else(|| service?.recovery_error())
+    }
+
     /// Wake for deferred retries or background notifications when idle.
     pub fn metadata_deadline(&self) -> Option<Instant> {
+        // Listing polls already have a cadence. A past service wake cannot
+        // advance until we can drain it against the installed snapshot.
+        if !self.metadata.active || matches!(self.page.listing, Listing::Queued | Listing::Reading)
+        {
+            return None;
+        }
         self.metadata
             .retry_start
             .or_else(|| self.metadata.service.as_ref()?.deadline())
@@ -189,9 +249,23 @@ impl Browser {
         if matches!(self.page.listing, Listing::Queued) {
             return None;
         }
-        let service = self.metadata.service.as_mut()?;
+        let downloads = &mut self.metadata;
+        if downloads.active && downloads.retry_start.is_some_and(|at| at <= Instant::now()) {
+            downloads.start(&self.catalog, &self.root, &self.base, &self.extensions);
+            if let Some(service) = &mut downloads.service {
+                service.viewport(self.page.retry_games(&downloads.paths));
+            }
+        }
+        let service = downloads.service.as_mut()?;
+        // Observe terminal state *before* draining: it guarantees there can
+        // be no later commits. A racing failure is handled on the next poll.
+        let error = service.error();
         let changes = service.changes();
-        if service.take_overflow() {
+        let overflow = service.take_overflow();
+        if let Some(error) = error {
+            downloads.failed(error);
+        }
+        if overflow {
             // A dropped notification could also have affected a cached parent.
             for page in &mut self.parents {
                 page.listing = Listing::Queued;
@@ -206,19 +280,26 @@ impl Browser {
         }
         // Don't bump the structural revision: that would invalidate unrelated
         // theme scenes and restart scrolling even on off-screen commits.
-        for game in &changes {
-            self.artwork.invalidate(game);
+        self.merge_descriptions(
+            changes
+                .iter()
+                .filter_map(|change| change.descriptions.as_ref()),
+        );
+        for change in changes {
+            if change.artwork {
+                self.artwork.invalidate(&change.path);
+            }
+            self.metadata.changes.push(change.path);
         }
-        self.merge_descriptions(&changes);
-        self.metadata
-            .changes
-            .extend(changes.into_iter().map(|g| g.path));
         Some(Update::Metadata)
     }
 
     // Walk each snapshot once per batch, never sorting or replacing activity.
-    fn merge_descriptions(&mut self, changes: &[Game]) {
-        let by_path: HashMap<_, _> = changes.iter().map(|g| (&g.path, g)).collect();
+    fn merge_descriptions<'a>(&mut self, changes: impl IntoIterator<Item = &'a Game>) {
+        let by_path: HashMap<_, _> = changes.into_iter().map(|g| (&g.path, g)).collect();
+        if by_path.is_empty() {
+            return;
+        }
         let merge = |game: &mut Game| {
             if let Some(saved) = by_path.get(&game.path) {
                 game.merge_descriptions(saved);

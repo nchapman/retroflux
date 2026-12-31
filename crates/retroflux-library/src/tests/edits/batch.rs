@@ -28,6 +28,136 @@ fn need(catalog: &Catalog, game: &Game, state: &Path) -> MetadataNeed {
 }
 
 #[test]
+fn eligibility_is_reused_across_batches_and_images_only_for_one_generation() {
+    let home = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb", "gb/B.gb"]);
+    let games = catalog
+        .games(&["*"])
+        .collect::<io::Result<Vec<_>>>()
+        .unwrap();
+    let [a, b] = games.as_slice() else { panic!() };
+    gamelist(
+        home.path(),
+        "<game><path>./B.gb</path><name>B</name></game>",
+    );
+    let reads = || crate::metadata::ELIGIBILITY_READS.with(|count| count.get());
+    let before = reads();
+    assert_eq!(need(&catalog, a, state.path()), Identify);
+    assert_eq!(need(&catalog.clone(), b, state.path()), Identify);
+    assert_eq!(reads() - before, 1);
+    catalog.invalidate();
+    assert_eq!(need(&catalog, a, state.path()), Identify);
+    assert_eq!(reads() - before, 2);
+    catalog
+        .publish_metadata(&[update(a), update(b)], state.path())
+        .unwrap();
+    let before = reads();
+    for game in &games {
+        assert_eq!(need(&catalog, game, state.path()), Artwork(REMOTE.into()));
+        assert!(
+            catalog
+                .publish_artwork(game, REMOTE, b"image", state.path())
+                .unwrap()
+        );
+        assert_eq!(need(&catalog, game, state.path()), Present);
+    }
+    assert_eq!(reads() - before, 1);
+}
+
+#[test]
+fn repeated_path_fields_cannot_bypass_the_eligibility_index_limit() {
+    use std::fmt::Write;
+    let home = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    let game = first(&catalog);
+    let mut xml = String::from("<game>");
+    for i in 0..=100_000 {
+        write!(xml, "<path>{i}.gb</path>").unwrap();
+    }
+    xml.push_str("</game>");
+    gamelist(home.path(), &xml);
+    let error = catalog.metadata_needs(&[game], state.path()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(catalog.eligibility.lock().unwrap().is_none());
+}
+
+#[test]
+fn cached_authorization_checks_the_current_path_not_the_callers_old_stat() {
+    let home = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    let game = first(&catalog);
+    gamelist(home.path(), "<game><path>./A.gb</path></game>");
+    let path = catalog.data.join("gamelists/gb/gamelist.xml");
+    let old = path.metadata().unwrap();
+    assert_eq!(need(&catalog, &game, state.path()), Identify);
+    gamelist(
+        home.path(),
+        "<game><path>./A.gb</path><name>Mine</name></game>",
+    );
+    let _guard = catalog.lock_writer().unwrap();
+    match catalog.inspect(&path, Some(&old), &game.system.root, &[Path::new("A.gb")]) {
+        Ok(probes) => assert!(!probes[0].eligible()),
+        Err(e) => assert_eq!(e.kind(), io::ErrorKind::WouldBlock),
+    }
+}
+
+#[test]
+fn replacing_xml_during_inspection_cannot_cache_another_files_decisions() {
+    let home = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let mut catalog = library(home.path(), &["gb/A.gb"]);
+    let game = first(&catalog);
+    gamelist(
+        home.path(),
+        "<game><path>./A.gb</path><name>B</name></game>",
+    );
+    catalog.on_save = |point| {
+        if let SavePoint::Inspecting(path) = point {
+            fs::rename(path, path.with_extension("saved")).unwrap();
+            fs::write(path, "<gameList/>").unwrap();
+        }
+    };
+    let error = catalog
+        .metadata_needs(std::slice::from_ref(&game), state.path())
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    catalog.on_save = |_| {};
+    let path = catalog.data.join("gamelists/gb/gamelist.xml");
+    fs::rename(path.with_extension("saved"), &path).unwrap();
+    assert_eq!(need(&catalog, &game, state.path()), Present);
+}
+
+#[test]
+fn matching_size_and_mtime_cannot_authorize_replacing_a_curated_game() {
+    let home = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    let game = first(&catalog);
+    let xml = "<game><path>./A.gb</path><name>A</name></game>";
+    gamelist(home.path(), xml);
+    let path = catalog.data.join("gamelists/gb/gamelist.xml");
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    assert_eq!(need(&catalog, &game, state.path()), Identify);
+    gamelist(home.path(), &xml.replace(">A<", ">B<"));
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert!(
+        catalog
+            .publish_metadata(&[update(&game)], state.path())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(need(&catalog, &game, state.path()), Present);
+}
+
+#[test]
 fn batch_rechecks_current_records_and_media_with_one_replacement() {
     static REPLACEMENTS: AtomicUsize = AtomicUsize::new(0);
     let home = tempfile::tempdir().unwrap();
@@ -306,4 +436,46 @@ fn a_link_cannot_redirect_receipt_reads_or_writes() {
     );
     assert!(!catalog.data.exists());
     assert_eq!(fs::read_dir(&catalog.root).unwrap().count(), 1);
+}
+
+#[test]
+fn reopened_catalog_fences_a_staged_metadata_publication() {
+    use std::sync::Barrier;
+    static GATE: Barrier = Barrier::new(2);
+    let home = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let mut old = library(home.path(), &["gb/A.gb"]);
+    let game = first(&old);
+    old.on_save = |point| {
+        if matches!(point, SavePoint::Verified(_)) {
+            GATE.wait();
+            GATE.wait();
+        }
+    };
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| {
+            let _lease = old.metadata_lease().unwrap();
+            old.publish_metadata(&[update(&game)], state.path())
+        });
+        GATE.wait();
+        let new = Catalog::new(old.root.clone(), Default::default());
+        // Probe while the old receipt exists but the XML has not committed.
+        let fenced = matches!(
+            new.ownership().unwrap().writer.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        );
+        let busy = matches!(new.metadata_lease(), Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+        let writer = new.clone();
+        let target = game.clone();
+        let activity = scope.spawn(move || writer.set_favorite(&target, true));
+        GATE.wait();
+        pending.join().unwrap().unwrap();
+        assert!(fenced, "a second writer can race the staged XML");
+        assert!(busy);
+        let _lease = new.metadata_lease().unwrap();
+        let saved = activity.join().unwrap().unwrap();
+        assert!(saved.is_favorite());
+        assert_eq!(saved.name, "New & improved");
+        assert_eq!(need(&new, &saved, state.path()), Artwork(REMOTE.into()));
+    });
 }

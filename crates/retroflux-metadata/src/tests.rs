@@ -203,6 +203,54 @@ fn restart_preserves_pause_and_scope_but_scoped_sessions_never_restore_or_start_
 }
 
 #[test]
+fn reopening_recovers_intent_without_waiting_for_old_http() {
+    #[derive(Clone)]
+    struct Blocked {
+        started: mpsc::Sender<()>,
+        release: Arc<Mutex<mpsc::Receiver<()>>>,
+    }
+    impl Provider for Blocked {
+        fn identify(&mut self, _: &str, _: &[&str]) -> io::Result<Vec<Option<Match>>> {
+            self.started.send(()).unwrap();
+            self.release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            Ok(vec![None])
+        }
+        fn artwork(&self, _: &str) -> io::Result<Vec<u8>> {
+            unreachable!()
+        }
+    }
+    let f = Fixture::new(&["gb/A.gb"]);
+    let root = f.home.path().join("roms");
+    let (started, entered) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let first = Service::with_provider(
+        Catalog::new(root.clone(), Default::default()),
+        root,
+        f.home.path().into(),
+        vec!["gb".into()].into(),
+        Mode::Jobs,
+        Blocked {
+            started,
+            release: Arc::new(Mutex::new(wait)),
+        },
+        Duration::ZERO,
+        Duration::ZERO,
+    )
+    .unwrap();
+    let id = ack(first.download(Scope::Library));
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(first);
+    let second = f.service(Mode::Jobs);
+    assert_eq!(finished(&second, id).downloaded, 1);
+    release.send(()).unwrap();
+    assert_eq!(f.games()[0].name, "Title A");
+}
+
+#[test]
 fn cancelling_a_queued_job_is_durable_and_does_not_start_io() {
     let f = Fixture::new(&["gb/A.gb"]);
     let mut first = f.service(Mode::Jobs);
@@ -219,6 +267,18 @@ fn cancelling_a_queued_job_is_durable_and_does_not_start_io() {
 }
 
 #[test]
+fn artwork_coalesces_with_undrained_descriptions_but_never_replays_them() {
+    let f = Fixture::new(&["gb/A.gb"]);
+    let mut first = f.service(Mode::Library);
+    assert_eq!(finished(&first, BACKGROUND).downloaded, 1);
+    let changes = first.changes();
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].artwork);
+    assert_eq!(changes[0].descriptions.as_ref().unwrap().name, "Title A");
+    assert!(first.changes().is_empty());
+}
+
+#[test]
 fn interrupted_images_resume_from_verified_text_without_reidentifying() {
     let f = Fixture::new(&["gb/A.gb"]);
     f.db.fail_images.store(true, Ordering::Relaxed);
@@ -227,8 +287,11 @@ fn interrupted_images_resume_from_verified_text_without_reidentifying() {
     assert_eq!(f.games()[0].name, "Title A");
     drop(first);
     f.db.fail_images.store(false, Ordering::Relaxed);
-    let second = f.service(Mode::Library);
+    let mut second = f.service(Mode::Library);
     assert_eq!(finished(&second, BACKGROUND).downloaded, 1);
+    let changes = second.changes();
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].artwork && changes[0].descriptions.is_none());
     assert_eq!(f.db.requests.lock().unwrap().len(), 1);
     assert!(
         f.catalog
@@ -307,10 +370,7 @@ fn viewport_promotion_and_cancellation_share_one_inflight_task() {
     let now = Instant::now();
     assert_eq!(q.ready(false, now)[0], b.path);
     q.viewport(vec![c.clone(), b.clone()], now);
-    assert_eq!(
-        q.ready(false, now),
-        [c.path.clone(), b.path.clone(), a.path.clone()]
-    );
+    assert_eq!(q.ready(false, now), [c.path.clone(), b.path.clone()]);
     q.items.get_mut(&b.path).unwrap().stage = Stage::Identifying;
     q.cancel(1);
     q.viewport(vec![], now);

@@ -8,8 +8,12 @@ use std::io::{self, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ELIGIBILITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 mod eligibility;
-pub(super) use eligibility::inspect;
+pub(super) use eligibility::Eligibility;
 mod stream;
 mod write;
 pub(crate) use write::{Edit, rewrite};

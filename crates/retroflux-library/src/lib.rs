@@ -2,19 +2,23 @@
 //! data roots. Content beneath them is data, never launch configuration.
 //! Catalog operations do blocking I/O; run them on a worker, not in a view.
 
+#[cfg(feature = "metadata-bench")]
+#[doc(hidden)]
+pub mod acquisition_stats;
 pub mod collections;
 mod compression;
 mod discovery;
 mod edits;
 mod media;
 mod metadata;
+mod ownership;
 mod playlists;
 pub mod systems;
 
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::{fs, time::SystemTime};
 
 pub use compression::{content_extension, content_stem, is_compressed};
@@ -22,6 +26,7 @@ pub use edits::{Change, Committed, Enrichment, MetadataNeed};
 pub use media::Media;
 use metadata::Gamelist;
 pub use metadata::Metadata;
+pub use ownership::MetadataLease;
 
 /// A physical system directory. Its ID, display name and theme key need
 /// not be the same. Nonstandard systems retain their literal folder name.
@@ -173,8 +178,8 @@ pub struct Catalog {
     root: PathBuf,
     data: PathBuf,
     cache: Arc<Mutex<Option<Cached>>>,
-    generation: Arc<AtomicUsize>,
-    writer: Arc<Mutex<()>>,
+    eligibility: Arc<Mutex<Option<metadata::Eligibility>>>,
+    owner: Arc<OnceLock<Arc<ownership::Ownership>>>,
     #[cfg(test)]
     on_save: fn(edits::SavePoint<'_>),
 }
@@ -196,8 +201,8 @@ impl Catalog {
             root,
             data,
             cache: Arc::default(),
-            generation: Arc::default(),
-            writer: Arc::default(),
+            eligibility: Arc::default(),
+            owner: Arc::default(),
             #[cfg(test)]
             on_save: |_| {},
         }
@@ -216,13 +221,18 @@ impl Catalog {
     /// when the gamelist size and modification time haven't changed. Existing
     /// snapshots stay valid. Do not wait for a worker parsing XML on reload.
     pub fn invalidate(&self) {
-        self.generation.fetch_add(1, Ordering::Release);
+        // No read can start parsing until it has initialized ownership.
+        if let Some(owner) = self.owner.get() {
+            owner.generation.fetch_add(1, Ordering::Release);
+        }
     }
 
     fn gamelist(&self, system: &System) -> io::Result<Arc<Gamelist>> {
         // Tag the entire read, so a parse crossing invalidate() cannot populate
         // the new generation with an old snapshot.
-        let generation = self.generation.load(Ordering::Acquire);
+        let owner = self.ownership()?;
+        let reader = self.lock_writer()?;
+        let generation = owner.generation.load(Ordering::Acquire);
         let relative = Path::new("gamelists").join(&system.id).join("gamelist.xml");
         let Some(meta) = regular(&self.data, &relative)? else {
             return Ok(Arc::default());
@@ -239,9 +249,19 @@ impl Catalog {
         }
         // Release the previous XML index before building another on small devices.
         *cache = None;
-        let list = Arc::new(Gamelist::load(&self.data.join(relative), &system.root)?);
-        if let Some(modified) = modified {
-            *cache = Some(Cached {
+        // The XML is atomically replaced. Parse a snapshot without holding
+        // up edits and don't repopulate a newer or competing system's cache.
+        drop(cache);
+        drop(reader);
+        let list = Arc::new(Gamelist::load(&self.data.join(&relative), &system.root)?);
+        let _reader = self.lock_writer()?;
+        if let Some(modified) = modified
+            && generation == owner.generation.load(Ordering::Acquire)
+            && let Some(latest) = regular(&self.data, &relative)?
+            && latest.modified().ok() == Some(modified)
+            && latest.len() == meta.len()
+        {
+            self.cache.lock().unwrap().get_or_insert(Cached {
                 generation,
                 root: system.root.clone(),
                 modified,

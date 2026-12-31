@@ -1,5 +1,6 @@
 use retroflux_library::Media;
 pub use retroflux_metadata::raster;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::task::Poll;
 use std::thread;
@@ -14,6 +15,7 @@ pub type Image = (u32, u32, Arc<[u8]>);
 // Like RetroArch 69a4f0e gfx/gfx_thumbnail.c, a pending request is not a
 // missing thumbnail. Local reads start immediately, independent of DB lookups.
 struct Slot {
+    path: PathBuf,
     media: Arc<Media>,
     image: Poll<Option<Image>>,
 }
@@ -51,14 +53,15 @@ impl Artwork {
         let nearby = neighbours
             .into_iter()
             .flatten()
-            .filter_map(|g| g.media("image"));
-        for media in std::iter::once(selected).chain(nearby) {
+            .filter_map(|g| Some((&g.path, g.media("image")?)));
+        for (path, media) in std::iter::once((&game.path, selected)).chain(nearby) {
             if self.slots.iter().any(|s| *s.media == media) {
                 continue;
             }
             let slot = match old.iter().position(|s| *s.media == media) {
                 Some(i) => old.swap_remove(i),
                 None => Slot {
+                    path: path.clone(),
                     media: Arc::new(media),
                     image: Poll::Pending,
                 },
@@ -68,15 +71,13 @@ impl Artwork {
         self.dispatch();
     }
 
-    pub fn invalidate(&mut self, game: &Game) {
-        if let Some(media) = game.media("image")
-            && let Some(slot) = self.slots.iter_mut().find(|s| *s.media == media)
-        {
+    pub fn invalidate(&mut self, path: &Path) {
+        for slot in self.slots.iter_mut().filter(|s| s.path == path) {
             // A pre-publication miss may still be in flight.
-            slot.media = Arc::new(media);
+            slot.media = Arc::new((*slot.media).clone());
             slot.image = Poll::Pending;
-            self.dispatch();
         }
+        self.dispatch();
     }
 
     pub fn pending(&self) -> bool {
@@ -254,6 +255,26 @@ mod tests {
         art.clear();
         assert!(art.image().is_none());
         assert!(!art.pending());
+    }
+
+    #[test]
+    fn same_rom_in_a_different_media_tree_cannot_keep_the_old_image() {
+        let root = tempfile::tempdir().unwrap();
+        let mut game = game(root.path(), "A.gb");
+        let dir = game.system.media.join("covers");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("A.png"), png(png::ColorType::Rgb, 1, &[1, 2, 3])).unwrap();
+        let mut art = Artwork::default();
+        art.select(&game, [None, None]);
+        let timeout = Instant::now() + Duration::from_secs(5);
+        while !art.update() {
+            assert!(art.pending() && Instant::now() < timeout);
+            thread::yield_now();
+        }
+        assert!(art.image().is_some());
+        Arc::make_mut(&mut game.system).media = root.path().join("other/downloaded_media/gb");
+        art.select(&game, [None, None]);
+        assert!(art.image().is_none() && art.pending());
     }
 
     #[test]

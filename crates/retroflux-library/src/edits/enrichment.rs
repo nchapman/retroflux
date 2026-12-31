@@ -70,7 +70,7 @@ impl Catalog {
         {
             return Ok(false);
         }
-        let _writer = self.writer.lock().unwrap();
+        let _writer = self.lock_writer()?;
         let relative = self.check_game(game)?;
         let (path, existing) = self.list_metadata(&Path::new("gamelists").join(&game.system.id))?;
         self.eligible(game, relative, &path, existing.as_ref())
@@ -96,7 +96,7 @@ impl Catalog {
         let Some(meta) = existing.filter(|m| m.len() > 0) else {
             return Ok(true);
         };
-        Ok(metadata::inspect(path, Some(meta), &system.root, &[relative])?[0].eligible())
+        Ok(self.inspect(path, Some(meta), &system.root, &[relative])?[0].eligible())
     }
 
     pub(super) fn excluded(&self, system: &System, relative: &Path) -> io::Result<bool> {

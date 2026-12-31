@@ -153,6 +153,7 @@ fn batch_checks_count_and_order_against_normal_lookups() {
         agent,
         systems: None,
     };
+    client.load_systems().unwrap();
     assert_eq!(identify(&mut client, 2, &expected).unwrap().len(), 2);
     assert!(identify(&mut client, 1, &expected).is_err());
     expected.reverse();
@@ -197,6 +198,7 @@ fn batch_and_parallel_images_match_single_lookups_offline() {
         agent,
         systems: None,
     };
+    client.load_systems().unwrap();
     let mut expected = baseline(&mut client).unwrap();
     let paths = identify(&mut client, NAMES.len(), &expected).unwrap();
     assert_eq!(paths.len(), NAMES.len());

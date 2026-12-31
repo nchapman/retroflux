@@ -105,6 +105,26 @@ impl Queue {
         self.items.values().filter(|w| w.jobs.contains(&id)).count()
     }
 
+    /// Reserve space per scope so a stalled or paused job cannot consume
+    /// another job's window. Art (including retries) only counts toward the
+    /// total bound, not the text refill threshold.
+    /// Wait for a full batch of space to avoid a text request per image completion.
+    pub fn can_feed(&self, id: JobId) -> bool {
+        const LIMIT: usize = 4 * BATCH;
+        let mut total = 0;
+        let mut text = 0;
+        for work in self.items.values().filter(|w| w.jobs.contains(&id)) {
+            total += 1;
+            if matches!(work.stage, Stage::Check | Stage::Identifying) {
+                text += 1;
+                if text == BATCH {
+                    return false;
+                }
+            }
+        }
+        total + BATCH <= LIMIT
+    }
+
     pub fn cancel(&mut self, id: JobId) {
         self.paused.remove(&id);
         for work in self.items.values_mut() {
@@ -149,19 +169,25 @@ impl Queue {
         }
     }
 
-    fn priority(&self, work: &Work) -> Option<(usize, u64)> {
-        let rank = work.foreground.or_else(|| {
-            work.jobs
-                .iter()
-                .filter(|id| !self.paused.contains(id))
-                .map(|id| MAX_VIEW + usize::from(*id == BACKGROUND))
-                .min()
-        })?;
+    fn priority(&self, work: &Work, now: Instant) -> Option<(usize, u64)> {
+        let rank = work
+            .foreground
+            .filter(|_| self.settle.is_none_or(|at| at <= now))
+            .or_else(|| {
+                work.jobs
+                    .iter()
+                    .filter(|id| !self.paused.contains(id))
+                    .map(|id| MAX_VIEW + usize::from(*id == BACKGROUND))
+                    .min()
+            })?;
         Some((rank, work.sequence))
     }
 
-    fn due(&self, work: &Work) -> Option<Instant> {
-        work.retry.max(work.foreground.and(self.settle))
+    /// Recheck consumers after preflight, independently of dispatch and retry state.
+    pub fn authorized(&self, path: &Path, now: Instant) -> bool {
+        self.items
+            .get(path)
+            .is_some_and(|work| self.priority(work, now).is_some())
     }
 
     pub fn ready(&self, images: bool, now: Instant) -> Vec<PathBuf> {
@@ -171,21 +197,25 @@ impl Queue {
             .filter_map(|work| {
                 if work.dispatched()
                     || matches!(work.stage, Stage::Image(_)) != images
-                    || self.due(work).is_some_and(|at| at > now)
+                    || work.retry.is_some_and(|at| at > now)
                 {
                     return None;
                 }
-                Some((self.priority(work)?, &work.game))
+                Some((self.priority(work, now)?, &work.game))
             })
             .collect();
         candidates.sort_unstable_by_key(|(priority, _)| *priority);
-        let Some((_, first)) = candidates.first() else {
+        let Some(((rank, _), first)) = candidates.first() else {
             return vec![];
         };
         let system = &first.system.id;
         candidates
             .iter()
-            .filter(|(_, game)| images || &game.system.id == system)
+            // A text batch is one transaction. Don't delay the selected
+            // game's image behind a batch of unrelated durable receipts.
+            .filter(|((priority, _), game)| {
+                images || (&game.system.id == system && (*rank >= MAX_VIEW || *priority < MAX_VIEW))
+            })
             .take(BATCH)
             .map(|(_, game)| game.path.clone())
             .collect()
@@ -200,9 +230,100 @@ impl Queue {
     pub fn wake(&self, now: Instant) -> Option<Instant> {
         self.items
             .values()
-            .filter(|w| !w.dispatched() && self.priority(w).is_some())
-            .filter_map(|w| self.due(w))
+            .filter(|w| !w.dispatched())
+            .filter_map(|w| {
+                if self.priority(w, now).is_some() {
+                    w.retry
+                } else {
+                    // Only settling foreground interest can become active on a timer.
+                    w.foreground?;
+                    self.settle.max(w.retry)
+                }
+            })
             .filter(|at| *at > now)
             .min()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use retroflux_library::System;
+    use std::time::Duration;
+
+    fn game(name: &str) -> Game {
+        Game::new(name.into(), System::new("gb".into(), "data".into()).into())
+    }
+
+    #[test]
+    fn authorization_rechecks_consumers_not_stage_or_retry() {
+        let mut queue = Queue::default();
+        let now = Instant::now();
+        let settled = now + Duration::from_secs(1);
+        let path = Path::new("a");
+        queue.viewport(vec![game("a")], settled);
+        queue.discover(1, game("a"));
+        queue.failure(path, settled, Stage::Check);
+        assert!(queue.authorized(path, now));
+        queue.items.get_mut(path).unwrap().stage = Stage::Identifying;
+        assert!(queue.authorized(path, now));
+        queue.paused.insert(1);
+        assert!(!queue.authorized(path, now));
+        assert!(queue.authorized(path, settled));
+        queue.viewport(vec![], settled);
+        assert!(!queue.authorized(path, settled));
+        assert!(!queue.authorized(Path::new("b"), settled));
+    }
+
+    #[test]
+    fn a_collection_viewport_identifies_each_system_separately() {
+        let mut queue = Queue::default();
+        let now = Instant::now();
+        let nes = Game::new(
+            "nes/B.nes".into(),
+            System::new("nes".into(), "data".into()).into(),
+        );
+        queue.viewport(vec![game("a"), nes.clone(), game("c")], now);
+        assert_eq!(queue.ready(false, now), [game("a").path, game("c").path]);
+        queue.finish(Path::new("a"), Outcome::Present);
+        queue.finish(Path::new("c"), Outcome::Present);
+        assert_eq!(queue.ready(false, now), [nes.path]);
+    }
+
+    #[test]
+    fn foreground_commit_does_not_wait_for_unrelated_bulk_receipts() {
+        let mut queue = Queue::default();
+        let now = Instant::now();
+        queue.discover(1, game("bulk"));
+        queue.viewport(vec![game("selected"), game("nearby")], now);
+        assert_eq!(
+            queue.ready(false, now),
+            [game("selected").path, game("nearby").path]
+        );
+        queue.image(Path::new("selected"), "art".into());
+        queue.image(Path::new("nearby"), "art".into());
+        assert_eq!(queue.ready(false, now), [game("bulk").path]);
+    }
+
+    #[test]
+    fn settling_only_delays_foreground_interest() {
+        let mut queue = Queue::default();
+        let now = Instant::now();
+        let settled = now + Duration::from_millis(300);
+        queue.discover(BACKGROUND, game("a"));
+        queue.discover(1, game("b"));
+        queue.discover(2, game("c"));
+        queue.paused.insert(2);
+        queue.viewport(vec![game("a"), game("c"), game("b")], settled);
+        assert_eq!(queue.ready(false, now), [game("b").path, game("a").path]);
+        assert_eq!(queue.wake(now), Some(settled));
+        assert_eq!(
+            queue.ready(false, settled),
+            [game("a").path, game("c").path, game("b").path]
+        );
+        let retry = now + Duration::from_millis(100);
+        queue.failure(Path::new("a"), retry, Stage::Image("art".into()));
+        assert_eq!(queue.wake(now), Some(retry));
+        assert_eq!(queue.ready(true, retry), [game("a").path]);
     }
 }

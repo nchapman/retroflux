@@ -3,8 +3,8 @@
 use super::jobs::Jobs;
 use super::queue::{Outcome, Queue, Stage};
 use super::{
-    Catalog, Command, Duration, Game, Instant, JobId, Mailbox, Match, Mode, PathBuf, Provider, io,
-    store,
+    Catalog, Change, Command, Duration, Game, Instant, JobId, Mailbox, Match, Mode, PathBuf,
+    Provider, io, store,
 };
 use retroflux_library::{MetadataNeed, content_stem};
 use std::path::Path;
@@ -27,6 +27,7 @@ pub struct Config {
 pub(super) enum Event {
     Wake,
     Command(Command, mpsc::Sender<io::Result<JobId>>),
+    Prepared(Vec<PathBuf>, io::Result<()>),
     Identified(Vec<PathBuf>, io::Result<Vec<Option<Match>>>),
     Fetched(usize, PathBuf, String, io::Result<Vec<u8>>),
 }
@@ -62,13 +63,19 @@ impl<T> Lane<T> {
     }
 }
 
+enum Request {
+    Prepare(Vec<PathBuf>),
+    Identify(String, Vec<PathBuf>),
+}
+
 struct Session<'a> {
     config: &'a Config,
     directory: &'a Path,
     shared: Arc<Mutex<Mailbox>>,
     jobs: Jobs<'a>,
     queue: Queue,
-    text: Lane<(String, Vec<PathBuf>)>,
+    prepared: bool,
+    text: Lane<Request>,
     images: Vec<Lane<(PathBuf, String)>>,
     offline: Option<Instant>,
 }
@@ -80,6 +87,20 @@ pub(super) fn run(
     receive: Receiver<Event>,
     mut provider: impl Provider,
 ) -> io::Result<()> {
+    // Drop only signals shutdown. Serialize with the previous coordinator's
+    // final publication/intent write, never with its detached HTTP requests.
+    let _lease = loop {
+        if shared.lock().unwrap().closed {
+            return Ok(());
+        }
+        match config.catalog.metadata_lease() {
+            Ok(lease) => break lease,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::park_timeout(Duration::from_millis(25));
+            }
+            Err(e) => return Err(e),
+        }
+    };
     let directory = store::directory(&config.root, &config.base, config.catalog.data_dir())?;
     let extensions: Vec<_> = config.extensions.iter().map(String::as_str).collect();
     let mut images = vec![];
@@ -95,24 +116,25 @@ pub(super) fn run(
         )?;
         images.push(Lane { send, busy: false });
     }
-    let send = worker(
-        "metadata-identify",
-        send,
-        move |(system, paths): (String, Vec<PathBuf>)| {
-            let stems: Vec<_> = paths
-                .iter()
-                .map(|p| content_stem(p).and_then(|s| s.to_str()).unwrap_or_default())
-                .collect();
-            let result = provider.identify(&system, &stems);
-            Event::Identified(paths, result)
-        },
-    )?;
+    let send = worker("metadata-identify", send, move |request| {
+        let (system, paths) = match request {
+            Request::Prepare(paths) => return Event::Prepared(paths, provider.prepare()),
+            Request::Identify(system, paths) => (system, paths),
+        };
+        let stems: Vec<_> = paths
+            .iter()
+            .map(|p| content_stem(p).and_then(|s| s.to_str()).unwrap_or_default())
+            .collect();
+        let result = provider.identify(&system, &stems);
+        Event::Identified(paths, result)
+    })?;
     let mut session = Session {
         config: &config,
         directory: &directory,
         shared,
         jobs: Jobs::new(&config.catalog, &extensions, &directory),
         queue: Queue::default(),
+        prepared: false,
         text: Lane { send, busy: false },
         images,
         offline: None,
@@ -149,6 +171,24 @@ impl Session<'_> {
                     self.shared.lock().unwrap().progress = self.jobs.snapshot();
                     let _ = send.send(result);
                 }
+                Event::Prepared(paths, result) => {
+                    match result {
+                        Ok(()) => {
+                            self.prepared = true;
+                            self.text.busy = false;
+                            // Recheck both current interest and local eligibility.
+                            for path in paths {
+                                let work = self.queue.items.get_mut(&path).unwrap();
+                                if work.wanted() {
+                                    work.stage = Stage::Check;
+                                } else {
+                                    self.queue.finish(&path, Outcome::Failed);
+                                }
+                            }
+                        }
+                        Err(e) => self.identified(paths, Err(e)),
+                    }
+                }
                 Event::Identified(paths, result) => self.identified(paths, result),
                 Event::Fetched(slot, path, remote, result) => {
                     self.fetched(slot, path, remote, result)
@@ -166,8 +206,11 @@ impl Session<'_> {
                         again = self.jobs.feed(&mut self.queue);
                     }
                 }
-                self.dispatch_images(now)?;
+                again |= self.dispatch_images()?;
             }
+            #[cfg(feature = "metadata-bench")]
+            super::PEAK_QUEUED
+                .fetch_max(self.queue.items.len(), std::sync::atomic::Ordering::Relaxed);
             // More immediately useful work? Give controls and completions a turn first.
             let deadline = self.queue.wake(now).into_iter().chain(self.offline).min();
             {
@@ -177,6 +220,7 @@ impl Session<'_> {
                     state.deadline = deadline;
                 }
                 state.initialized = true;
+                state.recovery_error = self.jobs.recovery_error();
                 state.progress = self.jobs.snapshot();
             }
             event = if again {
@@ -191,12 +235,20 @@ impl Session<'_> {
         }
     }
 
-    fn changed(&self, game: Game) {
+    fn changed(&self, path: &Path, descriptions: Option<Game>) {
         let mut state = self.shared.lock().unwrap();
-        if let Some(old) = state.changes.iter_mut().find(|g| g.path == game.path) {
-            *old = game;
+        let artwork = descriptions.is_none();
+        if let Some(old) = state.changes.iter_mut().find(|g| g.path == path) {
+            old.artwork |= artwork;
+            if descriptions.is_some() {
+                old.descriptions = descriptions;
+            }
         } else if state.changes.len() < 512 {
-            state.changes.push(game);
+            state.changes.push(Change {
+                path: path.into(),
+                descriptions,
+                artwork,
+            });
         } else {
             state.overflow = true;
         }
@@ -239,14 +291,26 @@ impl Session<'_> {
             }
         }
         if !eligible.is_empty() {
-            let state = self.shared.lock().unwrap();
-            if state.closed || !state.active || state.viewport.is_some() {
+            let mut state = self.shared.lock().unwrap();
+            if state.closed || !state.active {
                 return Ok(true);
+            }
+            let now = Instant::now();
+            if let Some(games) = state.viewport.take() {
+                self.queue.viewport(games, now + self.config.settle);
+                eligible.retain(|path| self.queue.authorized(path, now));
+                if eligible.is_empty() {
+                    return Ok(true);
+                }
             }
             for path in &eligible {
                 self.queue.items.get_mut(path).unwrap().stage = Stage::Identifying;
             }
-            self.text.start((games[0].system.id.clone(), eligible))?;
+            self.text.start(if self.prepared {
+                Request::Identify(games[0].system.id.clone(), eligible)
+            } else {
+                Request::Prepare(eligible)
+            })?;
         }
         Ok(true)
     }
@@ -315,9 +379,8 @@ impl Session<'_> {
                 self.queue.finish(path, Outcome::Present);
                 continue;
             };
-            self.changed(committed.clone());
+            self.changed(path, Some(committed.clone()));
             if let Some(remote) = remote {
-                self.queue.items.get_mut(path).unwrap().game = committed.clone();
                 self.queue.image(path, remote.clone());
             } else {
                 self.queue.finish(path, Outcome::Downloaded);
@@ -325,12 +388,17 @@ impl Session<'_> {
         }
     }
 
-    fn dispatch_images(&mut self, now: Instant) -> io::Result<()> {
-        let paths = self.queue.ready(true, now);
-        let state = self.shared.lock().unwrap();
-        if state.closed || !state.active || state.viewport.is_some() {
-            return Ok(());
+    fn dispatch_images(&mut self) -> io::Result<bool> {
+        let mut state = self.shared.lock().unwrap();
+        if state.closed || !state.active {
+            return Ok(false);
         }
+        let now = Instant::now();
+        let changed = state.viewport.is_some();
+        if let Some(games) = state.viewport.take() {
+            self.queue.viewport(games, now + self.config.settle);
+        }
+        let paths = self.queue.ready(true, now);
         for (lane, path) in self.images.iter_mut().filter(|l| !l.busy).zip(paths) {
             let work = self.queue.items.get_mut(&path).unwrap();
             let Stage::Image(remote) = std::mem::replace(&mut work.stage, Stage::Fetching) else {
@@ -338,7 +406,7 @@ impl Session<'_> {
             };
             lane.start((path, remote))?;
         }
-        Ok(())
+        Ok(changed)
     }
 
     fn fetched(&mut self, slot: usize, path: PathBuf, remote: String, result: io::Result<Vec<u8>>) {
@@ -355,7 +423,7 @@ impl Session<'_> {
         }) {
             Ok(installed) => {
                 if installed {
-                    self.changed(work.game.clone());
+                    self.changed(&path, None);
                 }
                 self.queue.finish(&path, Outcome::Downloaded);
             }

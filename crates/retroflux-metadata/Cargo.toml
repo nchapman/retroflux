@@ -6,7 +6,11 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-metadata-bench = []
+metadata-bench = ["retroflux-library/metadata-bench"]
+
+[[example]]
+name = "metadata_sweep"
+required-features = ["metadata-bench"]
 
 [[example]]
 name = "metadata_bench"

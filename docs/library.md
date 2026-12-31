@@ -536,6 +536,7 @@ Call when selection or visibility changes. Only
 `Browser::request_library_metadata(visible, indices)` opts the browser
 into the background sweep and restores durable jobs. Report current visible
 row indices after layout. Poll for updates and observe `metadata_deadline`.
+`Browser::metadata_error()` reports service failures and invalid saved jobs.
 
 The [metadata service](metadata-service.md) also supports explicit downloads
 without the UI. Use `Mode::Jobs` to restore and accept explicit jobs without
@@ -575,6 +576,16 @@ iteration, committed favorite and play updates, and recent-game resolution. To m
 RSS on Linux, run `/usr/bin/time -v target/release/examples/library_bench`
 with the same flags after building, not around Cargo. RSS includes fixture
 generation but excludes the UI, artwork decoding and emulator.
+
+To benchmark acquisition **offline**, run `mise run metadata:sweep -- curated 10000`
+or `mise run metadata:sweep -- empty 10000` (100–10,000 games). Each run creates
+a disposable system, uses a local provider and verifies the resulting titles,
+descriptions, artwork count and activity. The timed job includes a selection,
+favorite and play save after a quarter of the games have been discovered.
+XML passes and parsed bytes count completed parser walks, not raw file reads,
+OS cache misses or physical writes. Timings exclude fixture setup and final
+validation. For peak RSS, time the built `metadata_sweep` executable directly
+with the same arguments. Neither workload measures network or device latency.
 
 To measure **live Retroflux DB** performance rather than disk access, run
 `mise run metadata:bench -- --live`. Without `--live` it prints usage

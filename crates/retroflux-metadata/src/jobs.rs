@@ -18,7 +18,8 @@ pub struct Jobs<'a> {
     directory: &'a Path,
     active: Vec<Job<'a>>,
     history: VecDeque<Progress>,
-    restored: bool,
+    restore_attempted: bool,
+    recovery_error: Option<io::ErrorKind>,
     background: bool,
 }
 
@@ -30,17 +31,32 @@ impl<'a> Jobs<'a> {
             directory,
             active: vec![],
             history: VecDeque::new(),
-            restored: false,
+            restore_attempted: false,
+            recovery_error: None,
             background: false,
         }
     }
 
     pub fn enable(&mut self, mode: Mode, queue: &mut Queue) -> io::Result<()> {
-        if mode != Mode::Scoped && !self.restored {
-            for intent in store::load(self.directory)? {
-                self.start(intent, queue);
+        if mode != Mode::Scoped && !self.restore_attempted {
+            match store::load(self.directory) {
+                Ok(intents) => {
+                    for intent in intents {
+                        self.start(intent, queue);
+                    }
+                }
+                // serde_json reports truncated input separately from malformed data.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    self.recovery_error = Some(e.kind());
+                }
+                Err(e) => return Err(e),
             }
-            self.restored = true;
+            self.restore_attempted = true;
         }
         if mode == Mode::Library && !self.background {
             self.start(
@@ -54,6 +70,10 @@ impl<'a> Jobs<'a> {
             self.background = true;
         }
         Ok(())
+    }
+
+    pub fn recovery_error(&self) -> Option<io::ErrorKind> {
+        self.recovery_error
     }
 
     fn start(&mut self, intent: Intent, queue: &mut Queue) {
@@ -110,7 +130,10 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn apply(&mut self, command: Command, queue: &mut Queue) -> io::Result<JobId> {
-        if !self.restored {
+        if let Some(kind) = self.recovery_error() {
+            return Err(kind.into());
+        }
+        if !self.restore_attempted {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut intents = self.intents();
@@ -188,14 +211,13 @@ impl<'a> Jobs<'a> {
         self.history.truncate(MAX_JOBS);
     }
 
-    /// At most two batches of speculative work per running scope. Never
-    /// materialize another system merely to estimate the remaining count.
+    /// Advance one running scope without materializing a count of remaining games.
     pub fn feed(&mut self, queue: &mut Queue) -> bool {
         let Some(job) = self
             .active
             .iter_mut()
             .filter(|j| j.progress.status == Status::Running && !j.exhausted)
-            .filter(|j| queue.outstanding(j.progress.id) < BATCH)
+            .filter(|j| queue.can_feed(j.progress.id))
             .min_by_key(|j| (j.progress.id == BACKGROUND, j.progress.discovered))
         else {
             return false;
@@ -244,5 +266,97 @@ impl<'a> Jobs<'a> {
             self.retire(id, Status::Finished);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::queue::Stage;
+    use std::fs;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn image_retries_leave_room_for_several_text_batches_but_not_the_whole_library() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap();
+        let root = dir.join("roms");
+        fs::create_dir_all(root.join("gb")).unwrap();
+        for i in 0..8 * BATCH {
+            fs::write(root.join(format!("gb/{i}.gb")), []).unwrap();
+        }
+        let catalog = Catalog::new(root, Default::default());
+        let mut jobs = Jobs::new(&catalog, &["gb"], &dir);
+        let mut q = Queue::default();
+        jobs.enable(Mode::Jobs, &mut q).unwrap();
+        let id = jobs
+            .apply(Command::Download(Scope::Library), &mut q)
+            .unwrap();
+        let now = Instant::now();
+        for batch in 0..4 {
+            assert!(jobs.feed(&mut q), "text batch {batch}");
+            let paths = q.ready(false, now);
+            assert_eq!(paths.len(), BATCH);
+            for path in paths {
+                q.image(&path, "art".into());
+                if batch == 0 {
+                    q.failure(
+                        &path,
+                        now + Duration::from_secs(60),
+                        Stage::Image("art".into()),
+                    );
+                }
+            }
+        }
+        assert!(!jobs.feed(&mut q));
+        for path in q.ready(true, now) {
+            q.finish(&path, Outcome::Downloaded);
+        }
+        jobs.apply(Command::Pause(id, true), &mut q).unwrap();
+        assert!(!jobs.feed(&mut q));
+        jobs.apply(Command::Pause(id, false), &mut q).unwrap();
+        assert!(jobs.feed(&mut q));
+        assert_eq!(q.outstanding(id), 4 * BATCH);
+    }
+
+    #[test]
+    fn unavailable_state_propagates_and_can_be_retried() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap().join("state");
+        let catalog = Catalog::new(home.path().join("roms"), Default::default());
+        let mut jobs = Jobs::new(&catalog, &["gb"], &dir);
+        let mut q = Queue::default();
+        assert_eq!(
+            jobs.enable(Mode::Library, &mut q).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(jobs.recovery_error(), None);
+        assert!(jobs.snapshot().is_empty());
+        fs::create_dir(&dir).unwrap();
+        jobs.enable(Mode::Jobs, &mut q).unwrap();
+        jobs.apply(Command::Download(Scope::Library), &mut q)
+            .unwrap();
+    }
+
+    #[test]
+    fn corrupt_intent_blocks_edits_without_blocking_an_automatic_pass() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap();
+        let catalog = Catalog::new(dir.join("roms"), Default::default());
+        let path = dir.join("jobs.json");
+        for bytes in ["not json", "["] {
+            fs::write(&path, bytes).unwrap();
+            let mut jobs = Jobs::new(&catalog, &["gb"], &dir);
+            let mut q = Queue::default();
+            jobs.enable(Mode::Jobs, &mut q).unwrap();
+            assert!(jobs.snapshot().is_empty());
+            jobs.enable(Mode::Library, &mut q).unwrap();
+            assert_eq!(jobs.snapshot()[0].id, BACKGROUND);
+            let error = jobs
+                .apply(Command::Download(Scope::Library), &mut q)
+                .unwrap_err();
+            assert_eq!(jobs.recovery_error(), Some(error.kind()));
+            assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+        }
     }
 }
