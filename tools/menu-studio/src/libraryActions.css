@@ -62,7 +62,6 @@
 .la-panel button[data-current="true"] {
   background: var(--accent-color);
   color: var(--ink);
-  font-weight: 680;
 }
 .la-panel .legend {
   margin-top: 1.12em;

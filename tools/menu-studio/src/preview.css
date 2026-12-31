@@ -187,7 +187,11 @@
 .choice[data-current="true"] {
   background: var(--accent-color);
   color: var(--ink);
-  font-weight: 680;
+}
+/* Switch row text and controls in sync with the highlight, without Studio's button fade. */
+.picture [data-current] button,
+.picture button[data-current] {
+  transition: none;
 }
 .choice button:focus-visible,
 .categories button:focus-visible {
@@ -428,9 +432,6 @@
 }
 .clean .detail .choice:not([data-current="true"], :hover) {
   background: #ffffff0e;
-}
-.clean .choice[data-current="true"] {
-  font-weight: 650;
 }
 .clean .choice > button:first-child {
   gap: 0.7em;
