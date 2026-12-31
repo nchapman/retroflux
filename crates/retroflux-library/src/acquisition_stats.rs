@@ -2,6 +2,48 @@
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
+#[cfg(feature = "sqlite-catalog")]
+mod wal {
+    use super::*;
+    use rusqlite::{Connection, hooks::Wal};
+
+    static COMMITS: AtomicU64 = AtomicU64::new(0);
+    static FRAMES: AtomicU64 = AtomicU64::new(0);
+    static CHECKPOINTS: AtomicU64 = AtomicU64::new(0);
+
+    // Single connection, no competing readers. Installing the hook replaces
+    // SQLite's auto-checkpoint, so preserve its configured passive threshold.
+    pub(crate) fn trace_wal(db: &mut Connection) -> rusqlite::Result<()> {
+        let limit: i32 = db.query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))?;
+        let mut previous = 0;
+        db.wal_hook(Some(move |wal: &mut Wal, pages: i32| {
+            COMMITS.fetch_add(1, Relaxed);
+            FRAMES.fetch_add((pages - previous) as u64, Relaxed);
+            previous = pages;
+            if limit > 0 && pages >= limit {
+                wal.checkpoint()?;
+                CHECKPOINTS.fetch_add(1, Relaxed);
+                previous = 0;
+            }
+            Ok(())
+        }))
+    }
+
+    /// WAL commits, frames and automatic checkpoints (excludes close).
+    pub fn wal_writes() -> (u64, u64, u64) {
+        (
+            COMMITS.load(Relaxed),
+            FRAMES.load(Relaxed),
+            CHECKPOINTS.load(Relaxed),
+        )
+    }
+}
+
+#[cfg(feature = "sqlite-catalog")]
+pub(crate) use wal::trace_wal;
+#[cfg(feature = "sqlite-catalog")]
+pub use wal::wal_writes;
+
 static SCANS: AtomicU64 = AtomicU64::new(0);
 static BYTES: AtomicU64 = AtomicU64::new(0);
 static WRITES: AtomicU64 = AtomicU64::new(0);

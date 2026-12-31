@@ -287,6 +287,63 @@ fn existing_media_disqualifies_pending_fill_even_without_xml_changes() -> Result
     Ok(())
 }
 
+fn pending_images(catalog: &Catalog) -> Result<i64> {
+    Ok(catalog.working.as_ref().unwrap().db()?.query_row(
+        "SELECT count(*) FROM pending_art",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+#[test]
+fn working_cleanup_survives_rollback_and_flushes_the_tail() -> Result<()> {
+    let dir = fixture()?;
+    let home = dir.path();
+    fs::write(home.join("roms/gb/sub/B.gb"), [])?;
+    let catalog = open(home)?;
+    let games = catalog.games(&["gb"]).collect::<io::Result<Vec<_>>>()?;
+    for game in &games {
+        fill(&catalog, game, home)?;
+    }
+    catalog.flush_working()?;
+    for game in &games {
+        assert!(catalog.publish_artwork(game, REMOTE, b"image", home)?);
+    }
+    assert_eq!(pending_images(&catalog)?, 2);
+    let store = catalog.working.as_ref().unwrap();
+    store.db()?.execute_batch(
+        "CREATE TEMP TRIGGER fail_cleanup BEFORE DELETE ON pending_art
+        BEGIN SELECT RAISE(ABORT,'cleanup interrupted'); END",
+    )?;
+    assert!(catalog.flush_working().is_err());
+    assert_eq!(pending_images(&catalog)?, 2);
+    store.db()?.execute_batch("DROP TRIGGER fail_cleanup")?;
+    catalog.flush_working()?;
+    assert_eq!(pending_images(&catalog)?, 0);
+    Ok(())
+}
+
+#[test]
+fn working_cleanup_after_lost_batch_never_overwrites_installed_media() -> Result<()> {
+    let dir = fixture()?;
+    let home = dir.path();
+    let catalog = open(home)?;
+    let game = first(&catalog)?;
+    fill(&catalog, &game, home)?;
+    catalog.flush_working()?;
+    assert!(catalog.publish_artwork(&game, REMOTE, b"original", home)?);
+    drop(catalog);
+    let reopened = open(home)?;
+    assert_eq!(pending_images(&reopened)?, 1);
+    assert!(!reopened.publish_artwork(&game, REMOTE, b"replacement", home)?);
+    assert_eq!(pending_images(&reopened)?, 0);
+    assert_eq!(
+        fs::read(home.join("ES-DE/downloaded_media/gb/miximages/sub/A.webp"))?,
+        b"original"
+    );
+    Ok(())
+}
+
 #[test]
 fn deferred_image_requires_matching_published_description_not_matching_activity() -> Result<()> {
     let dir = fixture()?;

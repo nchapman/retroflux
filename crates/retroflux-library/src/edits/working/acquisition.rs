@@ -2,7 +2,51 @@
 use super::*;
 use std::collections::HashSet;
 
+// No I/O transaction spans image writes. Retire completed receipts with
+// the next text commit, or independently at this bound and on checkpoint.
+// A replacement receipt for the same path must survive an older cleanup.
+const CLEANUP_BATCH: i64 = 64;
+
+pub(super) fn clear_installed(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "DELETE FROM pending_art WHERE (system,path,fill_revision)
+        IN (SELECT system,path,fill_revision FROM temp.installed);
+        DELETE FROM temp.installed;",
+    )?;
+    Ok(())
+}
+
 impl Store {
+    pub(super) fn flush_installed(&self) -> Result<()> {
+        let mut db = self.db()?;
+        if db.query_row("SELECT EXISTS(SELECT 1 FROM temp.installed)", [], |row| {
+            row.get::<_, bool>(0)
+        })? {
+            let tx = db.transaction()?;
+            clear_installed(&tx)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    fn installed(&self, system: &str, path: &str) -> Result<()> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        tx.prepare_cached(
+            "INSERT OR IGNORE INTO temp.installed
+            SELECT system,path,fill_revision FROM pending_art WHERE system=? AND path=?",
+        )?
+        .execute([system, path])?;
+        if tx.query_row("SELECT count(*) FROM temp.installed", [], |r| {
+            r.get::<_, i64>(0)
+        })? >= CLEANUP_BATCH
+        {
+            clear_installed(&tx)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(in crate::edits) fn needs(
         &self,
         catalog: &Catalog,
@@ -145,6 +189,7 @@ impl Store {
         let mut db = self.db()?;
         let tx = db.transaction()?;
         let id = system.id.as_str();
+        clear_installed(&tx)?;
         let revision = Self::advance(&tx, id)?;
         let mut saved = Vec::new();
         for (game, edit, remote) in edits {
@@ -203,13 +248,8 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
             Err(e) => return Err(e),
         };
-        self.db()
-            .map_err(as_io)?
-            .execute(
-                "DELETE FROM pending_art WHERE system=? AND path=?",
-                params![game.system.id, key(relative)?],
-            )
-            .map_err(io::Error::other)?;
+        self.installed(&game.system.id, key(relative)?)
+            .map_err(as_io)?;
         Ok(installed)
     }
 

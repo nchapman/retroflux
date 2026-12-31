@@ -225,6 +225,16 @@ impl Catalog {
         }
     }
 
+    /// Does a local metadata commit need a later checkpoint before image
+    /// installation? The scheduler can group background work until then.
+    pub fn defers_publication(&self) -> bool {
+        #[cfg(feature = "sqlite-catalog")]
+        if self.working.is_some() {
+            return true;
+        }
+        false
+    }
+
     /// Publish the currently pending prefix. A concurrent activity commit
     /// may still need a later checkpoint. Direct XML writes are already portable.
     pub fn checkpoint(&self) -> io::Result<()> {

@@ -563,8 +563,12 @@ Unix registry across hosts rather than copying platform launch rules.
 
 The [opt-in working catalog](library-catalog.md) keeps this layout and
 separates inventory from metadata. Try `mise run library:catalog -- 1000` for
-a disposable import, edit, flush and reopen comparison. This is separate
-from the default XML writer and the flat storage benchmark below.
+a disposable import, edit, flush and reopen comparison. For a full offline
+download through publication and close, compare
+`mise run metadata:catalog -- empty 1000 working` with the same command
+ending in `xml`. See the
+[acquisition results](library-catalog.md#sustained-acquisition).
+This is separate from the flat storage benchmark below.
 
 For [strict XML validation](xml-contracts.md) and headless checks:
 

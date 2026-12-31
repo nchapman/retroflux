@@ -1,6 +1,6 @@
 //! Physical observations from one complete read_folder, including flattened folders.
 use super::*;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Default)]
 pub(crate) struct Scan {
@@ -8,7 +8,9 @@ pub(crate) struct Scan {
     revision: i64,
     prefix: String,
     listed: HashSet<PathBuf>,
-    children: HashMap<PathBuf, Child>,
+    // Keep adjacent games on nearby SQLite pages. Random INSERT order
+    // makes a fill of neighboring paths dirty pages across the whole system.
+    children: BTreeMap<PathBuf, Child>,
 }
 
 struct Child {

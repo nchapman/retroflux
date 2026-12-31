@@ -34,12 +34,16 @@ it cannot exclude other applications editing the portable files.
   Keep the state on any error. An ambiguous prepared file needs manual
   reconciliation; there is no automatic discard or force-overwrite.
 - Use the batch metadata API for artwork. The one-shot `enrich` API accepts
-  text only in this backend. The coordinator checkpoints on startup, before
-  handling fetched images, at idle, at a bounded text batch count and on
-  orderly exit. The caller still owns final handoff, including activity.
+  text only in this backend. The coordinator checkpoints on startup and
+  orderly exit. It groups background fills until idle, suspension, 64 saved
+  games or a one-second deadline, checked between operations even if a
+  provider stalls. A foreground fill triggers publication without waiting
+  for another batch. Neither artwork dispatch nor text-only completion
+  precedes acknowledgement. The caller still owns final handoff, including
+  activity.
 - This is **not enabled in either menu**. The remaining adoption gate below
   includes host shutdown and storage-loss fencing, timed activity checkpoints,
-  realistic bulk acquisition, receipt cleanup batching and power-loss tests.
+  more device workloads and power-loss tests.
   The prototype loads one system's metadata at a time for existing collection
   and search logic. It doesn't yet accelerate these reads with SQL indexes.
 
@@ -57,6 +61,63 @@ The Brick used its stock synchronous FAT microSD, including private state.
 Local edits were faster, but on the Brick this short burst cost **more**
 through portable handoff. These are not cold-cache startup, first-page or
 tail-latency measurements. Don't switch the player based on local commit time.
+
+## Sustained acquisition
+
+```sh
+mise run metadata:catalog -- empty 1000 working
+mise run metadata:catalog -- empty 1000 xml
+```
+
+Use `curated` instead of `empty` to measure a pass with no missing data.
+On a device, use the [same disposable setup](library.md#contracts-and-verification)
+with the release `metadata_sweep` built with `metadata-bench,sqlite-catalog`
+and arguments `--full empty 1000 working` or `--full empty 1000 xml`.
+
+The clock starts before opening the working database. It includes discovery,
+the local provider, selection after one quarter of discovery, a favorite and a
+play, 1,000 new descriptions and 1,000 synthetic WebPs (43,170 bytes each),
+worker drain, XML publication and database close. Fixture setup, checking
+every image byte and rereading the portable library without SQLite are outside
+the timer. WAL frames count appended pages, not distinct pages or physical
+writes. The benchmark hook preserves SQLite's passive auto-checkpoint
+threshold on the fresh, single-connection database. XML bytes count staged
+output, not filesystem traffic. No network or rendering.
+
+Single release runs on an empty system, including the final drain. “Before”
+is the original working catalog with the same benchmark instrumentation.
+The Brick used its stock synchronous FAT microSD for everything, including
+private state. MB are decimal.
+
+| Machine | Writer | Through close | WAL commits / frames | XML replacements / MB | Selected text / art |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Brick | Direct XML | 85.89 s | — | 66 / 32.15 | 290 / 500 ms |
+| Brick | Working before | 80.87 s | 1,197 / 5,257 | 64 / 31.66 | 209 / 491 ms |
+| Brick | Working now | 67.13 s | 132 / 1,813 | 31 / 16.04 | 215 / 540 ms |
+| Desktop | Direct XML | 21.35 s | — | 66 / 32.13 | 65 / 105 ms |
+| Desktop | Working before | 10.93 s | 1,197 / 5,330 | 64 / 31.66 | 30 / 72 ms |
+| Desktop | Working now | 10.26 s | 102 / 1,823 | 16 / 8.27 | 2 / 33 ms |
+
+Grouping publication and receipt cleanup cut commits. Inserting inventory
+in path order also kept adjacent fills on fewer pages: without that change,
+the grouped desktop run still wrote 4,248 frames. The one-second deadline
+fires more often on the Brick. Automatic WAL checkpoints fell from five
+to one on both machines. Neither the durability setting nor per-image sync
+changed.
+
+On the Brick, the working catalog's final drain and close took 339 ms.
+Favorite and play commits took 23 and 31 ms versus 104 and 455 ms for
+direct XML, which includes publication. Peak process RSS including setup
+and verification was 23.3 versus 13.2 MiB. The throughput improvement
+didn't guarantee faster selected artwork. These are individual observations,
+not latency percentiles.
+
+Reversing the order gave 85.58 s for XML versus 67.25 s for the working
+catalog on the Brick (selected art 519 versus 540 ms), and 22.59 versus
+10.03 s on desktop. Both working runs repeated the frame and commit counts
+above. The desktop result reversed for a fresh import of **10,000 already
+curated games**: XML took 189 ms versus 384 ms for the working catalog.
+There were no images to install or bulk fills to amortize the import.
 
 ## Ownership lasts for the application session
 
@@ -311,6 +372,13 @@ revalidate before no-clobber publication and retire completed receipts in
 batches. An existing image after interruption satisfies the request without
 overwrite. An invalidated description cancels it. This is private recovery
 state, not a new media format.
+
+The working catalog keeps only completed keys in a connection-local temporary
+table. Delete matching durable receipts by system, path and fill revision
+with the next fill or publication, at 64 completions or on checkpoint. A
+rollback preserves the batch. Losing the temporary table leaves the original
+receipts in place; rechecking the files is safe. No transaction spans an
+image write.
 
 ## Related files and acceptance gate
 

@@ -305,6 +305,8 @@ impl Store {
             #[cfg(test)]
             (catalog.on_save)(SavePoint::Prepared);
             temp.persist(&path).map_err(|e| e.error)?;
+            #[cfg(feature = "metadata-bench")]
+            crate::acquisition_stats::replaced();
             #[cfg(test)]
             (catalog.on_save)(SavePoint::Replaced);
             sync(&path)?;
@@ -329,6 +331,7 @@ impl Store {
             ],
         )?)?;
         retire(&tx, id, n)?;
+        acquisition::clear_installed(&tx)?;
         // Verification kept only edited records. All others are unchanged.
         for edit in edits {
             let found = changes.get(edit.path, edit.folder);

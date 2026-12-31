@@ -302,6 +302,10 @@ run = "cargo run --locked --release -p retroflux-metadata --features metadata-be
 description = "Compare disposable XML and SQLite metadata sweeps (curated|empty COUNT xml|wal|delete)"
 run = "cargo run --locked --release -p retroflux-metadata --features sqlite-bench --example metadata_sweep --"
 
+[tasks."metadata:catalog"]
+description = "Measure end-to-end acquisition through close (curated|empty COUNT xml|working)"
+run = "cargo run --locked --release -p retroflux-metadata --features metadata-bench,sqlite-catalog --example metadata_sweep -- --full"
+
 [tasks."metadata:bench"]
 description = "Time live Retroflux DB requests with the metadata client and ten fixed public titles"
 run = "cargo run --locked --release -p retroflux-metadata --features metadata-bench --example metadata_bench --"

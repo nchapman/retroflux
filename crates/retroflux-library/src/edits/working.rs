@@ -175,6 +175,10 @@ impl Store {
         {
             return Err(invalid("required SQLite durability unavailable").into());
         }
+        #[cfg(feature = "metadata-bench")]
+        if fresh && mode == "wal" {
+            crate::acquisition_stats::trace_wal(&mut db)?;
+        }
         if fresh {
             let tx = db.transaction()?;
             tx.execute_batch(include_str!("../../../../schemas/es-de/catalog.sql"))?;
@@ -197,6 +201,12 @@ impl Store {
         {
             return Err(invalid("working catalog version or library identity mismatch").into());
         }
+        // Only completion keys are ephemeral. A crash leaves the original
+        // receipt intact and the ordinary media check finds the synced file.
+        db.execute_batch(
+            "CREATE TEMP TABLE installed(system TEXT, path TEXT, fill_revision INTEGER,
+            PRIMARY KEY(system,path,fill_revision)) WITHOUT ROWID;",
+        )?;
         Ok(Self {
             connection: Mutex::new(db),
             state,
@@ -229,7 +239,8 @@ impl Store {
     }
 
     pub(crate) fn checkpoint(&self, catalog: &Catalog) -> io::Result<()> {
-        self.flush(catalog).map_err(as_io)
+        self.flush(catalog).map_err(as_io)?;
+        self.flush_installed().map_err(as_io)
     }
 
     pub(crate) fn pending(&self) -> io::Result<bool> {
@@ -325,7 +336,11 @@ impl Store {
         let system = &game.system;
         let edits = change.edits(relative)?;
         self.ensure(catalog, system)?;
+        #[cfg(feature = "metadata-bench")]
+        let start = std::time::Instant::now();
         let mut db = self.db()?;
+        #[cfg(feature = "metadata-bench")]
+        crate::acquisition_stats::waited(start.elapsed());
         let tx = db.transaction()?;
         let revision = Self::advance(&tx, &system.id)?;
         let metadata = journal::append(&tx, &system.id, revision, &edits[0], false)?;

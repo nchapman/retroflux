@@ -135,6 +135,8 @@ struct Mailbox {
 }
 
 pub struct Service {
+    #[cfg(feature = "metadata-bench")]
+    coordinator: Option<std::thread::JoinHandle<()>>,
     shared: Arc<Mutex<Mailbox>>,
     send: mpsc::SyncSender<Event>,
     paths: Vec<PathBuf>,
@@ -180,14 +182,9 @@ impl Service {
             ..Mailbox::default()
         }));
         let (send, receive) = mpsc::sync_channel(32);
-        let service = Self {
-            shared: shared.clone(),
-            send: send.clone(),
-            paths: vec![],
-            mode,
-            next_drain: Instant::now() + Duration::from_millis(500),
-        };
-        std::thread::Builder::new()
+        let mailbox = shared.clone();
+        let sender = send.clone();
+        let _coordinator = std::thread::Builder::new()
             .name("metadata-service".into())
             .spawn(move || {
                 let result = session::run(
@@ -213,7 +210,30 @@ impl Service {
                     state.deadline = None;
                 }
             })?;
-        Ok(service)
+        Ok(Self {
+            #[cfg(feature = "metadata-bench")]
+            coordinator: Some(_coordinator),
+            shared: mailbox,
+            send: sender,
+            paths: vec![],
+            mode,
+            next_drain: Instant::now() + Duration::from_millis(500),
+        })
+    }
+
+    /// Offline sweep only: include final publication and release the catalog
+    /// clone before timing database close. Normal UI drop never blocks.
+    #[cfg(feature = "metadata-bench")]
+    #[doc(hidden)]
+    pub fn finish_sweep(mut self) -> io::Result<()> {
+        self.shared.lock().unwrap().closed = true;
+        self.wake();
+        self.coordinator
+            .take()
+            .unwrap()
+            .join()
+            .map_err(|_| io::Error::other("metadata worker panicked"))?;
+        self.error().map_or(Ok(()), |e| Err(e.into()))
     }
 
     /// Replace current demand, in priority order. Unchanged frames don't defer work.

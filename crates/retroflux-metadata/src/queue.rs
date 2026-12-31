@@ -19,6 +19,8 @@ pub enum Outcome {
 pub enum Stage {
     Check,
     Identifying,
+    // Local text is visible, but its portable revision isn't acknowledged.
+    Publishing(Option<String>),
     Image(String),
     Fetching,
 }
@@ -34,7 +36,10 @@ pub struct Work {
 
 impl Work {
     fn dispatched(&self) -> bool {
-        matches!(self.stage, Stage::Identifying | Stage::Fetching)
+        matches!(
+            self.stage,
+            Stage::Identifying | Stage::Publishing(_) | Stage::Fetching
+        )
     }
 
     pub fn wanted(&self) -> bool {
@@ -151,6 +156,30 @@ impl Queue {
             self.recent.push_front((key(path), cached));
             self.recent.truncate(512);
         }
+    }
+
+    pub fn foreground_publication(&self) -> bool {
+        self.items
+            .values()
+            .any(|work| work.foreground.is_some() && matches!(work.stage, Stage::Publishing(_)))
+    }
+
+    pub fn published(&mut self) {
+        let mut finished = Vec::new();
+        for (path, work) in &mut self.items {
+            if let Stage::Publishing(remote) = &mut work.stage {
+                if let Some(remote) = remote.take() {
+                    work.stage = Stage::Image(remote);
+                    work.retry = None;
+                } else {
+                    finished.push(path.clone());
+                }
+            }
+        }
+        for path in finished {
+            self.finish(&path, Outcome::Downloaded);
+        }
+        self.prune();
     }
 
     pub fn image(&mut self, path: &Path, remote: String) {
@@ -307,6 +336,40 @@ mod tests {
         queue.finish(Path::new("a"), Outcome::Present);
         queue.finish(Path::new("c"), Outcome::Present);
         assert_eq!(queue.ready(false, now), [nes.path]);
+    }
+
+    #[test]
+    fn publishing_work_survives_a_change_of_consumers_until_acknowledgement() {
+        let now = Instant::now();
+        let mut queue = Queue::default();
+        for path in ["kept", "gone"] {
+            queue.discover(1, game(path));
+            queue.items.get_mut(Path::new(path)).unwrap().stage =
+                Stage::Publishing(Some("art".into()));
+        }
+        queue.cancel(1);
+        queue.discover(2, game("kept"));
+        assert!(queue.ready(false, now).is_empty());
+        queue.published();
+        assert_eq!(queue.ready(true, now), [game("kept").path]);
+        assert_eq!(queue.items.len(), 1);
+    }
+
+    #[test]
+    fn only_published_images_can_dispatch_or_finish_a_job() {
+        let mut queue = Queue::default();
+        let now = Instant::now();
+        for (path, remote) in [("text", None), ("image", Some("art".into()))] {
+            queue.discover(1, game(path));
+            queue.items.get_mut(Path::new(path)).unwrap().stage = Stage::Publishing(remote);
+        }
+        queue.discover(1, game("next"));
+        assert_eq!(queue.ready(false, now), [game("next").path]);
+        assert!(queue.ready(true, now).is_empty());
+        assert!(queue.outcomes.is_empty());
+        queue.published();
+        assert_eq!(queue.ready(true, now), [game("image").path]);
+        assert_eq!(queue.outcomes, [(1, Outcome::Downloaded)]);
     }
 
     #[test]

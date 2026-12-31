@@ -104,6 +104,7 @@ struct Session<'a> {
     queue: Queue,
     prepared: bool,
     unflushed: usize,
+    publish_by: Option<Instant>,
     text: Lane<Request>,
     images: Vec<Lane<(PathBuf, String)>>,
     offline: Option<Instant>,
@@ -165,6 +166,7 @@ pub(super) fn run(
         queue: Queue::default(),
         prepared: false,
         unflushed: 0,
+        publish_by: None,
         text: Lane { send, busy: false },
         images,
         offline: None,
@@ -173,15 +175,15 @@ pub(super) fn run(
     config.catalog.checkpoint()?;
     session.jobs.enable(config.mode, &mut session.queue)?;
     session.drive(receive)?;
-    session.checkpoint()
+    config.catalog.checkpoint()
 }
 
 impl Session<'_> {
     fn checkpoint(&mut self) -> io::Result<()> {
-        if self.unflushed != 0 {
-            self.config.catalog.checkpoint()?;
-            self.unflushed = 0;
-        }
+        self.config.catalog.checkpoint()?;
+        self.unflushed = 0;
+        self.publish_by = None;
+        self.queue.published();
         Ok(())
     }
 
@@ -239,13 +241,21 @@ impl Session<'_> {
                 }
                 Event::Identified(paths, result) => self.identified(paths, result),
                 Event::Fetched(slot, path, remote, result) => {
-                    self.checkpoint()?;
                     self.fetched(slot, path, remote, result)
                 }
                 Event::Wake => (),
             }
             let now = Instant::now();
             self.offline = self.offline.filter(|at| *at > now);
+            // Release selected artwork before assigning lanes to bulk work.
+            if let Some(due) = self.publish_by
+                && (!active
+                    || now >= due
+                    || self.unflushed >= 4 * super::queue::BATCH
+                    || self.queue.foreground_publication())
+            {
+                self.checkpoint()?;
+            }
             self.jobs.collect(&mut self.queue)?;
             // Give newly committed art the first free lane before starting
             // another potentially expensive text preflight.
@@ -253,16 +263,27 @@ impl Session<'_> {
             if active && self.offline.is_none() {
                 again |= self.dispatch_text(now)? || self.jobs.feed(&mut self.queue);
             }
-            // Bound dirty acquisition work even on a continuous text-only
-            // sweep. Never wait on the network to drain a final batch.
-            if !again || self.unflushed >= 4 * super::queue::BATCH {
+            // Drain a short tail at idle. While requests are in flight the
+            // timer still wakes us even if the provider stalls.
+            if self.publish_by.is_some()
+                && !again
+                && !self.text.busy
+                && !self.images.iter().any(|lane| lane.busy)
+            {
                 self.checkpoint()?;
+                again = true;
             }
             #[cfg(feature = "metadata-bench")]
             super::PEAK_QUEUED
                 .fetch_max(self.queue.items.len(), std::sync::atomic::Ordering::Relaxed);
             // More immediately useful work? Give controls and completions a turn first.
-            let deadline = self.queue.wake(now).into_iter().chain(self.offline).min();
+            let deadline = self
+                .queue
+                .wake(now)
+                .into_iter()
+                .chain(self.offline)
+                .chain(self.publish_by)
+                .min();
             {
                 let mut state = self.shared.lock().unwrap();
                 if state.viewport.is_none() {
@@ -427,7 +448,12 @@ impl Session<'_> {
                 return;
             }
         };
-        self.unflushed += saved.len();
+        let deferred = self.config.catalog.defers_publication();
+        if deferred && !saved.is_empty() {
+            self.unflushed += saved.len();
+            self.publish_by
+                .get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+        }
         for (game, _, remote) in updates {
             let path = &game.path;
             let Some(committed) = saved.iter().find(|g| &g.path == path) else {
@@ -435,7 +461,9 @@ impl Session<'_> {
                 continue;
             };
             self.changed(path, Some(committed.clone()));
-            if let Some(remote) = remote {
+            if deferred {
+                self.queue.items.get_mut(path).unwrap().stage = Stage::Publishing(remote.clone());
+            } else if let Some(remote) = remote {
                 self.queue.image(path, remote.clone());
             } else {
                 self.queue.finish(path, Outcome::Downloaded);
