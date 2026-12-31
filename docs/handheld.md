@@ -216,11 +216,36 @@ Install trusted [themes](emulationstation-themes.md#using-a-theme) in `Theme/`
 The SDL2 build supports [navigation sounds](emulationstation-themes.md#motion-and-sound);
 the Miyoo build doesn't open a menu audio device.
 
-Only `--device` reads `RETROFLUX_READY`. If the launcher needs a readiness
+Only interactive `--device` reads `RETROFLUX_READY`. If the launcher needs a readiness
 signal, it can supply an absolute file path in a private temporary directory.
 The host writes `ready\n` once after the first successful buffer swap returns,
 not when the window opens. Invalid paths and write failures are reported on
 stderr without ending the session. Otherwise leave the variable unset.
+
+### Probe a fullscreen device without a library
+
+Run the device build with its bundled `Cores/` beside it. Turn down the volume
+first. For example, on an RG40XX V:
+
+```sh
+RETROFLUX_DEVICE=rg40xxv ./retroflux-handheld --device --probe
+```
+
+Use `brick` for 1024×768 or `rg40xxv` for 640×480. The probe uses the same
+fullscreen presenter as interactive `--device`, but creates a temporary card
+with a one-byte Pulse cartridge. It ignores `RETROFLUX_STORAGE` and
+`RETROFLUX_READY`, needs no controller and removes the card on normal exit.
+Look for 180 game presentations, library driver restoration and a successful
+pause, save preview and load check.
+
+`--device --probe-software` expects software frames; use a software-only Pulse
+build for that check. `--device --probe-offscreen` expects GLES readback;
+set `RETROFLUX_RENDERER=gles` with a GLES-capable Pulse build. These flags
+check the transport, not just whether a picture appeared. Without `--device`
+all three probes use a windowed Brick profile. `--smoke` stays headless.
+
+As in [RetroArch 1.22.2's SDL2 driver](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/sdl2_gfx.c#L353-L362),
+fullscreen is a host window choice, not a libretro requirement.
 
 ## Trusted Libretro core
 

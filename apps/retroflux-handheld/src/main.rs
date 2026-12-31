@@ -53,12 +53,16 @@ impl retroflux_handheld::Profile for Device {
 }
 
 impl Device {
+    fn parse(device: Option<&OsStr>) -> AppResult<Self> {
+        match device.and_then(OsStr::to_str) {
+            Some("brick") => Ok(Self::Brick),
+            Some("rg40xxv") => Ok(Self::Rg40xxV),
+            _ => Err("--device requires RETROFLUX_DEVICE=brick or rg40xxv".into()),
+        }
+    }
+
     fn storage(device: Option<&OsStr>, root: Option<&OsStr>) -> AppResult<Storage> {
-        let device = match device.and_then(OsStr::to_str) {
-            Some("brick") => Device::Brick,
-            Some("rg40xxv") => Device::Rg40xxV,
-            _ => return Err("--device requires RETROFLUX_DEVICE=brick or rg40xxv".into()),
-        };
+        let device = Self::parse(device)?;
         let root = Path::new(root.ok_or("Missing RETROFLUX_STORAGE")?);
         if !root.is_absolute() {
             return Err("RETROFLUX_STORAGE must be an absolute card root".into());
@@ -76,18 +80,35 @@ fn ready_marker(path: OsString) -> Option<PathBuf> {
     Some(path)
 }
 
+fn diagnostic(
+    args: &[OsString],
+    model: Option<&OsStr>,
+) -> AppResult<Option<(smoke::Mode, Option<Device>)>> {
+    let (flag, fullscreen) = match args {
+        [flag] => (flag, false),
+        [prefix, flag] if prefix == "--device" => (flag, true),
+        _ => return Ok(None),
+    };
+    let mode = match flag.to_str() {
+        Some("--smoke") if !fullscreen => smoke::Mode::Headless,
+        Some("--probe") => smoke::Mode::Hardware,
+        Some("--probe-offscreen") => smoke::Mode::Offscreen,
+        Some("--probe-software") => smoke::Mode::Software,
+        _ => return Ok(None),
+    };
+    let device = fullscreen.then(|| Device::parse(model)).transpose()?;
+    Ok(Some((mode, device)))
+}
+
 fn main() -> AppResult<()> {
-    let mut args = std::env::args_os().skip(1);
-    let usage = "Usage: retroflux-handheld (--local SD_DIRECTORY | --lessui | --device) [--trusted-core LIBRARY EXT[,EXT...]] | --smoke | --probe | --probe-offscreen | --probe-software";
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let model = std::env::var_os("RETROFLUX_DEVICE");
+    if let Some((mode, device)) = diagnostic(&args, model.as_deref())? {
+        return smoke::run(mode, device);
+    }
+    let mut args = args.into_iter();
+    let usage = "Usage: retroflux-handheld (--local SD_DIRECTORY | --lessui | --device) [--trusted-core LIBRARY EXT[,EXT...]] | --smoke | [--device] (--probe | --probe-offscreen | --probe-software)";
     let (storage, fullscreen, ready) = match args.next().as_deref().and_then(|s| s.to_str()) {
-        Some("--smoke") if args.next().is_none() => return smoke::run(smoke::Mode::Headless),
-        Some("--probe") if args.next().is_none() => return smoke::run(smoke::Mode::Hardware),
-        Some("--probe-offscreen") if args.next().is_none() => {
-            return smoke::run(smoke::Mode::Offscreen);
-        }
-        Some("--probe-software") if args.next().is_none() => {
-            return smoke::run(smoke::Mode::Software);
-        }
         Some("--lessui") => {
             if std::env::var("LESSUI_DEVICE").as_deref() != Ok("brick") {
                 return Err("This build requires a TrimUI Brick".into());
@@ -96,7 +117,7 @@ fn main() -> AppResult<()> {
         }
         Some("--device") => (
             Device::storage(
-                std::env::var_os("RETROFLUX_DEVICE").as_deref(),
+                model.as_deref(),
                 std::env::var_os("RETROFLUX_STORAGE").as_deref(),
             )?,
             true,
@@ -131,6 +152,30 @@ fn main() -> AppResult<()> {
 mod tests {
     use super::*;
     use retroflux_library::{Catalog, Entry};
+
+    #[test]
+    fn only_explicit_device_probes_use_the_fullscreen_profile() -> AppResult<()> {
+        use smoke::Mode;
+        for (flag, mode) in [
+            ("--probe", Mode::Hardware),
+            ("--probe-software", Mode::Software),
+            ("--probe-offscreen", Mode::Offscreen),
+        ] {
+            let args = ["--device".into(), flag.into()];
+            assert!(diagnostic(&args, None).is_err());
+            assert!(diagnostic(&args, Some(OsStr::new("unknown"))).is_err());
+            for (model, device) in [("brick", Device::Brick), ("rg40xxv", Device::Rg40xxV)] {
+                let model = Some(OsStr::new(model));
+                assert_eq!(diagnostic(&args, model)?, Some((mode, Some(device))));
+                assert_eq!(diagnostic(&args[1..], model)?, Some((mode, None)));
+            }
+        }
+        let smoke = ["--device".into(), "--smoke".into()];
+        assert_eq!(diagnostic(&smoke[..1], None)?, None);
+        assert_eq!(diagnostic(&smoke, None)?, None);
+        assert_eq!(diagnostic(&smoke[1..], None)?, Some((Mode::Headless, None)));
+        Ok(())
+    }
 
     #[test]
     fn device_requires_a_known_model_and_an_absolute_card_root() {

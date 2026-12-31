@@ -12,9 +12,9 @@ use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 
 use crate::drivers::{self, Screens};
 use crate::renderer::Renderer;
-use crate::{Storage, host};
+use crate::{Device, Storage, host};
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
     Headless,
     Hardware,
@@ -40,14 +40,14 @@ fn check_frame(screens: &Screens, mode: &Mode) -> AppResult<()> {
     Ok(())
 }
 
-pub fn run(mode: Mode) -> AppResult<()> {
+pub fn run(mode: Mode, fullscreen: Option<Device>) -> AppResult<()> {
     let window = mode != Mode::Headless;
     let sdl = sdl2::init()?;
     let temp = tempfile::tempdir()?;
-    let storage = Storage::local(crate::Device::Brick, temp.path())?;
+    let storage = Storage::local(fullscreen.unwrap_or(Device::Brick), temp.path())?;
     let mut library = storage.application([])?;
     let mut screens = window
-        .then(|| Screens::open(storage.device, false, &mut library))
+        .then(|| Screens::open(storage.device, fullscreen.is_some(), &mut library))
         .transpose()?;
     if let Some(screens) = &mut screens
         && mode == Mode::Offscreen
