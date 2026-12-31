@@ -62,9 +62,9 @@ image from transporting, testing and displaying it.
 A ROM doesn't need a metadata record to exist. Use the ES-DE gamelists,
 media directories and custom collections people already maintain. Don't
 require a conversion, rewrite a library just to browse it or erase a
-user's work when a scan fails. Keep local commits distinct from changes
-that are safely visible to another frontend. The [working catalog design](library-catalog.md)
-describes how to do this with SQLite behind the shared library API.
+user's work when a scan fails. Assume [exclusive access to the active library](library-catalog.md#ownership-lasts-for-the-application-session)
+while Retroflux runs. Reconcile external changes on open and flush portable
+changes on close. A local SQLite commit is not yet a successful handoff.
 
 ## Our emulators and yours
 

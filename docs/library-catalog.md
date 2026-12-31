@@ -4,12 +4,36 @@
 as the portable library. No conversion wizard, second collection format,
 private favorites list or periodic full XML export. Someone can add ROMs,
 use an external scraper between sessions and return to ES-DE after a successful
-flush. Use **one writer at a time**, just as [today](library.md#saving-library-changes).
+flush. As with [today's writer](library.md#saving-library-changes), close
+Retroflux before editing the library elsewhere.
 
 Today the library reads and patches XML directly. The [storage sweep](library.md#contracts-and-verification)
 is a flat, disposable experiment, not an importer. The executable
 [catalog schema](../schemas/es-de/catalog.sql) specifies the proposed inventory,
 gamelist projection and pending writes. It doesn't switch on SQLite in the player.
+
+## Ownership lasts for the application session
+
+Assume **Retroflux has exclusive use of the active library while it runs**.
+This covers the ROM tree, gamelists, collections, playlists and media, not
+the whole device. It's a usage contract, not a claim that the OS locks out
+ES-DE, a file manager or a scraper. External changes belong between sessions.
+
+- **Open:** Verify the roots and volume, resolve interrupted publications,
+  then reconcile changes made while closed. Do this progressively by system,
+  before trusting its old snapshot, not as a blocking full-library startup scan.
+- **Run:** Route all changes through the shared library service. Advance its
+  revisions and invalidate affected listings and media, including cached misses.
+  No external file watcher, polling, repeated XML hashing on navigation or
+  live merge. Starting a game, changing views or suspending and resuming with
+  the same storage and ownership doesn't start a new session.
+- **Close or switch libraries:** Stop admitting work for the old session,
+  fence late worker results, drain accepted edits and flush dirty systems.
+  Release ownership only after its writers have stopped. A successful flush
+  while still running does not invite another writer.
+- **Loss of continuity:** If storage disappears, ownership becomes uncertain
+  or a read reveals unexpected changes, stop affected writes. Preserve pending
+  work and use the open path again. A process restart is always a new session.
 
 ## One library, not two inventories
 
@@ -159,18 +183,17 @@ physical target under the publication guard before installation.
 **While prepared, no refresh or second publisher can change the base**, even
 in a live session. Otherwise a scan between rename and acknowledgement could
 read count 5 as a new base and add the play that just took it from 4 to 5.
-The current in-process lease doesn't exclude other applications. Require
-exclusive library ownership through handoff; don't rely on a hash as a lock.
+Exclusive access rules out competing applications, not stale work from our
+own threads.
 
-1. **Refresh in the background.** Prioritize the selected system and visible
+1. **Refresh on open.** Prioritize the selected system and visible
    folders. Enumerate changed directories, not just XML paths. A top-level
    timestamp cannot cover a nested change. Stage complete per-directory results
    before marking absences. Treat stamps as hints: fingerprint files on coarse
-   or suspect volumes, revalidate on resume/rescan and before writing, and offer
-   a full verification path for same-size, same-stamp edits. Hashing isn't free;
-   report bytes read separately from parsing. Apply changed XML, including
-   removals and settings, in a transaction without clearing discovery. Don't
-   import external changes as local edits. Reject stale scan generations.
+   or suspect volumes and offer a full verification path for same-size,
+   same-stamp edits. Report bytes read separately from parsing. Apply changed
+   XML, including removals and settings, without clearing discovery or marking
+   imported fields dirty. Reconcile outstanding edits here, not on each save.
 2. **Commit locally.** One serialized writer per library. In one transaction
    advance the system revision, update affected working rows and append matching
    `edits`. Record the previous logical value, not the display fallback. Use
@@ -191,20 +214,13 @@ exclusive library ownership through handoff; don't rely on a hash as a lock.
    (today's writer accepts only one increment per patch); supply final field
    values. Fold favorite toggles in order and combine shared parent timestamps.
    Bound outstanding work and apply backpressure to bulk jobs if storage fails.
-4. **Check the base.** Compare the current document with `xml_hash` (32-byte
-   BLAKE3 of the original bytes) or confirmed absence. If externally changed,
-   refresh clean fields and reapply pending operations in order to the new
-   base. Keep unrelated edits. Combine deltas only against valid counters;
-   keep the later valid play timestamp. Recheck the whole acquisition group;
-   retire a superseded fill and its artwork receipt together with the rebase,
-   never partially overwrite curation. For a divergent explicit edit, deletion
-   or ambiguous target, leave the accepted base and journal unchanged, stop
-   publication for that system and report the conflict. Recompute unresolved
-   conflicts on reopen. Never resolve by replacing the entire document.
-5. **Prepare, replace, acknowledge.** Verify and sync a same-directory temporary
-   replacement. Durably record *N* and the expected output hash before rename,
-   keeping the accepted base unchanged. Revalidate the base and library lease,
-   replace atomically and sync the directory, including newly created parent
+4. **Prepare, replace, acknowledge.** While streaming the source to patch it,
+   check its 32-byte BLAKE3 against `xml_hash` (or confirm expected absence).
+   Stop on mismatch rather than trying a live merge. Verify and sync a
+   same-directory temporary replacement. Durably record *N* and the expected
+   output hash before rename, keeping the accepted base unchanged. Recheck
+   session and generation, not a second full source read. Replace atomically
+   and sync the directory, including newly created parent
    links. Only after successful durability barriers, acknowledge in one SQL
    transaction: install the verified output projection, stamps and membership,
    replay the remaining suffix onto it, retire the prefix and clear preparation.
@@ -213,7 +229,9 @@ exclusive library ownership through handoff; don't rely on a hash as a lock.
    receipt, unlike today's log-only directory sync. On SQL acknowledgement error,
    reread durable state before retrying. Never repeat an increment on error.
 
-On recovery **resolve a prepared publication before importing external changes**:
+### Recovery and between-session changes
+
+On open **resolve a prepared publication before importing external changes**:
 
 | Observed destination | Action |
 | --- | --- |
@@ -221,13 +239,22 @@ On recovery **resolve a prepared publication before importing external changes**
 | Original base (including verified absence) | Retry that exact prefix and verify its hash only with uninterrupted exclusion or proof rename never ran. Otherwise require reconciliation: another writer could have restored the original bytes or removed the new file. |
 | Neither, unreadable or wrong volume | Keep both evidence and pending work. Block and report; the file could have been edited *after* a successful rename. |
 
+With no preparation outstanding, a changed document and pending local edits
+can coexist after an unclean exit. Reapply pending operations in order to the
+new base. Keep unrelated external changes. Combine deltas only against valid
+counters; keep the later valid play timestamp. Recheck each acquisition group;
+retire a superseded fill and its artwork receipt together with the rebase.
+For a divergent explicit edit, deletion or ambiguous target, leave the accepted
+base and journal unchanged, stop publication for that system and report the
+conflict. Never resolve by replacing the entire document.
+
 This extends the dirty-until-rename rule in [RetroArch's playlist writer][ra]
 with a durable receipt. Test filesystem and SQLite durability on each storage
 backend; exclude unsupported ones from durable publication. Neither reacquiring
 a lease nor two hashes prove exclusive access across a crash. If the existing
 two-second shutdown budget expires, report outstanding work, preserve the
 journal and resume recovery next session. Only a completed flush authorizes a
-portable handoff or rebuild. Private job state is separate.
+portable handoff or rebuild after closing. Private job state is separate.
 
 ### Artwork across delayed publication
 
@@ -262,12 +289,13 @@ state, not a new media format.
   This checks vocabulary, defaults, scope and SQL storage, not synchronization.
   Before adoption, compare the actual reader and writer with `library:oracle`,
   and rebuild from published files. Test mixed and empty systems, orphaned
-  entries, missing roots, external edits, hidden ancestors, interrupted scans,
+  entries, missing roots, edits between sessions, hidden ancestors, interrupted scans,
   full disks, failures of each sync and SQL acknowledgement, stale refresh,
   crashes on either side of rename, external restoration and pending artwork.
   Combine start, finish, favorite and shared parent updates with another play
   during publication. Assert no lost or doubled activity. Exercise both menus,
-  local-only use, shutdown and reopen.
+  local-only use, shutdown and reopen. Verify that ordinary resume doesn't
+  rescan unchanged storage and that old workers cannot write after a root switch.
 - On desktop and the stock Brick SD card, compare the complete path to today's
   buffered writer. Include cold and warm discovery, first usable page, single
   system refresh, foreground save tail latency during bulk work, search, realistic
