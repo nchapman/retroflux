@@ -7,11 +7,13 @@ publish.workspace = true
 
 [features]
 metadata-bench = []
+sqlite-bench = ["metadata-bench", "dep:rusqlite"]
 
 [dependencies]
 blake3.workspace = true
 chrono.workspace = true
 quick-xml.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 tempfile.workspace = true
 
 [lints]

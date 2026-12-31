@@ -38,6 +38,10 @@ impl Catalog {
             return Ok(Vec::new());
         };
         let _writer = self.lock_writer()?;
+        #[cfg(feature = "sqlite-bench")]
+        if let Some(store) = &self.sweep {
+            return store.needs(self, games);
+        }
         let batch =
             self.inspect_batch(&first.system, games.iter(), state, Inspection::Preflight)?;
         Ok(batch.rows.into_iter().map(|row| row.need).collect())
@@ -140,6 +144,10 @@ impl Catalog {
             return Ok(Vec::new());
         };
         let _writer = self.lock_writer()?;
+        #[cfg(feature = "sqlite-bench")]
+        if let Some(store) = &self.sweep {
+            return store.publish(self, updates);
+        }
         let system = &first.system;
         let batch = self.inspect_batch(
             system,
@@ -211,6 +219,10 @@ impl Catalog {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let _writer = self.lock_writer()?;
+        #[cfg(feature = "sqlite-bench")]
+        if let Some(store) = &self.sweep {
+            return store.artwork(self, game, remote, bytes);
+        }
         let batch = self.inspect_batch(
             &game.system,
             std::iter::once(game),
@@ -225,22 +237,31 @@ impl Catalog {
         if !matches!(need, MetadataNeed::Artwork(path) if path == remote) {
             return Ok(false);
         }
-        let (file, destination) = self.stage_artwork(game, relative, bytes)?;
-        if self.excluded(&game.system, relative)? {
+        if !self.install_artwork(game, relative, bytes)? {
             receipt.clear()?;
             return Ok(false);
-        }
-        match persist_new(file, &destination) {
-            Ok(()) => sync_directory(destination.parent().unwrap()),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                receipt.clear()?;
-                return Ok(false);
-            }
-            Err(e) => return Err(e),
         }
         // The image is committed. If cleanup fails, the next inspection will
         // retire the receipt on seeing existing media, as after a crash.
         let _ = receipt.clear();
+        Ok(true)
+    }
+
+    pub(super) fn install_artwork(
+        &self,
+        game: &Game,
+        relative: &Path,
+        bytes: &[u8],
+    ) -> io::Result<bool> {
+        let (file, destination) = self.stage_artwork(game, relative, bytes)?;
+        if self.excluded(&game.system, relative)? {
+            return Ok(false);
+        }
+        match persist_new(file, &destination) {
+            Ok(()) => sync_directory(destination.parent().unwrap()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(e) => return Err(e),
+        }
         Ok(true)
     }
 }

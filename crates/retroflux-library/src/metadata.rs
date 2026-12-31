@@ -85,6 +85,15 @@ struct Values {
 }
 
 impl Metadata {
+    #[cfg(feature = "sqlite-bench")]
+    pub(crate) fn sweep_fields(fields: &[(&str, &str)]) -> Self {
+        let mut record = stream::Record::default();
+        for &(key, value) in fields {
+            record.insert(field_index(key, false).unwrap(), value);
+        }
+        record.metadata(false)
+    }
+
     pub(super) fn empty(folder: bool) -> Self {
         Self {
             folder,
@@ -174,6 +183,14 @@ pub(crate) struct Gamelist {
 }
 
 impl Gamelist {
+    #[cfg(feature = "sqlite-bench")]
+    pub(crate) fn sweep_games(games: HashMap<PathBuf, Metadata>) -> Self {
+        Self {
+            games,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn load(path: &Path, system_root: &Path) -> io::Result<Self> {
         let info = match fs::symlink_metadata(path) {
             Ok(info) => info,

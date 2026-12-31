@@ -31,11 +31,20 @@ impl Provider for Local {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [mode, size] = args.as_slice() else {
-        return Err("expected (curated|empty) COUNT".into());
+    let (mode, size, backend) = match args.as_slice() {
+        [mode, size] => (mode, size, "xml"),
+        [mode, size, backend] if matches!(backend.as_str(), "xml" | "wal" | "delete") => {
+            (mode, size, backend.as_str())
+        }
+        _ => return Err("expected (curated|empty) COUNT [xml|wal|delete]".into()),
     };
+    if backend != "xml" && !cfg!(feature = "sqlite-bench") {
+        return Err("SQLite requires --features sqlite-bench".into());
+    }
     let count: usize = size.parse()?;
     if !(100..=10000).contains(&count) || !matches!(mode.as_str(), "curated" | "empty") {
         return Err("expected curated or empty and 100..10000 games".into());
@@ -74,6 +83,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let system = System::new(gb.clone(), catalog.data_dir().into());
     let selected = Game::new(gb.join(format!("{:05}.gb", count - 1)), system.into());
     let setup = setup.elapsed();
+    #[cfg(feature = "sqlite-bench")]
+    let catalog = {
+        let mut catalog = catalog;
+        if backend != "xml" {
+            let start = Instant::now();
+            catalog.import_sqlite_sweep(&home, backend)?;
+            println!("SQLite {backend} import + reopen={:.3?}", start.elapsed());
+        }
+        catalog
+    };
+    let before = acquisition_stats::snapshot();
     let start = Instant::now();
     let mut service = Service::with_provider(
         catalog.clone(),
@@ -144,6 +164,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let elapsed = start.elapsed();
     let (scans, bytes, writes, wait) = acquisition_stats::snapshot();
+    let (scans, bytes) = (scans - before.0, bytes - before.1);
     let peak = PEAK_QUEUED.load(Ordering::Relaxed);
     println!(
         "{mode} {count}: {elapsed:.3?}; XML passes={scans}, parsed={bytes} bytes, replacements={writes}, peak queue={peak}, activity lock wait max={wait:.3?}, selection/favorite/play={latencies:.3?}"
@@ -155,23 +176,73 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "setup={setup:.3?}; XML output={calls} writes, {staged} bytes; coarse stamp hashing={digested} bytes"
     );
+    #[cfg(feature = "sqlite-bench")]
+    if backend != "xml" {
+        assert_eq!((scans, writes), (0, 0), "unexpected XML fallback");
+        catalog.finish_sqlite_sweep(backend)?;
+    }
     catalog.invalidate();
     let games = catalog.games(&["gb"]).collect::<io::Result<Vec<_>>>()?;
     assert_eq!(games.len(), count);
-    assert!(
-        games.iter().all(|g| g.name.starts_with("Title ")
-            && g.metadata.description() == Some(description.as_str()))
-    );
-    assert!(
-        games
-            .iter()
-            .any(|g| g.path == selected.path && g.is_favorite() && g.play_count() == 1)
-    );
+    for g in &games {
+        assert_eq!(
+            g.name,
+            format!("Title {}", g.path.file_stem().unwrap().to_str().unwrap())
+        );
+        assert_eq!(g.metadata.description(), Some(description.as_str()));
+    }
+    assert!(games.iter().any(|g| g.path == selected.path
+        && g.is_favorite()
+        && g.play_count() == 1
+        && g.last_played().is_some()));
+    #[cfg(feature = "sqlite-bench")]
+    search(&catalog, &games, backend)?;
     let art = catalog.data_dir().join("downloaded_media/gb/miximages");
     if mode == "empty" {
         assert_eq!(fs::read_dir(art)?.count(), count);
     } else {
         assert!(!art.exists());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "sqlite-bench")]
+fn search(catalog: &Catalog, games: &[Game], backend: &str) -> Result<()> {
+    // Same case-sensitive matches. Give XML its best case: scan a resident
+    // list of titles, not a reload from disk per keystroke.
+    let prefix = format!("Title {:05}", games.len() - 1);
+    let prefix = &prefix[..prefix.len() - 1];
+    for (label, pattern, prefix_only) in [
+        ("prefix", format!("{prefix}*"), true),
+        ("substring", "*99*".to_owned(), false),
+    ] {
+        let scan = || {
+            games
+                .iter()
+                .filter(|g| {
+                    if prefix_only {
+                        g.name.starts_with(prefix)
+                    } else {
+                        g.name.contains("99")
+                    }
+                })
+                .count()
+        };
+        let expected = scan();
+        assert_ne!(expected, 0);
+        let start = Instant::now();
+        for _ in 0..25 {
+            let matches = if backend == "xml" {
+                std::hint::black_box(scan())
+            } else {
+                catalog.sqlite_sweep_matches(&pattern)?
+            };
+            assert_eq!(matches, expected);
+        }
+        println!(
+            "{backend} {label} count={expected}, mean={:.3?}",
+            start.elapsed() / 25
+        );
     }
     Ok(())
 }

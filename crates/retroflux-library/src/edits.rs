@@ -11,6 +11,8 @@ use tempfile::NamedTempFile;
 mod batch;
 mod enrichment;
 mod receipts;
+#[cfg(feature = "sqlite-bench")]
+pub(super) mod sqlite_sweep;
 pub use batch::MetadataNeed;
 pub use enrichment::Enrichment;
 
@@ -127,6 +129,13 @@ impl Catalog {
         #[cfg(feature = "metadata-bench")]
         crate::acquisition_stats::waited(start.elapsed());
         let relative = self.check_game(game)?;
+        #[cfg(feature = "sqlite-bench")]
+        if let Some(store) = &self.sweep {
+            let Update::Activity(change) = update else {
+                return Err(io::ErrorKind::Unsupported.into());
+            };
+            return store.activity(game, change).map(Some);
+        }
         let system = &game.system;
         let list_dir = Path::new("gamelists").join(&system.id);
         let (path, existing) = self.list_metadata(&list_dir)?;

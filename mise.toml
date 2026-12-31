@@ -292,6 +292,10 @@ run = "cargo run --locked --release -p retroflux-library --example library_bench
 description = "Run an offline synthetic metadata job (curated|empty COUNT)"
 run = "cargo run --locked --release -p retroflux-metadata --features metadata-bench --example metadata_sweep --"
 
+[tasks."metadata:storage"]
+description = "Compare disposable XML and SQLite metadata sweeps (curated|empty COUNT xml|wal|delete)"
+run = "cargo run --locked --release -p retroflux-metadata --features sqlite-bench --example metadata_sweep --"
+
 [tasks."metadata:bench"]
 description = "Time live Retroflux DB requests with the metadata client and ten fixed public titles"
 run = "cargo run --locked --release -p retroflux-metadata --features metadata-bench --example metadata_bench --"

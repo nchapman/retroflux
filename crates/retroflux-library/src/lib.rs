@@ -179,6 +179,8 @@ pub struct Catalog {
     data: PathBuf,
     cache: Arc<Mutex<Option<Cached>>>,
     eligibility: Arc<Mutex<Option<metadata::Eligibility>>>,
+    #[cfg(feature = "sqlite-bench")]
+    sweep: Option<Arc<edits::sqlite_sweep::Store>>,
     owner: Arc<OnceLock<Arc<ownership::Ownership>>>,
     #[cfg(test)]
     on_save: fn(edits::SavePoint<'_>),
@@ -211,6 +213,8 @@ impl Catalog {
             data,
             cache: Arc::default(),
             eligibility: Arc::default(),
+            #[cfg(feature = "sqlite-bench")]
+            sweep: None,
             owner: Arc::default(),
             #[cfg(test)]
             on_save: |_| {},
@@ -237,6 +241,10 @@ impl Catalog {
     }
 
     fn gamelist(&self, system: &System) -> io::Result<Arc<Gamelist>> {
+        #[cfg(feature = "sqlite-bench")]
+        if let Some(store) = &self.sweep {
+            return store.list().map(Arc::new);
+        }
         // Tag the entire read, so a parse crossing invalidate() cannot populate
         // the new generation with an old snapshot.
         let owner = self.ownership()?;

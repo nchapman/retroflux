@@ -610,6 +610,34 @@ Wall time and peak RSS include setup and verification. Creating and deleting
 shell can leave synthetic files behind; inspect only that run's scratch
 directory before cleanup.
 
+For a **storage comparison** on the same disposable fixture, build with the
+optional `sqlite-bench` feature. The launcher does not enable it.
+
+```sh
+mise run metadata:storage -- curated 10000 xml
+mise run metadata:storage -- curated 10000 wal
+mise run metadata:storage -- empty 1000 wal
+mise run metadata:storage -- empty 1000 delete
+mise run metadata:storage -- empty 1000 xml
+```
+
+`wal` and `delete` use bundled SQLite with a 2 MiB page cache target and
+`synchronous=EXTRA` (equivalent to `FULL` for WAL). Both import the fixture
+once, close and reopen the database, then run the same physical discovery,
+job scheduler, local provider, image installer and two separate activity saves
+as `xml`. All modes skip the UI's selection delay. SQLite commits each text
+batch with its pending image paths, then clears each path after installing
+that image. This prototype handles only the flat test system and its fields;
+it does **not** export XML, reconcile edits or test crash recovery.
+
+Compare sweep times separately from initial import and the final checkpoint;
+add those costs back for a first-run comparison. Automatic checkpoints during
+the sweep count toward its time. Verification reads back the catalog and
+checks SQLite integrity and pending images. Search timings are means of 25
+case-sensitive title counts, not UI latency: an in-memory scan after XML load
+versus SQL `GLOB` on an indexed title. A prefix can use an index range;
+a leading wildcard for a substring still requires a scan.
+
 To measure **live Retroflux DB** performance rather than disk access, run
 `mise run metadata:bench -- --live`. Without `--live` it prints usage
 and sends nothing. It uses ten fixed public Game Boy titles and never
