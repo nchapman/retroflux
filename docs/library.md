@@ -179,8 +179,12 @@ order. Missing files are skipped without erasing their metadata.
 
 ## Automatic game information
 
-Pause on a game for 300 ms and the launcher checks for local information in
-the background. **A custom title, descriptive metadata, artwork or a video
+Pause on a game for 300 ms and the launcher checks it first, then the games
+one row below and above it. It checks one game at a time in the background,
+without wrapping to the other end of the list. Moving onto a game that's
+already loading reuses the lookup. Fast scrolling doesn't start new lookups.
+
+For each game, **a custom title, descriptive metadata, artwork or a video
 is enough to skip the whole lookup**, wherever it came from. A filename as
 the title, a favorite or play history alone doesn't stop it. Retroflux also
 respects hidden entries, `hidemetadata` and `nomultiscrape` on games and
@@ -522,8 +526,10 @@ See the [window example](../crates/retroflux-window/examples/library_browser.rs)
 and [asynchronous browser](../crates/retroflux-browser/src/lib.rs).
 
 The catalog itself never uses the network. Embedders can call
-`Browser::request_metadata(visible)` as the selection or visibility changes
-to request the same lookup. The worker checks `Catalog::needs_metadata`
+`Browser::request_metadata(visible)` for just the selected game or
+`Browser::request_nearby_metadata(visible)` to include adjacent rows like
+the launcher. Call when selection or visibility changes. The worker checks
+`Catalog::needs_metadata`
 before contacting the service, then submits validated data to the ordinary
 library writer through `Catalog::enrich`. An image and XML are two file
 replacements, not one transaction: an interrupted write can leave the image

@@ -90,6 +90,12 @@ impl Saves {
             })
     }
 
+    pub fn saving_metadata(&self, game_path: &Path) -> bool {
+        self.pending
+            .iter()
+            .any(|(path, _, action)| action.is_none() && path == game_path)
+    }
+
     pub fn busy(&self) -> bool {
         !self.pending.is_empty()
     }

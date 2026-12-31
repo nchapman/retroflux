@@ -370,7 +370,7 @@ impl Menu {
 
     pub(super) fn request_metadata(&mut self, visible: bool) {
         if let Some(browser) = &mut self.browser {
-            browser.request_metadata(
+            browser.request_nearby_metadata(
                 visible
                     && !self.suspended
                     && self.error.is_none()

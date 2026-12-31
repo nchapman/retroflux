@@ -329,8 +329,8 @@ impl<B: Backend> Application<B> {
         }
     }
 
-    /// Interactive hosts allow the visible library to fetch missing game
-    /// data. Headless tools and embedded previews stay local by default.
+    /// Interactive hosts allow missing data lookups for a settled game and
+    /// its adjacent rows. Headless tools and embedded previews stay local by default.
     pub fn enable_automatic_metadata(&mut self) {
         self.automatic_metadata = true;
     }

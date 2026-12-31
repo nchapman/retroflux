@@ -15,36 +15,72 @@ const SETTLE: Duration = Duration::from_millis(300);
 const BACKOFF: Duration = Duration::from_secs(60);
 const RECENT: usize = 256;
 
-impl Browser {
-    /// Request automatic Retroflux DB metadata for a visible game. Call when
-    /// visibility or selection changes. This authorizes sending the system ID
-    /// and filename stem and adding missing data to the shared ES-DE library.
-    /// Poll while [loading](Self::loading) and at [retry deadlines](Self::metadata_deadline).
-    /// Browsers that never call this method stay entirely local.
-    pub fn request_metadata(&mut self, visible: bool) {
-        let game = match self.page.selected() {
-            Some(Entry::Game(game)) if visible => Some(game),
+type Window<'a> = [Option<&'a Game>; 3];
+
+impl Page {
+    // Never wrap to a distant end of the list or look through a folder.
+    fn metadata_games(&self, nearby: bool) -> Window<'_> {
+        let (Some(Entry::Game(selected)), Listing::Ready(entries)) =
+            (self.selected(), &self.listing)
+        else {
+            return [None; 3];
+        };
+        let neighbour = |index: usize| match entries.get(index) {
+            Some(Entry::Game(game)) if nearby => Some(game),
             _ => None,
         };
-        self.metadata.select(game, Instant::now());
+        [
+            Some(selected),
+            neighbour(self.index + 1),
+            self.index.checked_sub(1).and_then(neighbour),
+        ]
+    }
+}
+
+impl Browser {
+    /// Request automatic Retroflux DB metadata for the selected game only.
+    /// Call when visibility or selection changes. This authorizes sending the
+    /// system ID and filename stem and adding missing data to the shared ES-DE
+    /// library. Poll while [loading](Self::loading) and at
+    /// [retry deadlines](Self::metadata_deadline). Browsers that never request
+    /// metadata stay entirely local.
+    pub fn request_metadata(&mut self, visible: bool) {
+        self.schedule_metadata(visible, false);
+    }
+
+    /// Like [Self::request_metadata], also authorizing the immediately following
+    /// and preceding game rows. The selected game has priority after scrolling.
+    pub fn request_nearby_metadata(&mut self, visible: bool) {
+        self.schedule_metadata(visible, true);
+    }
+
+    fn schedule_metadata(&mut self, visible: bool, nearby: bool) {
+        let games = if visible {
+            self.page.metadata_games(nearby)
+        } else {
+            [None; 3]
+        };
+        self.metadata
+            .select(games, self.saves.as_ref(), Instant::now());
     }
 
     /// Wake for a deferred retry even when there is no other work to poll.
     pub fn metadata_deadline(&self) -> Option<Instant> {
-        self.metadata.retry
+        // A retry cannot start during a lookup. Don't leave an expired wake
+        // deadline spinning while the current request is still in flight.
+        self.metadata.retry.filter(|_| !self.metadata.busy)
     }
 
     pub(super) fn poll_metadata(&mut self) {
-        let Some(Entry::Game(game)) = self.page.selected() else {
-            self.request_metadata(false);
+        if self.metadata.targets.is_empty() {
             return;
-        };
-        if self.metadata.selected.as_deref() != Some(&game.path) {
+        }
+        let games = self.page.metadata_games(self.metadata.targets.len() > 1);
+        if !self.metadata.matches(games) {
             self.request_metadata(false);
             return;
         }
-        if let Some(data) = self.metadata.poll(game, &self.catalog, Instant::now()) {
-            let game = game.clone();
+        if let Some((game, data)) = self.metadata.poll(games, &self.catalog, Instant::now()) {
             let path = game.path.clone();
             if !self.queue_edit(game, saves::Edit::Metadata(Box::new(data))) {
                 self.metadata.write_failed(&path);
@@ -53,10 +89,22 @@ impl Browser {
     }
 }
 
+struct Target {
+    // Keep the token only while this game stays inside the authorized window.
+    path: Arc<PathBuf>,
+    state: State,
+}
+
+#[derive(PartialEq, Eq)]
+enum State {
+    Waiting,
+    Finished,
+    RetryWrite,
+}
+
 #[derive(Default)]
 pub(super) struct Downloads {
-    // A new token invalidates even a request for the same path after Back.
-    selected: Option<Arc<PathBuf>>,
+    targets: Vec<Target>,
     due: Option<Instant>,
     worker: Option<Worker>,
     busy: bool,
@@ -67,19 +115,39 @@ pub(super) struct Downloads {
 }
 
 impl Downloads {
-    fn select(&mut self, game: Option<&Game>, now: Instant) {
-        if self.selected.as_deref() == game.map(|g| &g.path) {
+    fn matches(&self, games: Window<'_>) -> bool {
+        self.targets
+            .iter()
+            .map(|t| &*t.path)
+            .eq(games.into_iter().flatten().map(|g| &g.path))
+    }
+
+    fn select(&mut self, games: Window<'_>, saves: Option<&Saves>, now: Instant) {
+        if self.matches(games) {
             return;
         }
-        self.selected = game.map(|g| Arc::new(g.path.clone()));
+        let old = std::mem::take(&mut self.targets);
+        for game in games.into_iter().flatten() {
+            let path = old
+                .iter()
+                .find(|t| *t.path == game.path)
+                .map(|t| t.path.clone())
+                .unwrap_or_else(|| Arc::new(game.path.clone()));
+            let waiting = !self
+                .recent
+                .contains(&blake3::hash(path.as_os_str().as_encoded_bytes()))
+                && !saves.is_some_and(|s| s.saving_metadata(&path));
+            let state = if waiting {
+                State::Waiting
+            } else {
+                State::Finished
+            };
+            self.targets.push(Target { path, state });
+        }
         self.due = None;
         self.retry = None;
         self.retried = false;
-        if let Some(path) = &self.selected
-            && !self
-                .recent
-                .contains(&blake3::hash(path.as_os_str().as_encoded_bytes()))
-        {
+        if self.targets.iter().any(|t| t.state == State::Waiting) {
             if self.retry_after.is_some_and(|at| at > now + SETTLE) {
                 self.retry = self.retry_after;
             } else {
@@ -96,12 +164,10 @@ impl Downloads {
 
     pub(super) fn write_failed(&mut self, path: &Path) {
         // Don't penalize other games for a busy writer or a read-only list.
-        if self
-            .selected
-            .as_deref()
-            .is_some_and(|selected| selected == path)
-            && !self.retried
+        if !self.retried
+            && let Some(target) = self.targets.iter_mut().find(|t| *t.path == path)
         {
+            target.state = State::RetryWrite;
             self.retry = Some(Instant::now() + BACKOFF);
         }
     }
@@ -115,43 +181,82 @@ impl Downloads {
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.due.is_some() || (self.busy && self.selected.is_some())
+        self.due.is_some() || (self.busy && !self.targets.is_empty())
     }
 
-    fn poll(&mut self, game: &Game, catalog: &Catalog, now: Instant) -> Option<Enrichment> {
-        if self.busy {
-            let (token, result) = match self.worker.as_ref()?.results.try_recv() {
-                Ok(reply) => reply,
-                Err(TryRecvError::Empty) => return None,
-                Err(TryRecvError::Disconnected) => {
-                    self.worker = None;
-                    self.busy = false;
-                    self.back_off(now);
-                    return None;
-                }
-            };
-            self.busy = false;
-            match result {
-                // Unreadable storage is neither a provider outage nor evidence
-                // of local data. Allow a fresh check on the next visit.
-                Err(Failure::Storage) => (),
-                Err(Failure::Service) => self.back_off(now),
-                Ok(data) if token.upgrade().is_some() => {
-                    if data.is_none() {
-                        self.remember(&game.path);
-                    }
-                    return data;
-                }
-                Ok(_) => (),
-            }
+    fn poll(
+        &mut self,
+        games: Window<'_>,
+        catalog: &Catalog,
+        now: Instant,
+    ) -> Option<(Game, Enrichment)> {
+        let result = if self.busy {
+            self.receive(games, now)
+        } else {
+            None
+        };
+        if !self.busy {
+            // Start the next lookup without waiting for this game's XML write.
+            self.dispatch(games, catalog, now);
         }
+        result
+    }
+
+    fn receive(&mut self, games: Window<'_>, now: Instant) -> Option<(Game, Enrichment)> {
+        let (token, result) = match self.worker.as_ref()?.results.try_recv() {
+            Ok(reply) => reply,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => {
+                self.worker = None;
+                self.busy = false;
+                self.back_off(now);
+                return None;
+            }
+        };
+        self.busy = false;
+        if matches!(result, Err(Failure::Service)) {
+            self.back_off(now);
+            return None;
+        }
+        let path = token.upgrade()?;
+        let (target, game) = self
+            .targets
+            .iter_mut()
+            .zip(games.into_iter().flatten())
+            .find(|(t, _)| Arc::ptr_eq(&t.path, &path))?;
+        target.state = State::Finished;
+        if !self.targets.iter().any(|t| t.state == State::Waiting) {
+            self.due = None;
+        }
+        // A storage error is not evidence of local metadata. Try again on a later visit.
+        let data = result.ok()?;
+        if data.is_none() {
+            self.remember(&path);
+        }
+        Some((game.clone(), data?))
+    }
+
+    fn dispatch(&mut self, games: Window<'_>, catalog: &Catalog, now: Instant) {
         if self.retry.is_some_and(|at| now >= at) {
             self.retry = None;
             self.retried = true;
+            for target in &mut self.targets {
+                if target.state == State::RetryWrite {
+                    target.state = State::Waiting;
+                }
+            }
             self.due = Some(now);
         }
         if self.due.is_some_and(|at| now >= at) {
-            self.due = None;
+            let Some((target, game)) = self
+                .targets
+                .iter()
+                .zip(games.into_iter().flatten())
+                .find(|(t, _)| t.state == State::Waiting)
+            else {
+                self.due = None;
+                return;
+            };
             if self.worker.is_none() {
                 let mut client = None;
                 self.worker = Worker::start(catalog.clone(), move |system, stem, token| {
@@ -160,7 +265,7 @@ impl Downloads {
                         .lookup(system, stem, || token.upgrade().is_some())
                 });
             }
-            let token = Arc::downgrade(self.selected.as_ref()?);
+            let token = Arc::downgrade(&target.path);
             self.busy = self
                 .worker
                 .as_ref()
@@ -170,7 +275,6 @@ impl Downloads {
                 self.back_off(now);
             }
         }
-        None
     }
 }
 
