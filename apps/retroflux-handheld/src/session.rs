@@ -18,6 +18,7 @@ const TIMEOUT: Duration = Duration::from_millis(500);
 #[derive(Clone)]
 pub struct Reader {
     connection: Arc<Mutex<Option<Connection>>>,
+    pub identity: Option<(String, String)>,
     pub has_brightness: bool,
     pub has_speaker_volume: bool,
 }
@@ -33,6 +34,9 @@ pub fn inherited() -> Option<Reader> {
         std::env::var_os("RETROFLUX_SESSION_FD").as_deref(),
         std::env::var_os("RETROFLUX_SESSION_BRIGHTNESS").as_deref(),
         std::env::var_os("RETROFLUX_SESSION_SPEAKER_VOLUME").as_deref(),
+        std::env::var_os("RETROFLUX_SESSION_MODEL")
+            .as_deref()
+            .zip(std::env::var_os("RETROFLUX_SESSION_FIRMWARE").as_deref()),
     )
 }
 
@@ -40,6 +44,7 @@ fn from_env(
     value: Option<&OsStr>,
     brightness: Option<&OsStr>,
     speaker_volume: Option<&OsStr>,
+    labels: Option<(&OsStr, &OsStr)>,
 ) -> Option<Reader> {
     // Only absence selects the unsupervised host default. Invalid grants
     // disable the indicator rather than silently polling local hardware.
@@ -52,11 +57,25 @@ fn from_env(
             brightness_id: 0,
             volume_id: 0,
         });
+    let identity = connection
+        .as_ref()
+        .and(labels)
+        .and_then(|(model, firmware)| Some((label(model)?, label(firmware)?)));
     Some(Reader {
+        identity,
         has_brightness: connection.is_some() && brightness == Some(OsStr::new("1")),
         has_speaker_volume: connection.is_some() && speaker_volume == Some(OsStr::new("1")),
         connection: Arc::new(Mutex::new(connection)),
     })
+}
+
+// Session labels are display data only. Never use them to select hardware.
+fn label(value: &OsStr) -> Option<String> {
+    let text = value.to_str()?;
+    (text.len() <= 48
+        && !text.trim().is_empty()
+        && text.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+    .then(|| text.trim().to_owned())
 }
 
 #[allow(unsafe_code)]

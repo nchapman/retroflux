@@ -22,6 +22,14 @@ fn pair() -> (Reader, UnixStream) {
 }
 
 fn pair_with(brightness: Option<&str>, volume: Option<&str>) -> (Reader, UnixStream) {
+    session_pair(brightness, volume, None)
+}
+
+fn session_pair(
+    brightness: Option<&str>,
+    volume: Option<&str>,
+    labels: Option<(&OsStr, &OsStr)>,
+) -> (Reader, UnixStream) {
     let (client, peer) = UnixStream::pair().unwrap();
     let fd = client.into_raw_fd();
     make_inheritable(fd);
@@ -29,6 +37,7 @@ fn pair_with(brightness: Option<&str>, volume: Option<&str>) -> (Reader, UnixStr
         Some(OsStr::new(&fd.to_string())),
         brightness.map(OsStr::new),
         volume.map(OsStr::new),
+        labels,
     )
     .unwrap();
     #[allow(unsafe_code)]
@@ -52,9 +61,11 @@ fn expect_line(peer: &mut UnixStream, expected: &str) {
 #[test]
 fn absence_preserves_default_and_invalid_grants_never_take_ownership() {
     let granted = Some(OsStr::new("1"));
-    assert!(from_env(None, granted, granted).is_none());
+    let labels = Some((OsStr::new("Model"), OsStr::new("OS 2")));
+    assert!(from_env(None, granted, granted, labels).is_none());
     let reject = |s: &str| {
-        let reader = from_env(Some(OsStr::new(s)), granted, granted).unwrap();
+        let reader = from_env(Some(OsStr::new(s)), granted, granted, labels).unwrap();
+        assert!(reader.identity.is_none());
         assert!(!reader.has_speaker_volume);
         assert!(!reader.has_brightness);
         assert!(reader.connection.lock().unwrap().is_none());
@@ -83,6 +94,23 @@ fn absence_preserves_default_and_invalid_grants_never_take_ownership() {
     let (datagram, _peer) = UnixDatagram::pair().unwrap();
     make_inheritable(datagram.as_raw_fd());
     reject(&datagram.as_raw_fd().to_string());
+}
+
+#[test]
+fn verified_stream_accepts_bounded_labels_without_granting_control() {
+    let labels = |model, os| Some((OsStr::new(model), OsStr::new(os)));
+    let (reader, _) = session_pair(None, None, labels("Example Model", "Example OS 2"));
+    assert_eq!(
+        reader.identity,
+        Some(("Example Model".into(), "Example OS 2".into()))
+    );
+    assert!(!reader.has_brightness && !reader.has_speaker_volume);
+    assert!(pair().0.identity.is_none());
+    for invalid in ["", "  ", "bad\nlabel", "\x1b", &"x".repeat(49)] {
+        let (reader, _) = session_pair(Some("1"), None, labels("Model", invalid));
+        assert!(reader.identity.is_none());
+        assert!(reader.has_brightness);
+    }
 }
 
 #[test]

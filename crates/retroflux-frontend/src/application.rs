@@ -301,6 +301,12 @@ impl<B: Backend> Application<B> {
         self.menu.shader_error(message);
     }
 
+    /// Install before opening settings. Updates replace facts without changing focus.
+    pub fn set_device_info(&mut self, info: crate::menu::DeviceInfo) {
+        self.menu.set_device_info(info);
+        self.repaint = true;
+    }
+
     pub fn set_battery_reader(
         &mut self,
         read: impl Fn() -> Option<crate::menu::Battery> + Send + Sync + 'static,

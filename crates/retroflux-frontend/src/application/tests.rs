@@ -1155,6 +1155,83 @@ fn clean_swipes_page_the_size_picker_without_applying_zoom() {
 }
 
 #[test]
+fn device_information_needs_no_write_grant_and_retains_focus_across_refreshes() {
+    use crate::menu::{DeviceDetail, DeviceInfo};
+    let details = |library_renderer| DeviceInfo {
+        model: "Example handheld".into(),
+        firmware: "Example OS".into(),
+        library_renderer,
+    };
+    for platform in [Platform::Desktop, Platform::Rg40xxV] {
+        let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
+        app.size = (640, 480);
+        app.set_device_info(details("First"));
+        let button = |b| Event::Button(b, false);
+        app.input(button(Button::Start));
+        app.input(button(Button::L));
+        for detail in [
+            DeviceDetail::Battery,
+            DeviceDetail::Model,
+            DeviceDetail::Firmware,
+            DeviceDetail::Renderer,
+        ] {
+            for key in [Button::Left, Button::Right, Button::X, Button::A] {
+                assert!(app.input(button(key)).is_none());
+                app.layout();
+                assert_eq!(
+                    app.frame.as_ref().unwrap().confirm(),
+                    Some(&Message::DeviceDetail(detail))
+                );
+            }
+            app.input(button(Button::Down));
+        }
+        app.layout();
+        tap_device_row(&mut app, Message::DeviceDetail(DeviceDetail::Renderer));
+        app.set_device_info(details("Fallback"));
+        app.layout();
+        assert_eq!(
+            app.frame.as_ref().unwrap().confirm(),
+            Some(&Message::DeviceDetail(DeviceDetail::Renderer))
+        );
+        assert!(app.deadline().is_none());
+        app.input(button(Button::B));
+        assert!(!app.can_go_back());
+    }
+}
+
+#[test]
+fn device_details_do_not_adjust_the_control_above_them() {
+    use crate::menu::{DeviceDetail, DeviceInfo};
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Rg40xxV, Menu::default());
+    app.size = (640, 480);
+    app.set_brightness_provider(|_| Some((7, 10)));
+    app.set_device_info(DeviceInfo {
+        model: "Example".into(),
+        firmware: "System".into(),
+        library_renderer: "Renderer",
+    });
+    for button in [Button::Start, Button::L] {
+        app.input(Event::Button(button, false));
+    }
+    finish_device_updates(&mut app, Message::Brightness);
+    for button in [
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::A,
+        Button::X,
+    ] {
+        app.input(Event::Button(button, false));
+    }
+    assert!(app.deadline().is_none());
+    app.layout();
+    assert_eq!(
+        app.frame.as_ref().unwrap().confirm(),
+        Some(&Message::DeviceDetail(DeviceDetail::Battery))
+    );
+}
+
+#[test]
 fn device_keys_suppress_conflicts_duplicates_and_chord_menu_releases() {
     use DeviceKey::{Menu as Modifier, VolumeDown, VolumeUp};
     let mut app = Application::<GameScreen<Recorder>>::new(Platform::Desktop, Menu::default());

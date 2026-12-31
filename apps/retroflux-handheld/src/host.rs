@@ -209,6 +209,23 @@ pub fn run(
         started.send(display).map_err(|_| "display closed")?;
         Ok(game)
     });
+    // Publish only an observed library renderer, including after fallback
+    // when a game gives the display back to the library.
+    let identity = session.as_ref().and_then(|reader| reader.identity.clone());
+    let publish_info = |app: &mut retroflux_frontend::Application<Game>| {
+        if let Some((model, firmware)) = &identity {
+            app.set_device_info(retroflux_frontend::menu::DeviceInfo {
+                model: model.clone(),
+                firmware: firmware.clone(),
+                library_renderer: if library_vulkan.get() {
+                    "Vulkan"
+                } else {
+                    "OpenGL ES"
+                },
+            });
+        }
+    };
+    publish_info(&mut host.app);
     if let Some(reader) = session {
         if reader.has_brightness {
             let brightness = reader.clone();
@@ -249,6 +266,7 @@ pub fn run(
             if pending.is_some() && !host.app.playing() {
                 pending = None;
                 screens.restore(&mut host.app)?;
+                publish_info(&mut host.app);
             }
             if let Ok(launch) = launches.try_recv() {
                 pending = Some(launch);

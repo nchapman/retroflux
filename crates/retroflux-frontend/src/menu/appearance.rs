@@ -10,9 +10,7 @@ use retroflux_ui::{Color, ListState, Navigation};
 
 use super::level::Level;
 use super::{AppSetting, Library, Menu, Message, Movement, checked, controls};
-use retroflux_ui::clean::{
-    Header, Hint, Icon, MINT, Row as CleanRow, Screen, Trailing, Transition,
-};
+use retroflux_ui::clean::{Hint, MINT, Row as CleanRow, Screen, Trailing, Transition};
 
 mod themes;
 pub(super) use themes::Themes;
@@ -336,8 +334,51 @@ const ACCENTS: [(&str, Color); 6] = [
     ("Gold", Color::rgb(0xff, 0xd5, 0x68)),
 ];
 
+/// Read-only facts for the library. Renderer describes the active library
+/// presenter, not a game's graphics API or a configured preference.
+pub struct DeviceInfo {
+    pub model: String,
+    pub firmware: String,
+    pub library_renderer: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DeviceDetail {
+    Battery,
+    Model,
+    Firmware,
+    Renderer,
+}
+
+impl DeviceDetail {
+    const ALL: [Self; 4] = [Self::Battery, Self::Model, Self::Firmware, Self::Renderer];
+
+    fn row(self, info: &DeviceInfo, battery: Option<super::Battery>) -> (&'static str, String) {
+        match self {
+            Self::Battery => (
+                "Battery",
+                match battery {
+                    Some(b) if b.percent <= 100 => {
+                        let status = if b.charging {
+                            "Charging"
+                        } else {
+                            "Not charging"
+                        };
+                        format!("{}% · {status}", b.percent)
+                    }
+                    _ => "Unavailable".into(),
+                },
+            ),
+            Self::Model => ("Model", info.model.clone()),
+            Self::Firmware => ("Firmware", info.firmware.clone()),
+            Self::Renderer => ("Library renderer", info.library_renderer.into()),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Preferences {
+    pub(super) info: Option<DeviceInfo>,
     pub(super) brightness: Option<Level>,
     pub(super) speaker_volume: Option<Level>,
     transition: usize,
@@ -345,6 +386,17 @@ pub(super) struct Preferences {
 }
 
 impl Preferences {
+    fn device_rows(&self) -> Vec<Message> {
+        let mut rows: Vec<_> = [Message::Brightness, Message::SpeakerVolume]
+            .into_iter()
+            .filter(|&action| self.level(action).is_some())
+            .collect();
+        if self.info.is_some() {
+            rows.extend(DeviceDetail::ALL.map(Message::DeviceDetail));
+        }
+        rows
+    }
+
     pub(super) fn level(&self, action: Message) -> Option<&Level> {
         match action {
             Message::Brightness => self.brightness.as_ref(),
@@ -496,13 +548,7 @@ impl Picker {
                     .into_iter()
                     .collect(),
             ),
-            (
-                "Device",
-                [Message::Brightness, Message::SpeakerVolume]
-                    .into_iter()
-                    .filter(|&action| prefs.level(action).is_some())
-                    .collect(),
-            ),
+            ("Device", prefs.device_rows()),
         ];
         // Resolve once per theme. Keep the runtime's option indices independent
         // of tab order and of the other choices present in the manifest.
@@ -629,17 +675,11 @@ impl Picker {
         options: Option<&Options>,
         percent: u16,
         prefs: &Preferences,
-        header: Header<'_>,
+        battery: Option<super::Battery>,
     ) {
         let current = themes.active(options);
         let rows = options.map_or(&[][..], |o| o.rows.as_slice());
         let language = options.map_or("", |o| o.settings.language.as_str());
-        screen.header(Header {
-            title: "App settings",
-            context: "Retroflux",
-            icon: Icon::Layers,
-            ..header
-        });
         screen.tabs(&self.names, self.tab, Message::AppTab);
         let help = match self.selected() {
             Message::AppOption(AppSetting::AccentColor) => {
@@ -654,11 +694,21 @@ impl Picker {
         let reset = match self.selected() {
             Message::ThemeOption(i) => rows[i].default.is_some(),
             Message::Themes => themes.available() || options.is_none(),
-            Message::LibraryFolder | Message::Brightness | Message::SpeakerVolume => false,
+            Message::LibraryFolder
+            | Message::Brightness
+            | Message::SpeakerVolume
+            | Message::DeviceDetail(_) => false,
             _ => true,
         };
         let default = reset.then_some(Hint::new("X", "Default", Message::AppDefault));
-        if let Some(level) = prefs.level(self.selected()) {
+        if let Message::DeviceDetail(detail) = self.selected() {
+            let help = if detail == DeviceDetail::Renderer {
+                "The library and a game can use different renderers."
+            } else {
+                "Device information is read-only."
+            };
+            screen.footer(help, [Hint::new("B", "Back", Message::Back)]);
+        } else if let Some(level) = prefs.level(self.selected()) {
             let retry = level
                 .unavailable()
                 .then_some(Hint::new("A", "Retry", Message::Confirm));
@@ -684,6 +734,10 @@ impl Picker {
         screen.list(&mut self.root, actions.len(), |i| {
             let action = actions[i];
             let row = match action {
+                Message::DeviceDetail(detail) => {
+                    let (title, value) = detail.row(prefs.info.as_ref().unwrap(), battery);
+                    return CleanRow::new(title, action).trailing(Trailing::Value(value.into()));
+                }
                 Message::Brightness | Message::SpeakerVolume => {
                     let level = prefs.level(action).unwrap();
                     let title = if action == Message::Brightness {
@@ -791,6 +845,10 @@ impl Menu {
         } else {
             eprintln!("Ignoring unknown RETROFLUX_GAME_TRANSITION={value:?}");
         }
+    }
+
+    pub(crate) fn set_device_info(&mut self, info: DeviceInfo) {
+        self.preferences.info = Some(info);
     }
 
     pub(crate) fn set_brightness_provider(
@@ -927,8 +985,7 @@ impl Menu {
                     retroflux_core::log!("Could not apply theme setting: {error}");
                 }
             }
-            // A folder has no next or default value.
-            Message::LibraryFolder => return false,
+            Message::LibraryFolder | Message::DeviceDetail(_) => return false,
             _ => unreachable!("only settings are added to tabs"),
         }
         true

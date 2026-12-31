@@ -296,6 +296,24 @@ retire the stream. Probes don't install either control. As in
 gain and mute are distinct frontend concerns. Here the supervisor owns the
 hardware mixer; there is no change to core audio or SDK sample processing.
 
+### Read device information
+
+In a supervised library, **Start → L → Device** can also show four read-only
+rows: **Battery**, **Model**, **Firmware** and **Library renderer**. Battery
+shares the header's sample. An unknown reading is **Unavailable**, not 0%.
+The renderer is the one the library opened after any fallback, not a
+preference or a claim about a game's renderer.
+
+The supervisor supplies `RETROFLUX_SESSION_MODEL` and
+`RETROFLUX_SESSION_FIRMWARE` together with a valid session descriptor.
+Each label must be printable ASCII, 1–48 bytes, with non-space text.
+Missing or invalid labels omit the information rows without affecting
+controls. These labels never select drivers or enable writes.
+
+Like [RetroArch v1.22.2's system information](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/menu/menu_displaylist.c#L2088-L2213),
+these are frontend facts, not a libretro or SDK extension. Other interactive
+hosts don't currently supply this optional information.
+
 ### Use the RG40XX V library shortcuts
 
 In a supervised library session with the matching 17-button `ANBERNIC-keys`

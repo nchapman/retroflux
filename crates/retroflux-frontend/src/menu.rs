@@ -6,6 +6,7 @@ mod level;
 mod organize;
 mod panels;
 mod theme;
+pub use appearance::{DeviceDetail, DeviceInfo};
 pub use retroflux_theme::Settings as ThemeSettings;
 use retroflux_ui::{Frame, Ui, Viewport};
 
@@ -100,6 +101,7 @@ pub enum Message {
     AppDefault,
     Brightness,
     SpeakerVolume,
+    DeviceDetail(DeviceDetail),
     AppOption(AppSetting),
     AppValue(usize),
     Step(usize, bool),
@@ -424,7 +426,8 @@ impl Menu {
     pub(super) fn poll_updates(&mut self) -> (bool, bool) {
         let now = std::time::Instant::now();
         let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
-        let battery = self.browser.is_some() && self.power.update(now);
+        let battery =
+            (self.browser.is_some() || self.preferences.info.is_some()) && self.power.update(now);
         let brightness = self
             .preferences
             .brightness
@@ -763,6 +766,10 @@ impl Menu {
                     picker.select_tab(index);
                     return None;
                 }
+                Message::DeviceDetail(_) if picker.at_root() => {
+                    picker.focus(message)?;
+                    return None;
+                }
                 Message::Brightness | Message::SpeakerVolume if picker.at_root() => {
                     picker.focus(message)?;
                     self.preferences.level_mut(message)?.retry();
@@ -831,6 +838,7 @@ impl Menu {
             | Message::AppDefault
             | Message::Brightness
             | Message::SpeakerVolume
+            | Message::DeviceDetail(_)
             | Message::AppOption(_)
             | Message::AppValue(_)
             | Message::Step(..)
@@ -1013,13 +1021,17 @@ impl Menu {
                 _ => CleanRow::new("Use These Saves", Message::UseSaves).icon(Icon::Play),
             });
         } else if let Some(picker) = &mut self.picker {
+            screen.header(Header {
+                title: "App settings",
+                ..header
+            });
             picker.draw(
                 &mut screen,
                 &self.themes,
                 self.theme.as_ref().map(|t| &t.options),
                 percent,
                 &self.preferences,
-                header,
+                self.power.battery,
             );
             if let Some((sizes, _)) = &mut self.sizes {
                 screen.picker(
