@@ -148,6 +148,9 @@ fn switching_to_stock_keeps_recent_at_root_index_zero() {
     assert_eq!(open(&mut menu, &mut ui), Message::SelectTheme(1));
     menu.apply(Message::SelectTheme(0));
     first_hit(&mut menu, &mut ui);
+    assert!(!menu.can_go_back());
+    assert_eq!(focused(&mut menu, &mut ui), Message::Browse(0));
+    menu.apply(Message::Browse(0));
     assert_eq!(
         menu.browser.as_ref().unwrap().location(),
         &retroflux_browser::Location::Recent

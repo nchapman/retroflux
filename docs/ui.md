@@ -11,8 +11,9 @@ or asks for one. Pass the parent of `ROMs/`, e.g.
 Use a trusted root: it can contain executable cores. Add `--browse-only`
 to disable playback.
 
-**Clean** is the stock library, pause menu and settings UI. The library opens
-directly to games. Systems and collections are tabs, not a separate menu. Press **S**
+**Clean** is the stock library, pause menu and settings UI. The library lists
+systems by name alongside collections and shortcuts. Choose a system to see
+its games. Press **Back** to return to the same row. Press **S**
 (controller **Start**) to open **App Settings**. Choose an **Accent Color**
 or **Game Transition**; these two choices last for this session. Mint and
 Reveal are the defaults. Reveal opens the game over the library; Iris,
@@ -37,8 +38,8 @@ carousel, left and right move between entries rather than paging.
 | Action | Keyboard | Controller |
 | --- | --- | --- |
 | Move | Up / Down | D-pad up / down |
-| Switch library tab | Left / Right or Q / E | D-pad left / right or L / R |
-| Page through games | Page Up / Page Down | L2 / R2 |
+| Page through a list | Left / Right or Page Up / Page Down | D-pad left / right or L2 / R2 |
+| Jump by initial | Q / E | L / R |
 | Switch settings tab | Q / E | L / R |
 | Adjust setting | Left / Right | D-pad left / right |
 | First / last | Home / End | — |
@@ -50,11 +51,10 @@ carousel, left and right move between entries rather than paging.
 | Toggle fullscreen | F | — |
 
 Tap past either end to wrap. Hold to scroll faster and stop at the boundary.
-Back closes the top panel, clears an active filter or returns from a subfolder.
-It never opens a separate system list in Clean. In a subfolder without tabs,
+Back closes the top panel, clears an active filter or returns to the parent list.
 L goes to the start of the current initial group, then the previous group.
-R goes to the start of the next. On a manually sorted list without tabs,
-the shoulders page instead. A scroll thumb marks the visible range.
+R goes to the start of the next. In collections, history, the demo and manually
+sorted lists, the shoulders page instead. A scroll thumb marks the visible range.
 
 Highlight a game and choose **Actions** to see details,
 add or remove a favorite, [sort or search](library.md#all-games-and-browsing),

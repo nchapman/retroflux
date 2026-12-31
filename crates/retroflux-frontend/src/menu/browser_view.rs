@@ -89,7 +89,12 @@ impl BrowserView {
         cursor
     }
 
-    fn navigate(&mut self, browser: &mut Browser, movement: Movement, repeat: bool) -> bool {
+    pub(super) fn navigate(
+        &mut self,
+        browser: &mut Browser,
+        movement: Movement,
+        repeat: bool,
+    ) -> bool {
         let Listing::Ready(entries) = browser.listing() else {
             return false;
         };
@@ -135,90 +140,19 @@ impl BrowserView {
         browser.select(cursor.selected().unwrap())
     }
 
-    pub fn enter_library(browser: &mut Browser) {
-        if browser.depth() == 0
-            && let Some((entries, selected)) = browser.root_listing()
-        {
-            // A new library may have empty Recents ahead of its first system.
-            // A restored child, on the other hand, is already open.
-            let index = if selected == 0 {
-                entries
-                    .iter()
-                    .position(|entry| matches!(entry, Entry::Folder(Location::Folder(_))))
-                    .unwrap_or(selected)
-            } else {
-                selected
-            };
-            browser.enter_root(index);
-        }
-    }
-
-    fn tabs(browser: &Browser) -> Option<(&[Entry], usize)> {
-        (browser.depth() == 1 && *browser.arrangement() == Arrange::Default)
-            .then(|| browser.root_listing())
-            .flatten()
-    }
-
-    pub fn can_back(browser: &Browser, stock: bool) -> bool {
-        browser.details().is_some()
-            || (browser.can_go_back() && (!stock || Self::tabs(browser).is_none()))
-    }
-
-    pub fn navigate_listing(
-        &mut self,
-        browser: &mut Browser,
-        movement: Movement,
-        repeat: bool,
-        stock: bool,
-    ) -> bool {
-        if stock
-            && let Some((entries, active)) = Self::tabs(browser)
-            && let Some(index) = movement.tab(active, entries.len())
-        {
-            return self.switch_system(browser, index);
-        }
-        self.navigate(browser, movement, repeat)
-    }
-
-    pub fn switch_system(&mut self, browser: &mut Browser, index: usize) -> bool {
-        let Some((entries, active)) = Self::tabs(browser) else {
-            return false;
-        };
-        if index == active || index >= entries.len() || browser.details().is_some() {
-            return false;
-        }
-        browser.back();
-        browser.open(index, false);
-        self.cursors.truncate(1);
-        true
-    }
-
     pub fn draw(
         &mut self,
         screen: &mut Screen<'_, Message>,
         browser: &Browser,
         play: bool,
         header: Header<'_>,
-        tabs: bool,
     ) {
-        let active = tabs.then(|| Self::tabs(browser)).flatten();
-        let location = location_name(browser.location());
-        let title = if active.is_some() {
-            "Library"
-        } else {
-            location
-        };
         screen.header(Header {
-            title,
+            title: location_name(browser.location()),
             context: "Retroflux",
             icon: Icon::Layers,
             ..header
         });
-        if let Some((entries, index)) = active {
-            let labels: Vec<_> = entries.iter().map(tab_label).collect();
-            let names: Vec<_> = labels.iter().map(String::as_str).collect();
-            screen.tabs(&names, index, Message::SystemTab);
-        }
         let filtered = *browser.arrangement() != Arrange::Default;
         let help = if let Some(notice) = browser.notice() {
             notice_label(notice)
@@ -228,7 +162,7 @@ impl BrowserView {
             ""
         };
         let mut hints = vec![Hint::new("+", "Settings", Message::Settings)];
-        if Self::can_back(browser, tabs) && browser.details().is_none() {
+        if browser.can_go_back() && browser.details().is_none() {
             hints.push(Hint::new(
                 "B",
                 if filtered { "Clear" } else { "Back" },
@@ -362,110 +296,6 @@ pub(super) fn action_title(browser: &Browser) -> (&str, &str) {
         }
     }
     ("Library", "Retroflux")
-}
-
-pub(super) fn system_label(id: &str) -> String {
-    // Keep the system and variant recognizable even in a full tab strip.
-    match id {
-        "amiga1200" => "A1200",
-        "amiga600" => "A600",
-        "amigacd32" => "CD32",
-        "amstradcpc" => "CPC",
-        "androidapps" => "A-APPS",
-        "androidgames" => "A-GAME",
-        "apple2gs" => "A2GS",
-        "archimedes" => "ARCH",
-        "arduboy" => "ARDU",
-        "astrocde" => "BALLY",
-        "atari2600" => "A2600",
-        "atari5200" => "A5200",
-        "atari7800" => "A7800",
-        "atari800" => "A800",
-        "atarijaguar" => "JAG",
-        "atarijaguarcd" => "JAG CD",
-        "atarilynx" => "LYNX",
-        "atomiswave" => "AW",
-        "bbcmicro" => "BBC",
-        "cdimono1" => "CD-I",
-        "chailove" => "CHAI",
-        "channelf" => "CH F",
-        "colecovision" => "COLECO",
-        "consolearcade" => "C-ARC",
-        "crvision" => "CRV",
-        "dragon32" => "D32",
-        "dreamcast" => "DC",
-        "electron" => "ELK",
-        "emulators" => "EMUS",
-        "famicom" => "FC",
-        "fmtowns" => "TOWNS",
-        "fpinball" => "FPIN",
-        "gameandwatch" => "G&W",
-        "gamecom" => "G.COM",
-        "gamegear" => "GG",
-        "gmaster" => "GMSTR",
-        "intellivision" => "INTV",
-        "laserdisc" => "LD",
-        "lcdgames" => "LCD",
-        "lowresnx" => "LR NX",
-        "macintosh" => "MAC",
-        "mame-advmame" => "ADVM",
-        "mastersystem" => "SMS",
-        "megacd" => "MCD",
-        "megacdjp" => "MCD JP",
-        "megadrive" => "MD",
-        "megadrivejp" => "MD JP",
-        "megaduck" => "DUCK",
-        "msxturbor" => "MSX TR",
-        "multivision" => "OMV",
-        "naomigd" => "NAO GD",
-        "neogeocd" => "NGCD",
-        "neogeocdjp" => "NGCD JP",
-        "odyssey2" => "O2",
-        "openbor" => "BOR",
-        "pcarcade" => "PC ARC",
-        "pcengine" => "PCE",
-        "pcenginecd" => "PCE CD",
-        "pico8" => "PICO-8",
-        "pokemini" => "PKMINI",
-        "psx" => "PS1",
-        "samcoupe" => "SAM",
-        "satellaview" => "BS-X",
-        "saturnjp" => "SAT JP",
-        "scummvm" => "SCUMM",
-        "sega32x" => "32X",
-        "sega32xjp" => "32X JP",
-        "sega32xna" => "32X NA",
-        "solarus" => "SOL",
-        "spectravideo" => "SVI",
-        "supergrafx" => "SGX",
-        "supervision" => "SV",
-        "supracan" => "A'CAN",
-        "tanodragon" => "TANO",
-        "triforce" => "TRI",
-        "videopac" => "VPAC",
-        "vircon32" => "V32",
-        "virtualboy" => "VB",
-        "vpinball" => "VPIN",
-        "windows" => "WIN",
-        "windows3x" => "WIN 3X",
-        "windows9x" => "WIN 9X",
-        "wonderswan" => "WS",
-        "wonderswancolor" => "WSC",
-        "xbox360" => "X360",
-        "xboxone" => "XB1",
-        "zmachine" => "Z-MACH",
-        "zxspectrum" => "ZX",
-        id => return id.to_uppercase(),
-    }
-    .into()
-}
-
-fn tab_label(entry: &Entry) -> String {
-    match entry {
-        Entry::Folder(Location::Folder(folder)) => system_label(&folder.system.id),
-        Entry::Folder(Location::Recent) => "Recent".into(),
-        _ => entry_name(entry).into(),
-    }
 }
 
 #[cfg(test)]

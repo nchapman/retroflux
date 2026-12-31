@@ -246,8 +246,7 @@ impl Runtime {
             return None;
         }
         let overlay = menu.sizes.is_some();
-        // Menu temporarily lends us its theme while laying out the frame.
-        let can_back = menu.can_back(false);
+        let can_back = menu.can_go_back();
         let play = menu.playable();
         let actions = menu.game_selected();
         let (page, cursor, index) = if let Some(browser) = &mut menu.browser {

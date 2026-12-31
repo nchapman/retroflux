@@ -105,9 +105,12 @@ fn session_launches_pulse_and_round_trips_the_paused_frame() -> AppResult<()> {
     let storage = Storage::local(TestDevice, &root.0)?;
     let mut app = storage.application([])?;
     let end = Instant::now() + Duration::from_secs(5);
-    while !app.playable() {
+    let mut fixture = Surface::default();
+    while !retroflux_handheld::fixture_ready(&mut app) {
         assert!(Instant::now() < end, "missing Pulse");
-        app.update();
+        if app.update() {
+            app.draw(&mut fixture, (1024, 768), || {})?;
+        }
         std::thread::yield_now();
     }
     let (wake, wakes) = std::sync::mpsc::channel();
@@ -171,6 +174,8 @@ fn session_launches_pulse_and_round_trips_the_paused_frame() -> AppResult<()> {
     assert!(!game.running());
     verify_state(game, end, next_wake)?;
     session.app.close()?;
+    assert!(session.handle(Action::Menu));
+    assert!(!session.app.playable());
     assert!(!session.handle(Action::Menu));
     assert!(!session.handle(Action::Quit));
     Ok(())

@@ -118,8 +118,8 @@ while a game is running.
 
 ## Try it
 
-- In Clean, switch systems with left/right or tap a tab. Choose a game with
-  up/down and A, or tap its row. Y opens Game Actions. Start opens App Settings
+- In Clean, use up/down and A to open a system, then choose a game the
+  same way. You can also tap either row. Y opens Game Actions. Start opens App Settings
   for UI size and theme selection. B goes back in the library. [Navigation sounds](emulationstation-themes.md#motion-and-sound)
   stop when the app loses focus or starts a game.
 - Use the D-pad, A, B, Start and Select in Game Boy games. To pause, tap the screen, press

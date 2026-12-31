@@ -2,7 +2,7 @@
 
 Pass the **parent of ROMs** to the [desktop launcher](ui.md). For Game Boy,
 put a cartridge at `~/Retroflux/ROMs/gb/Game.gb` and install the
-[Retroflux GB core](#launch-games) under `~/Retroflux/Cores/`. In Clean, choose the **GB** tab and press Enter on the game. No BIOS, gamelist or theme is needed.
+[Retroflux GB core](#launch-games) under `~/Retroflux/Cores/`. In Clean, open **Nintendo Game Boy** and press Enter on the game. No BIOS, gamelist or theme is needed.
 
 ```sh
 mise run ui -- "$HOME/Retroflux"
@@ -139,9 +139,10 @@ If local storage is unavailable or a write fails, the launcher displays a warnin
 
 ## All Games and browsing
 
-Clean shows systems, [Recently Played](#recently-played), [Favorites](#favorites)
-and [Collections](#collections) as tabs when available. Left/right or L/R
-switch tabs. **All Games** is the last tab. Opening it walks the visible
+Clean lists systems by display name, along with [Recently Played](#recently-played),
+[Favorites](#favorites) and [Collections](#collections) when available.
+Use Up/Down to choose a system, then Enter or A to open it. Back returns to
+the same system in the list. **All Games** is the last row. Opening it walks the visible
 systems, merges games (including those without XML records) and sorts by title.
 It respects playlist grouping, hidden folders and `nogamecount`. This can
 take longer and use more memory than opening a single folder. No persistent

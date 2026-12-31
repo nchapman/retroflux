@@ -30,7 +30,7 @@ const SYSTEMS: [(&str, &str); 10] = [
     ("gbc", "Game Boy Color"),
     ("genesis", "Genesis"),
     ("neogeo", "Neo Geo"),
-    ("nes", "Nintendo"),
+    ("nes", "Nintendo Entertainment System"),
     ("psx", "PlayStation"),
     ("snes", "Super Nintendo"),
     ("tg16", "TurboGrafx-16"),
@@ -78,7 +78,6 @@ pub enum AppSetting {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Message {
     Browse(usize),
-    SystemTab(usize),
     Retry,
     Open(usize),
     Favorite(usize, usize),
@@ -125,14 +124,6 @@ pub enum Movement {
 }
 
 impl Movement {
-    fn tab(self, active: usize, count: usize) -> Option<usize> {
-        match self {
-            Self::Left | Self::PreviousGroup => Some((active + count - 1) % count),
-            Self::Right | Self::NextGroup => Some((active + 1) % count),
-            Self::List(_) => None,
-        }
-    }
-
     fn apply(self, state: &mut ListState, repeat: bool) -> bool {
         // The demo and size picker have no alphabetic index. Keep shoulder paging.
         let direction = match self {
@@ -342,10 +333,6 @@ impl Menu {
             None => {
                 self.theme = None;
                 self.picker = None;
-                if let Some(browser) = &mut self.browser {
-                    // Unlike startup, zero is an intentional selection here.
-                    browser.enter_root(browser.index());
-                }
             }
         }
         self.themes.remember(index);
@@ -353,20 +340,13 @@ impl Menu {
     }
 
     pub fn can_go_back(&self) -> bool {
-        self.can_back(self.theme.is_none())
-    }
-
-    fn can_back(&self, stock: bool) -> bool {
         self.error.is_some()
-            || (!stock && self.system.is_some())
+            || self.system.is_some()
             || self.demo_details.is_some()
             || self.actions.is_some()
             || self.picker.is_some()
             || self.sizes.is_some()
-            || self
-                .browser
-                .as_ref()
-                .is_some_and(|b| BrowserView::can_back(b, stock))
+            || self.browser.as_ref().is_some_and(Browser::can_go_back)
     }
 
     pub fn playable(&self) -> bool {
@@ -418,12 +398,6 @@ impl Menu {
         let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
         let battery = self.browser.is_some() && self.power.update(now);
         let listing = self.browser.as_mut().is_some_and(Browser::update);
-        if listing
-            && self.theme.is_none()
-            && let Some(browser) = &mut self.browser
-        {
-            BrowserView::enter_library(browser);
-        }
         (motion || animation || battery || listing, listing)
     }
 
@@ -512,7 +486,10 @@ impl Menu {
             return swipe_list(cursor, entries.len(), forward)
                 && browser.select(cursor.selected().unwrap());
         }
-        swipe_list(&mut self.games[self.demo_tab()], demo::GAME_COUNT, forward)
+        match self.system {
+            Some(system) => swipe_list(&mut self.games[system], demo::GAME_COUNT, forward),
+            None => swipe_list(&mut self.systems, SYSTEMS.len(), forward),
+        }
     }
 
     fn move_cursor(&mut self, movement: Movement, repeat: bool) -> bool {
@@ -554,14 +531,8 @@ impl Menu {
         let state = match (&mut self.sizes, &mut self.browser, self.system) {
             (Some((sizes, _)), _, _) => sizes,
             (_, Some(browser), _) => {
-                return self.browser_view.navigate_listing(
-                    browser,
-                    movement,
-                    repeat,
-                    self.theme.is_none(),
-                );
+                return self.browser_view.navigate(browser, movement, repeat);
             }
-            (_, None, _) if self.theme.is_none() => return self.navigate_demo(movement, repeat),
             (_, _, Some(system)) => &mut self.games[system],
             _ => &mut self.systems,
         };
@@ -812,12 +783,14 @@ impl Menu {
             | Message::Organize
             | Message::Arrange(_) => (),
             Message::Actions => {
-                if self.game_selected() || self.stock_demo() {
+                if self.game_selected() || self.stock_demo_game() {
                     self.actions = Some(ListState::default());
                 }
             }
-            Message::Demo(index) if self.stock_demo() => self.open_demo(index),
-            Message::Details if self.stock_demo() => self.open_demo(self.demo_index()),
+            Message::Demo(index) if self.stock_demo_game() => self.open_demo(index),
+            Message::Details if self.stock_demo_game() => {
+                self.open_demo(self.demo_index(self.system?))
+            }
             Message::PlayDetails | Message::Demo(_) => (),
             Message::Details | Message::StartFresh => {
                 if self.game_selected() {
@@ -830,19 +803,11 @@ impl Menu {
                 let browser = self.browser.as_mut()?;
                 return browser.open(index, self.play);
             }
-            Message::SystemTab(index) => {
-                if self.stock_demo() {
-                    self.select_demo(index);
-                } else if self.theme.is_none() {
-                    self.browser_view
-                        .switch_system(self.browser.as_mut()?, index);
-                }
-            }
             Message::Retry => self.browser.as_mut().unwrap().reload(),
             Message::Open(system) => self.select_demo(system),
             Message::Favorite(system, index) => self.favorite_demo(system, index),
-            Message::ToggleFavorite if self.stock_demo() => {
-                self.favorite_demo(self.demo_tab(), self.demo_index())
+            Message::ToggleFavorite if self.stock_demo_game() => {
+                self.favorite_demo(self.system?, self.demo_index(self.system?))
             }
             Message::ToggleFavorite => self.browser.as_mut()?.toggle_favorite(),
             Message::Sizes => {
@@ -903,8 +868,11 @@ impl Menu {
         }
     }
 
-    fn stock_demo(&self) -> bool {
-        self.browser.is_none() && self.theme.is_none() && self.sizes.is_none()
+    fn stock_demo_game(&self) -> bool {
+        self.browser.is_none()
+            && self.system.is_some()
+            && self.theme.is_none()
+            && self.sizes.is_none()
     }
 
     /// Lay out a browser frame, including the optional absolute theme layer.
@@ -986,13 +954,8 @@ impl Menu {
                 appearance::picker_controls().into_iter().filter(|_| hints),
             );
         } else if let Some(browser) = &self.browser {
-            self.browser_view.draw(
-                &mut screen,
-                browser,
-                self.play,
-                header,
-                self.theme.is_none(),
-            );
+            self.browser_view
+                .draw(&mut screen, browser, self.play, header);
             if let Some(panel) = &mut self.emulator {
                 panel.draw(&mut screen);
             } else if let Some(organizer) = &mut self.organizer {

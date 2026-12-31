@@ -27,6 +27,7 @@ fn clean_ticks_are_visual_only_and_stop_on_the_destination_frame() {
     let mut ui = crate::ui::new();
     let view = Viewport::new(640, 480, 480., 1.).unwrap();
     let start = Instant::now() - Duration::from_secs(1);
+    menu.apply(Message::Open(0));
     menu.stock_layout(&mut ui, view, true, start);
     assert_eq!(menu.deadline(), None);
     menu.games[0].navigate_animated(Navigation::Down, true, start);
@@ -107,7 +108,7 @@ fn ui_size_is_scoped_to_the_storage_directory_for_the_same_library() {
 }
 
 #[test]
-fn clean_opens_to_games_and_switches_tabs_without_an_intermediate_system_page() {
+fn clean_opens_a_system_list_and_returns_to_the_selected_system() {
     let temp = tempfile::tempdir().unwrap();
     for system in ["gb", "gba"] {
         let root = temp.path().join("roms").join(system);
@@ -117,43 +118,57 @@ fn clean_opens_to_games_and_switches_tabs_without_an_intermediate_system_page() 
     let mut menu = library(temp.path(), true);
     let mut ui = crate::ui::new();
     settle(&mut menu);
-    assert!(menu.playable(), "Clean should land on a game");
+    assert!(!menu.playable());
     assert!(!menu.can_go_back());
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(0)));
-    assert!(menu.navigate(Movement::Right, false));
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    let open = focused(&mut ui, &mut menu).unwrap();
+    assert_eq!(open, Message::Browse(1));
+    assert!(menu.apply(open).is_none());
     settle(&mut menu);
+    assert!(menu.playable() && menu.can_go_back());
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(0)));
+    assert!(!menu.navigate(Movement::PreviousGroup, false));
     assert_eq!(menu.apply(Message::Browse(0)).unwrap().system.id, "gba");
     menu.apply(Message::Back);
-    assert!(menu.playable());
-    assert!(!menu.can_go_back());
+    settle(&mut menu);
+    assert!(!menu.playable() && !menu.can_go_back());
+    assert_eq!(focused(&mut ui, &mut menu), Some(open));
     drop(menu);
+
     let mut menu = library(temp.path(), true);
     settle(&mut menu);
-    assert_eq!(menu.apply(Message::Browse(0)).unwrap().system.id, "gba");
-    assert!(menu.navigate(Movement::PreviousGroup, false));
-    settle(&mut menu);
-    assert_eq!(menu.apply(Message::Browse(0)).unwrap().system.id, "gb");
+    assert!(!menu.playable());
+    assert_eq!(focused(&mut ui, &mut menu), Some(open));
 }
 
 #[test]
-fn demo_opens_on_games_and_remembers_each_tabs_selection() {
+fn demo_drills_into_games_and_remembers_each_systems_selection() {
     let mut ui = crate::ui::new();
     let mut menu = Menu::new(None, false);
+    menu.apply(Message::Actions);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Open(0)));
+    menu.apply(Message::Open(0));
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(0)));
     assert!(menu.navigate(Movement::List(Navigation::Down), false));
     menu.apply(Message::Actions);
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Details));
     menu.apply(Message::ToggleFavorite);
-    assert!(menu.navigate(Movement::NextGroup, false));
+    menu.apply(Message::Back);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Open(0)));
+    menu.apply(Message::Open(1));
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(0)));
-    assert!(menu.navigate(Movement::Left, false));
+    menu.apply(Message::Back);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Open(1)));
+    menu.apply(Message::Open(0));
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(1)));
     menu.apply(Message::Demo(1));
-    assert!(menu.can_go_back());
     assert_eq!(menu.demo_details.as_ref().unwrap().name, demo_name(1));
     menu.apply(Message::Back);
-    assert!(!menu.can_go_back());
+    assert!(menu.can_go_back());
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(1)));
+    menu.apply(Message::Back);
+    assert!(!menu.can_go_back());
 }
 
 #[test]
@@ -169,6 +184,8 @@ fn launch_failure_and_size_picker_block_game_actions_until_dismissed() {
     assert!(menu.loading());
     assert_eq!(menu.deadline(), None);
     assert_eq!(focused(&mut ui, &mut menu), None);
+    settle(&mut menu);
+    menu.apply(Message::Browse(0));
     settle(&mut menu);
     assert!(menu.playable());
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(0)));
@@ -241,6 +258,8 @@ fn retry_recovers_an_invalid_library_and_browse_only_details_restore_the_row() {
         Some(retroflux_browser::Notice::HistoryUnavailable)
     ));
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(0)));
+    menu.apply(Message::Browse(0));
+    settle(&mut menu);
     assert!(menu.apply(Message::Browse(usize::MAX)).is_none());
     menu.apply(Message::Browse(0));
     assert_eq!(focused(&mut ui, &mut menu), None);
@@ -259,7 +278,7 @@ fn retry_recovers_an_invalid_library_and_browse_only_details_restore_the_row() {
     assert_eq!(menu.browser.as_ref().unwrap().depth(), 1);
     menu.apply(Message::Back);
     assert!(!menu.can_go_back());
-    assert_eq!(menu.browser.as_ref().unwrap().depth(), 1);
+    assert_eq!(menu.browser.as_ref().unwrap().depth(), 0);
 }
 
 #[test]
@@ -270,6 +289,8 @@ fn details_return_to_actions_or_launch_the_highlighted_game() {
     fs::write(root.join("Trail.gb"), []).unwrap();
     let mut menu = library(temp.path(), true);
     let mut ui = crate::ui::new();
+    settle(&mut menu);
+    menu.apply(Message::Browse(0));
     settle(&mut menu);
     menu.apply(Message::Actions);
     menu.apply(Message::Details);
@@ -289,6 +310,8 @@ fn cancel_search_returns_through_each_action_without_applying_the_query() {
     fs::write(root.join("Amber.gb"), []).unwrap();
     let mut menu = library(temp.path(), true);
     let mut ui = crate::ui::new();
+    settle(&mut menu);
+    menu.apply(Message::Browse(0));
     settle(&mut menu);
     menu.apply(Message::Actions);
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Details));
@@ -319,6 +342,8 @@ fn emulator_library(base: &Path, play: bool) -> (Menu, crate::emulators::Resolve
     let resolver = crate::emulators::Resolver::new(&root, base.join("package")).unwrap();
     let mut menu = library(base, play);
     menu.set_resolver(resolver.clone());
+    settle(&mut menu);
+    menu.apply(Message::Browse(0));
     settle(&mut menu);
     (menu, resolver)
 }

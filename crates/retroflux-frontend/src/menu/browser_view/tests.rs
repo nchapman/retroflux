@@ -12,7 +12,7 @@ fn draw(
     browser: &Browser,
 ) -> Frame<Message> {
     let mut screen = Screen::new(ui, viewport, Style::Library);
-    view.draw(&mut screen, browser, false, Header::default(), true);
+    view.draw(&mut screen, browser, false, Header::default());
     screen.finish()
 }
 
@@ -114,7 +114,7 @@ fn clearing_title_search_keeps_the_match_focused_on_the_first_frame() {
 }
 
 #[test]
-fn root_footer_offers_settings_actions_and_confirm_without_back() {
+fn root_footer_offers_settings_and_open_without_game_actions_or_back() {
     let mut menu = Menu::default();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     let mut ui = crate::ui::new();
@@ -124,10 +124,7 @@ fn root_footer_offers_settings_actions_and_confirm_without_back() {
         .filter_map(|x| frame.hit_test(x as f32, y))
         .collect::<Vec<_>>();
     footer.dedup();
-    assert_eq!(
-        footer,
-        [&Message::Settings, &Message::Actions, &Message::Confirm]
-    );
+    assert_eq!(footer, [&Message::Settings, &Message::Confirm]);
 }
 
 #[test]
@@ -156,7 +153,7 @@ fn grouped_hints_keep_separate_click_targets_at_handheld_sizes() {
         assert_eq!(frame.confirm(), Some(&Message::Browse(0)));
         let (x, y) = target(&frame, Message::Confirm);
 
-        for action in [Message::Settings, Message::Actions] {
+        for action in [Message::Settings, Message::Back, Message::Actions] {
             let (other_x, other_y) = target(&frame, action);
             assert_eq!(
                 frame.press(x, y).unwrap().release(&frame, other_x, other_y),
@@ -682,50 +679,54 @@ fn clean_rows_stay_full_width_and_scrolling_does_not_request_artwork() {
 }
 
 #[test]
-fn system_tabs_keep_variants_and_custom_folder_names() {
-    for (id, expected) in [
-        ("wonderswan", "WS"),
-        ("wonderswancolor", "WSC"),
-        ("pcengine", "PCE"),
-        ("pcenginecd", "PCE CD"),
-        ("supergrafx", "SGX"),
-        ("virtualboy", "VB"),
-        ("neogeocd", "NGCD"),
-        ("psx", "PS1"),
-        ("pico8", "PICO-8"),
-        ("My games", "MY GAMES"),
-    ] {
-        assert_eq!(system_label(id), expected);
+fn system_rows_use_display_names_and_open_from_a_vertical_list() {
+    let temp = tempfile::tempdir().unwrap();
+    for name in ["gb", "gba", "My games"] {
+        let dir = temp.path().join("roms").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Example.gb"), []).unwrap();
     }
-}
-
-#[test]
-fn registered_system_tabs_are_distinct_and_fit_even_in_a_crowded_strip() {
-    let mut ui = crate::ui::new();
-    let mut canvas = ui.canvas::<()>(Viewport::new(1920, 1080, 480., 1.).unwrap());
-    // Clean's tabs reserve at least 4.8 em per visible tab. Even in the
-    // equal-cell fallback, two 0.2 em gaps leave at least 4.4 em for text.
-    let font = retroflux_ui::TextStyle {
-        size: 16.,
-        weight: 530,
-        tracking: -0.025,
+    let mut menu = Menu {
+        browser: Some(start(temp.path())),
         ..Default::default()
     };
-    let mut seen = std::collections::HashSet::new();
-    let mut too_wide = Vec::new();
-    for system in retroflux_library::systems::SYSTEMS {
-        let label = system_label(system.id);
-        assert!(!label.is_empty() && seen.insert(label.clone()), "{label}");
-        let em = canvas.text_width(&label, font) / font.size;
-        if em > 4.4 {
-            too_wide.push((label, em));
-        }
+    wait_for_page(menu.browser.as_mut().unwrap());
+    let Listing::Ready(entries) = menu.browser.as_ref().unwrap().listing() else {
+        panic!("expected systems");
+    };
+    assert_eq!(
+        entries.iter().map(entry_name).collect::<Vec<_>>(),
+        [
+            "My games",
+            "Nintendo Game Boy",
+            "Nintendo Game Boy Advance",
+            "All Games"
+        ]
+    );
+    let mut ui = crate::ui::new();
+    for (width, height) in [(320, 240), (1280, 720)] {
+        let viewport = Viewport::new(width, height, 480., 1.).unwrap();
+        let frame = menu.layout(&mut ui, viewport);
+        let (x, y) = target(&frame, Message::Browse(2));
+        assert!(target(&frame, Message::Browse(1)).1 < y);
+        let tap = frame.press(x, y).unwrap().release(&frame, x, y).unwrap();
+        assert!(menu.apply(tap).is_none());
+        wait_for_page(menu.browser.as_mut().unwrap());
+        let browser = menu.browser.as_ref().unwrap();
+        assert_eq!(
+            location_name(browser.location()),
+            "Nintendo Game Boy Advance"
+        );
+        assert_eq!(selected_name(browser), "Example");
+        let frame = menu.layout(&mut ui, viewport);
+        let (x, y) = target(&frame, Message::Back);
+        menu.apply(frame.press(x, y).unwrap().release(&frame, x, y).unwrap());
+        assert_eq!(menu.layout(&mut ui, viewport).confirm(), Some(&tap));
     }
-    assert!(too_wide.is_empty(), "{too_wide:?}");
 }
 
 #[test]
-fn system_tabs_follow_discovery_and_restore_games_even_when_shortcuts_shift() {
+fn system_rows_follow_discovery_and_restore_games_even_when_shortcuts_shift() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("roms");
     for system in ["gb", "gba"] {
@@ -750,28 +751,30 @@ fn system_tabs_follow_discovery_and_restore_games_even_when_shortcuts_shift() {
     assert_eq!(launch.path, root.join("gb/Bravo.gb"));
     menu.played();
     wait_for_saves(menu.browser.as_mut().unwrap());
-    let frame = menu.layout(&mut ui, viewport);
-    let (x, y) = target(&frame, Message::SystemTab(2));
-    let tab = frame.press(x, y).unwrap().release(&frame, x, y).unwrap();
-    assert!(menu.apply(tab).is_none());
+    menu.apply(Message::Back);
+    assert_eq!(
+        selected_name(menu.browser.as_ref().unwrap()),
+        "Nintendo Game Boy"
+    );
+    assert_eq!(
+        menu.layout(&mut ui, viewport).confirm(),
+        Some(&Message::Browse(1))
+    );
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    menu.apply(Message::Browse(2));
     wait_for_page(menu.browser.as_mut().unwrap());
     assert_eq!(
         menu.apply(Message::Browse(0)).unwrap().path,
         root.join("gba/Alpha.gb")
     );
-    assert!(menu.navigate(Movement::PreviousGroup, false));
-    wait_for_page(menu.browser.as_mut().unwrap());
-    assert_eq!(
-        menu.layout(&mut ui, viewport).confirm(),
-        Some(&Message::Browse(1))
-    );
     menu.apply(Message::Back);
+    menu.apply(Message::Browse(1));
+    wait_for_page(menu.browser.as_mut().unwrap());
+    assert_eq!(selected_name(menu.browser.as_ref().unwrap()), "Bravo");
     assert_eq!(
         menu.layout(&mut ui, viewport).confirm(),
         Some(&Message::Browse(1))
     );
-    assert_eq!(menu.browser.as_ref().unwrap().depth(), 1);
-    assert!(!menu.can_go_back());
 }
 
 #[test]

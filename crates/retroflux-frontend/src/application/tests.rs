@@ -105,6 +105,13 @@ fn press_play(app: &mut Application<GameScreen<Recorder>>, button: Button) -> La
     }
 }
 
+fn open_first_system(app: &mut Application<GameScreen<Recorder>>) {
+    assert!(!app.can_go_back() && !app.playable());
+    assert!(app.input(Event::Button(Button::A, false)).is_none());
+    settle(app);
+    assert!(app.can_go_back() && app.playable());
+}
+
 fn settle(app: &mut Application<GameScreen<Recorder>>) {
     let end = Instant::now() + Duration::from_secs(5);
     while app.menu.loading() {
@@ -192,8 +199,9 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
         let mut surface = Surface::default();
         settle(&mut app);
         app.draw(&mut surface, size, || {}).unwrap();
-        assert!(!app.can_go_back());
-        assert!(app.playable());
+        open_first_system(&mut app);
+        app.input(Event::Back);
+        open_first_system(&mut app);
         app.input(Event::Button(Button::Down, false));
         // All game actions can be reached from the visible menu; opening
         // details and returning must keep the same launch target.
@@ -273,6 +281,7 @@ fn a_player_can_decline_or_accept_another_games_saves() {
     let mut surface = Surface::default();
     app.draw(&mut surface, (640, 480), || {}).unwrap();
     settle(&mut app);
+    open_first_system(&mut app);
     let refuse = |app: &mut Application<GameScreen<Recorder>>, launch: Launch| {
         assert!(!launch.adopt);
         let (_, frames) = frame_channel();
@@ -365,7 +374,9 @@ fn library_app(base: &std::path::Path) -> Application<GameScreen<Recorder>> {
     settle(&mut app);
     app.draw(&mut Surface::default(), (1024, 768), || {})
         .unwrap();
-    assert!(app.playable());
+    if !app.playable() {
+        open_first_system(&mut app);
+    }
     app
 }
 
@@ -920,6 +931,7 @@ fn clean_swipes_page_from_visible_edges_without_activating_rows() {
     let mut app: Application<GameScreen<Recorder>> = Application::new(Platform::Android, menu);
     settle(&mut app);
     app.size = (640, 480);
+    open_first_system(&mut app);
     app.layout();
     let page = (0..480)
         .filter_map(|y| match app.frame.as_ref()?.hit_test(320., y as f32)? {

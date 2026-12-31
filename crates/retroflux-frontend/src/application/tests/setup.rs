@@ -120,6 +120,9 @@ fn first_game(app: &mut App) -> Launch {
     settle(app);
     app.draw(&mut Surface::default(), (640, 480), || {})
         .unwrap();
+    if !app.playable() {
+        open_first_system(app);
+    }
     press_play(app, Button::A)
 }
 

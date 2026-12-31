@@ -263,6 +263,8 @@ mod tests {
             let mut menu = open()?;
             settle(&mut menu);
             assert_eq!(menu.percent(), 100);
+            menu.apply(Message::Browse(0));
+            settle(&mut menu);
             let names: Vec<_> = (0..)
                 .map_while(|i| menu.apply(Message::Browse(i)).map(|game| game.name))
                 .collect();
@@ -292,13 +294,18 @@ mod tests {
         }
         let mut menu = storage.menu([])?;
         settle(&mut menu);
+        menu.apply(Message::Browse(0));
+        settle(&mut menu);
         assert_eq!(menu.apply(Message::Browse(0)).unwrap().name, "Game");
+        menu.apply(Message::Back);
+        drop(menu);
         let mut menu = storage.menu(["extra"])?;
         settle(&mut menu);
-        menu.apply(Message::SystemTab(0));
+        menu.apply(Message::Browse(0));
         settle(&mut menu);
         assert_eq!(menu.apply(Message::Browse(0)).unwrap().name, "Custom");
-        menu.apply(Message::SystemTab(1));
+        menu.apply(Message::Back);
+        menu.apply(Message::Browse(1));
         settle(&mut menu);
         assert_eq!(menu.apply(Message::Browse(0)).unwrap().name, "Game");
         assert!(menu.apply(Message::Browse(1)).is_none());

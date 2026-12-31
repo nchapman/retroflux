@@ -79,6 +79,10 @@ fn the_library_groups_complete_disc_sets_before_core_selection() {
             .unwrap();
         let mut menu = setup(&args).unwrap();
         settle(&mut menu);
+        if !menu.playable() {
+            menu.apply(Message::Browse(0));
+            settle(&mut menu);
+        }
         (0..)
             .map_while(|i| menu.apply(Message::Browse(i)).map(|game| game.name))
             .collect::<Vec<_>>()
@@ -106,9 +110,14 @@ fn demo_and_browse_only_do_not_enable_playback() {
     settle(&mut menu);
     assert!(!menu.playable());
     assert!(menu.apply(Message::Browse(0)).is_none());
-    assert!(menu.can_go_back(), "confirm opened details");
+    settle(&mut menu);
+    assert!(menu.apply(Message::Browse(0)).is_none());
     assert!(menu.apply(Message::PlayDetails).is_none());
     assert!(menu.apply(Message::StartFresh).is_none());
+    menu.apply(Message::Back);
+    assert!(menu.can_go_back(), "closing details leaves the system open");
+    menu.apply(Message::Back);
+    assert!(!menu.can_go_back());
 }
 
 #[test]

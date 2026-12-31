@@ -77,6 +77,18 @@ pub enum Action {
     Quit,
 }
 
+/// Smoke and benchmark cards contain one system with one game. Confirm the
+/// system once it appears, leaving the game itself for the host input test.
+pub fn fixture_ready(app: &mut Application<Game>) -> bool {
+    if app.playable() {
+        return true;
+    }
+    if !app.can_go_back() {
+        app.input(Event::Button(Button::A, false));
+    }
+    false
+}
+
 pub struct Session<F> {
     pub app: Application<Game>,
     start: F,
