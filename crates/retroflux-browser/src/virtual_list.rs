@@ -1,0 +1,192 @@
+//! Opt-in, SQL-only All Games browsing. This does not change [`crate::Browser`].
+//!
+//! Prepare a working catalog and its index separately. Submit a [`Request`] on
+//! navigation, then call [`VirtualList::poll`] each tick while loading. Keep the
+//! last screen for display, not for resolving a selection by its old offset.
+//!
+//! RetroArch 4e43908, menu/menu_displaylist.c:6587–6595,6726–6742 restores
+//! identity and rejects obsolete staged lists. Here only a screen crosses the
+//! thread boundary, not a staged copy of the entire list.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::thread::{self, JoinHandle};
+
+use retroflux_library::{AllGamesView, Catalog, Game, GameCard};
+
+/// One desired result. Every request supersedes all earlier requests.
+#[derive(Debug)]
+pub enum Request {
+    /// A screen starting at this zero-based offset, empty past the end.
+    Show(usize),
+    /// A screen starting at a saved identity, not its former position.
+    Restore {
+        /// System identifier.
+        system: String,
+        /// Path relative to the system directory.
+        path: PathBuf,
+    },
+    /// Full details by card identity, even if the list has since reordered.
+    Detail(GameCard),
+}
+
+/// An owned result from a single catalog revision.
+#[derive(Debug)]
+pub enum Reply {
+    /// Visible rows only. The view retains the surrounding window on the worker.
+    Screen {
+        /// Catalog revision for these offsets.
+        revision: i64,
+        /// Number of games in this revision.
+        total: usize,
+        /// Zero-based offset requested or resolved by identity.
+        first: usize,
+        /// At most the configured screen size.
+        cards: Vec<GameCard>,
+    },
+    /// The restored identity is absent. No replacement row was selected.
+    Missing,
+    /// Full selected game, ready for the caller to inspect.
+    Detail(Box<Game>),
+}
+
+fn read(view: &mut AllGamesView, request: Request) -> io::Result<Reply> {
+    let first = match request {
+        Request::Show(first) => first,
+        Request::Restore { system, path } => match view.position(&system, &path)? {
+            Some(first) => first,
+            None => return Ok(Reply::Missing),
+        },
+        Request::Detail(card) => return Ok(Reply::Detail(Box::new(view.game(&card)?))),
+    };
+    Ok(Reply::Screen {
+        revision: view.revision(),
+        total: view.len(),
+        first,
+        cards: view.show(first)?.to_vec(),
+    })
+}
+
+struct Job {
+    reopen: bool,
+    request: Request,
+}
+
+/// Single-owner, nonblocking request/poll handle. Dropping it disconnects the
+/// worker without waiting. Use [`Self::shutdown`] for an explicit handoff.
+pub struct VirtualList {
+    requests: SyncSender<Job>,
+    results: Receiver<io::Result<Reply>>,
+    worker: JoinHandle<()>,
+    active: bool,
+    pending: Option<Job>,
+}
+
+impl VirtualList {
+    /// Start an idle worker. The first request opens the view using the indexed
+    /// extension policy and `screen` size (1..=256). Open errors arrive via poll.
+    pub fn new(catalog: Catalog, extensions: &[&str], screen: usize) -> io::Result<Self> {
+        let extensions: Vec<String> = extensions.iter().map(|s| s.to_string()).collect();
+        let (requests, jobs) = mpsc::sync_channel::<Job>(1);
+        let (results_tx, results) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("retroflux-all-games".into())
+            .spawn(move || {
+                let extensions: Vec<_> = extensions.iter().map(String::as_str).collect();
+                let mut view = None;
+                while let Ok(job) = jobs.recv() {
+                    if job.reopen {
+                        view = None;
+                    }
+                    let current = match view {
+                        Some(ref mut current) => Ok(current),
+                        None => catalog
+                            .all_games_view(&extensions, screen)
+                            .map(|opened| view.insert(opened)),
+                    };
+                    let result = current.and_then(|current| read(current, job.request));
+                    if results_tx.send(result).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            requests,
+            results,
+            worker,
+            active: false,
+            pending: None,
+        })
+    }
+
+    /// Replace any outstanding request, including a reply not yet polled.
+    pub fn request(&mut self, request: Request) {
+        self.submit(request, false);
+    }
+
+    /// Discard the old view before serving this or any superseding request.
+    /// Use after known edits or a `WouldBlock` result. Prefer restoring by
+    /// identity because offsets are meaningful only within one revision.
+    pub fn reopen(&mut self, request: Request) {
+        self.submit(request, true);
+    }
+
+    fn submit(&mut self, request: Request, reopen: bool) {
+        let reopen = reopen || self.pending.as_ref().is_some_and(|job| job.reopen);
+        self.pending = Some(Job { reopen, request });
+        if !self.active {
+            self.dispatch();
+        }
+    }
+
+    fn dispatch(&mut self) {
+        // Never dispatch a second job until its predecessor's reply is taken.
+        // Thus neither channel can fill behind a slow consumer. A disconnected
+        // worker is reported by poll through the result channel.
+        self.active = true;
+        let _ = self.requests.try_send(self.pending.take().unwrap());
+    }
+
+    /// Whether the caller should keep polling.
+    pub fn loading(&self) -> bool {
+        self.active
+    }
+
+    /// Advance queued work and return only the latest reply, once. `None`
+    /// means idle or still loading. A missing index or mismatched extension
+    /// policy yields `NotFound`; this worker never performs maintenance.
+    pub fn poll(&mut self) -> Option<io::Result<Reply>> {
+        if !self.active {
+            return None;
+        }
+        let result = match self.results.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => {
+                self.pending = None;
+                Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "All Games worker stopped",
+                ))
+            }
+            Ok(_) if self.pending.is_some() => {
+                self.dispatch();
+                return None;
+            }
+            Ok(result) => result,
+        };
+        self.active = false;
+        Some(result)
+    }
+
+    /// Cancel pending work and **wait** for any active read to finish and the
+    /// worker to release its catalog. Call off the UI thread before handoff.
+    pub fn shutdown(self) -> thread::Result<()> {
+        drop(self.requests);
+        drop(self.results);
+        self.worker.join()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;

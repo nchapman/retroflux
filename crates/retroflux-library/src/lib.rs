@@ -22,6 +22,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::{fs, time::SystemTime};
 
 pub use compression::{content_extension, content_stem, is_compressed};
+#[cfg(feature = "sqlite-catalog")]
+pub use edits::working::browse::{AllGamesView, GameCard};
 pub use edits::{Change, Committed, Enrichment, MetadataNeed};
 pub use media::Media;
 use metadata::Gamelist;

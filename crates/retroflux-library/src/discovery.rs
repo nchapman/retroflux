@@ -64,7 +64,7 @@ impl Catalog {
         })
     }
 
-    fn walk_games(
+    pub(crate) fn walk_games(
         &self,
         extensions: &[&str],
         start: impl FnOnce() -> io::Result<Vec<Entry>> + Send,
@@ -124,7 +124,7 @@ impl Catalog {
         })
     }
 
-    fn system_entries(
+    pub(crate) fn system_entries(
         &self,
         scope: Option<&str>,
         include: impl Fn(&System) -> bool,

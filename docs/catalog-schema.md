@@ -6,9 +6,26 @@ Design the tables around facts Retroflux needs to maintain, not the shape of a
 A new field or view shouldn't require an XML extension. A new XML spelling
 shouldn't require a database migration.
 
-The [v2 schema](../schemas/es-de/catalog.sql) ships in the **opt-in working
-catalog**. The player still uses the [direct reader and writer](library.md).
-SQLite-only browsing is the target, not the current player behavior.
+The **opt-in working catalog** uses the [v2 relations](../schemas/es-de/catalog.sql)
+plus the [v3 browse index](../schemas/es-de/browse.sql). The player still
+uses the [direct reader and writer](library.md).
+
+## What changed in v3
+
+The [All Games worker](library-catalog.md#use-the-virtual-all-games-worker)
+reads cards from SQLite only. The index stores one derived key per eligible
+entry: uppercase sort title, then physical directory and relative path
+components separated by NUL. This matches Rust path ordering even when one
+directory name is a prefix of another. The physical directory spelling can
+differ from the canonical system ID.
+
+[Blocks](../crates/retroflux-library/src/edits/working/browse/blocks.rs)
+store a lower bound and size, not an absolute position. On open, accumulate
+the sizes to get ranks. A jump binary-searches these anchors, skips at most
+255 keys locally, then joins just the requested window. The reverse lookup
+counts from the same anchor. Insertions, removals and title changes rebuild
+the affected blocks, splitting large ones and combining small neighbors.
+No shifting of the remaining library is required.
 
 ## What changed in v2
 
@@ -37,8 +54,8 @@ edge describes grouping under the observed listing's filters. Directory rows
 are not a certificate that all descendants or all filters were scanned. The
 [folder reader](../crates/retroflux-library/src/discovery.rs) still walks
 directories. Don't use these rows alone as visibility or launch authority.
-The [viewport experiment](library-catalog.md#how-fast-is-a-sqlite-only-viewport)
-adds one disposable position-to-ID map, not a production browse index.
+The separate All Games maintenance pass uses the same eligibility checks
+as physical browsing rather than inferring visibility from these rows.
 
 ## What belongs together
 
@@ -159,7 +176,9 @@ cannot replace [prepare, sync, acknowledge and suffix replay](library-catalog.md
 ## Upgrade a working database
 
 [Migration](../crates/retroflux-library/src/edits/working/migration.rs) runs
-once on opening v1 under the private lock. It checks ownership and pending
+under the private lock. Opening v2 adds empty browse tables without changing
+entry IDs or pending work. No order is published until the first explicit
+index pass. Opening v1 also performs the v2 conversion. It checks ownership and pending
 references, translates the old text projection, remaps edits and artwork
 receipts, validates journal chains and commits the new schema and version
 together. No XML rewrite or ROM crawl is needed. Allow space for both sets
@@ -170,7 +189,7 @@ subsequent scans.
 first.** The upgrade refuses to guess whether a staged replacement reached
 disk. An invalid binding, invalid pending work or migration error leaves
 the old version in place. Keep the private state; don't delete it to bypass
-an error. Older writers don't understand v2.
+an error. Older writers don't understand v3.
 
 ### Rules for future versions
 

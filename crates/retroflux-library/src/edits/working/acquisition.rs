@@ -220,6 +220,7 @@ impl Store {
         {
             return Err(io::Error::other("too many pending artwork downloads").into());
         }
+        browse::retitle(&tx, id, &saved)?;
         tx.commit()?;
         self.changed(id);
         Ok(saved)

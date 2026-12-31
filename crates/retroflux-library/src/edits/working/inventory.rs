@@ -148,6 +148,7 @@ impl Scan {
         self.directories(db, system)?;
         self.playlists(db, system)?;
         if !importing && db.total_changes() != before {
+            browse::dirty(db, system)?;
             require_one(db.execute(
                 "UPDATE systems SET generation=generation+1 WHERE system=? AND generation=?
                  AND revision=? AND prepared_through IS NULL",
@@ -499,6 +500,7 @@ mod tests {
     fn only_completed_directories_and_removed_subtrees_establish_absences() -> Result<()> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(include_str!("../../../../../schemas/es-de/catalog.sql"))?;
+        db.execute_batch(migration::BROWSE)?;
         db.execute_batch(
             "INSERT INTO systems(system) VALUES ('custom');
              INSERT INTO entries(system,path,kind,present,in_xml) VALUES

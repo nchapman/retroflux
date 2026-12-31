@@ -36,7 +36,7 @@ fn keeps_membership_working_values_and_both_receipt_lifetimes() -> Result<()> {
     open(&mut db, false, &identities())?;
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        2
+        3
     );
     assert!(
         db.prepare(
@@ -113,6 +113,28 @@ fn rejects_invalid_state_without_losing_v1() -> Result<()> {
             2
         );
     }
+    Ok(())
+}
+
+#[test]
+fn v2_gains_an_unpublished_index_without_changing_local_ids() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch(SCHEMA)?;
+    db.execute_batch(
+        "PRAGMA user_version=2;
+        INSERT INTO binding VALUES(1,x'01',x'02',x'03');
+        INSERT INTO systems(system) VALUES('gb');
+        INSERT INTO entries(entry_id,system,path,kind) VALUES(42,'gb','A.gb','game');
+        INSERT INTO activity(entry_id,favorite) VALUES(42,1);",
+    )?;
+    open(&mut db, false, &identities())?;
+    assert!(
+        db.prepare(
+            "SELECT 1 FROM browse_state, activity WHERE policy IS NULL
+        AND entry_id=42 AND favorite=1"
+        )?
+        .exists([])?
+    );
     Ok(())
 }
 

@@ -5,6 +5,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
+pub(super) const BROWSE: &str = include_str!("../../../../../schemas/es-de/browse.sql");
 const SCHEMA: &str = include_str!("../../../../../schemas/es-de/catalog.sql");
 
 pub(super) fn open(db: &mut Connection, fresh: bool, roots: &[Vec<u8>; 3]) -> Result<()> {
@@ -19,7 +20,7 @@ pub(super) fn open(db: &mut Connection, fresh: bool, roots: &[Vec<u8>; 3]) -> Re
     } else {
         let check = match version {
             1 => "SELECT roms IS ? AND data IS ? AND state IS ? FROM binding",
-            2 => "SELECT id=1 AND roms IS ? AND data IS ? AND state IS ? FROM binding",
+            2 | 3 => "SELECT id=1 AND roms IS ? AND data IS ? AND state IS ? FROM binding",
             _ => return Err(invalid("unsupported working catalog version").into()),
         };
         // Do not filter the rows: even one matching row plus another is invalid.
@@ -41,8 +42,9 @@ pub(super) fn open(db: &mut Connection, fresh: bool, roots: &[Vec<u8>; 3]) -> Re
             upgrade(&tx)?;
         }
     }
-    if version != 2 {
-        tx.pragma_update(None, "user_version", 2)?;
+    if version < 3 {
+        tx.execute_batch(BROWSE)?;
+        tx.pragma_update(None, "user_version", 3)?;
     }
     tx.commit()?;
     Ok(())

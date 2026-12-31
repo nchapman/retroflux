@@ -32,6 +32,9 @@ pub use summary::{Counts, Summary, Survey};
 mod history;
 use history::History;
 
+#[cfg(feature = "sqlite-catalog")]
+pub mod virtual_list;
+
 #[cfg(test)]
 mod tests;
 

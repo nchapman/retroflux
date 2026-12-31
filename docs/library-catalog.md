@@ -8,8 +8,9 @@ flush. As with [today's writer](library.md#saving-library-changes), close
 Retroflux before editing the library elsewhere.
 
 The player still reads and patches XML directly. The opt-in **working catalog**
-uses the [v2 schema](../schemas/es-de/catalog.sql) for inventory,
-gamelist projection and pending writes. It is separate from the earlier flat
+uses the [v2 relations](../schemas/es-de/catalog.sql) for inventory,
+gamelist projection and pending writes. Version 3 adds a persistent
+[All Games index](../schemas/es-de/browse.sql) and an opt-in browser worker. It is separate from the earlier flat
 [storage sweep](library.md#contracts-and-verification).
 
 See the [database design](catalog-schema.md) for how v2 separates activity,
@@ -24,7 +25,8 @@ on screen, not as a transcription of `gamelist.xml`. Filesystem discovery,
 XML and collection import publish complete revisions. They don't run as a
 side effect of scrolling, opening a folder, changing sort or pressing Back.
 The physical files still matter at import, launch, media read and export.
-This is the target, not what the current player does.
+The [virtual All Games reader](#use-the-virtual-all-games-worker) implements
+this boundary. Other views and the current player don't yet use it.
 
 The [browser](../crates/retroflux-browser/src/lib.rs) currently waits for a
 `Vec<Entry>` before either menu can display one game. [Clean](../crates/retroflux-frontend/src/menu/browser_view.rs)
@@ -86,45 +88,86 @@ it cannot exclude other applications editing the portable files.
   The prototype loads one system's metadata at a time for existing collection
   and search logic. It doesn't yet accelerate these reads with SQL indexes.
 
+### Use the virtual All Games worker
+
+Enable `sqlite-catalog` in `retroflux-browser`. Use clones of a single working
+catalog. This new worker doesn't replace the normal browser's navigation,
+history, artwork or startup policy.
+
+1. **Maintain separately.** Call `catalog.index_all_games(extensions)` on a
+   maintenance worker for the initial build, a changed filter or a full
+   refresh. For a known ROM or playlist change, use
+   `catalog.index_game_system("gba", extensions)`. This enumerates roots and
+   walks only the named system, including removal. External XML changes
+   need a new session or `invalidate()` followed by a full pass (required
+   for same-stamp replacements). Don't walk the tree for each page.
+2. **Request screens.** Start [`VirtualList::new(catalog.clone(), extensions, 16)`](../crates/retroflux-browser/src/virtual_list.rs)
+   and call `request(Request::Show(first))`. Poll while `loading()`. One
+   request can run and one can wait; newer requests supersede unpolled
+   results. A `Screen` carries its revision, length, first position and
+   visible cards only. Use `Request::Detail(card)` for full metadata.
+   Revalidate physical files for launch. Never launch by offset.
+3. **Restore by identity.** After a change or `WouldBlock`, use
+   `reopen(Request::Restore { system, path })` with the selected card's
+   system ID and relative path. `Missing` means it is no longer eligible.
+   `NotFound` on open means no matching complete index: schedule maintenance,
+   not a fallback to unfiltered paths.
+4. **Stop before handoff.** Call `shutdown()` off the UI thread, stop
+   maintenance and producers, then follow the flush protocol above. Dropping
+   the handle disconnects it without waiting for the worker.
+
+The [SQL reader](../crates/retroflux-library/src/edits/working/browse.rs)
+also works directly on a worker via `catalog.all_games_view(extensions, screen)`.
+Opening reads the last published snapshot, **not a fresh validation of files**.
+It works across sessions without reimport. The owner must schedule maintenance
+for external changes before relying on current visibility. An accepted import
+or changed inventory fences the affected source. A failed index pass keeps
+the old keys but blocks the view until a successful full pass. No view
+holds a transaction while waiting for input.
+
+[Maintenance](../crates/retroflux-library/src/edits/working/browse/index.rs)
+uses the normal walker for eligibility, compares one system's keys at a time,
+and commits the order delta and affected blocks together. A new order needs
+a key for every visible game. The changed-system pass is still linear in
+that system, not a filesystem watcher. Activity invalidates card snapshots
+without writing the order. A title fill moves its key in the same transaction
+as its journal entry. There's one active extension policy.
+
 ### How fast is a SQLite-only viewport?
 
 Run `mise run library:catalog -- 10000 viewport` (games per system, two
-systems). The [experiment](../crates/retroflux-library/examples/catalog_bench/viewport.rs)
-uses a single immutable All Games revision. Time the current working import
-and sort, then save only dense positions and integer entry IDs in the
-disposable database. Drop the full list. Reopen SQLite read-only, seek by
-integer primary key and join just that range to entries, metadata and activity
-for title, favorite, plays and rating. Look up identity by system and relative path. Finally compare every
-card and its position against an independent direct XML listing.
+systems). The [benchmark](../crates/retroflux-library/examples/catalog_bench/viewport.rs)
+now exercises the public API instead of creating its own dense order table.
+It closes and reopens the catalog, restores by identity, compares every card
+against XML, changes a favorite and inserts a ROM at the front.
 
 Single release runs with warm OS cache, milliseconds. First view includes
-length and a 16-row screen with overscan, **after** DB open. Jump p95 is
-from 100 jumps alternating between distant regions outside the row window,
-not cold disk reads. XML is the current full All Games read and sort needed
-before its first row can be shown. Neither path measures rendering, artwork,
-thread delivery or full player startup.
+opening the separate read-only connection, loading sparse anchors and reading
+16 rows plus overscan **after** working catalog open. Jump p95 is from 100
+alternating distant requests. XML is the full All Games read and sort.
+These numbers exclude thread delivery, rendering, artwork and player startup.
 
-| Machine / games | DB reopen | First view | 256 one-row moves, total | Jump to end | Jump p95 | XML full list |
+| Machine / games | Catalog reopen | First view | 256 one-row moves, total | Jump to end | Jump p95 | XML full list |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Brick / 2,000 | 33.230 | 1.779 | 5.008 | 0.653 | 0.812 | 77.720 |
-| Desktop / 20,000 | 0.492 | 0.097 | 0.165 | 0.027 | 0.029 | 69.881 |
-| Desktop / 100,000 | 0.769 | 0.108 | 0.169 | 0.027 | 0.060 | 354.395 |
+| Brick / 2,000 | 30.182 | 5.855 | 13.866 | 1.491 | 1.569 | 77.633 |
+| Desktop / 20,000 | 0.659 | 0.349 | 0.834 | 0.050 | 0.120 | 58.650 |
+| Desktop / 100,000 | 0.695 | 0.470 | 0.420 | 0.048 | 0.145 | 356.032 |
 
 Each run retained at most 48 cards between requests. The first screen plus
-256 steps needed 15 range queries and decoded 286 cards. Hits issued no SQL.
-The benchmark refills synchronously on a miss to measure the underlying work;
-the menu needs worker delivery before a miss, not a DB call in the draw loop.
+256 steps needed 15 card range reads and decoded 286 cards. Uncontended
+cache hits with no writes skip SQL. The v2 immutable benchmark on the Brick
+took 1.779 ms for the first view on an already-open connection and 5.008 ms
+for the same moves; it had no revision checking or incremental updates.
 
-**Build cost matters.** On the Brick the v2 working import and sort took
-1,512 ms, then the order table added 186 ms and 56 KiB. At 100,000 games
-on desktop those costs were 2,530 ms, 148 ms and 2.32 MiB. The ID-only
-order is smaller than v1's title/path copy (128 KiB and 6.24 MiB), but
-fresh import is slower than the earlier v1 runs (880 and 669 ms). V2 writes
-additional relations and indexes. These are separate runs, not an isolated
-estimate of each change. This proves bounded reads, not cheap maintenance. The experiment still materializes all games at import and
-verification. Don't add this second pass to every launch or renumber an entire
-live library on edits. Before adoption, measure incremental maintenance,
-concurrent writes, live selection and frame times in both menus.
+| Machine / games | Initial import, order and close | Reconcile GBA: add one ROM | Repeat unchanged |
+| --- | ---: | ---: | ---: |
+| Brick / 2,000 | 2,017 | 132 | 66 |
+| Desktop / 20,000 | 288 | 44 | 40 |
+| Desktop / 100,000 | 2,497 | 238 | 240 |
+
+One new ROM wrote one order key; the repeat wrote none. The initial build
+is still expensive. The Brick used its synchronous FAT microSD, including
+the database. These are not frame-time or power-loss tests.
 
 ## What blocks the first page?
 

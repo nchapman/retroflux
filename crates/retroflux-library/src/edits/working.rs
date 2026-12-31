@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::MutexGuard;
 
 mod acquisition;
+pub(crate) mod browse;
 mod inventory;
 mod journal;
 mod memberships;
@@ -89,6 +90,8 @@ pub(crate) struct Store {
     listing: Mutex<Option<publication::Listing>>,
     _lock: fs::File,
     initial_epoch: usize,
+    browse_epoch: AtomicUsize,
+    indexing: Mutex<()>,
     session: Session,
 }
 
@@ -206,6 +209,8 @@ impl Store {
             gates: Mutex::default(),
             listing: Mutex::default(),
             _lock: lock,
+            indexing: Mutex::default(),
+            browse_epoch: AtomicUsize::new(session.0.generation.load(Ordering::Acquire)),
             initial_epoch: session.0.generation.load(Ordering::Acquire),
             session,
         })

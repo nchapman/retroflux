@@ -51,6 +51,7 @@ impl Import {
             screen,
         } = self;
         tx.execute("INSERT OR IGNORE INTO systems(system) VALUES(?)", [id])?;
+        browse::dirty(tx, id)?;
         require_one(tx.execute(
             "UPDATE systems SET generation=generation+1+?,xml_state=?,xml_size=?,xml_mtime_ns=?,xml_hash=?,
              alternative_emulator_label=?,launch_on_other_screen=?,published_through=?,prepared_through=NULL,prepared_hash=NULL
