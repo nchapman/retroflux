@@ -1392,7 +1392,7 @@ fn live_volume_shows_readback_in_game_then_restores_the_worker_indicator() {
         assert!(app.deadline().is_some());
         assert_eq!(
             draw(&mut app, &mut surface).as_deref(),
-            Some("Speaker volume: 2 / 5")
+            Some("Speaker volume: 40%")
         );
         while !app.update() {
             assert!(Instant::now() < end);
@@ -1400,7 +1400,7 @@ fn live_volume_shows_readback_in_game_then_restores_the_worker_indicator() {
         }
         assert_eq!(
             draw(&mut app, &mut surface).as_deref(),
-            Some("Speaker volume: 4 / 5")
+            Some("Speaker volume: 80%")
         );
         assert_eq!(volume.try_iter().collect::<Vec<_>>(), [None, Some(3)]);
         app.menu.device_notice.as_mut().unwrap().1 = Instant::now();

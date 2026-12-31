@@ -43,6 +43,7 @@ pub(super) struct Level {
     replies: Receiver<Option<(u8, u8, bool)>>,
     wake: Option<Instant>,
     confirmed: Option<(u8, u8, bool)>,
+    show_percent: bool,
 }
 
 impl Level {
@@ -65,9 +66,15 @@ impl Level {
             replies,
             wake: None,
             confirmed: None,
+            show_percent: false,
         };
         result.request(None);
         result
+    }
+
+    pub fn with_percent_label(mut self) -> Self {
+        self.show_percent = true;
+        self
     }
 
     fn request(&mut self, level: Option<u8>) {
@@ -140,7 +147,13 @@ impl Level {
             // Keep the confirmed value in place until readback, even on repeat.
             (_, Some((level, max, _))) => {
                 let status = if self.muted() { " (muted)" } else { "" };
-                format!("{level} / {max}{status}")
+                if self.show_percent {
+                    let max = u16::from(max);
+                    let percent = (u16::from(level) * 100 + max / 2) / max;
+                    format!("{percent}%{status}")
+                } else {
+                    format!("{level} / {max}{status}")
+                }
             }
         }
     }
@@ -190,6 +203,7 @@ mod tests {
                 replies,
                 wake: Some(Instant::now()),
                 confirmed: None,
+                show_percent: false,
             }
         };
         let mut menu = crate::menu::Menu::default();
@@ -199,6 +213,44 @@ mod tests {
         assert!(menu.deadline().is_none());
         assert!(menu.preferences.brightness.unwrap().unavailable());
         assert!(menu.preferences.speaker_volume.unwrap().muted());
+    }
+
+    #[test]
+    fn live_volume_row_and_shortcut_round_confirmed_steps_to_percent() {
+        use crate::menu::{Menu, Message};
+        let mut menu = Menu::default();
+        menu.set_live_speaker_volume_provider(|request| match request {
+            None => Some((0, 30, false)),
+            Some(1) => Some((1, 30, false)),
+            Some(2) => Some((2, 30, true)),
+            Some(3) => Some((15, 30, true)),
+            Some(16) => Some((30, 30, false)),
+            _ => None,
+        });
+        let action = Message::SpeakerVolume;
+        assert_eq!(menu.preferences.level(action).unwrap().label(), "Reading…");
+        finish(menu.preferences.level_mut(action).unwrap());
+        let mut previous = "0%";
+        for (up, expected) in [
+            (true, "3%"),
+            (true, "7% (muted)"),
+            (true, "50% (muted)"),
+            (true, "100%"),
+            (false, "Unavailable"),
+        ] {
+            assert!(menu.adjust_device(action, up));
+            assert_eq!(
+                menu.device_label().unwrap().0,
+                format!("Speaker volume: {previous}")
+            );
+            finish(menu.preferences.level_mut(action).unwrap());
+            assert_eq!(menu.preferences.level(action).unwrap().label(), expected);
+            assert_eq!(
+                menu.device_label().unwrap().0,
+                format!("Speaker volume: {expected}")
+            );
+            previous = expected;
+        }
     }
 
     #[test]

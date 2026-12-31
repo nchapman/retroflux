@@ -874,7 +874,7 @@ impl Menu {
         provider: impl Fn(Option<u8>) -> Option<(u8, u8, bool)> + Send + Sync + 'static,
     ) {
         if self.preferences.speaker_volume.is_none() {
-            self.set_speaker_volume_provider(provider);
+            self.preferences.speaker_volume = Some(Level::new(provider).with_percent_label());
             self.live_volume = true;
         }
     }
