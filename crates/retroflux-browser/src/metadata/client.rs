@@ -9,6 +9,9 @@ use ureq::{Agent, Body, http::Response};
 
 use crate::artwork::raster;
 
+#[cfg(feature = "metadata-bench")]
+pub(crate) mod bench;
+
 const ORIGIN: &str = "https://db.retroflux.io";
 const MAX_JSON: u64 = 1024 * 1024;
 
@@ -48,9 +51,7 @@ impl Client {
             if !current() {
                 return Ok(None);
             }
-            let response = self.agent.get(format!("{ORIGIN}/v1/systems")).call();
-            self.systems =
-                Some(serde_json::from_slice(&read(response, MAX_JSON)?).map_err(|_| ())?);
+            self.load_systems()?;
         }
         let Some(id) = self.systems.as_ref().and_then(|s| s.resolve(system)) else {
             return Ok(None);
@@ -58,13 +59,7 @@ impl Client {
         if !current() {
             return Ok(None);
         }
-        let request = json!({"roms": [{"system": id, "name": stem}]});
-        let response = self
-            .agent
-            .post(format!("{ORIGIN}/v1/identify"))
-            .header("Content-Type", "application/json")
-            .send(request.to_string());
-        let answer: Answer = serde_json::from_slice(&read(response, MAX_JSON)?).map_err(|_| ())?;
+        let answer = self.identify(id, &[stem])?;
         let Some(game) = answer.exact(id) else {
             return Ok(None);
         };
@@ -76,22 +71,46 @@ impl Client {
                 if !current() {
                     return Ok(None);
                 }
-                // WebP is already compressed. Reserve gzip for the JSON endpoints.
-                let response = self
-                    .agent
-                    .get(format!("{ORIGIN}{path}"))
-                    .header("Accept-Encoding", "identity")
-                    .call();
-                let bytes = read(response, raster::MAX_FILE)?;
-                if !bytes.starts_with(b"RIFF")
-                    || raster::decode(&bytes, raster::MAX_SIDE, |_, _| None).is_none()
-                {
-                    return Err(());
-                }
-                Some(bytes)
+                Some(self.artwork(path)?)
             }
         };
         Ok(Some(game.enrichment(artwork)))
+    }
+
+    fn load_systems(&mut self) -> Result<(), ()> {
+        let response = self.agent.get(format!("{ORIGIN}/v1/systems")).call();
+        self.systems = Some(serde_json::from_slice(&read(response, MAX_JSON)?).map_err(|_| ())?);
+        Ok(())
+    }
+
+    fn identify(&self, system: &str, stems: &[&str]) -> Result<Answer, ()> {
+        let roms: Vec<_> = stems
+            .iter()
+            .map(|stem| json!({"system":system,"name":stem}))
+            .collect();
+        let request = json!({"roms": roms});
+        let response = self
+            .agent
+            .post(format!("{ORIGIN}/v1/identify"))
+            .header("Content-Type", "application/json")
+            .send(request.to_string());
+        serde_json::from_slice(&read(response, MAX_JSON)?).map_err(|_| ())
+    }
+
+    fn artwork(&self, path: &str) -> Result<Vec<u8>, ()> {
+        // WebP is already compressed. Reserve gzip for the JSON endpoints.
+        let response = self
+            .agent
+            .get(format!("{ORIGIN}{path}"))
+            .header("Accept-Encoding", "identity")
+            .call();
+        let bytes = read(response, raster::MAX_FILE)?;
+        if !bytes.starts_with(b"RIFF")
+            || raster::decode(&bytes, raster::MAX_SIDE, |_, _| None).is_none()
+        {
+            return Err(());
+        }
+        Ok(bytes)
     }
 }
 
@@ -144,15 +163,19 @@ struct Identification {
 
 impl Answer {
     fn exact(mut self, system: &str) -> Option<Game> {
-        let result = self.results.pop()?;
-        if !self.results.is_empty()
-            || result.identified_by.as_deref() != Some("name")
-            || !result.candidates.is_empty()
-        {
+        if self.results.len() != 1 {
             return None;
         }
-        result
-            .game
+        self.results.pop()?.exact(system)
+    }
+}
+
+impl Identification {
+    fn exact(self, system: &str) -> Option<Game> {
+        if self.identified_by.as_deref() != Some("name") || !self.candidates.is_empty() {
+            return None;
+        }
+        self.game
             .filter(|game| game.system == system && !game.title.trim().is_empty())
     }
 }
@@ -257,7 +280,7 @@ mod tests {
 
     use super::*;
 
-    fn identified() -> Value {
+    pub(super) fn identified() -> Value {
         json!({"results": [{"identified_by":"name", "candidates":[], "game":{
             "system":"snes", "title":"Example", "description":{"text":"A game."},
             "developer":"Studio", "publisher":"Press", "genres":["Puzzle", "Action"],
@@ -453,6 +476,19 @@ mod tests {
         ]}))
         .unwrap();
         assert_eq!(systems.resolve("b"), None);
+    }
+
+    #[test]
+    fn a_single_lookup_does_not_accept_extra_results() {
+        let mut answer = identified();
+        let first = answer["results"][0].clone();
+        answer["results"].as_array_mut().unwrap().push(first);
+        assert!(
+            serde_json::from_value::<Answer>(answer)
+                .unwrap()
+                .exact("snes")
+                .is_none()
+        );
     }
 
     #[test]

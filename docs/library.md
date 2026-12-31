@@ -565,6 +565,20 @@ RSS on Linux, run `/usr/bin/time -v target/release/examples/library_bench`
 with the same flags after building, not around Cargo. RSS includes fixture
 generation but excludes the UI, artwork decoding and emulator.
 
+To measure **live Retroflux DB** performance rather than disk access, run
+`mise run metadata:bench -- --live`. This uses the browser's Rust HTTP client
+with ten fixed public Game Boy titles. It never reads your library or writes
+a gamelist. Without `--live` it prints usage and sends nothing.
+
+The first pass uses normal single-game lookups. The remaining passes compare
+metadata batch sizes, gzip versus uncompressed JSON, and one versus three
+image workers sharing a connection pool. These alternatives are benchmark
+experiments, not changes to launcher behavior. Each run checks titles and
+artwork against the first pass. HTTP bytes include response headers and
+framing before decompression but exclude TLS. Timings include parsing and
+WebP validation, not menu delays or disk writes. Compare the initial passes
+with the three warm rounds; server caches and network conditions can vary.
+
 The library tests interrupt child processes just before and after replacement
 and reopen the library. They also simulate truncated or altered temporary
 files, conflicting destination changes and failed renames. These tests cover

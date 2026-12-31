@@ -21,6 +21,9 @@ mod artwork;
 use artwork::Artwork;
 pub use artwork::{Image, raster};
 mod metadata;
+#[cfg(feature = "metadata-bench")]
+#[doc(hidden)]
+pub use metadata::client::bench::run as run_metadata_benchmark;
 mod saves;
 use retroflux_library::Change as Action;
 use saves::Saves;

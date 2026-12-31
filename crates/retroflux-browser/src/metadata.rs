@@ -1,7 +1,7 @@
 //! Automatic lookups follow the visible selection, not discovery or launch.
 //! Like RetroArch 69a4f0e (gfx/gfx_thumbnail.c), let fast scrolling settle
 //! first. Never put network I/O on the ordered library writer.
-mod client;
+pub(super) mod client;
 #[cfg(test)]
 mod tests;
 
