@@ -1,12 +1,11 @@
 #[path = "../../../tests/support/mod.rs"]
 mod support;
 
-use retroflux_audio::AudioRecorder;
 use retroflux_core::{Host, Session, Step};
 use retroflux_input::{Bindings, Button, LiveInput, PLAYERS, Pad};
 use retroflux_libretro::{Directories, LibretroCore};
 use retroflux_runtime::PlaybackClock;
-use retroflux_video::FrameRecorder;
+use retroflux_test_host::{AudioRecorder, FrameRecorder};
 
 #[test]
 fn mapped_input_controls_exported_pulse_across_the_abi() {

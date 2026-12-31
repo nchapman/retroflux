@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/retroflux", "apps/retroflux-android", "apps/retroflux-handheld", "apps/retroflux-lab", "cores/*", "crates/*", "tests/test-core", "tools/oracle"]
+members = ["apps/retroflux", "apps/retroflux-android", "apps/retroflux-handheld", "crates/*", "tools/oracle"]
 resolver = "3"
 
 [workspace.package]
@@ -11,50 +11,33 @@ publish = false
 [workspace.dependencies]
 ash = "0.38"
 audioadapter-buffers = "5.1"
-base64 = "0.23"
 blake3 = "1.8"
 bytemuck = "1"
 cc = "1"
-chd = "=0.4.0"
-crc = "3.4"
-crc32fast = "1.5"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = "4.6"
 cosmic-text = { version = "0.19", default-features = false }
-dotenvy = "0.15.7"
 cpal = "0.18.2"
 gilrs = "0.11.2"
 glow = "0.18"
 image-webp = "0.2.5"
-khronos-egl = { version = "6", features = ["dynamic"] }
-libloading = "=0.9.1"
 png = "0.18"
 resvg = { version = "0.51", default-features = false }
 quick-xml = "0.41"
 roxmltree = "0.21"
 zune-jpeg = "0.5"
-proc-macro2 = "1"
-quote = "1"
 pollster = "0.4"
-raw-window-handle = "0.6"
 rtrb = "0.4.1"
 sdl2 = "0.38"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-stats_alloc = "0.1.10"
-rustix = { version = "1", features = ["fs"] }
 rubato = { version = "5.1.1", default-features = false }
-syn = { version = "2", features = ["full"] }
 taffy = { version = "0.17", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 tempfile = "3"
 thiserror = "2"
 toml = "1"
-triple_buffer = "9.0.1"
-ureq = { version = "3.6", default-features = false }
 wgpu = "31"
 winit = "0.30"
-zstd = { version = "0.14", default-features = false }
-sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "deflate", "ppmd"] }
 # The methods that RetroArch reads.
 zip = { version = "9.9", default-features = false, features = [
     "bzip2",
@@ -63,26 +46,18 @@ zip = { version = "9.9", default-features = false, features = [
     "lzma",
     "zstd",
 ] }
-retroflux-cpu = { path = "crates/retroflux-cpu" }
-retroflux-cpu-macros = { path = "crates/retroflux-cpu-macros" }
-retroflux-recompiler = { path = "crates/retroflux-recompiler" }
-retroflux-recording = { path = "crates/retroflux-recording" }
-retroflux-trace = { path = "crates/retroflux-trace" }
-retroflux-compare = { path = "crates/retroflux-compare" }
-retroflux-sdk = { path = "crates/retroflux-sdk" }
-retroflux-state = { path = "crates/retroflux-state" }
-retroflux-disc = { path = "crates/retroflux-disc" }
-retroflux-worker = { path = "crates/retroflux-worker" }
-retroflux-test-host = { path = "crates/retroflux-test-host" }
-retroflux-gpu = { path = "crates/retroflux-gpu" }
-retroflux-graphics = { path = "crates/retroflux-graphics" }
-retroflux-archive = { path = "crates/retroflux-archive" }
-retroflux-core = { path = "crates/retroflux-core" }
-retroflux-libretro-sys = { path = "crates/retroflux-libretro-sys" }
-retroflux-libretro = { path = "crates/retroflux-libretro" }
+retroflux-recording = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
+retroflux-compare = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
+retroflux-sdk = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
+retroflux-test-host = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
+retroflux-gpu = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
+retroflux-graphics = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
+retroflux-core = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
+retroflux-libretro = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
 retroflux-runtime = { path = "crates/retroflux-runtime" }
 retroflux-player = { path = "crates/retroflux-player" }
-# Lab and test hosts only need software frames. The desktop opts into GPU presentation.
+retroflux-frame = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
+retroflux-pulse = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
 retroflux-video = { path = "crates/retroflux-video", default-features = false }
 retroflux-audio = { path = "crates/retroflux-audio", default-features = false }
 retroflux-input = { path = "crates/retroflux-input", default-features = false }
@@ -92,12 +67,6 @@ retroflux-theme = { path = "crates/retroflux-theme" }
 retroflux-ui = { path = "crates/retroflux-ui", default-features = false }
 retroflux-frontend = { path = "crates/retroflux-frontend", default-features = false }
 retroflux-window = { path = "crates/retroflux-window" }
-
-# Share SDK types and a single CPU toolkit with the embedded cores.
-[patch."https://github.com/nchapman/retroflux.git"]
-retroflux-cpu = { path = "crates/retroflux-cpu" }
-retroflux-sdk = { path = "crates/retroflux-sdk" }
-retroflux-state = { path = "crates/retroflux-state" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

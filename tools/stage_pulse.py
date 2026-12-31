@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -26,7 +27,8 @@ if __name__ == '__main__':
     parser.add_argument("--gles", action="store_true", help="Enable shared GLES for SDL2 handhelds")
     args = parser.parse_args()
     output = subprocess.check_output([
-        'cargo', 'build', '--locked', '--release', '-p', 'retroflux-pulse-libretro',
+        sys.executable, '-B', Path(__file__).with_name('sdk_cargo.py'), 'build', '--locked', '--release',
+        '-p', 'retroflux-pulse-libretro',
         '--message-format=json-render-diagnostics',
         *(['--features', 'gles'] if args.gles else []),
     ])

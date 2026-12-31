@@ -1,7 +1,12 @@
 """Device-free tests of the frontend performance gate."""
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from frontend_bench import SIZES, compare, one, verify_pulse, window_metrics
+from frontend_bench import SIZES, artifact, compare, one, verify_pulse, window_metrics
 
 
 def matrix():
@@ -15,6 +20,32 @@ hardware-bench: 123456 bytes peak process RSS through frame 210
 
 
 class FrontendBench(unittest.TestCase):
+    def test_builds_shared_pulse_in_sdk_and_player_in_checkout(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest = root / 'fixed'
+            dest.mkdir()
+            for package, name, kind, driver in (
+                ('retroflux-pulse-libretro', 'libretroflux_pulse_libretro.so', 'cdylib',
+                 [sys.executable, '-B', 'tools/sdk_cargo.py']),
+                ('retroflux', 'retroflux', 'bin', ['cargo']),
+            ):
+                path = root / name
+                path.write_text(package)
+                output = json.dumps({
+                    'reason': 'compiler-artifact',
+                    'target': {'kind': [kind], 'name': package.replace('-', '_')},
+                    'filenames': [str(path)], 'executable': str(path) if kind == 'bin' else None,
+                })
+                with patch('subprocess.check_output', return_value=output) as run:
+                    result = artifact(root, dest, package, library=kind == 'cdylib')
+                run.assert_called_once_with([
+                    *driver, 'build', '--locked', '--release', '-p', package,
+                    '--message-format=json-render-diagnostics', '--target-dir', root / 'target',
+                ], cwd=root, text=True)
+                self.assertEqual(result, dest / name)
+                self.assertEqual(result.read_text(), package)
+
     def test_uses_within_pair_change_not_ratio_of_medians(self):
         pairs = [({'ms': a}, {'ms': b}) for a, b in [(10, 11), (10, 11), (20, 22), (100, 1)]]
         key, base, candidate, shift, mad, failed = next(compare(pairs, 5))

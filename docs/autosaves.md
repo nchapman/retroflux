@@ -72,7 +72,7 @@ storage simulator. It injects failures on either side of rename and truncation
 during staging. These tests check which images survive; they don't simulate
 the durability of a physical storage device after power loss.
 
-Unlike the [Lab battery probe](suites.md), these tests check files across
+Unlike the [Lab battery probe](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/suites.md), these tests check files across
 processes with local diagnostic cores and temporary directories. They cover
 save restoration, opt-out and failure handling. Persisting RTC bytes doesn't
 establish clock accuracy.

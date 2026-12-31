@@ -2,7 +2,7 @@
 
 The ARM64 app runs software-rendered libretro cores packaged in the APK.
 The build includes Retroflux's own emulators, a set of
-[others](#bundled-emulators) and [Pulse](../cores/pulse/src/lib.rs), a diagnostic
+[others](#bundled-emulators) and [Pulse](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/cores/pulse/src/lib.rs), a diagnostic
 machine that needs no game or firmware. The app uses the same
 [Rust application and menus](architecture.md#graphical-application) as desktop.
 It needs no network access. It asks for file access when you

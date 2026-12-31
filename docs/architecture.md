@@ -1,11 +1,9 @@
 # Architecture
 
 [Desktop playback](../apps/retroflux/src/main.rs), [Android](android.md) and [Retroflux Handheld](handheld.md)
-run one Rust application with different OS adapters. [Lab](../apps/retroflux-lab/src/main.rs) runs independently to compare
-runs and analyze traces.
-The native SDK is a library path into the same session contract, not a second
-plugin ABI. See the [roadmap](../PLAN.md) for planned work and the
-[Mesen research note](mesen.md) for open SDK and Lab design questions.
+run one Rust application with different OS adapters. The [roadmap](../PLAN.md)
+tracks player work. The separate [Retroflux SDK](https://github.com/nchapman/retroflux-sdk)
+provides shared contracts, core development tools and Retroflux Lab.
 
 For public API examples and host responsibilities, see [Build your own frontend](frontends.md).
 
@@ -62,50 +60,33 @@ behavior is a reason to share frontend code, not to push policy down a layer.
 ## Workspace boundaries
 
 The [Cargo workspace](../Cargo.toml) uses Rust 2024, shared dependencies and
-lint policy, and a checked-in lockfile. The table lists the shared libraries;
-applications, SDK cores, fixtures and tools are described below. The
-[crate review](crate-review.md) tracks which of these boundaries still earn
-a separate package.
+lint policy, and a checked-in lockfile. The table lists player libraries.
+The [SDK workspace](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/architecture.md#workspace-boundaries)
+owns the [session contract](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-core/src/lib.rs),
+[libretro loader](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/lib.rs), archive handling,
+[frame conversion and transport](https://github.com/nchapman/retroflux-sdk/tree/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-frame), GPU transport
+and the [recording format](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-recording/src/lib.rs).
 
 | Library | Responsibility |
 | --- | --- |
-| [retroflux-core](../crates/retroflux-core/src/lib.rs) | Dependency-free session, host, AV, control and optional persistence contracts |
-| [retroflux-runtime](../crates/retroflux-runtime/src/lib.rs) | Bounded stepping, AV history, pacing, drift control, save files, slots and option storage |
+| [retroflux-runtime](../crates/retroflux-runtime/src/lib.rs) | Pacing, drift control, save files, slots and option storage |
 | [retroflux-player](../crates/retroflux-player/src/lib.rs) | Caller-driven real-time session stepping, pause, frame advance, deadlines, timing and publication |
-| [retroflux-archive](../crates/retroflux-archive/src/lib.rs) | Checked ZIP, 7z and Zstandard member selection and decoding |
-| [retroflux-libretro-sys](../crates/retroflux-libretro-sys/src/lib.rs) | Pinned public header and checked-in ABI declarations |
-| [retroflux-libretro](../crates/retroflux-libretro/src/lib.rs) | Dynamic loading, content preparation, environment, callback routing and `LibretroSession` |
-| [retroflux-state](state-codecs.md) | Optional fixed-width state codecs |
-| [retroflux-cpu](../crates/retroflux-cpu/src/lib.rs) | Shared CPU implementation toolkit and [performance gate](cpu-performance.md) |
-| [retroflux-cpu-macros](../crates/retroflux-cpu-macros/src/lib.rs) | Compile-time expansion for CPU decoders |
-| [retroflux-recompiler](recompiler.md) | Shared machinery for dynamic recompilers: blocks, code generation, block discovery and lockstep tests |
-| [retroflux-worker](authoring-patterns.md#lend-work-to-a-thread) | Ordered, owned batches for core-internal work, with inline fallback and joined shutdown |
-| [retroflux-disc](../crates/retroflux-disc/README.md) | CHD storage and read-ahead, CUE, playlists and disc positions, independent of guest drive timing |
-| [retroflux-dsp](dsp.md) | Fixed-point audio arithmetic, Q16 low-pass filtering and bounded stereo staging |
-| [retroflux-sdk](../crates/retroflux-sdk/src/lib.rs) | Safe `Emulator` API, `NativeSession` and [session clocks](time.md) |
-| [retroflux-graphics](../crates/retroflux-graphics/src/lib.rs) | Optional GL Core, GLES and Vulkan context and frame bindings for [direct renderers](sdk-video.md) |
-| [retroflux-libretro-export](../crates/retroflux-libretro-export/src/lib.rs) | SDK-to-C bridge and `export_core!` macro, independent of the loader |
-| [retroflux-test-host](../crates/retroflux-test-host/src/lib.rs) | Bounded native SDK harness with scripted input, capture and [verified diagnostic seeks](seeking.md) |
-| [retroflux-gpu](../crates/retroflux-gpu/src/lib.rs) | GPU frame transport between producers and presenters |
-| [retroflux-video](../crates/retroflux-video/src/lib.rs) | Capture, software conversion, latest-frame exchange and optional GPU presentation |
-| [retroflux-audio](../crates/retroflux-audio/src/lib.rs) | Stereo capture, streaming resampling, bounded queue and device output |
-| [retroflux-input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, bindings, polled snapshots and scripted input |
+| [retroflux-video](../crates/retroflux-video/src/lib.rs) | RGB565 scaling, video presentation and optional GPU effects |
+| [retroflux-audio](../crates/retroflux-audio/src/lib.rs) | Streaming resampling, bounded queue and device output |
+| [retroflux-input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, bindings and polled snapshots |
 | [retroflux-library](library.md) | ES-DE system registry, on-demand discovery, shared metadata edits, collections and media; no UI or player dependency |
 | [retroflux-browser](../crates/retroflux-browser/src/lib.rs) | Asynchronous library navigation, shared play history, favorites and artwork without a UI or player |
 | [retroflux-theme](emulationstation-themes.md) | Compile ES-DE themes into typed views |
 | [retroflux-ui](ui.md) | Scalable controller-first elements, virtual lists, activation and optional GPU drawing; no window or core dependency |
 | [retroflux-frontend](../crates/retroflux-frontend/src/lib.rs) | Application composition, library browsing, emulator selection, playback, input policy, settings and presentation |
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
-| [retroflux-recording](../crates/retroflux-recording/src/lib.rs) | Shared [`.rfr` format](recordings.md), controller `Frame`, recording and replay |
-| [retroflux-trace](../crates/retroflux-trace/src/lib.rs) | [Ordered hardware, mapping and coverage events](timelines.md) and [SM83 instruction and CPU bus traces](traces.md) |
-| [retroflux-compare](../crates/retroflux-compare/src/lib.rs) | [Native differential tests](native-comparison.md) and shared Lab output normalization |
 
 `retroflux_core::Session` describes an **already initialized** machine. Its
 only operation is `step(&mut Host)`. Loading, reset and teardown are adapter
 operations. `SaveRam`, `Rtc` and `SaveState` are separate capabilities. A
 `Host` borrows four services for a synchronous call: video, audio, input and
 AV configuration. They don't expose C pointers, native handles or GPU types.
-The runtime can drive either session without knowing the adapter or devices.
+The runtime can drive a session without knowing the adapter or devices.
 
 ## Graphical application
 
@@ -189,86 +170,20 @@ advance battery RAM just to animate the return.
   keyboard events, a software surface and an audio callback with the same
   libretro worker. The `handheld` and `miyoo` features keep both SDL versions
   out of ordinary workspace builds.
-- **`retroflux-lab`** owns [diff](diff.md), [suite](suites.md),
-  [playtest](playtest.md), `trace`, `diff-trace`, `inspect-trace`, `investigate`,
-  [timeline](timelines.md), [coverage](execution-coverage.md), [profile analysis](profiling.md)
-  and [minimize](minimize.md). It
-  uses the recording and trace libraries without the desktop runtime, window,
-  gamepad or audio stack. On Unix it also uses the loader, core contracts
-  and software video via the shared comparison crate.
-
-For core comparisons, Lab starts **its own executable** as a hidden
-[`diff-worker`](../apps/retroflux-lab/src/diff/peer.rs) per core, even when
-both sides use the same library. Suite comparisons and playtest use this path
-as well. Playtest keeps preview checkpoints out of the live run and verifies
-recordings independently from power-on. [Benchmark and profiling trials](suites.md#benchmark-a-frozen-route)
-use a separate [`bench-worker`](../apps/retroflux-lab/src/diff/suite/bench/worker.rs)
-so timing can be measured inside the worker. Both protocols use Unix socket
-pairs. This isolates native globals and loader lifetimes, **not** permissions.
-
-`trace` instead runs a trusted external adapter executable. `diff-trace`,
-`inspect-trace` and [investigate](traces.md#investigate-a-divergence) read files offline. [Case investigation](investigate.md) can instead replay a
-frozen case and call explicitly trusted capture adapters. Neither normal playback nor an exported
-core needs an instruction tracing hook.
-
-## Native Rust cores
-
-See [authoring patterns](authoring-patterns.md) for independent building blocks,
-conformance checks, component discovery and a runnable native example.
-
-[InspectMemory](../crates/retroflux-sdk/src/memory.rs) is an optional native
-capability, not a requirement of `Emulator` or a libretro extension.
-`NativeSession` forwards it for machines that implement it. From a logical
-address (space, byte address), `resolve` identifies a `Location` (region,
-physical byte offset); `peek` inspects that storage without a bus transaction.
-Re-resolve after a bank change. Existing `system_ram` and `video_ram` exports
-remain independent. Use the [GB probe](../tools/gb-inspect/main.rs) as a small
-example of resolving aliases and refusing unknown addresses.
-
-[Pulse](../cores/pulse/src/lib.rs) uses the SDK and, for hardware builds,
-the optional `retroflux-graphics` bindings.
-The same `Emulator` implementation takes two paths:
-
-- **Native:** `NativeSession<E>` adapts the machine to `Session`. The
-  [test host](../crates/retroflux-test-host/src/lib.rs), a dev-dependency of
-  Pulse, wires it to the runtime and headless video, audio and input services.
-  `mise run demo` takes this path without loading a library.
-- **Export:** the [Pulse wrapper](../cores/pulse-libretro/src/lib.rs) is a
-  dedicated `cdylib`. One `export_core!(retroflux_pulse::Pulse)`
-  invocation supplies all 25 C symbols. The exporter uses the SDK, core
-  contracts and raw ABI, not the loader or runtime. Any compatible frontend
-  can load the result, including Retroflux through `retroflux-libretro`.
-
-The [SDK](../CORE_SDK.md) accepts a borrowed `Load` for bytes, no content,
-an absolute path or a [subsystem](sdk-subsystems.md). Each native or exported
-boot resolves options and validates firmware before construction. The machine
-receives borrowed bytes or owned file handles. The SDK polls once per frame and lends the machine a `FrameContext` for
-input, video, stereo audio and AV changes. Native and exported cores
-can opt into options, battery RAM, RTC, snapshots and system/video RAM views.
-For [hardware video](sdk-video.md) the host owns the graphics device and
-a renderer instance per generation. A core records direct GL Core, GLES or Vulkan
-commands; the SDK manages selection and frame publication, not drawing.
-The offscreen provider reuses the loader's device code without loading a C core.
-Storage sizes are fixed for a load. The exporter exposes stable battery and
-RTC buffers until unload, but refreshes copies of the observation views on
-data queries. Those views are not saves. The host chooses persistence policy.
 
 ## Feature selection and platforms
 
 - The [video crate](../crates/retroflux-video/Cargo.toml) defaults to `gpu`
-  (`wgpu`, `pollster` and [frame transport](../crates/retroflux-gpu/src/lib.rs)). The workspace dependency disables defaults;
+  (`wgpu`, `pollster` and [frame transport](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-gpu/src/lib.rs)). The workspace dependency disables defaults;
   [playback](../apps/retroflux/Cargo.toml) explicitly enables `gpu`.
-  [Lab](../apps/retroflux-lab/Cargo.toml) and the test host need no wgpu
-  presenter. Lab can still load a hardware core and compare readback pixels.
-  Build them separately to omit wgpu: Cargo can unify
-  features across packages in a workspace build. `--headless` selects a run
-  mode, not a different frontend build. Headless hardware cores can still
-  require GPU drivers, even without a window or audio output.
+  `--headless` selects a run mode, not a different frontend build. Headless
+  hardware cores can still require GPU drivers, even without a window or
+  audio output.
 - The workspace disables default features on audio and input. The application
   enables `retroflux-audio/device` (CPAL) and `retroflux-input/gamepads`
   (gilrs). Audio `simulation` provides playback against a simulated clock even
-  without CPAL. Building the test host alone requires neither device backend.
-- The [Pulse wrapper's `oracle` feature](../cores/pulse-libretro/Cargo.toml)
+  without CPAL.
+- The [Pulse wrapper's `oracle` feature](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/cores/pulse-libretro/Cargo.toml)
   forwards to the exporter to record ABI events for paired frontend tests.
   It is off by default and unrelated to instruction tracing.
 - **Tested scope:** the [pinned real-core and RetroArch results](compatibility.md)
@@ -276,11 +191,6 @@ data queries. Those views are not saves. The host chooses persistence policy.
   cover local fixtures and a [Flycast probe](compatibility.md#flycast-on-linux). Windows remains a
   portability target. Libraries must match
   the host ABI (`.dylib`, `.so` or `.dll`). See [build prerequisites](../README.md#quick-start).
-- **Unix only:** `diff`, `suite` (including benchmarks), `playtest` and both
-  hidden workers are compiled under `cfg(unix)`. The three trace commands
-  aren't Unix-gated; actual capture also needs an adapter for the host.
-  The documented [Gambatte adapter build](traces.md#capture-a-reference) is
-  for macOS. The pinned core fetches and RetroArch capture target macOS ARM64.
 
 ## Fixtures and tools
 
@@ -288,12 +198,10 @@ data queries. Those views are not saves. The host chooses persistence policy.
 hardware, third-party and provenance work:
 
 - `mise run check` runs offline documentation checks, formatting, Clippy
-  with warnings denied, locked
-  workspace build and tests, and the exporter test with `oracle` enabled.
-  No RetroArch, commercial content or live devices are required. `pulse:check`
-  compares native and loaded Pulse AV settings, pixels and ordered samples
-  under the same input, including reset. Equality checks the bridge, not
-  the correctness of a shared machine implementation.
+  with warnings denied, locked workspace build and tests.
+  Fixture builds (`tools/sdk_cargo.py`) run in the SDK revision selected by
+  Cargo, with outputs under the player’s `target/`. No RetroArch, commercial
+  content or live devices are required.
 - To run the [coverage gate](../.github/workflows/coverage.yml) locally,
   install `llvm-tools-preview` for the pinned
   toolchain (`rustup component add llvm-tools-preview`) and `cargo-llvm-cov`
@@ -311,13 +219,12 @@ hardware, third-party and provenance work:
   directories, excluding generated bindings, fixtures and conventional inline
   test modules. Raw LLVM reports can include inline tests. Line hits don't
   measure branch coverage or prove correctness.
-- The [diagnostic `cdylib`](../tests/test-core) uses handwritten ABI declarations,
-  **not** the SDK, exporter or generated bindings. A [C11 host](../tests/test-core/smoke.c)
+- The [diagnostic `cdylib`](https://github.com/nchapman/retroflux-sdk/tree/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core) uses handwritten ABI declarations,
+  **not** the SDK, exporter or generated bindings. A [C11 host](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core/smoke.c)
   checks it against the pinned header. [Local scenarios](compatibility.md#phase-2-local-checks)
   cover registration, failure, callback safety and teardown in fresh processes.
-- [Binding tools](../tools/bindings.sh) regenerate declarations and check drift
-  and C layout (`bindings:generate`, `bindings:check`). Follow the [provenance log](clean-room.md);
-  routine builds need no bindgen or libclang. The loader still builds a C11 log shim.
+- The SDK maintains the [bindings](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tools/bindings.sh) and C11 log shim.
+  See the [provenance log](clean-room.md) for the header and generation process.
 - [Oracle tools](../tools/oracle) run each fixture binary unchanged under both
   Retroflux and pinned RetroArch (`oracle:capture`, `oracle:compare`). The
   [versioned scenarios](../tests/compatibility/README.md) check each frontend
@@ -326,9 +233,8 @@ hardware, third-party and provenance work:
   sides agree. Raw trace equality isn't the gate. Review unexplained differences
   before updating baselines; test actual pixels and samples separately.
 - [Core fetches](../tools/fetch-core.sh) support opt-in `gambatte:check` and
-  `compatibility` probes. [Gambatte trace tools](../tools/gambatte-trace)
-  build a separate local adapter from pinned sibling source (`gambatte:trace`).
-  `video:check` and `audio:check` need real devices; `video:bench` and
+  `compatibility` probes.
+  `video:check` needs a GPU and display; `video:bench` and
   `audio:bench` exercise software paths without them.
 
 ## Core inspection
@@ -337,7 +243,7 @@ The CLI treats an explicit `--core` path as permission to execute a trusted
 native library. For `ui ROOT`, the [launcher](library.md#launch-games)
 trusts `ROOT/Cores`, the executable’s `Cores` directory and
 `ROOT/retroflux.toml`, never paths from the ROM tree
-or gamelist. Use `--browse-only` to skip that trust decision. This is not a sandbox. The [loader](../crates/retroflux-libretro/src/loader.rs)
+or gamelist. Use `--browse-only` to skip that trust decision. This is not a sandbox. The [loader](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader.rs)
 requests eager, local binding on Unix (`RTLD_NOW | RTLD_LOCAL`) so missing
 imports can fail at load rather than during playback. It resolves all 25 exports,
 checks the API version and copies static system info without installing callbacks
@@ -367,7 +273,7 @@ Keep in-process loader tests in separate integration test binaries, as in the
 
 ## Playback
 
-[`LibretroCore::start`](../crates/retroflux-libretro/src/loader/session.rs)
+[`LibretroCore::start`](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/session.rs)
 installs routing before `retro_set_environment`, which can itself issue
 requests. Playback queries metadata first, registers the environment, calls
 `retro_init`, then installs video, audio and input callbacks before loading
@@ -378,20 +284,20 @@ deinit, including on failure. Explicit `close` routes callbacks to the host
 and reports teardown errors. Drop still services environment requests and
 cleans up, but has no borrowed AV or input services.
 
-Each synchronous call installs a [thread-local route](../crates/retroflux-libretro/src/loader/callbacks.rs)
+Each synchronous call installs a [thread-local route](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/callbacks.rs)
 to the current host and environment. A callback removes that route while
 borrowing it. Nested or off-thread calls through this route get fallback values and signal a
 terminal error without touching the host. Unwinding host panics are caught
 inside the callback boundary, not after returning through C. The loader does
 not support asynchronous playback callbacks. A small
-[C11 shim](../crates/retroflux-libretro/src/loader/log.c) implements variadic
+[C11 shim](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/log.c) implements variadic
 logging with a 4,095-byte text limit, without borrowing session state.
 Unless `RETROFLUX_CORE_DEBUG=1` is set when the core requests its log
 callback, debug logs are discarded before formatting.
 Legacy and extended messages also use stderr, not a timed graphical overlay.
 Output from trusted cores can contain paths, game names or other private text.
 
-`--compatibility-report` enables [per-session counters](../crates/retroflux-libretro/src/loader/report.rs)
+`--compatibility-report` enables [per-session counters](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/report.rs)
 through teardown, even after a rejected load. It records both outcomes for at
 most 256 distinct command IDs, preserving experimental bits and counting excess
 requests. It doesn't issue extra probes, include payloads or infer support
@@ -412,15 +318,15 @@ A null video update during a step before the first image is skipped, not
 counted as a presentation. Reset and state restore start a new image history.
 Repeating a submitted image still requires negotiation and a capable sink.
 
-The [environment](../crates/retroflux-libretro/src/loader/environment.rs)
+The [environment](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/environment.rs)
 keeps directory and option strings valid through deinit.
 Software frames default to 0RGB1555; RGB565 and XRGB8888 are negotiated.
 Software duplicate frames require explicit negotiation and host repeat support.
 
-The [offscreen GL loader](../crates/retroflux-libretro/src/loader/hardware.rs)
+The [offscreen GL loader](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/hardware.rs)
 handles desktop OpenGL Core requests during content load. Linux uses EGL 1.5
 with Mesa's surfaceless platform and a GL 3.3 or newer context.
-[macOS](../crates/retroflux-libretro/src/loader/hardware/macos.rs) uses an
+[macOS](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/hardware/macos.rs) uses an
 offscreen CGL 4.1 Core context with no window or AppKit dependency. Each core
 call binds the session context on the owner thread and releases it on return.
 On macOS this restores any previously current context. After AV configuration the frontend allocates a framebuffer at the
@@ -430,7 +336,7 @@ Desktop readback temporarily overrides core pixel packing, including Apple byte
 strides and Mesa row inversion when available. Only one of the driver and the
 host reverses rows for bottom-left sources.
 
-On Linux the [GLES worker](../crates/retroflux-libretro/src/loader/hardware/gles.rs)
+On Linux the [GLES worker](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/hardware/gles.rs)
 uses a pbuffer. Desktop and Lab read the active rectangle as RGBA bytes
 and convert it to native XRGB8888. Handheld GLES instead shares five texture
 slots with the window. A frame lease pins a slot until the last user lets go;
@@ -439,16 +345,16 @@ the core can start its next frame meanwhile. The worker waits for the frame
 before that, and finishes GPU work itself on drivers without fences. The window
 keeps a slot until a fence of its own says that the drawing has ended. A paused handheld save
 reads the retained texture, not the composited window. See the
-[GLES contract and upstream references](sdk-gles-plan.md).
+[GLES contract and upstream references](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/sdk-gles-plan.md).
 
-The [Vulkan backend](../crates/retroflux-libretro/src/loader/vulkan.rs)
+The [Vulkan backend](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/vulkan.rs)
 supports v1/v2 device negotiation and render interface v5 on Linux and macOS.
 On macOS the host negotiates portability extensions for MoltenVK. When
-available, [VK_EXT_metal_objects](../crates/retroflux-libretro/src/loader/vulkan/metal.rs)
+available, [VK_EXT_metal_objects](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/vulkan/metal.rs)
 exports a frontend-owned transfer image, never the core's image. A Vulkan
-fence covers the copy and layout restoration. The [CGL path](../crates/retroflux-libretro/src/loader/hardware/metal.rs)
+fence covers the copy and layout restoration. The [CGL path](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/hardware/metal.rs)
 instead blits to an IOSurface and finishes GL work. Both paths use a
-[Metal copy](../crates/retroflux-gpu/src/metal.rs) into a separate display
+[Metal copy](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-gpu/src/metal.rs) into a separate display
 texture so a paused frame or preview can outlive the mailbox. Before
 overwriting or releasing the mailbox, the producer waits for that copy,
 not for the window to present. These are GPU copies, not zero-copy rendering.
@@ -472,10 +378,10 @@ Vulkan portability subset during creation if a v1 core omits those names.
 Hardware negotiation enables repeats on capable sinks, since Flycast sends
 null frames without asking `GET_CAN_DUPE` first. Headless pixel consumers and unsupported
 sharing configurations use native XRGB8888 readback, flipping bottom-left
-images. Worker rumble uses [atomic per-motor slots](../crates/retroflux-libretro/src/loader/rumble.rs),
+images. Worker rumble uses [atomic per-motor slots](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/rumble.rs),
 not the owner thread's borrowed callback route. Workers return false because
 delivery cannot be confirmed synchronously. The owner drains the latest values;
-[Performance callbacks](../crates/retroflux-libretro/src/loader/perf.rs)
+[Performance callbacks](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/perf.rs)
 use only process-wide clocks, CPU features and caller-owned counters.
 They need no host route. Ordinary off-thread callbacks remain errors.
 
@@ -485,7 +391,7 @@ returns false for invalid or rejected changes and retains the old settings.
 
 ## Core options
 
-The [adapter](../crates/retroflux-libretro/src/loader/options.rs) copies legacy,
+The [adapter](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/options.rs) copies legacy,
 v1 and v2 definitions and returns API version 2. International sets use the
 US definitions. The session exposes choices, labels, descriptions, categories
 and visibility to other frontends. `set_option` and core `SET_VARIABLE`
@@ -523,7 +429,7 @@ restoring a slot.
 
 ## Content
 
-[Content preparation](../crates/retroflux-libretro/src/content.rs) supplies
+[Content preparation](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/content.rs) supplies
 owned bytes or a path according to `need_fullpath`. During `retro_set_environment`,
 `SET_CONTENT_INFO_OVERRIDE` can override this choice and request persistent
 bytes per advertised extension. The first match wins, ignoring ASCII case.
@@ -538,12 +444,12 @@ ignoring case, that matches a listed extension, or the first of any kind if
 the core lists none. Memory cores get the decoded
 bytes and an `archive#member` path. The extended descriptor also identifies
 the archive and member separately and uses the archive stem as the name.
-A [`.zst` file](../crates/retroflux-archive/src/zstandard.rs) holds one
+A [`.zst` file](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-archive/src/zstandard.rs) holds one
 unnamed file, so its member is the filename without `.zst`: `Game.nes.zst`
 contains `Game.nes`. Keep the original extension. The archive stem, and so the
 descriptor's name for a memory core, is `Game.nes`.
 SDK sessions don't unpack archives. Native tools can use the same
-[archive reader](native-workloads.md) as the libretro loader, or supply the
+[archive reader](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/native-workloads.md) as the libretro loader, or supply the
 intact archive when that is the core's content format.
 Path-only cores get a temporary file removed
 after teardown. It keeps the member's filename in a private directory of its own,
@@ -553,14 +459,14 @@ beside the extracted content. Entries with unsafe paths, links and
 the metadata that macOS adds to ZIP files are skipped.
 If the game's own name is repeated, the archive is rejected. Omitting content requires `SET_SUPPORT_NO_GAME`.
 
-Content has no fixed size limit. A game loaded into [memory](../crates/retroflux-archive/src/memory.rs)
+Content has no fixed size limit. A game loaded into [memory](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-archive/src/memory.rs)
 must fit in what is available, along with its decoder's dictionary or window.
 Linux and Android check this first.
 Extraction to a file streams, stops at the size that the archive states and
 needs that much space in the system's temporary directory. On some handhelds
 that directory is itself in memory. Use trusted local files that remain
 unchanged during loading.
-The [7z reader](../crates/retroflux-archive/src/seven_zip.rs) supports
+The [7z reader](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-archive/src/seven_zip.rs) supports
 unencrypted archives using LZMA, LZMA2, PPMd, bzip2, Deflate or stored data. It limits
 metadata to 64 MiB, the index to 65,536 entries and each decoder dictionary to
 1 GiB or the memory left by the game. Loading a game decodes its entire solid block,
@@ -582,7 +488,7 @@ garbage and ambiguous end signatures in comments are unsupported.
 The [frontend](../apps/retroflux/src/main.rs) steps `LibretroSession` directly.
 It counts video submissions and stereo frames, keeps AV history and supplies
 neutral scripted input or a recording frame for each step. Recording runs use isolated
-persistence. The [SDK test host](../crates/retroflux-test-host/src/lib.rs) uses
+persistence. The [SDK test host](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-test-host/src/lib.rs) uses
 `run_steps` with recorders instead of counters. Both paths run without pacing
 and stop at the budget, shutdown or first error. Never resume stepping after
 shutdown or failure.
@@ -590,7 +496,7 @@ shutdown or failure.
 Libretro's `retro_run` has no return value. If a run fails, including a
 caught panic, a rejected live option hook or a pending context failure,
 the Retroflux exporter sends a private, payload-free
-[`STEP_FAILED` marker](../crates/retroflux-libretro-sys/src/lib.rs) before
+[`STEP_FAILED` marker](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/src/lib.rs) before
 requesting standard shutdown. The Retroflux loader reports a failed step
 rather than finalizing a recording. Other frontends may ignore the marker;
 ordinary shutdown alone still means a clean stop.
@@ -604,8 +510,8 @@ not real-time playback.
 
 ## Save RAM
 
-The optional [`SaveRam`](../crates/retroflux-core/src/lib.rs) contract copies
-bytes synchronously. The [libretro adapter](../crates/retroflux-libretro/src/loader/session.rs)
+The optional [`SaveRam`](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-core/src/lib.rs) contract copies
+bytes synchronously. The [libretro adapter](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/session.rs)
 queries `RETRO_MEMORY_SAVE_RAM` and the independent `RETRO_MEMORY_RTC`
 (via `Rtc`) after loading and reacquires the region for
 each copy. Zero size means unsupported, and so does a nonzero size with a null
@@ -737,11 +643,11 @@ before it, so browsing doesn't read the state payload. The frontend stores littl
 height followed by RGBA8 pixels, at most 256×224. [Automatic resume](library.md#launch-games) is a launcher policy,
 not part of the container or the core API.
 
-The [adapter](../crates/retroflux-libretro/src/loader/session.rs) queries size
+The [adapter](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/session.rs) queries size
 for each operation and accepts 1 byte through 256 MiB. It supports ordinary
 incomplete states and negotiated variable lengths, but rejects single-session
 or unknown restrictions for disk persistence. A fresh core's capture size is
-not an exact restore length. The [public header](../crates/retroflux-libretro-sys/libretro.h#L10017)
+not an exact restore length. The [public header](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L10017)
 permits the size to decrease after load. Pass the bounded state at its actual
 length without padding or truncation, even if a new session reports a smaller
 capture size. The core must honor the length and validate the format. Cores needing initialization
@@ -783,9 +689,9 @@ we respect a core's fast-forward inhibition for both hold and toggle.
 
 ### Using another display
 
-Use `retroflux-video` with `default-features = false` for software frames
+`retroflux-video` re-exports the SDK’s `retroflux-frame` API. Use it with `default-features = false` for software frames
 without wgpu or a window system. Pass the publisher from
-[`frame_channel()`](../crates/retroflux-video/src/software/channel.rs) as
+[`frame_channel()`](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-frame/src/software/channel.rs) as
 `Host.video` and call `publish(current_geometry)` after **every** step.
 The receiver's `latest()` pairs pixels and geometry. Its `take_upload()`
 returns tightly packed RGBA8 once per publication; retain the previous image
@@ -801,7 +707,7 @@ desktop adapter coalesces these notifications through a `winit` event
 proxy. Other backends need neither that proxy nor the window crate.
 Dropping the stop handle also cancels a waiting loop.
 
-The [software sink](../crates/retroflux-video/src/software.rs) converts visible
+The [software sink](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-frame/src/software.rs) converts visible
 native-endian pixels to opaque RGBA8 before returning from the callback. Converted
 frames are limited to 256 MiB and textures to the device's dimension limit.
 The [presenter](../crates/retroflux-video/src/presenter.rs) uploads only fresh
@@ -826,7 +732,7 @@ This changes the presenter, not the launch path, input handling or
 Linux desktop GLES use the regular wgpu presenter. Offscreen GL Core or
 Vulkan can also use it when direct presentation is unavailable. Fallback
 must not replay a core's device negotiation hooks or a guest step.
-If offscreen GL is unavailable, the [preference probe](../crates/retroflux-libretro/src/loader/hardware/gles.rs)
+If offscreen GL is unavailable, the [preference probe](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/hardware/gles.rs)
 can test Wayland GL before negotiation. It releases its temporary surface
 before the real device is created.
 
@@ -838,16 +744,16 @@ This extra GPU pass is deliberate: redrawing while paused,
 resizing and taking a save preview must work even after the core overwrites
 or destroys its source. Only an explicit capture reads pixels back. Redraws
 wake the owner without running a core step or advancing a sync index.
-The [frame shader](../crates/retroflux-video/src/frame_shader.rs) defines
+The [frame shader](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-frame/src/frame_shader.rs) defines
 the effect input. A rejected optional chain falls back to the stock pipeline
 and reports the failure to the frontend. Device errors remain fatal.
 The final viewport pass precedes overlays. Driver stalls during presentation
 can delay the next step; there is no separate display submission thread.
 
-- [Desktop GL](../crates/retroflux-libretro/src/loader/hardware/native.rs)
+- [Desktop GL](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/hardware/native.rs)
   shares the core color renderbuffer with an isolated compositor context.
   GPU fences order reuse. Swap interval zero avoids a second playback clock.
-- [Vulkan](../crates/retroflux-libretro/src/loader/vulkan/native.rs) negotiates
+- [Vulkan](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/vulkan/native.rs) negotiates
   one graphics/compute/present queue. The same submission runs the core's
   commands, samples its view into retained storage and composes the output. Acquire semaphores,
   command buffers, descriptors and fences rotate by libretro sync index;
@@ -859,7 +765,7 @@ can delay the next step; there is no separate display submission thread.
 
 For offscreen GPU transfer, the wgpu presenter supplies its device, queue
 and source format before the first step. On matching Linux Vulkan and GL/Vulkan drivers,
-[a dedicated image](../crates/retroflux-gpu/src/bridge.rs) and two binary
+[a dedicated image](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-gpu/src/bridge.rs) and two binary
 semaphores cross the API/device boundary using opaque FDs. Verify device and
 driver UUIDs, wait for ownership, transfer the frame, then signal completion.
 The display transitions the shared image to `GENERAL` before the initial
@@ -948,7 +854,7 @@ and audio production.
 
 ## Physical input and replay
 
-The [adapter](../crates/retroflux-libretro/src/loader/input.rs) copies control
+The [adapter](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/input.rs) copies control
 labels and controller choices synchronously. `--list-controllers` inspects the
 loaded definitions. `--controller PLAYER=ID` sends the full advertised ID
 (including subclass bits) or 0 to disconnect a listed port before restoring
@@ -972,7 +878,8 @@ snapshot keyed by port, device, index and ID. Repeated queries see the same
 values until the next poll. Analog sticks are independent of digital directions;
 analog button queries preserve physical trigger travel even below the digital
 threshold, with full pressure for digital-only presses. Cloning
-`snapshot()` after each poll supplies the sequence for `ScriptedInput::push`.
+`snapshot()` after each poll supplies the sequence for the SDK test host’s
+`ScriptedInput::push`.
 This is joypad emulation, not raw keyboard, mouse or text input to a core.
 
 ## Dependency rules

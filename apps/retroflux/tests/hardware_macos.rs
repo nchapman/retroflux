@@ -1,5 +1,8 @@
 //! A standalone test harness: AppKit requires winit on the process main thread.
 #[cfg(target_os = "macos")]
+#[path = "../../../tests/support/sdk.rs"]
+mod sdk;
+#[cfg(target_os = "macos")]
 #[path = "hardware/window.rs"]
 mod window;
 
@@ -56,11 +59,9 @@ fn vulkan_benchmark(test: &str, mode: window::Mode) {
                     .args(["-std=c11", "-O2", "-dynamiclib"])
                     .arg(format!("-DWIDTH={width}"))
                     .arg(format!("-DHEIGHT={height}"))
-                    .args([
-                        "-I../../crates/retroflux-libretro-sys",
-                        "../../tools/vulkan-bench.c",
-                        "-o",
-                    ])
+                    .arg("-I")
+                    .arg(sdk::root().join("crates/retroflux-libretro-sys"))
+                    .args(["../../tools/vulkan-bench.c", "-o"])
                     .arg(&core)
                     .status()
                     .expect("compile Vulkan fixture with cc");

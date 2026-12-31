@@ -6,57 +6,20 @@ is a list of targets, not a support claim.
 
 ## Host, SDK and export coverage
 
-A feature in the **host** lets Retroflux use it with a third-party core. For
-our own cores, the **SDK** must expose it to Rust emulators, and the **exporter**
-must translate it for libretro frontends such as RetroArch. A host check
-alone proves neither. This is a code inventory, not a conformance audit or
-an assertion that every frontend offers the same controls.
-
-| Capability | [Libretro host](../crates/retroflux-libretro/src/loader/session.rs) | [Native SDK](../crates/retroflux-sdk/src/lib.rs) | [Libretro export](../crates/retroflux-libretro-export/src/lib.rs) |
-|---|---|---|---|
-| Content and firmware | Memory and full-path loading, system directory | Content, path and firmware hooks | Loads content and resolves declared firmware |
-| Options and input | Legacy, v1/v2 options and controller choices | Option metadata, input descriptors and joypad subclasses | Negotiates option version and publishes controller metadata |
-| Runtime AV changes, frame repeats and rumble | Routes to capable sinks | [Frame hooks](../crates/retroflux-sdk/src/frame.rs) | [Frontend callbacks](../crates/retroflux-libretro-export/src/ffi/callbacks.rs) |
-| [Hardware video](sdk-video.md) | GL Core and Vulkan on Linux and macOS; GLES on Linux | Typed renderers and host-owned devices | Negotiates declared renderers and optional pixel fallback |
-| Save RAM, RTC and states | Persistence and restore | Memory and serialization hooks | Memory and state entry points |
-| Messages and logging | Console messages and logging | Frame messages | Basic messages; firmware diagnostics use frontend logging or stderr |
-| [Disc control](sdk-discs.md) | Switch existing images, read metadata | Optional drive and playlist edits | Extended table, legacy fallback |
-| Performance | Provides callbacks and records hints | Optional level, not perf counters | Publishes level |
-| [Live memory and achievements](sdk-memory.md) | Records declarations, no maps or service | Live views, descriptors and explicit policy | Publishes maps and declarations |
-| [Execution](sdk-execution.md) | Retained playback, ordinary states | Phase, A/V, timing, temporary states | Queries host intent and serialization context |
-| [Subsystems](sdk-subsystems.md) | [Headless launch](frontend-subsystems.md) | Multi-slot loads and independent storage | Publishes declarations and loads special content |
-| Cheats | No host controls | Indexed codes and reset | Forwards both ABI calls |
-
-For the next SDK/export audit, check the [pinned ABI](clean-room.md#libretro-api-1),
-compare native and exported behavior on the same fixture, then record which
-cases also ran against RetroArch. [Pulse parity](#phase-7d-sdk-and-export-parity)
-only covers the paths it exercises. Prioritize gaps with a core that needs them.
+The [SDK capability matrix](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/compatibility.md#host-sdk-and-export-coverage)
+distinguishes features the shared loader accepts from features native cores
+can expose and export. None alone proves the player offers a control or that
+it works on a particular host. The results below describe the builds tested,
+including runs from before the workspace split.
 
 ### Standard disk control for PSX
 
-**Open port integration.** The PSX port already handles M3U playlists, disc
-changes and drive state across saves. Its `retroflux_psx_disc` option sends
-commands; the last command is not the current drive state. RetroArch's disk
-menu cannot use that option as a callback table. Our host's [disc support](../crates/retroflux-libretro/src/loader/disc.rs)
-works in the opposite direction.
-
-- [x] Add an optional SDK drive API for image count, selected index and tray
-  state. Keep eject, select and close separate so a game can run with the
-  tray open. Distinguish an open tray from a closed, empty one. Use the
-  [ABI's zero-based indices and no-image convention](../crates/retroflux-libretro-sys/libretro.h#L7281-L7342),
-  not the PSX option's one-based numbering.
-- [x] In `retro_init`, [query the interface version](../crates/retroflux-libretro-sys/libretro.h#L2050-L2082).
-  Register `SET_DISK_CONTROL_EXT_INTERFACE` for v1 or later, otherwise
-  `SET_DISK_CONTROL_INTERFACE`. Supply the [five switching callbacks](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/disk_control_interface.c#L124-L144)
-  and optional labels and paths. [Drive tests](sdk-discs.md) also cover playlist edits and initial-image selection.
-- [ ] Exercise a synthetic two-disc core natively, through our loader and in
-  RetroArch. Check an open-tray frame, selection while ejected, rejection
-  while closed, empty close, disc 2 and state restore. Test legacy fallback
-  separately: [RetroArch 1.22.2 reports v1](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L2194-L2224).
-- [ ] Update the PSX dependency pin and wire the port to the shared API.
-  Verify a swap through the standard menu without using the command option.
-  Check the existing [frontend disc commands](../crates/retroflux-frontend/src/playback/worker/transport.rs)
-  against the packaged export, not just a native SDK fixture.
+The [SDK review](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/compatibility.md#standard-disk-control-for-psx)
+distinguishes the port’s `retroflux_psx_disc` command option from libretro’s
+standard disk interface. The last command is not the current drive state.
+Check the [frontend disc commands](../crates/retroflux-frontend/src/playback/worker/transport.rs)
+against the packaged export, not just a native SDK fixture. Verify a swap
+through the standard menu without using the command option.
 
 ## Optional libretro features by decision difficulty
 
@@ -131,7 +94,7 @@ The desktop player and Lab can host libretro OpenGL Core requests through
 4.1 on Macs with a compatible CGL renderer. Windowed playback uses an IOSurface
 shared with Metal when available and falls back to CPU readback. Vulkan uses a separate [MoltenVK path](cli.md#video-output).
 GLES and legacy OpenGL are unsupported.
-The [synthetic core](../tests/test-core/src/hardware.rs) exercises headless
+The [synthetic core](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core/src/hardware.rs) exercises headless
 readback, orientation, repeats, context teardown, comparison in two Lab
 workers and rejection of 4.3. The [buildbot survey](#macos-arm64-buildbot-survey)
 predates this backend. It is not a current Flycast compatibility result.
@@ -196,6 +159,7 @@ see also the [presentation gate](hardware-bench.md#presentation-gate).
 
 ```sh
 mise exec -- cargo test --locked -p retroflux --test diagnostic -- --ignored --exact offscreen_gl
+# In the Retroflux SDK checkout:
 mise exec -- cargo test --locked -p retroflux-libretro --features gpu -- --ignored --test-threads=1
 ```
 
@@ -342,12 +306,12 @@ windowed path, not game controls, audio playback or game-specific pixel accuracy
 
 ## Phase 2: Local checks
 
-- `mise run pulse:check` builds the [Pulse cdylib](../cores/pulse-libretro) and
+- `mise run pulse:check` uses the [Pulse cdylib](https://github.com/nchapman/retroflux-sdk/tree/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/cores/pulse-libretro) and
   [compares](../apps/retroflux/tests/pulse.rs) AV settings, every frame and ordered
   stereo samples with native Pulse, including direction changes and a reset.
 - `mise exec -- cargo test --locked -p retroflux --test diagnostic` builds the
-  [independent Rust core](../tests/test-core) with handwritten ABI declarations,
-  no SDK, exporter or generated bindings. A [C host](../tests/test-core/smoke.c)
+  [independent Rust core](https://github.com/nchapman/retroflux-sdk/tree/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core) with handwritten ABI declarations,
+  no SDK, exporter or generated bindings. A [C host](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core/smoke.c)
   checks the exports against the pinned header. The [scenarios](../apps/retroflux/tests/diagnostic.rs)
   run in fresh processes and check callback results, startup failures, shutdown,
   malformed buffers, callback thread and panic handling, and teardown order.
@@ -366,7 +330,7 @@ shutdown. It checks that reset and state restoration affect subsequent output.
 ### Diagnostic scenarios and traces
 
 Use **only** the following `RETROFLUX_SCENARIO` values with an external frontend.
-Each selects the [observation code](../tests/test-core/src/observe.rs) in the
+Each selects the [observation code](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core/src/observe.rs) in the
 same diagnostic binary. Use one synchronous session per process.
 
 | Scenario | Content | Expected load |
@@ -528,11 +492,10 @@ These are local observations, not a latency guarantee.
 
 The [shared worker](../crates/retroflux-frontend/src/playback/worker.rs)
 steps the game independently of redraws. The
-[handoff tests](../crates/retroflux-video/src/software/channel/tests.rs)
+[handoff tests](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-frame/src/software/channel/tests.rs)
 also cover skipped frames, geometry-only updates and pixel storage reuse.
 Run `cargo test --locked -p retroflux-video --no-default-features` to test
-without a GPU backend and `mise run video:bench` for conversion and handoff
-throughput.
+without a GPU backend and `mise run video:bench` for software benchmarks.
 
 A separate macOS ARM64 probe held the first frame inside the native draw
 handler until the worker finished 180 native Pulse steps. During the 2.995 s
@@ -639,7 +602,7 @@ Both snapshots restored the older battery contents, not just CPU state.
 Snes9x started with byte 96 and reported the taller mode after the program
 enabled overscan at vblank 64. Nestopia's default composite filter instead
 reported 602×224. With default options Nestopia wrote a 21,822-byte snapshot
-while a fresh launch reported 21,831 bytes. The [header](../crates/retroflux-libretro-sys/libretro.h#L10017)
+while a fresh launch reported 21,831 bytes. The [header](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L10017)
 allows shrinking capture sizes; the [regression test](../apps/retroflux/tests/states.rs)
 checks restoration at the saved length without a per-core exception.
 
@@ -694,7 +657,7 @@ In that 0.1.0 run, requests returning false included rumble, VFS, memory maps,
 achievements (the [declaration](#optional-libretro-features-by-decision-difficulty) is now accepted),
 fast-forward override and an unknown experimental command (`0x1006d` in this
 build). These didn't prevent the test from completing. Don't infer the
-unknown command's meaning from its number. The [roadmap](../PLAN.md#console-first-roadmap)
+unknown command's meaning from its number. The [roadmap](../PLAN.md#extend-compatibility-from-real-cases)
 tracks the remaining work.
 
 ## MesenCE (NES)
@@ -714,18 +677,9 @@ NES work RAM pointer but returns zero for its length and registers an empty
 memory map. Lab correctly blocks `--compare system` on the stock nightly.
 Never infer a buffer length from the console name.
 
-For strict NES RAM comparisons only, review the [local wrapper patch](../tools/mesen2-nes-ram.patch)
-and build a separate core from the Retroflux root (macOS ARM64, Apple Clang):
-
-```sh
-src=target/mesen-probe/MesenCE
-git clone https://github.com/libretro/MesenCE.git "$src"
-git -C "$src" checkout --detach 10c91ddd0785f371f36c6e287a95ce8563ad6670
-git -C "$src" apply "$PWD/tools/mesen2-nes-ram.patch"
-make -C "$src" -f Makefile.libretro -j8
-core="$PWD/$src/mesen2_libretro.dylib"
-shasum -a 256 "$core"
-```
+The SDK’s [wrapper patch](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tools/mesen2-nes-ram.patch) was used for
+strict NES RAM comparisons only. See the [original build procedure](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/compatibility.md#mesence-nes)
+for the revision and toolchain.
 
 The patch returns the registered size only when the exported pointer matches
 that allocation. Pass this trusted build explicitly, not in place of the

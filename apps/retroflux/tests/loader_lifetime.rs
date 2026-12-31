@@ -62,10 +62,10 @@ fn shutdown_allows_final_reads_until_a_transfer_fails() {
         save: dir.0.join("save"),
     };
     let mut host = Host {
-        video: &mut retroflux_video::FrameRecorder::default(),
-        audio: &mut retroflux_audio::AudioRecorder::default(),
-        input: &mut retroflux_input::ScriptedInput::default(),
-        av: &mut retroflux_runtime::AvHistory::default(),
+        video: &mut retroflux_test_host::FrameRecorder::default(),
+        audio: &mut retroflux_test_host::AudioRecorder::default(),
+        input: &mut retroflux_test_host::ScriptedInput::default(),
+        av: &mut retroflux_test_host::AvHistory::default(),
     };
     #[allow(unsafe_code)]
     // SAFETY: we just built the trusted diagnostic core in this isolated process.

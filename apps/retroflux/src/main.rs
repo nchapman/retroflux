@@ -11,10 +11,11 @@ use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, ArgGroup, Command, value_parser};
 use config::{LaunchConfig, Mode};
-use retroflux_core::{AudioSink, AvInfo, Host, Session, Step, StereoSample, VideoFrame, VideoSink};
-use retroflux_input::ScriptedInput;
+use retroflux_core::{
+    AudioSink, AvInfo, AvSink, Control, Device, Host, InputSource, Session, Step, StereoSample,
+    VideoFrame, VideoSink,
+};
 use retroflux_libretro::{CoreError, LibretroCore};
-use retroflux_runtime::AvHistory;
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
 
@@ -252,6 +253,78 @@ fn prepare_playback(
     Ok((saves, recording, budget))
 }
 
+// Non-recording headless runs advertise the same ports and devices as before.
+struct NeutralInput;
+
+impl InputSource for NeutralInput {
+    fn supported_devices(&self) -> &[Device] {
+        &[
+            Device::Joypad,
+            Device::Analog,
+            Device::Mouse,
+            Device::Keyboard,
+            Device::Pointer,
+            Device::LightGun,
+        ]
+    }
+
+    fn max_users(&self) -> Option<u32> {
+        Some(retroflux_input::PLAYERS as u32)
+    }
+
+    fn poll(&mut self) {}
+
+    fn state(&self, _: u32, _: Control) -> i16 {
+        0
+    }
+}
+
+#[derive(Default)]
+struct LatestAv(Option<AvInfo>);
+
+impl AvSink for LatestAv {
+    fn configure(&mut self, info: AvInfo) -> bool {
+        if !info.is_valid() {
+            return false;
+        }
+        self.0 = Some(info);
+        true
+    }
+}
+
+#[test]
+fn headless_input_preserves_empty_script_capabilities() {
+    let script = retroflux_test_host::ScriptedInput::default();
+    assert_eq!(NeutralInput.supported_devices(), script.supported_devices());
+    assert_eq!(NeutralInput.max_users(), script.max_users());
+    assert_eq!(NeutralInput.joypad(0), script.joypad(0));
+}
+
+#[test]
+fn headless_summary_keeps_the_last_accepted_mode() {
+    let mut av = LatestAv::default();
+    let info = AvInfo {
+        geometry: retroflux_core::Geometry {
+            width: 1,
+            height: 1,
+            aspect_ratio: None,
+        },
+        frames_per_second: 60.0,
+        sample_rate_hz: 48_000.0,
+    };
+    assert!(av.configure(info));
+    let changed = AvInfo {
+        frames_per_second: 50.0,
+        ..info
+    };
+    assert!(av.configure(changed));
+    assert!(!av.configure(AvInfo {
+        sample_rate_hz: f64::NAN,
+        ..info
+    }));
+    assert_eq!(av.0, Some(changed));
+}
+
 fn run(mut config: LaunchConfig) -> AppResult<()> {
     // Recording and replay must never see user saves or preferences. Keep
     // the isolated directory alive through session teardown.
@@ -266,14 +339,14 @@ fn run(mut config: LaunchConfig) -> AppResult<()> {
     let args = &config;
     let mut video = VideoCount::default();
     let mut audio = AudioCount::default();
-    let mut av = AvHistory::default();
+    let mut av = LatestAv::default();
     let mut host = Host {
         video: &mut video,
         audio: &mut audio,
         input: if isolated.is_some() {
             &mut recording::Frame::default()
         } else {
-            &mut ScriptedInput::default()
+            &mut NeutralInput
         },
         av: &mut av,
     };
@@ -309,7 +382,7 @@ fn run(mut config: LaunchConfig) -> AppResult<()> {
     let (frames, pending, recording) = finish(result, session.close(&mut host))?;
     recording.finish(frames)?;
     pending.commit()?;
-    summary(frames, video.0, audio, av.changes().last().copied());
+    summary(frames, video.0, audio, av.0);
     Ok(())
 }
 
@@ -358,8 +431,8 @@ fn shutdown_counts_the_final_step_even_without_video() {
     let mut host = Host {
         video: &mut VideoCount::default(),
         audio: &mut AudioCount::default(),
-        input: &mut ScriptedInput::default(),
-        av: &mut AvHistory::default(),
+        input: &mut NeutralInput,
+        av: &mut LatestAv::default(),
     };
     assert_eq!(count_frames(10, || Quit.step(&mut host)), Ok(1));
 }

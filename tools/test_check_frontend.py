@@ -24,7 +24,8 @@ class FrontendBoundaries(unittest.TestCase):
                     dependency("sdl2"), dependency("retroflux-video")),
             package("crates", "retroflux-frontend", dependency("retroflux-video")),
             package("crates", "retroflux-video", dependency("retroflux-frontend", "dev")),
-            package("apps", "retroflux-lab"),
+            package("apps", "retroflux", dependency("retroflux-frontend"),
+                    dependency("retroflux-test-host", "dev")),
         ])
 
     def test_dev_edge_does_not_make_an_app_a_frontend_host(self):
@@ -50,6 +51,7 @@ class FrontendBoundaries(unittest.TestCase):
         for name, forbidden in [
             ("retroflux-runtime", "retroflux-libretro"),
             ("retroflux-runtime", "winit"),
+            ("retroflux", "retroflux-test-host"),
             ("retroflux-sdk", "retroflux-libretro-sys"),
             ("retroflux-libretro-export", "retroflux-libretro"),
             ("retroflux-libretro-export", "retroflux-runtime"),

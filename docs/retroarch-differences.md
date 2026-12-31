@@ -21,7 +21,7 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
 - **`GET_TARGET_SAMPLE_RATE` — no invented default.** RetroArch starts with
   a configured target and updates it on device negotiation. Retroflux's loader
   returns false without touching the output until a host supplies a rate
-  via [`set_target_sample_rate`](../crates/retroflux-libretro/src/loader/session.rs).
+  via [`set_target_sample_rate`](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/session.rs).
   The [worker](../crates/retroflux-frontend/src/playback/worker.rs) supplies the
   negotiated output rate, preserving it across mute and fast-forward. Headless recording and
   replay expose no target. Revisit if we add a configured rate or record an
@@ -46,9 +46,9 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   RetroArch considers driver and suspension flags (`runloop.c:3110–3147`).
   We still count source samples and pictures when muted or headless, so
   both bits stay set even without a sample-rate target. Revisit if we skip
-  output during speculative runs. See the [diagnostic core](../tests/test-core/src/capabilities.rs).
+  output during speculative runs. See the [diagnostic core](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core/src/capabilities.rs).
 - **`GET_EXECUTION_PHASE` — newer than the reference.** We answer null
-  probes and report retained frames per the [header](../crates/retroflux-libretro-sys/libretro.h#L2494-L2504).
+  probes and report retained frames per the [header](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L2494-L2504).
   Playing recorded input isn't correcting a previous frame. Revisit this
   and normal savestate context together before adding rollback or runahead.
   See [headless checks](../apps/retroflux/tests/report.rs) and [tests][env].
@@ -100,7 +100,7 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
 - **`SET_DISK_CONTROL_EXT_INTERFACE`.** RetroArch pairs path lookup with
   initial-image selection ([drive checks](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/disk_control_interface.c#L151-L195)).
   Our host can request each optional label or path independently for an
-  existing image. The [SDK and exporter](sdk-discs.md) opt into edits with
+  existing image. The [SDK and exporter](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/sdk-discs.md) opt into edits with
   `DiscControl::Editable`. The exporter keeps both required callbacks for fixed lists,
   so RetroArch can show Append even when the operation returns false.
   The host accepts nonempty UTF-8 terminated inside a 4,096-byte buffer,
@@ -108,7 +108,7 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   we never open it or edit the playlist. The frontend remembers the disc in
   `.retroflux/states/` and offers it before loading (`disk_control_interface.c:680–915`).
   A core that inserts another file under that index goes back to the first disc.
-  Revisit before adding playlist editing or native path handling. See [disc tests](../crates/retroflux-libretro/src/loader/disc/tests.rs).
+  Revisit before adding playlist editing or native path handling. See [disc tests](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/disc/tests.rs).
 - **Save RAM and RTC.** RetroArch can load partial data or truncate. We
   accept the shorter files it writes for mGBA and Genesis Plus GX, and otherwise
   stop on nonempty size mismatches to protect existing saves; zero-byte
@@ -126,8 +126,8 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
 - **`retro_serialize` versus `retro_unserialize`.** RetroArch normally passes
   the exact size. Our SDK export also accepts a larger output buffer and
   writes only the advertised size. Restore requires that size except for
-  [older unpadded normal snapshots](sdk-execution.md). See [ABI and source](clean-room.md#libretro-host-and-sdk-export-cross-check)
-  and [export tests](../crates/retroflux-libretro-export/tests/persistence.rs).
+  [older unpadded normal snapshots](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/sdk-execution.md). See [ABI and source](clean-room.md#libretro-host-and-sdk-export-cross-check)
+  and [export tests](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-export/tests/persistence.rs).
 
 ## Options, input and presentation
 
@@ -148,32 +148,32 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   if a modern default doesn't match. We ignore that definition per the ABI.
   We defer core-triggered visibility refreshes until after the run rather
   than reentering the core. Revisit if a core depends on same-call visibility;
-  test pending updates and recursion first. See [option tests](../crates/retroflux-libretro/src/loader/options/tests.rs).
+  test pending updates and recursion first. See [option tests](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/options/tests.rs).
 - **Identity, language and messages.** RetroArch can return a configured
   username, select a locale and route messages separately to log and OSD
   (`runloop.c:1748–1785,1984–1999`). We return null for `GET_USERNAME`,
   report English, use US option definitions and send even OSD requests to
   the console. Revisit with a locale preference or an overlay that handles
-  message lifetimes. See [options](architecture.md#core-options) and [console tests](../crates/retroflux-libretro/src/loader/diagnostics.rs).
+  message lifetimes. See [options](architecture.md#core-options) and [console tests](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/diagnostics.rs).
 - **Controller IDs and ownership.** RetroArch masks subclass bits during
   polling and may retain nested controller pointers. We require base IDs
   for polling, preserve subclasses for selection, and keep exported choices
   alive until replacement or deinit. Revisit with an ABI change or a failing
-  core; preserve the [lifetime regression](../crates/retroflux-libretro-export/tests/controllers.rs).
+  core; preserve the [lifetime regression](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-export/tests/controllers.rs).
   See [header and source](clean-room.md#libretro-host-and-sdk-export-cross-check).
 - **`GET_INPUT_MAX_USERS`.** RetroArch returns a configured count
   (`runloop.c:3359–3361`). We ask the active input source and decline if it
   has no limit to report. Revisit when adding user-configurable port limits.
-  See [input capability tests](../crates/retroflux-libretro/src/loader/input.rs).
+  See [input capability tests](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/input.rs).
 - **`GET_OVERSCAN` and `GET_CAN_DUPE`.** RetroArch consults the crop setting
   and always advertises frame repeats (`runloop.c:1378–1390`). We request
   cropped output and advertise repeats only if the sink supports them.
   Revisit with configurable cropping or a new video sink. See [overscan tests][env]
-  and [repeat fixtures](../tests/test-core/src/lib.rs).
+  and [repeat fixtures](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core/src/lib.rs).
 - **`GET_PREFERRED_HW_RENDER`.** RetroArch follows the active driver and
   allows switching by setting (`runloop.c:2226–2272`). On Linux desktop we prefer
   available Vulkan, then GL Core, then the highest verified GLES tag.
-  [Handheld GLES](sdk-gles-plan.md#preferences-in-both-directions) probes
+  [Handheld GLES](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/sdk-gles-plan.md#preferences-in-both-directions) probes
   the share group instead. A forced API reports its type but returns
   false to disallow switching. Revisit with a new backend or driver fallback;
   a core may try a different API anyway. See the [Flycast probe](clean-room.md#linux-hardware-playback).
@@ -181,7 +181,7 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   [reports a driver, not its build's API](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L2226-L2272).
   Its [request checks](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L724-L855)
   allow GLES on fixed `gl` or `glcore` and reject the wrong API before
-  commitment. Our [exporter](../crates/retroflux-libretro-export/src/ffi/hardware.rs)
+  commitment. Our [exporter](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-export/src/ffi/hardware.rs)
   therefore probes GLES after exact desktop matches even for a fixed hint,
   without allowing Vulkan. Revisit if the frontend distinguishes GLES hints.
   On Zero's Mali-G31, the [pbuffer reference](zero-performance.md#reference-setup)
@@ -224,5 +224,5 @@ Jump to [timing and audio](#timing-and-audio) · [performance and capabilities](
   the latest motor state and returns false because delivery isn't confirmed.
   Revisit with context sharing or verified physical feedback. See [probe and tests](clean-room.md#linux-hardware-playback).
 
-[env]: ../crates/retroflux-libretro/src/loader/environment.rs
-[perf]: ../crates/retroflux-libretro/src/loader/perf.rs
+[env]: https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/environment.rs
+[perf]: https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/perf.rs

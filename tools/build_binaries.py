@@ -102,10 +102,19 @@ def probe(bin_dir, core, work, rom=None):
         raise ValueError(f"incomplete headless run: {core.name}")
 
 
-def frontend(src, out, host, env, work, *, cores=None):
-    run("cargo", "build", "--locked", "--release", "--target", host,
-        "-p", "retroflux", "-p", "retroflux-lab", "-p", "retroflux-pulse-libretro",
-        cwd=src, env=env)
+def build_frontend(src, host, env, *, frozen):
+    args = ("cargo", "build", "--frozen" if frozen else "--locked", "--release", "--target", host)
+    tools = ("-p", "retroflux-lab", "-p", "retroflux-pulse-libretro")
+    if (src / "sdk/Cargo.toml").is_file():
+        # The two locked workspaces share an explicit CARGO_TARGET_DIR.
+        run(*args, "-p", "retroflux", cwd=src, env=env)
+        run(*args, *tools, cwd=src / "sdk", env=env)
+    else:  # Published monorepo sources.
+        run(*args, "-p", "retroflux", *tools, cwd=src, env=env)
+
+
+def frontend(src, out, host, env, work, *, cores=None, frozen=False):
+    build_frontend(src, host, env, frozen=frozen)
     release = src / "target" / host / "release"
     exe = ".exe" if host.endswith("msvc") else ""
     for app in ("retroflux", "retroflux-lab"):

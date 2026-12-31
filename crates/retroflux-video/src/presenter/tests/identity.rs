@@ -32,13 +32,12 @@ fn direct_clones_share_an_image_but_not_future_submissions() -> Result<()> {
 #[test]
 fn metadata_republication_is_not_a_new_software_or_gpu_image() -> Result<()> {
     let mut renderer = noop_renderer(Rgba8Unorm)?;
-    let image = renderer.upload_image((1, 1), "recycled slot");
-    let texture = Arc::new(image.view.texture().clone());
+    let lease = retroflux_gpu::Frame::test_lease(&renderer.device, &renderer.queue);
     for hardware in [true, false] {
         let (mut tx, mut rx) = crate::frame_channel();
         for turns in [1, 0] {
             if hardware {
-                assert!(tx.submit_external(&texture));
+                assert!(tx.submit_external(&lease));
             } else {
                 tx.submit_frame(PIXEL);
             }

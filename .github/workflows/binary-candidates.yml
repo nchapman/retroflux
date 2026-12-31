@@ -98,7 +98,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends ./retroarch.deb xvfb xauth pulseaudio \
             mesa-vulkan-drivers libgl1-mesa-dri libegl-mesa0 libxkbcommon-x11-0
           # Keep the diagnostic independent of the release SDK and outside the artifact.
-          rustc --edition=2024 --crate-type cdylib -O tests/test-core/src/lib.rs -o target/control_libretro.so
+          sdk=$(python -B tools/sdk_root.py)
+          rustc --edition=2024 --crate-type cdylib -O "$sdk/tests/test-core/src/lib.rs" -o target/control_libretro.so
           # The probes use separate homes but need the same PulseAudio socket.
           XDG_RUNTIME_DIR=$(mktemp -d)
           export XDG_RUNTIME_DIR

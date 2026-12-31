@@ -75,7 +75,7 @@ Only use trusted libraries: loading one executes native code in the CLI process.
 or supply a bounded [input recording](recordings.md) with `--replay-input`.
 For `--list-options` or `--list-controllers`, omit both limits. Runs are unpaced,
 count video and audio without presenting them, and use neutral input unless
-replaying. After `mise run build`, try the exported Pulse core on macOS:
+replaying. After `mise run build`, try the [SDK Pulse export](../README.md#quick-start) on macOS:
 
 ```sh
 mise run run -- run --core target/debug/libretroflux_pulse_libretro.dylib --headless --frames 60
@@ -105,47 +105,9 @@ To [load a subsystem](frontend-subsystems.md), replace positional content with
 
 Use `retroflux` for library play, inspection and [headless recording and replay](recordings.md).
 It doesn't forward commands to `retroflux-lab`.
-Build the lab alone with `mise exec -- cargo build --locked -p retroflux-lab`
-or run it directly with `mise run lab -- <command>`, for example:
-
-```sh
-mise run lab -- recording --help
-mise run lab -- diff --help
-mise run lab -- suite generate --help
-mise run lab -- suite bench --help
-mise run lab -- profile --help
-```
-
-On Unix, [compare native benchmarks](bench-compare.md) with `bench-compare`
-or run [native capture](profiling.md#run-a-native-capture) with `profile capture`
-from a trusted port checkout. Other `profile` commands analyze JSON offline.
-Try the [ROM-free walkthrough](profiling.md#try-it-without-a-rom), or run
-`mise run lab -- profile report --help` for examples. Use `report --control`
-for different scenes on one build and `compare` for paired builds doing
-the same work.
-
-`retroflux-lab recording` can [verify, inspect and convert recordings](recordings.md#inspect-without-a-game-or-emulator) offline, without loading a game or core.
-
-On Unix, [create an emulator workspace](scaffold.md) with `retroflux-lab new NAME`.
-[Project commands](projects.md) discover `retroflux.toml` for `doctor`, `verify`
-and named suites. Authorize trusted core paths separately with `--local FILE`.
-
-On Unix, [`retroflux-lab diff`](diff.md) steps two trusted cores with the
-same scripted or recorded input and reports the first difference in video, audio, AV
-settings or selected memory blocks.
-The Unix [`retroflux-lab playtest` prototype](playtest.md) tries several inputs
-on one core and produces a verified recording using an offline selector or a local
-decision model. For port work, [generate recordings from a plan](suites.md#record-a-new-route)
-with `retroflux-lab suite generate`, inspect and freeze them, then compare offline.
-For model runs, set `RETROFLUX_DECISION_URL` in a private
-[`.env` file](playtest.md#ask-a-local-decision-model) and pass
-`--player model --env-file .env`. No configuration is needed for offline runs.
-
-Use [`trace`, `diff-trace` and `inspect-trace`](traces.md) in the lab to
-capture, compare and search Game Boy CPU traces. For other systems, use
-[capabilities and state inspection](authoring-patterns.md),
-[case investigation](investigate.md), [hardware timelines](timelines.md),
-[execution coverage](execution-coverage.md) and [regression minimization](minimize.md).
+Use the separate [Retroflux SDK](https://github.com/nchapman/retroflux-sdk)
+for [recording inspection](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/recordings.md#inspect-without-a-game-or-emulator)
+and [core comparisons](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/diff.md).
 
 ## Saves and states
 
@@ -250,7 +212,7 @@ For a listed port, `--controller PLAYER=ID` selects a device for a headless
 run (players start at 1; ID 0 disconnects). Repeat for other players. This
 sets the emulated device, not a physical binding. By default, ordinary runs
 connect player one and disconnect unused standard joypad ports. Recording and
-replay keep core defaults unless replaying [pinned devices](recordings.md#wire-format).
+replay keep core defaults unless replaying [pinned devices](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/recordings.md#wire-format).
 
 ## Inspect a core
 

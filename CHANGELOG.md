@@ -2,37 +2,9 @@
 
 ## Unreleased
 
-- SDK (breaking): implement one [`Emulator::load`](CORE_SDK.md#add-a-core)
-  with `LoadContent` and `LoadConfig`. Apply startup choices in that hook;
-  declare labels, startup-only behavior and firmware digests on the entries.
-  [Native hosts](CORE_SDK.md#lifecycle-and-boundaries), checks and benchmarks
-  take a reusable `Load`. Use `session_mut()` for test-host mutations.
-- Software presentation now returns a result and requires the accepted raster
-  in both adapters. For SNES, use the existing export machine's exact-width
-  negotiation natively too. Share the export's `VideoGeometry` with
-  [`Parity::start_with_geometry`](docs/native-comparison.md#test-a-native-core-against-its-export)
-  to check nominal AV and actual pixels separately.
-- Test hosts: use `CountingHost<E>` and `parts_with_input` for replay and
-  profiling without rebuilding sinks or queueing individual input frames.
-  Custom probes can use `bench::summarize` for the same report as an SDK trial.
-- Declare bounded firmware archives and beside-game lookup per file. Set
-  `Emulator::JOYPAD_PORTS` for mixed digital/analog pads and empty ports
-  without a custom libretro wrapper.
-- SDK: expose [disc control](docs/sdk-discs.md) and core-native cheats. Native
-  hosts can query support without editing the playlist or cheat list.
-- `retroflux-disc` (breaking): replace `Chd::open` with `Chd::from_reader` and
-  `identity` with `fingerprint(&mut file, size, 64)`. Instead of `Playlist::open`
-  and `Cue::open`, use [`Playlist::parse` and `Cue::mount`](crates/retroflux-disc/README.md#sets-and-cue)
-  with `RelativeFile` to confine lookups to the descriptor directory.
-- `PathContent` includes the original path as `source` for metadata. Tests that
-  construct it directly, such as the PSX disc fixtures, must supply that field.
-- Native comparison, parity and seek use [live RAM](docs/sdk-memory.md) when
-  available. Memory maps and [session-local snapshots](docs/sdk-execution.md)
-  belong to the load that created them.
-- [Conformance checks](docs/conformance.md) accept file and subsystem loads,
-  verify component saves and reject incompatible AV modes before restore.
-- `retroflux-recompiler`: test interrupts with `Subject::events`, skip idle loops
-  with `Clock::remaining` and mark DMA writes with `CodeMap::wrote_range`.
+- Move core development, Lab, Pulse and the shared libretro loader to the
+  [Retroflux SDK](https://github.com/nchapman/retroflux-sdk). See the
+  [SDK changelog](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/CHANGELOG.md) and the [pre-split API migration notes](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/CHANGELOG.md#unreleased).
 - Play single-file games compressed with Zstandard, such as `Game.nes.zst`.
   Keep the original extension. See [content handling](docs/architecture.md#content).
 - Keep a game's original filename when extracting it from an archive for cores
@@ -51,9 +23,6 @@
   use PPMd or bzip2. Accept archived names with backslashes or colons.
 - Load the game from ZIP files made on a Mac, not the metadata stored beside it.
 - Skip unsafe paths and links in an archive instead of refusing its game.
-- `retroflux-recompiler`: generate cheaper code for ARM64 and x86-64. Cores must set
-  the new `Layout::burst`, to `None` if they have no bursts. `Compiler::new` now
-  refuses a `Region::mask` with bits below `size`.
 - Include 14 more emulators in the Android and macOS apps, for arcade, Neo Geo,
   Sega CD, 32X, PC Engine, Atari and several handhelds, along with all of
   Retroflux's own.
@@ -100,10 +69,10 @@
   separately for each load. Viewport-only changes no longer request a
   full driver restart when timing and maximum dimensions stay fixed.
 - Lab scaffolding, frozen replay and lifecycle comparisons, plus
-  [export conformance and RetroArch metadata](docs/export-conformance.md).
-- [Native checks](docs/conformance.md) for atomic rejection of malformed
+  [export conformance and RetroArch metadata](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/export-conformance.md).
+- [Native checks](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/conformance.md) for atomic rejection of malformed
   snapshots and restoring an earlier machine with newer host persistence.
-- [Local core packaging](docs/core-packaging.md) and a macOS ARM64
+- [Local core packaging](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/core-packaging.md) and a macOS ARM64
   [paired playback check](docs/compatibility.md#paired-core-playback)
   for Retroflux and RetroArch save and reload.
 

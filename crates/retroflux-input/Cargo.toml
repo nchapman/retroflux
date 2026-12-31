@@ -13,5 +13,8 @@ gamepads = ["dep:gilrs"]
 retroflux-core.workspace = true
 gilrs = { workspace = true, optional = true }
 
+[dev-dependencies]
+retroflux-test-host.workspace = true
+
 [lints]
 workspace = true

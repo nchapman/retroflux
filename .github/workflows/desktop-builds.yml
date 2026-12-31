@@ -32,6 +32,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: '2026.10.11'
@@ -44,9 +48,13 @@ jobs:
           sudo apt-get install -y pkg-config libudev-dev libasound2-dev
 
       - name: Build frontend, Lab and Pulse export
-        run: >-
-          mise exec -- cargo build --locked --release --target ${{ matrix.target }}
-          -p retroflux -p retroflux-lab -p retroflux-pulse-libretro
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mise exec -- cargo build --locked --release --target "$TARGET" -p retroflux
+          mise exec -- python -B tools/sdk_cargo.py build --locked --release --target "$TARGET" \
+            -p retroflux-lab -p retroflux-pulse-libretro
 
       - name: Check launcher help, Pulse conformance and headless playback
         shell: bash

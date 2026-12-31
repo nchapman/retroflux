@@ -12,9 +12,8 @@ retroflux-video.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-retroflux-audio.workspace = true
-retroflux-input.workspace = true
-retroflux-pulse = { path = "../../cores/pulse" }
+retroflux-test-host.workspace = true
+retroflux-pulse.workspace = true
 retroflux-sdk.workspace = true
 
 [lints]

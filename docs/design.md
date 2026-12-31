@@ -54,7 +54,7 @@ happens on rejection or loss, and how existing cores keep working.
 Not every adapter needs every feature. Mark each path supported, planned,
 unsupported or inapplicable, with evidence and a reason. Prove the common
 contract with the same core in more than one host before stabilizing it.
-For example, [hardware video](sdk-video.md) separates producing a game
+For example, [hardware video](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/sdk-video.md) separates producing a game
 image from transporting, testing and displaying it.
 
 ## Our emulators and yours
@@ -89,35 +89,6 @@ Keep useful reference implementations in tests and diagnostics.
 For example, a faster video transport that skips the compositor is an
 experiment, not a player option. [Verify the ordinary playback path](hardware-bench.md#presentation-gate)
 with effects and menus before counting a speedup.
-
-## Choose the oracle
-
-**Choose the emulator with the best balance of accuracy, performance, and code quality.**
-
-**Good libretro integration is non-negotiable.** Only rank cores that also
-support deterministic replay and reproducible builds.
-
-## Match the oracle first
-
-For emulator ports, **the pinned upstream emulator is the sole correctness
-reference**. Choose and record one specific configuration up front. It needn't
-be the upstream default.
-
-For example, if upstream offers three audio filters, we can select one and
-port only that filter. Match its output sample for sample, quirks included.
-We don't have to port the other two or expose a filter setting. Exactness
-applies to the chosen behavior, not the upstream menu or source layout.
-
-Our [comparison tools](diff.md#establish-port-parity) stop at the first
-difference. Change the audio filter on day one and every run can stop at the
-first sample, long before a timing bug affects gameplay. Establish a
-reproducible, matching baseline before making even seemingly harmless changes
-to behavior.
-
-If an external test disagrees, use the oracle's observed result for the port.
-Defer hardware accuracy work to a separate future effort. Don't alternate
-between expectations or introduce a compatibility toggle. See the
-[port workflow and handoff template](port-verification.md).
 
 ## Decide what fidelity is worth
 

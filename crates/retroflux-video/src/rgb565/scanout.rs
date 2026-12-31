@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn streaming_repeats_full_width_lines_without_writing_padding() {
-        use crate::{PixelFormat, VideoFrame, VideoSink};
+        use retroflux_core::{PixelFormat, VideoFrame, VideoSink};
         let mut scanout = RotatedXrgb8888::default();
         for width in [640, 752, 1083, 9] {
             let line: Vec<_> = (0..width as u16).collect();

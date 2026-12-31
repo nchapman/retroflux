@@ -235,7 +235,7 @@ same decisions with equivalent facts from different host layouts.
   and recognizes archive-delimited paths in `menu/cbs/menu_cbs_ok.c:2648–2669`.
   Extraction takes the first matching member. A member picker would need a stable
   member identity across browsing, saves, recordings and full-path loads, not a
-  delimiter guessed from a real path. The [archive tests](../crates/retroflux-libretro/src/content.rs)
+  delimiter guessed from a real path. The [archive tests](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/content.rs)
   accept ZIP64 members and directories, whose extra records are validated before
   the ZIP library allocates its index.
 - P16–17: [options, language and messages](frontend-options.md) and

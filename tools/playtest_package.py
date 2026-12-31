@@ -13,6 +13,7 @@ import tempfile
 import tomllib
 
 import build_binaries as desktop
+import release_source
 from package_core import digest, metadata, sums
 
 
@@ -24,7 +25,7 @@ RUST = "1.99.0"
 PIN = re.compile(r"[0-9a-f]{40}")
 USER_PATH = re.compile(rb"/(?:Users|home)/(?!build/)[^/\s]+/|[A-Za-z]:[\\/]Users[\\/]", re.I)
 DEPENDENCY = re.compile(
-    r'^(retroflux-[a-z-]+) = \{ git = "https://github\.com/nchapman/retroflux\.git", '
+    r'^(retroflux-[a-z-]+) = \{ git = "https://github\.com/nchapman/retroflux(?:-sdk)?\.git", '
     r'rev = "[a-f0-9]{40}"', re.MULTILINE)
 
 
@@ -55,24 +56,16 @@ def unpack(archive, dest, *, checkout=False):
         for item in tar:
             if not (item.isfile() or item.isdir()):
                 raise ValueError("links and special files are not release inputs")
-            if checkout:
-                path = Path(item.name.lower())
-                if (set(path.parts) & {".cargo", ".gitmodules", ".retroflux", "firmware", "roms", "saves", "states", "recordings"}
-                        or path.name.startswith(".env") and path.name != ".env.example"
-                        or path.name.endswith(".local.toml")
-                        or path.suffix.startswith(".state")
-                        or path.suffix in {".rfr", ".rfm", ".rft", ".sav", ".srm", ".rtc", ".prev", ".auto", ".gb", ".gbc", ".gba",
-                                           ".nes", ".sfc", ".smc", ".chd", ".cue", ".iso", ".bin", ".rom",
-                                           ".zip", ".7z", ".zst", ".pem", ".key"}):
-                    raise ValueError("unexpected private or generated release input")
+            if checkout and release_source.private_input(item):
+                raise ValueError("unexpected private or generated release input")
             tar.extract(item, dest, filter="data")
 
 
-def redirect(manifest, name):
+def redirect(manifest, name, sdk="retroflux"):
     # Retain features and optional/default-features flags on each dependency.
     def local(match):
         crate = match[1]
-        return f'{crate} = {{ path = "../retroflux/crates/{crate}"'
+        return f'{crate} = {{ path = "../{sdk}/crates/{crate}"'
 
     text, count = DEPENDENCY.subn(local, manifest.read_text(encoding="utf-8"))
     if not count or re.search(r'\bgit\s*=', text):
@@ -87,23 +80,43 @@ def locked(src):
 
 
 def vendor(root, names):
-    approved = set().union(*(locked(root / name) for name in names))
+    player = root / "retroflux"
+    source = release_source.sdk_source(release_source.lock_ids(player))
+    sdk = "retroflux"
     sync = []
-    for name in names[1:]:
-        sync.extend(["--sync", f"{name}/Cargo.toml"])
-        redirect(root / name / "Cargo.toml", name)
-    # Only path/source identities may change; don't regenerate locks from the local index.
+    if source:
+        # Resolve only the player's locked checkout from the local cache. The
+        # selected private core trees may still point at the pre-split repo.
+        release_source.locked(player, "retroflux", VERSION)
+        packages = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--format-version=1", "--frozen"], cwd=player, timeout=300))["packages"]
+        repo, revision = release_source.sdk_checkout(packages, source)
+        sdk = "retroflux/sdk"
+        release_source.export_sdk(repo, revision, root / sdk)
+        sync.extend(["--sync", f"{sdk}/Cargo.toml"])
+    approved = set().union(*(locked(root / name) for name in {*names, sdk}))
     for name in names:
+        if name == "retroflux":
+            if source:
+                continue  # Already checked with --frozen; preserve the player's Git lock.
+        else:
+            sync.extend(["--sync", f"{name}/Cargo.toml"])
+            redirect(root / name / "Cargo.toml", name, sdk)
+        # Only path/source identities may change; don't regenerate locks from the local index.
         src = root / name
         subprocess.run(["cargo", "metadata", "--format-version=1", "--offline"], cwd=src,
                        stdout=subprocess.DEVNULL, timeout=300, check=True)
         for package in locked(src):
-            if package not in approved or package[2] != "registry+https://github.com/rust-lang/crates.io-index":
+            if package not in approved or package[2] != release_source.REGISTRY:
                 raise ValueError(f"unexpected dependency after path substitution: {package[0]}")
     config = subprocess.check_output(["cargo", "vendor", "--frozen", "--manifest-path", "retroflux/Cargo.toml",
                                       *sync, "vendor"], cwd=root, timeout=900)
     (root / ".cargo").mkdir()
     (root / ".cargo/config.toml").write_bytes(config.replace(b"\r\n", b"\n"))
+    if source:
+        if (root / "vendor/retroflux-libretro-sys/libretro.h").read_bytes() != (root / sdk / release_source.HEADER).read_bytes():
+            raise ValueError("libretro.h differs from pinned SDK")
+        return revision
 
 
 def private_paths(*roots):
@@ -116,7 +129,7 @@ def inspect(path, forbidden, *, third_party=False):
     if path.is_symlink() or not path.is_file():
         raise ValueError("expected regular file")
     data = path.read_bytes()
-    if any(key in data for key in forbidden) or (not third_party and USER_PATH.search(data)):
+    if any(key in data for key in forbidden) or (not third_party and USER_PATH.search(release_source.source_scan(path, data))):
         raise ValueError(f"private path in {path.name}")
 
 
@@ -165,15 +178,19 @@ def prepare(pins, archive, work):
         unpack(snapshot, src, checkout=True)
         snapshot.unlink()
     versions = workspace_versions(root, names)
-    vendor(root, names)
+    sdk_revision = vendor(root, names)
     record = {"version": VERSION, "rust": RUST, "commits": commits, "workspace_versions": versions,
               "layout": "libretro"}
+    frontend = "From retroflux/: cargo build --release --frozen -p retroflux"
+    if sdk_revision:
+        record["sdk_revision"] = sdk_revision
+        frontend += "\nFrom retroflux/: cargo build --release --frozen --manifest-path sdk/Cargo.toml --target-dir target"
     (root / "SOURCE.json").write_bytes((json.dumps(record, sort_keys=True, indent=2) + "\n").encode())
     (root / "REBUILD.txt").write_bytes((
         f"Private {VERSION}. Rust {RUST}, desktop prerequisites in retroflux/docs/releases.md.\n"
-        "Core SDK dependencies use the sibling Retroflux source in SOURCE.json.\n"
+        "Core SDK dependencies use the SDK in the pinned retroflux/ tree (see SOURCE.json).\n"
         "Extract into a fresh directory. Set CARGO_HOME and CARGO_TARGET_DIR to new empty directories.\n"
-        "From retroflux/: cargo build --release --frozen -p retroflux -p retroflux-lab -p retroflux-pulse-libretro\n"
+        f"{frontend} -p retroflux-lab -p retroflux-pulse-libretro\n"
         + "".join(f"From {n}/: cargo build --release --frozen -p retroflux-{n}-libretro\n" for n in names[1:])
     ).encode())
     pack(root, archive, private_paths(work, *repos.values()))
@@ -184,7 +201,7 @@ def notices(root, names, dest):
     for name in [*names, "vendor"]:
         src = root / name
         for path in src.rglob("*"):
-            if path.is_file() and (path.name.upper().startswith(("LICENSE", "COPYING", "NOTICE", "COPYRIGHT", "OFL."))
+            if path.is_file() and (path.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT", "OFL."))
                                    or path.name == "libretro.h"):
                 out = dest / name / path.relative_to(src)
                 out.parent.mkdir(parents=True, exist_ok=True)
@@ -214,6 +231,12 @@ def rebuild(archive, stage, work, host):
         raise ValueError("workspace versions do not match source metadata")
     if record.get("layout") != "libretro":
         raise ValueError("expected a libretro playtest archive")
+    sdk = root / "retroflux/sdk"
+    if sdk.is_dir() or "sdk_revision" in record:
+        if (sdk / "REVISION").read_text(encoding="ascii").strip() != record.get("sdk_revision"):
+            raise ValueError("wrong SDK revision")
+        if not (sdk / "LICENSE").read_bytes().strip():
+            raise ValueError("missing SDK license")
     out = stage / target
     out.mkdir()
     notices(root, names, out / "notices")
@@ -228,7 +251,7 @@ def rebuild(archive, stage, work, host):
     probes.mkdir()
     folder = out / "Cores"
     folder.mkdir()
-    lab = desktop.frontend(src, out, host, env, probes, cores=folder)
+    lab = desktop.frontend(src, out, host, env, probes, cores=folder, frozen=True)
     for name in names[1:]:
         project = root / name
         stem = f"retroflux_{name}_libretro"

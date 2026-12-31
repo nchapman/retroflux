@@ -1,69 +1,13 @@
 # Retroflux roadmap
 
-**Accuracy work paused.** GB, GBA, NES and SNES now report register
-accesses during frozen replay. The last verified baselines matched all 168
-acceptance routes (11 GB, 50 GBA, 57 NES, 50 SNES). This is not release
-qualification. See [next steps](#next-steps-when-accuracy-work-resumes)
-and each port’s `ROADMAP.md` before resuming.
+See [architecture](docs/architecture.md) for player boundaries,
+[compatibility](docs/compatibility.md) for tested builds and
+[milestone history](#milestone-history) for the original phases.
+The [pre-split roadmap](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/PLAN.md) records paused accuracy work,
+port baselines and handoffs. Core development now belongs in the
+[Retroflux SDK](https://github.com/nchapman/retroflux-sdk).
 
-See [architecture](docs/architecture.md) for current workspace boundaries,
-[compatibility](docs/compatibility.md) for tested builds and [milestone history](#milestone-history)
-for the original phases. Phase numbers are not the order of remaining work.
-
-**CPU toolkit:** All six rounds of [adoption](docs/cpu-toolkit-plan.md) across
-eight CPUs have merged. See the [results](docs/cpu-toolkit-results.md) for
-verified revisions and the [performance gate](docs/cpu-performance.md) for future changes.
-
-**Starting another port?** Follow the [port checklist](docs/port-verification.md)
-and [generate a pilot](docs/suites.md#record-a-new-route) before implementing
-the machine. Each port owns its presets, approved inputs and results.
-
-## Next steps when accuracy work resumes
-
-1. [Replay the frozen routes](docs/execution-coverage.md#replay-frozen-routes)
-   with `mise run coverage:registers` in the relevant port. The reports
-   count candidate bus accesses, not device effects or reference agreement.
-2. Start with small, original test programs: CGB HDMA status, GBA keypad
-   interrupts, NES OAM readback and SNES OAM and palette readback. Compare
-   against the pinned reference before changing behavior. Preserve each
-   confirmed difference as a regression test and rerun exact acceptance.
-3. Decide separately how to handle the GBA reference’s header-dependent
-   idle policy. Five F-Zero recordings outside acceptance still differ in
-   audio. Keep existing defaults and frozen inputs unchanged pending that
-   decision.
-
-## Console-first roadmap
-
-### 1. Verify the first handheld port
-
-Use the [Gambatte handoff](docs/gambatte.md) and the sibling port's `PLAN.md`
-for machine-specific coverage. Measure emulator correctness against pinned
-Gambatte alone. Report native/export integration and performance separately.
-
-1. **Pin the target.** Record the upstream revision and binary, model, options,
-   content hashes, inputs and observations [before comparing builds](docs/diff.md#establish-port-parity).
-   Boot a generated cartridge on both Rust paths. Check controls, pixels,
-   ordered stereo samples, reset, RTC, battery RAM and snapshot cross-restore.
-2. **Extend gameplay coverage.** Replay the port's frozen DMG and CGB suites
-   offline. [Generate new routes](docs/gambatte.md#record-new-gameplay) separately.
-   Development of the [visual playtester](docs/playtest.md) is paused;
-   replay needs no model or decision server. Run both suites
-   against the reference, a known mismatch and the port. A missing recording or
-   premature stop must never pass.
-3. **Explain differences.** Find the first divergent frame, then narrow it with
-   [instruction or bus traces](docs/traces.md) where useful. Preserve the last
-   matching revision per workload, or record a parity gap. Reduce failures to
-   focused tests with expected values from the same Gambatte build.
-
-**Exit criteria:** meet the [port acceptance criteria](docs/port-verification.md#definition-of-done)
-for the agreed scope. Require exact matches through the expected endpoints,
-independent review and sustained release-build measurements on desktops and
-representative low-end ARM handhelds. Report defects and missing evidence
-separately. Before starting the next port, hand off a pinned reference, agreed
-scope and runnable suite. Validate the process on a second console before
-generalizing it.
-
-### 2. Finish everyday playback
+## Finish everyday playback
 
 [Desktop shortcuts](docs/cli.md#windowed-shortcuts), [profiles](docs/profiles.md)
 and [battery checkpoints](docs/autosaves.md) have landed ahead of the original
@@ -78,26 +22,18 @@ responsive, audio and pacing recover, and a failed write preserves the last
 valid save. Test pacing with a controllable clock and simulated device drift,
 not just a display whose refresh rate happens to match the core.
 
-### 3. Extend compatibility from real cases
+## Extend compatibility from real cases
 
-- **Controllers:** support port-type changes in native machines. For rumble,
-  test routing, strength, disconnect and stopping effects on teardown.
-- **Firmware and content:** design a native host service for auxiliary files,
-  content overrides, extended game info and VFS lifetimes. Don't expose host
-  paths by default. Cover multi-file content, subsystems and disk control with
-  real workloads.
-- **Hardware video:** [extend Pulse coverage](docs/sdk-video.md#implementation-and-release-gates):
-  share renderer lifecycle, keep GL and Vulkan calls direct, and verify native
-  and exported runs on screen and offscreen. Use independent C fixtures
-  for import and export checks. Keep software-only cores device-free.
-- **SDK and export:** add richer logging and notifications, memory maps, cheats
-  and state sizes that change during play as needed. A size chosen per load is
-  not arbitrary variable-length serialization.
+- **Controllers:** test routing, rumble strength, disconnect and stopping
+  effects on teardown.
+- **Firmware and content:** cover multi-file content, subsystems and disk
+  control with real workloads. Don't expose host paths by default.
+- **Hardware video:** verify on-screen and offscreen playback with independent
+  fixtures and [Pulse exports](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/sdk-video.md). Keep software-only cores device-free.
 
-**Exit criteria:** for each capability, demonstrate actual use in a core,
-not just a successful probe. Test the applicable frontend, native and export
-paths, including rejection and cleanup. Preserve unknown command IDs until the
-pinned contract defines them. Never advertise a service the host can't provide.
+**Exit criteria:** demonstrate actual use in a core, not just a successful
+probe. Test the frontend and shared loader, including rejection and cleanup.
+Never advertise a service the host can't provide.
 
 ### Candidate real-core matrix
 
@@ -115,7 +51,7 @@ and outcome. A smoke test doesn't establish the entire row.
 | mGBA | Save memory and content loading | Candidate |
 | Genesis Plus GX | Multiple systems and controller configurations | Candidate |
 | Beetle PSX | More demanding content and system requirements | Candidate |
-| Hardware-rendered cores | Graphics context negotiation and resource sharing, not just GPU presentation | [Libretro hosting](docs/compatibility.md#flycast-on-linux) and [Wayland fixtures](docs/hardware-bench.md#presentation-gate); [direct SDK renderers and Pulse export](docs/sdk-video.md) |
+| Hardware-rendered cores | Graphics context negotiation and resource sharing, not just GPU presentation | [Libretro hosting](docs/compatibility.md#flycast-on-linux) and [Wayland fixtures](docs/hardware-bench.md#presentation-gate); [direct SDK renderers and Pulse export](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/sdk-video.md) |
 
 ### Later, not prerequisites
 

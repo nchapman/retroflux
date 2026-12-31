@@ -9,11 +9,11 @@ any host. This evaluation adds tests, not a playback feature.
 
 ## Seek answers a different question
 
-[Seek](seeking.md) asks what happened at a recorded step. `SeekIndex` runs a
+[Seek](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/seeking.md) asks what happened at a recorded step. `SeekIndex` runs a
 whole trusted native recording first, budgets inputs and observations as well
 as checkpoints, then starts a fresh session for a query. It restores historical
 SRAM, RTC and state, replays through the target and checks the result. It
-returns a diagnostic, not a running game. The [seek tests](../crates/retroflux-test-host/src/seek/tests.rs)
+returns a diagnostic, not a running game. The [seek tests](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-test-host/src/seek/tests.rs)
 reject a budget one byte short of a checkpoint; the exact budget fits one,
 skipping five of ten steps on the last query.
 
@@ -29,7 +29,7 @@ supply a picture. A hidden step to get one can also change memory.
 
 The [release probe](../crates/retroflux-frontend/tests/rewind.rs) loads the
 workspace diagnostic cdylib in ten isolated processes. It uses the real
-[loader](../crates/retroflux-libretro/src/loader/session.rs), not a mock
+[loader](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/session.rs), not a mock
 serializer or a seek index.
 
 - **Budget.** Four successive four-byte captures into two fixed slots evicted
@@ -69,7 +69,7 @@ The next ordinary checkpoint published these live values to temporary files:
 | `state-context-rtc-rollback` | 2 | 43 |
 
 An external-write conflict check cannot detect this: the files hadn't changed.
-The native [conformance check](../crates/retroflux-test-host/tests/conformance.rs)
+The native [conformance check](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-test-host/tests/conformance.rs)
 for restoring with newer host storage passed, but doesn't certify external
 cores. The [checkpoint tests](frontend-checkpoints.md) cover writer ordering,
 not the meaning of a restored image. Before enabling rewind, require evidence
@@ -109,6 +109,7 @@ cargo test --locked --release -p retroflux-frontend --no-default-features --feat
 cargo test --locked --release -p retroflux-frontend --no-default-features --features playback --lib playback::worker::saves::tests
 cargo test --locked --release -p retroflux-audio --no-default-features --features playback --lib sound::tests::rapid_pause_releases_pressure_and_ramps_only_fresh_audio
 cargo test --locked --release -p retroflux-audio --no-default-features --features playback --lib sound::tests::a_callback_on_an_earlier_timeline
+# In the Retroflux SDK checkout:
 cargo test --locked --release -p retroflux-test-host --test conformance rewind_keeps_newer_host_storage_and_replays_from_the_old_boundary
 cargo test --locked --release -p retroflux-test-host --lib seek::
 ```

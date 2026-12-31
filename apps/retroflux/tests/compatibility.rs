@@ -295,6 +295,7 @@ fn gambatte() {
         // isolated target directory only for this opt-in compatibility test.
         let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("lab");
         let status = Command::new(env!("CARGO"))
+            .current_dir(support::sdk::root())
             .args(["build", "--locked", "-p", "retroflux-lab", "--target-dir"])
             .arg(&target)
             .status()

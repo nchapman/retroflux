@@ -452,8 +452,7 @@ mod battery;
 #[test]
 fn older_sdk_snapshot_restores_machine_but_resumes_newer_ram_and_rtc() {
     let game = Game::new();
-    let guest =
-        battery::build_guest(&PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("save-guest"));
+    let guest = support::build_cdylib("retroflux-libretro-export", Some("save_guest"));
     let run = |phase, flags: &[&str], expected| {
         let output = Command::new(env!("CARGO_BIN_EXE_retroflux"))
             .current_dir(&game.dir.0)

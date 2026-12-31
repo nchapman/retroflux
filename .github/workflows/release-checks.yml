@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   tools:
-    name: PGO and packaging (macOS ARM64)
+    name: Player packaging (macOS ARM64)
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -24,3 +24,4 @@ jobs:
           version: '2026.10.11'
           cache: false
       - run: mise run release:check
+      - run: mise exec -- python3 -B tools/playtest_tests.py

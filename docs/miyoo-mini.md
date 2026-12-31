@@ -281,7 +281,7 @@ and the same [presentation contract](../crates/retroflux-frontend/src/ui/graphic
 The [host profile](../apps/retroflux-handheld/src/miyoo/profile.rs) translates
 launcher and model information into display, input and audio requirements.
 The launch plan requests packed RGB565 before playback starts. The
-[frame channel](../crates/retroflux-video/src/software/channel.rs) keeps
+[frame channel](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-frame/src/software/channel.rs) keeps
 RGB565 submissions packed and expands them for an RGBA upload or save preview
 only on demand. Other source formats still become RGBA.
 

@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,22 @@ class CandidateTests(unittest.TestCase):
                 builder.frontend(root, root, host, {}, root)
             self.assertNotIn("--features", run.call_args_list[0].args[0])
             self.assertEqual((root / "retroflux_pulse_libretro.so").read_bytes(), elf)
+
+    def test_stage_pulse_uses_pinned_sdk_and_player_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(__file__).with_name("stage_pulse.py")
+            library = Path(tmp) / "libretroflux_pulse_libretro.so"
+            library.write_bytes(b"pulse")
+            artifact = {"reason": "compiler-artifact", "target": {"name": "retroflux_pulse_libretro"},
+                        "filenames": [str(library)]}
+            with patch.object(sys, "argv", [str(script), "--gles"]), \
+                    patch.object(subprocess, "check_output", return_value=json.dumps(artifact).encode()) as build:
+                runpy.run_path(str(script), run_name="__main__")
+            command = build.call_args.args[0]
+            self.assertEqual(command[2], script.with_name("sdk_cargo.py"))
+            self.assertIn("--locked", command)
+            self.assertEqual(command[-2:], ["--features", "gles"])
+            self.assertEqual((library.parent / "Cores/retroflux_pulse_libretro.so").read_bytes(), b"pulse")
 
     def test_stalled_tool_has_a_deadline(self):
         with tempfile.TemporaryDirectory() as tmp:

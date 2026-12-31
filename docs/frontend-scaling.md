@@ -1,7 +1,7 @@
 # Game aspect and scaling
 
 The [shared frontend](../crates/retroflux-frontend/src/pause/pages.rs)
-chooses the picture. All presenters use the same [geometry rules](../crates/retroflux-video/src/software.rs).
+chooses the picture. All presenters use the same [geometry rules](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-frame/src/software.rs).
 Stock presentation uses area coverage for fractional enlargement on wgpu,
 GLES, native GL and Vulkan, and software RGB565. Exact multiples stay sharp.
 The player chooses the picture size and shape, not a filtering backend.
@@ -177,14 +177,14 @@ expects original source rows.
 
 ## Implementation and verification
 
-1. **Geometry.** The [viewport tests](../crates/retroflux-video/src/software.rs)
+1. **Geometry.** The [viewport tests](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-frame/src/software.rs)
    cover odd margins, small surfaces and resolution changes. Signed origins
    describe a full picture extending beyond the surface. Clip to the drawable
    without changing the texture coordinates.
-2. **One frontend decision.** The [SDK](../crates/retroflux-core/src/video.rs)
-   separates geometry from submitted samples. The [libretro exporter](../crates/retroflux-libretro-export/src/geometry.rs)
-   and [loader](../crates/retroflux-libretro/src/loader/environment.rs) carry
-   nominal geometry. The [native window](../crates/retroflux-libretro/src/loader/native.rs)
+2. **One frontend decision.** The [SDK](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-core/src/video.rs)
+   separates geometry from submitted samples. The [libretro exporter](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-export/src/geometry.rs)
+   and [loader](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/environment.rs) carry
+   nominal geometry. The [native window](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/native.rs)
    keeps geometry and rotation separate from the retained texture so a redraw
    can change the layout without a new frame.
 3. **wgpu and native GL/Vulkan.** The [shared stock shader](../crates/retroflux-video/src/presenter/coverage.wgsl)
@@ -194,8 +194,8 @@ expects original source rows.
    function: sRGB textures blend in linear light. Reduced axes use ordinary
    linear filtering, not a full area downsampler. No additional render target,
    readback or shader pass is needed. Only the stock pipeline binds the
-   clamped linear sampler. [Native GL](../crates/retroflux-libretro/src/loader/hardware/native/renderer.rs)
-   and [Vulkan](../crates/retroflux-libretro/src/loader/vulkan/native/scene.rs)
+   clamped linear sampler. [Native GL](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/hardware/native/renderer.rs)
+   and [Vulkan](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/vulkan/native/scene.rs)
    sample the retained image, never the core's reusable target.
 4. **Handheld GLES.** The [blitter](../apps/retroflux-handheld/src/display/texture.rs)
    treats shared textures and software uploads alike. [GLES 2](../apps/retroflux-handheld/src/display/coverage.frag)
@@ -230,7 +230,7 @@ Mini, include conversion and scanout: blending vertical boundaries can cost
 
 These are source observations, not measurements on the devices.
 
-- [libretro geometry](../crates/retroflux-libretro-sys/libretro.h#L8454-L8498)
+- [libretro geometry](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L8454-L8498)
   defines nominal and maximum sizes and the fallback for nonpositive aspect.
   It allows a frontend to ignore the aspect. The picker, rounding, crop and
   sampling rules are frontend choices, not ABI requirements.

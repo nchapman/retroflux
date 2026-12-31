@@ -245,12 +245,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
-name = "base64"
-version = "0.23.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
-
-[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -296,15 +290,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bitreader"
-version = "0.3.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "886559b1e163d56c765bc3a985febb4eee8009f625244511d8ee3c432e08c066"
-dependencies = [
- "cfg-if",
-]
-
-[[package]]
 name = "blake3"
 version = "1.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -314,16 +299,7 @@ dependencies = [
  "cc",
  "cfg-if",
  "constant_time_eq",
- "cpufeatures 0.3.2",
-]
-
-[[package]]
-name = "block-buffer"
-version = "0.10.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
-dependencies = [
- "generic-array",
+ "cpufeatures",
 ]
 
 [[package]]
@@ -386,22 +362,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "byteorder"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
-
-[[package]]
 name = "byteorder-lite"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
-
-[[package]]
-name = "bytes"
-version = "1.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "bzip2"
@@ -463,26 +427,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
-name = "chd"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a607e05d7a8756524296ba664e9c06f1c4c6759ac03e0250c40e07fdcb182593"
-dependencies = [
- "arrayvec",
- "bitreader",
- "byteorder",
- "claxon",
- "crc",
- "flate2",
- "lzma-rust2 0.22.0",
- "num-derive",
- "num-traits",
- "text_io",
- "zerocopy",
- "zrip",
-]
-
-[[package]]
 name = "chrono"
 version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -519,12 +463,6 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
-
-[[package]]
-name = "claxon"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bfbf56724aa9eca8afa4fcfadeb479e722935bb2a0900c2d37e0cc477af0688"
 
 [[package]]
 name = "codespan-reporting"
@@ -700,36 +638,12 @@ dependencies = [
 
 [[package]]
 name = "cpufeatures"
-version = "0.2.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "cpufeatures"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
 ]
-
-[[package]]
-name = "crc"
-version = "3.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d"
-dependencies = [
- "crc-catalog",
-]
-
-[[package]]
-name = "crc-catalog"
-version = "2.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
 name = "crc32fast"
@@ -773,16 +687,6 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crypto-common"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
-dependencies = [
- "generic-array",
- "typenum",
-]
-
-[[package]]
-name = "crypto-common"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
@@ -816,23 +720,13 @@ checksum = "ac6b926516df9c60bfa16e107b21086399f8285a44ca9711344b9e553c5146e2"
 
 [[package]]
 name = "digest"
-version = "0.10.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
-dependencies = [
- "block-buffer 0.10.4",
- "crypto-common 0.1.7",
-]
-
-[[package]]
-name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
- "block-buffer 0.12.3",
+ "block-buffer",
  "const-oid",
- "crypto-common 0.2.2",
+ "crypto-common",
 ]
 
 [[package]]
@@ -870,12 +764,6 @@ checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
 ]
-
-[[package]]
-name = "dotenvy"
-version = "0.15.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
 name = "downcast-rs"
@@ -1132,16 +1020,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "generic-array"
-version = "0.14.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
-dependencies = [
- "typenum",
- "version_check",
-]
-
-[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1354,22 +1232,6 @@ name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
-
-[[package]]
-name = "http"
-version = "1.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05"
-dependencies = [
- "bytes",
- "itoa",
-]
-
-[[package]]
-name = "httparse"
-version = "1.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hybrid-array"
@@ -1771,17 +1633,11 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lzma-rust2"
-version = "0.22.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7277c9742229dc25243236d578b6471a798c554512c6f6a04365ec2e87c2a3bb"
-
-[[package]]
-name = "lzma-rust2"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef1d73c59a56771343712b22ea5615092c612c16ba291c0979e3105dfeec4890"
 dependencies = [
- "sha2 0.11.3",
+ "sha2",
 ]
 
 [[package]]
@@ -2878,7 +2734,6 @@ dependencies = [
  "clap",
  "nix",
  "pollster",
- "retroflux-audio",
  "retroflux-compare",
  "retroflux-core",
  "retroflux-frontend",
@@ -2889,6 +2744,7 @@ dependencies = [
  "retroflux-recording",
  "retroflux-runtime",
  "retroflux-sdk",
+ "retroflux-test-host",
  "retroflux-video",
  "retroflux-window",
  "rfd",
@@ -2915,9 +2771,9 @@ dependencies = [
 [[package]]
 name = "retroflux-archive"
 version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55#a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55"
 dependencies = [
  "sevenz-rust2",
- "tempfile",
  "zip",
  "zstd",
 ]
@@ -2930,6 +2786,7 @@ dependencies = [
  "cpal",
  "retroflux-core",
  "retroflux-runtime",
+ "retroflux-test-host",
  "rtrb",
  "rubato",
 ]
@@ -2949,58 +2806,33 @@ dependencies = [
 [[package]]
 name = "retroflux-compare"
 version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55#a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55"
 dependencies = [
  "retroflux-core",
+ "retroflux-frame",
  "retroflux-recording",
  "retroflux-sdk",
- "retroflux-video",
- "tempfile",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "retroflux-core"
 version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55#a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55"
 dependencies = [
  "bytemuck",
 ]
 
 [[package]]
-name = "retroflux-cpu"
+name = "retroflux-frame"
 version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55#a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55"
 dependencies = [
- "retroflux-cpu-macros",
-]
-
-[[package]]
-name = "retroflux-cpu-macros"
-version = "0.2.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "retroflux-disc"
-version = "0.2.0"
-dependencies = [
- "blake3",
- "chd",
- "crc",
- "crc32fast",
- "retroflux-worker",
- "rustix 1.1.6",
- "tempfile",
-]
-
-[[package]]
-name = "retroflux-dsp"
-version = "0.2.0"
-dependencies = [
- "blake3",
- "serde_json",
- "stats_alloc",
+ "ash",
+ "retroflux-core",
+ "retroflux-gpu",
+ "triple_buffer",
+ "wgpu",
 ]
 
 [[package]]
@@ -3023,6 +2855,7 @@ dependencies = [
  "retroflux-libretro",
  "retroflux-player",
  "retroflux-runtime",
+ "retroflux-test-host",
  "retroflux-theme",
  "retroflux-ui",
  "retroflux-video",
@@ -3039,6 +2872,7 @@ dependencies = [
 [[package]]
 name = "retroflux-gpu"
 version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55#a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55"
 dependencies = [
  "ash",
  "objc2 0.6.5",
@@ -3050,6 +2884,7 @@ dependencies = [
 [[package]]
 name = "retroflux-graphics"
 version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55#a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55"
 dependencies = [
  "ash",
  "glow",
@@ -3084,32 +2919,7 @@ version = "0.2.0"
 dependencies = [
  "gilrs",
  "retroflux-core",
-]
-
-[[package]]
-name = "retroflux-lab"
-version = "0.2.0"
-dependencies = [
- "base64",
- "blake3",
- "clap",
- "dotenvy",
- "png",
- "retroflux-compare",
- "retroflux-core",
- "retroflux-libretro",
- "retroflux-recording",
- "retroflux-sdk",
- "retroflux-trace",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "toml",
- "ureq",
- "zip",
- "zstd",
+ "retroflux-test-host",
 ]
 
 [[package]]
@@ -3125,6 +2935,7 @@ dependencies = [
 [[package]]
 name = "retroflux-libretro"
 version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55#a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55"
 dependencies = [
  "ash",
  "cc",
@@ -3136,36 +2947,21 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-io-surface",
  "objc2-metal 0.3.2",
- "pollster",
  "raw-window-handle",
  "retroflux-archive",
  "retroflux-core",
+ "retroflux-frame",
  "retroflux-gpu",
  "retroflux-graphics",
  "retroflux-libretro-sys",
- "retroflux-video",
- "sevenz-rust2",
  "thiserror 2.0.21",
  "wgpu",
- "winit",
- "zip",
- "zstd",
-]
-
-[[package]]
-name = "retroflux-libretro-export"
-version = "0.2.0"
-dependencies = [
- "retroflux-core",
- "retroflux-graphics",
- "retroflux-libretro-sys",
- "retroflux-recording",
- "retroflux-sdk",
 ]
 
 [[package]]
 name = "retroflux-libretro-sys"
 version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55#a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55"
 dependencies = [
  "ash",
 ]
@@ -3181,12 +2977,11 @@ dependencies = [
 name = "retroflux-player"
 version = "0.2.0"
 dependencies = [
- "retroflux-audio",
  "retroflux-core",
- "retroflux-input",
  "retroflux-pulse",
  "retroflux-runtime",
  "retroflux-sdk",
+ "retroflux-test-host",
  "retroflux-video",
  "thiserror 2.0.21",
 ]
@@ -3194,39 +2989,16 @@ dependencies = [
 [[package]]
 name = "retroflux-pulse"
 version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55#a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55"
 dependencies = [
  "retroflux-graphics",
  "retroflux-sdk",
- "retroflux-test-host",
-]
-
-[[package]]
-name = "retroflux-pulse-libretro"
-version = "0.2.0"
-dependencies = [
- "retroflux-audio",
- "retroflux-core",
- "retroflux-input",
- "retroflux-libretro",
- "retroflux-libretro-export",
- "retroflux-pulse",
- "retroflux-sdk",
- "retroflux-test-host",
- "retroflux-video",
- "tempfile",
-]
-
-[[package]]
-name = "retroflux-recompiler"
-version = "0.2.0"
-dependencies = [
- "libc",
- "retroflux-cpu",
 ]
 
 [[package]]
 name = "retroflux-recording"
 version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55#a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55"
 dependencies = [
  "blake3",
  "retroflux-core",
@@ -3240,6 +3012,7 @@ version = "0.2.0"
 dependencies = [
  "blake3",
  "retroflux-core",
+ "retroflux-test-host",
  "rustix 1.1.6",
  "tempfile",
  "toml",
@@ -3248,39 +3021,25 @@ dependencies = [
 [[package]]
 name = "retroflux-sdk"
 version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55#a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55"
 dependencies = [
  "blake3",
  "bytemuck",
  "retroflux-core",
- "serde",
 ]
-
-[[package]]
-name = "retroflux-state"
-version = "0.2.0"
-
-[[package]]
-name = "retroflux-test-core"
-version = "0.2.0"
 
 [[package]]
 name = "retroflux-test-host"
 version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55#a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55"
 dependencies = [
  "blake3",
- "retroflux-audio",
  "retroflux-compare",
  "retroflux-core",
- "retroflux-input",
  "retroflux-recording",
- "retroflux-runtime",
  "retroflux-sdk",
- "retroflux-state",
- "retroflux-trace",
- "retroflux-video",
  "serde",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -3290,17 +3049,6 @@ dependencies = [
  "roxmltree",
  "tempfile",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "retroflux-trace"
-version = "0.2.0"
-dependencies = [
- "blake3",
- "retroflux-core",
- "retroflux-recording",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -3320,7 +3068,6 @@ dependencies = [
 name = "retroflux-video"
 version = "0.2.0"
 dependencies = [
- "ash",
  "bytemuck",
  "encoding_rs",
  "image",
@@ -3332,10 +3079,10 @@ dependencies = [
  "pollster",
  "pp-rs",
  "retroflux-core",
+ "retroflux-frame",
  "retroflux-gpu",
  "retroflux-graphics",
  "tempfile",
- "triple_buffer",
  "wgpu",
 ]
 
@@ -3353,15 +3100,12 @@ dependencies = [
  "retroflux-player",
  "retroflux-pulse",
  "retroflux-sdk",
+ "retroflux-test-host",
  "retroflux-ui",
  "retroflux-video",
  "wgpu",
  "winit",
 ]
-
-[[package]]
-name = "retroflux-worker"
-version = "0.2.0"
 
 [[package]]
 name = "rfd"
@@ -3658,24 +3402,13 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
-]
-
-[[package]]
-name = "sha2"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.2",
- "digest 0.11.3",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]
@@ -3837,12 +3570,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
-name = "stats_alloc"
-version = "0.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c0e04424e733e69714ca1bbb9204c1a57f09f5493439520f9f68c132ad25eec"
-
-[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3961,12 +3688,6 @@ checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
 ]
-
-[[package]]
-name = "text_io"
-version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d8d3ca3b06292094e03841d8995e910712d2a10b5869c8f9725385b29761115"
 
 [[package]]
 name = "thiserror"
@@ -4214,31 +3935,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
-name = "ureq"
-version = "3.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
-dependencies = [
- "base64",
- "log",
- "percent-encoding",
- "ureq-proto",
- "utf8-zero",
-]
-
-[[package]]
-name = "ureq-proto"
-version = "0.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
-dependencies = [
- "base64",
- "http",
- "httparse",
- "log",
-]
-
-[[package]]
 name = "usvg"
 version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4257,12 +3953,6 @@ dependencies = [
  "svgtypes",
  "tiny-skia-path 0.12.0",
 ]
-
-[[package]]
-name = "utf8-zero"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8parse"
@@ -5218,43 +4908,6 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zrip"
-version = "0.8.38"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25d43ca11f6db9a3e1ad73591c20c342aacafbb70b71f76f8fb79a503c0021bc"
-dependencies = [
- "zrip-core",
- "zrip-decode",
- "zrip-encode",
-]
-
-[[package]]
-name = "zrip-core"
-version = "0.14.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8856878f4715c1f7a8ba869fbf4a5769cdd7983e1955bcae44443581d35b309"
-
-[[package]]
-name = "zrip-decode"
-version = "0.8.28"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "276c76ef69db206269cfa373e8b62e4f9daebde8623d12400269f77f4ef98aa0"
-dependencies = [
- "fearless_simd",
- "zrip-core",
-]
-
-[[package]]
-name = "zrip-encode"
-version = "0.10.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2fe7c1465e324b5ccb9f0faffada72c93c2a452c3ac1463d031748146f13898"
-dependencies = [
- "fearless_simd",
- "zrip-core",
-]
 
 [[package]]
 name = "zstd"

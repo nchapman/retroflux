@@ -12,15 +12,15 @@ or paired listening test was involved.
 
 ## Where to reject a rate
 
-[Libretro timing](../crates/retroflux-libretro-sys/libretro.h#L8501-L8513)
+[Libretro timing](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L8501-L8513)
 specifies Hz, not a playback range. RetroArch takes positive input rates,
 [optionally adjusts for display timing](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/retroarch.c#L1374-L1412)
 and [initializes its resampler from output/input](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/audio/audio_driver.c#L772-L807).
 That path has no equivalent range check. It doesn't establish that every
 ratio works on a given backend.
 
-The [loader](../crates/retroflux-libretro/src/loader/environment.rs) uses
-native [AvInfo](../crates/retroflux-core/src/lib.rs) validation and commits
+The [loader](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/environment.rs) uses
+native [AvInfo](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-core/src/lib.rs) validation and commits
 only modes accepted by the host. With otherwise valid 50 fps video, the
 [clock](../crates/retroflux-runtime/src/clock.rs) alone accepted every rate
 below. For simulated output at 32 ms, vary one side at a time, holding the
@@ -41,7 +41,7 @@ uses custom output; like simulated and default output it goes through
 [mode change](../crates/retroflux-audio/src/sound.rs) is not a device failure.
 A separate 7,999 Hz write-time failure test retained the original samples
 and session error. Don't impose the converter's limits on headless capture
-or [Lab's source PCM comparisons](diff.md#measure-replay-audio).
+or [Lab's source PCM comparisons](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/diff.md#measure-replay-audio).
 
 The [converter](../crates/retroflux-audio/src/resample.rs) scales sinc length
 with downsampling. At 192→8 kHz it requests 3,072 taps; 384→8 would request
@@ -54,9 +54,9 @@ steady-state time and memory at the proposed extremes on target hardware.
 
 ## When to suggest skipping video
 
-The [status callback](../crates/retroflux-libretro-sys/libretro.h#L7060-L7073)
+The [status callback](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L7060-L7073)
 asks about **the next frame**. Before `retro_run`, the
-[loader](../crates/retroflux-libretro/src/loader/session.rs) reports integer
+[loader](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/session.rs) reports integer
 occupancy rounded down, but predicts directly from `queued × fps < device Hz`
 while running. No buffer gives `(false, 0, false)`; empty priming gives
 `(true, 0, false)`. RetroArch's [runloop](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L7247-L7286)
@@ -85,16 +85,16 @@ paired callback traces and actual underruns across device request sizes.
 
 ## What a batch return acknowledges
 
-[Libretro](../crates/retroflux-libretro-sys/libretro.h#L9697-L9713) counts
+[Libretro](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L9697-L9713) counts
 processed stereo frames, not channels or audible output. RetroArch's
 [ordinary batch callback](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/audio/audio_driver.c#L900-L957)
 returns the supplied count even when suspended or not flushing. That's not
 an exact equivalent of a missing Rust host.
 
-- With a host, the [loader callback](../crates/retroflux-libretro/src/loader/callbacks.rs)
+- With a host, the [loader callback](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/callbacks.rs)
   forwards up to 512 frames per write and stops on a short write. The worker's
-  discard sink accepts all, including when muted. Native [AudioSink](../crates/retroflux-core/src/audio.rs)
-  also counts consumed pairs; the [SDK export](../crates/retroflux-libretro-export/src/ffi/callbacks.rs)
+  discard sink accepts all, including when muted. Native [AudioSink](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-core/src/audio.rs)
+  also counts consumed pairs; the [SDK export](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-export/src/ffi/callbacks.rs)
   passes back at most the submitted count.
 - Explicit `close(host)` routes teardown to the host. `Drop` cannot borrow
   it and uses `teardown(None)`. On that valid hostless route, batches of
@@ -107,9 +107,10 @@ an exact equivalent of a missing Rust host.
 ## Reproduce
 
 Run the [audio simulations](../crates/retroflux-audio/src/sound/tests.rs)
-and [loader session tests](../crates/retroflux-libretro/src/loader/session.rs):
+and [loader session tests](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/session.rs):
 
 ```sh
 mise exec -- cargo test --release -p retroflux-audio --no-default-features --features simulation --lib
+# In the Retroflux SDK checkout:
 mise exec -- cargo test --release -p retroflux-libretro --lib loader::session::tests
 ```

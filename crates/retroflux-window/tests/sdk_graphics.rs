@@ -8,11 +8,11 @@
 use std::time::Instant;
 
 use retroflux_core::{AudioSink, StereoSample, graphics::Api};
-use retroflux_input::ScriptedInput;
 use retroflux_libretro::{HardwareApi, OffscreenVideo};
 use retroflux_player::Player;
 use retroflux_pulse::Pulse;
 use retroflux_sdk::{Content, NativeSession};
+use retroflux_test_host::ScriptedInput;
 
 struct Silent;
 impl AudioSink for Silent {

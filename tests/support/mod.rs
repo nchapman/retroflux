@@ -1,6 +1,6 @@
-use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
+pub mod sdk;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Per-test files, including saves and traces, are removed even on unwind.
 pub struct TestDir(pub PathBuf);
@@ -48,30 +48,9 @@ pub fn build_cdylib_profile(package: &str, example: Option<&str>, release: bool)
     let key = (package.to_owned(), example.map(str::to_owned), release);
     let build = CORES.lock().unwrap().entry(key).or_default().clone();
     build
-        .get_or_init(|| compile_cdylib(package, example, release))
+        .get_or_init(|| {
+            let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cores");
+            sdk::compile_cdylib(&target, package, example, release)
+        })
         .clone()
-}
-
-fn compile_cdylib(package: &str, example: Option<&str>, release: bool) -> PathBuf {
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cores");
-    let mut build = Command::new(env!("CARGO"));
-    build
-        .args(["build", "--locked", "-p", package, "--target-dir"])
-        .arg(&target);
-    let mut output = if release {
-        build.arg("--release");
-        target.join("release")
-    } else {
-        target.join("debug")
-    };
-    if let Some(example) = example {
-        build.args(["--example", example]);
-        output.push("examples");
-    } else {
-        build.arg("--lib");
-    }
-    let status = build.status().expect("build local core");
-    assert!(status.success(), "could not build {package}");
-    let name = example.unwrap_or(package).replace('-', "_");
-    output.join(format!("{DLL_PREFIX}{name}{DLL_SUFFIX}"))
 }

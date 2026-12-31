@@ -2,23 +2,20 @@
 #[path = "../../../tests/support/mod.rs"]
 mod support;
 
+use retroflux_test_host::{AudioRecorder, AvHistory, FrameRecorder, ScriptedInput};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use retroflux_audio::AudioRecorder;
 use retroflux_core::{
     AudioSink, AvInfo, AvSink, Control, Device, Geometry, Host, InputSource, PixelFormat, Session,
     Step, StereoSample, VideoFrame, VideoSink,
 };
-use retroflux_input::ScriptedInput;
 use retroflux_libretro::{CoreError, Directories, LibretroCore};
-use retroflux_runtime::AvHistory;
-use retroflux_video::FrameRecorder;
 
 fn c_smoke(library: &Path, dir: &Path) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = support::sdk::root();
     let source = root.join("tests/test-core/smoke.c");
     let headers = root.join("crates/retroflux-libretro-sys");
     let binary = dir.join(format!("smoke{}", env::consts::EXE_SUFFIX));

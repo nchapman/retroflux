@@ -40,7 +40,8 @@ for core do add_core "$core"; done
 sh tools/fetch-bundled-cores.sh "macos-$arch" "$stage/bundled"
 for core in "$stage"/bundled/*; do add_core "$core" bundled; done
 
-cargo build --locked --release -p retroflux -p retroflux-pulse-libretro
+cargo build --locked --release -p retroflux
+python3 -B tools/sdk_cargo.py build --locked --release -p retroflux-pulse-libretro
 built=${CARGO_TARGET_DIR:-target}/release
 cp "$built/retroflux" "$contents/MacOS/retroflux"
 cp "$built/libretroflux_pulse_libretro.dylib" "$cores/retroflux_pulse_libretro.dylib"

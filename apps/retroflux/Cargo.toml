@@ -33,11 +33,11 @@ name = "hardware_macos"
 harness = false
 
 [dev-dependencies]
+retroflux-test-host.workspace = true
 retroflux-libretro = { workspace = true, features = ["test-composition"] }
 blake3.workspace = true
-retroflux-audio.workspace = true
 # Compare the Pulse export against the SDK without linking either into the app.
-retroflux-pulse = { path = "../../cores/pulse" }
+retroflux-pulse.workspace = true
 retroflux-compare.workspace = true
 retroflux-sdk.workspace = true
 zip.workspace = true

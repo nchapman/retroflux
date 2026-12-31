@@ -20,7 +20,8 @@ SIZES = ('320x240', '1280x960', '2560x1920')
 
 def artifact(root, dest, package, *args, test=False, library=False):
     action = ['test', '--no-run'] if test else ['build']
-    cmd = ['cargo', *action, '--locked', '--release', '-p', package,
+    driver = [sys.executable, '-B', 'tools/sdk_cargo.py'] if library else ['cargo']
+    cmd = [*driver, *action, '--locked', '--release', '-p', package,
            '--message-format=json-render-diagnostics', '--target-dir', root / 'target', *args]
     lines = subprocess.check_output(cmd, cwd=root, text=True).splitlines()
     paths = []

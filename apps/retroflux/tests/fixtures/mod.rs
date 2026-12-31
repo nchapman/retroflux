@@ -1,3 +1,4 @@
+use crate::support::sdk;
 use std::env::{self, consts::DLL_SUFFIX};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,7 +9,7 @@ pub fn fixture(variant: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(variant);
     std::fs::create_dir_all(&dir).unwrap();
     let destination = dir.join(format!("test core{DLL_SUFFIX}"));
-    let include = app.join("../../crates/retroflux-libretro-sys");
+    let include = sdk::root().join("crates/retroflux-libretro-sys");
     let source = app.join("tests/fixtures/inspection.c");
     let msvc = cfg!(target_env = "msvc");
     let compiler = env::var_os("CC").unwrap_or_else(|| if msvc { "cl" } else { "cc" }.into());

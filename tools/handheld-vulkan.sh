@@ -15,7 +15,7 @@ VK_ICD_FILENAMES="$tmp/missing.json" VK_DRIVER_FILES="$tmp/missing.json" RETROFL
 cp "$out/retroflux-handheld" "$tmp/"
 
 stage() {
-    cargo build --release --locked -p retroflux-pulse-libretro --features "$1"
+    python3 -B tools/sdk_cargo.py build --release --locked -p retroflux-pulse-libretro --features "$1"
     cp "$out/libretroflux_pulse_libretro.so" "$tmp/Cores/retroflux_pulse_libretro.so"
 }
 

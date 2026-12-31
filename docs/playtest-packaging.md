@@ -17,8 +17,9 @@ approval is produced.
 - Start with trusted, complete local worktrees at approved commits. Do not
   derive the expected pins from moving branches during the run. The inputs
   execute native code. Use a trusted, already populated Cargo cache including
-  dev and other-platform dependencies. Missing packages fail offline. Use a
-  private temporary directory outside any checkout or Cargo configuration;
+  the player’s locked SDK Git checkout and dependencies for all workspaces,
+  tests and platforms. Missing packages fail offline. Use a private temporary
+  directory outside any checkout or Cargo configuration;
   allow space for vendoring, extraction and a cold release build. Keep build
   logs local; compiler diagnostics can include paths.
 - Use a clean environment without custom wrappers, profiles, target overrides
@@ -53,11 +54,14 @@ independent product source archives see [desktop bundles](releases.md#offline-de
 Use `--source-only` to stop before compilation, e.g. to retain the archive
 before an expensive rebuild. The builder checks HEAD and Git status (including
 untracked, non-ignored files), then exports commits with `git archive`. It
-never copies worktree directories. In those temporary exports only, the
-ports' Git SDK dependencies become relative paths to the selected frontend
-workspace. No frontend manifest is rewritten. These explicit pins take precedence
-over the original Git edges. Cargo reconciles locks offline; registry packages
-must match a name, version, source and checksum from the input locks. One
+never copies worktree directories. The builder exports the SDK revision
+from the player's lockfile into `retroflux/sdk/` and records `sdk_revision`
+in `SOURCE.json`. Lab and Pulse build from that SDK. In the temporary exports
+only, the ports' Git dependencies become relative paths to the same SDK,
+not to the player crates. Older combined workspaces supply those crates
+from `retroflux/` directly. No frontend manifest is rewritten. Cargo
+reconciles locks offline; registry packages must match a name, version,
+source and checksum from the input locks. One
 `cargo vendor --frozen` covers every selected workspace. The archive includes
 that relative Cargo configuration, adjusted locks and manifests, `SOURCE.json`
 and `REBUILD.txt`. Entries are sorted with normalized ownership, modes and

@@ -28,7 +28,7 @@ frame at a time. The pause menu does not expose this command.
 
 ## Contract and reference
 
-The [libretro header](../crates/retroflux-libretro-sys/libretro.h#L9236-L9241)
+The [libretro header](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L9236-L9241)
 specifies `RETRO_THROTTLE_FRAME_STEPPING` and rate zero for pause and single
 steps. It does not require extra runs to refresh a menu.
 

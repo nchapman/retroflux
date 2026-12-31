@@ -7,7 +7,7 @@ Menus, notifications and host display orientation are independent.
 
 ## Contract and upstream choices
 
-The [libretro header](../crates/retroflux-libretro-sys/libretro.h#L763-L771)
+The [libretro header](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L763-L771)
 specifies a pointer to an unsigned integer, values 0–3 and a success reply.
 Retroflux rejects null, normalizes other integers modulo four and leaves the
 last accepted orientation in place on rejection. The interactive hosts accept
@@ -43,7 +43,7 @@ extents remain in source coordinates; `Geometry::aspect_ratio` is
 the shape on screen. An AV change does not reset rotation. The loader exposes
 the accepted turns through `LibretroSession::rotation()`.
 
-[Rotation](../crates/retroflux-video/src/rotation.rs) owns fitting, pixel
+[Rotation](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-frame/src/rotation.rs) owns fitting, pixel
 mapping and GPU transform selection. The frame channel publishes orientation
 with the image, including changes on a repeat or skipped frame. An option
 visibility callback can update the paused display without a step. A native

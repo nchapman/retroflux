@@ -13,8 +13,8 @@ unbounded retry. See also the [later upstream comparison](clean-room.md#handheld
 
 ## One decision, different operations
 
-[Surface recovery](../crates/retroflux-video/src/surface.rs) takes classified
-results. The [native presenter](../crates/retroflux-libretro/src/loader/vulkan/native.rs),
+[Surface recovery](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-frame/src/surface.rs) takes classified
+results. The [native presenter](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/vulkan/native.rs),
 [SDL/direct panel](../apps/retroflux-handheld/src/vulkan/swapchain.rs) and
 [wgpu window](../crates/retroflux-video/src/presenter.rs) own their handles,
 queue synchronization and recreation. The core and SDK need no WSI callbacks.
@@ -60,7 +60,7 @@ succeeded but submission was rejected, the recovery submission also consumes
 the acquisition signal. Never submit an accepted wait twice. A failed refresh
 keeps the current sync index, so retire its work before returning it to the core.
 
-The [native slot fence](../crates/retroflux-libretro/src/loader/vulkan/readback.rs)
+The [native slot fence](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/vulkan/readback.rs)
 uses `u64::MAX`. It guards command pools, retained images and the next core
 slot, **not** the presentation engine's wait on a finished semaphore. Drain
 the presentation queue before destroying the chain, and the device before
@@ -71,7 +71,7 @@ shutdown indefinitely. Bounding retries does not bound a call that never
 returns. Timing out a helper thread would leave it racing destruction of
 borrowed core, queue and window resources.
 
-`DEVICE_LOST` permits destruction, never reuse. The [context](../crates/retroflux-libretro/src/loader/vulkan/context.rs)
+`DEVICE_LOST` permits destruction, never reuse. The [context](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/vulkan/context.rs)
 invokes negotiated cleanup once before destroying device and instance.
 Negotiation and cleanup run on the session callback route, including cleanup
 after partial initialization. An inconclusive idle error gets one retry, also

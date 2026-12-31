@@ -13,7 +13,6 @@ import tarfile
 import tempfile
 import tomllib
 
-import pgo
 import release_notices
 from package_core import ANDROID_RUSTFLAGS
 
@@ -26,11 +25,18 @@ REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 GIT = re.compile(r"git\+https://github\.com/nchapman/(retroflux(?:-[a-z][a-z0-9]*)?)\.git\?rev=([a-f0-9]{40})#\2")
 PRIVATE_SUFFIXES = {".sav", ".srm", ".rtc", ".prev", ".auto", ".rfr", ".rfm", ".rft", ".gb", ".gbc", ".gba", ".nes", ".sfc",
                     ".smc", ".chd", ".cue", ".iso", ".bin", ".rom", ".zip", ".7z", ".zst", ".pem", ".key"}
-PGO_BUILD = "python3 pgo/pgo.py build"
 HEADER = "crates/retroflux-libretro-sys/libretro.h"
 # These crates omit the repository license from their crates.io packages. Use
 # the commit recorded in the checksummed .cargo_vcs_info.json, never HEAD.
 EXTRA = {
+    **{f"librashader-{part}": (
+        "SnowflakePowered/librashader", "LICENSE.md",
+        "69c15395f33bc9ce8e1d8b6cef42b7e49cdec4c6f5233d4b9cfc4bfa335f97f9",
+    ) for part in ("common", "pack", "preprocess", "presets", "reflect")},
+    **{f"rusty_h264-{part}": (
+        "remade-with-rust/rusty_h264", "LICENSE",
+        "238db9d6a751f2ba7d6e33edf4a6131d95bc80f3d0f6dadb35e4589956108381",
+    ) for part in ("common", "decoder")},
     "chd": ("SnowflakePowered/chd-rs", "LICENSE.md", "5e43cc088d55f3740675ae6cb74f1fb69c62958ff6c3ac043ae649281785e788"),
     "harfrust": ("harfbuzz/harfrust", "LICENSE", "3a7c3f0b887abb7c638faf022d29257418458614c6724b120ceeffb279f9c7d2"),
     "sdl2-sys": ("rust-sdl2/rust-sdl2", "LICENSE", "df7af208e28b219a02bfa6efb733ed70c96b35e13aa09064c3c999919790dd4c"),
@@ -41,7 +47,7 @@ EXTRA = {
 def git(repo, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     return subprocess.check_output(["git", "--no-optional-locks", *args], cwd=repo, timeout=120,
-                                   env=dict(env, GIT_NO_REPLACE_OBJECTS="1"))
+                                   env=dict(env, GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1"))
 
 
 def export(source, root, version, product):
@@ -50,6 +56,23 @@ def export(source, root, version, product):
             or git(source, "rev-parse", f"refs/tags/v{version}^{{commit}}").decode().strip() != revision
             or git(source, "status", "--porcelain", "--ignore-submodules=none", "--untracked-files=normal")):
         raise ValueError(f"expected a clean worktree root at v{version}")
+    archive_tree(source, root, revision, product)
+    return revision
+
+
+def private_input(item):
+    path = Path(item.name.lower())
+    # The frontend's Rust test module shares a name with the user save folder.
+    module = Path("crates/retroflux-frontend/src/playback/worker/saves")
+    if (item.isdir() and path == module) or (item.isfile() and path == module / "tests.rs"):
+        return False
+    return (bool(set(path.parts) & {".cargo", ".gitmodules", ".retroflux", "firmware", "roms", "saves", "states", "recordings"})
+            or path.name.startswith(".env") and path.name != ".env.example"
+            or path.name.endswith(".local.toml")
+            or path.suffix in PRIVATE_SUFFIXES or path.suffix.startswith(".state"))
+
+
+def archive_tree(source, root, revision, product):
     archive = root.parent / "source.tar"
     git(source, "archive", "--format=tar", f"--output={archive}", revision)
     with tarfile.open(archive) as tar:
@@ -59,15 +82,12 @@ def export(source, root, version, product):
                     path.parts[0] in {"private", "cores", ".pi"} or path.name in {"lock.json", "review.json"}
                     or path.suffix in {".dylib", ".dll", ".so", ".gdi", ".cdi", ".vmu", ".vms", ".raw", ".nv", ".nvram", ".fs"}):
                 raise ValueError("unexpected private or generated release input")
-            if (not (item.isfile() or item.isdir()) or path.parts[0] in {"vendor", "target", "notices", "revision", "rebuild.txt", "pgo"}
-                    or set(path.parts) & {".cargo", ".gitmodules", ".retroflux", "firmware", "roms", "saves", "states", "recordings"}
-                    or path.name.startswith(".env") and path.name != ".env.example"
-                    or path.name.endswith(".local.toml")
-                    or path.suffix in PRIVATE_SUFFIXES or path.suffix.startswith(".state")):
+            if (not (item.isfile() or item.isdir()) or private_input(item)
+                    or path.parts[0] in {"vendor", "target", "notices", "revision", "rebuild.txt", "sdk", "source.tar"}):
                 raise ValueError("unexpected private or generated release input")
             tar.extract(item, root, filter="data")
     (root / "REVISION").write_text(revision + "\n", encoding="ascii")
-    return revision
+    archive.unlink()
 
 
 def cargo(root, home, *args):
@@ -77,27 +97,67 @@ def cargo(root, home, *args):
     return subprocess.check_output(["cargo", *args], cwd=root, env=env, timeout=900)
 
 
+def lock_ids(root):
+    packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
+    return {(p["name"], p["version"], p.get("source")) for p in packages}
+
+
+def sdk_source(ids):
+    pins = {source for name, _, source in ids if name == "retroflux-sdk" and source}
+    if len(pins) > 1:
+        raise ValueError("expected one SDK pin")
+    return next(iter(pins), None)
+
+
 def locked(root, product, version):
     manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     if (manifest["workspace"]["package"]["version"] != version
             or manifest.get("package", {}).get("name", "retroflux") != product):
         raise ValueError("unexpected workspace product or version")
-    packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
-    ids = {(p["name"], p["version"], p.get("source")) for p in packages}
-    required = ((product, "retroflux-lab", "retroflux-pulse-libretro") if product == "retroflux"
-                else (product, product + "-libretro"))
+    ids = lock_ids(root)
+    sdk = sdk_source(ids)
+    expected = ("retroflux-sdk",) if product == "retroflux" else ("retroflux", "retroflux-sdk")
+    for name, _, source in ids:
+        if not source or source == REGISTRY:
+            continue
+        pin = GIT.fullmatch(source)
+        if pin and not sdk and product == "retroflux" and pin[1] == name and name in GIT_PRODUCTS[1:]:
+            continue  # Historical monorepo tags with independent pinned cores.
+        if not pin or pin[1] not in expected or source != sdk:
+            raise ValueError(f"unexpected or unpinned dependency: {name}")
+    if sdk == REGISTRY:
+        raise ValueError("expected one SDK pin")
+    if product == "retroflux":
+        required = (product,) if sdk else (product, "retroflux-lab", "retroflux-pulse-libretro")
+    else:
+        if not sdk:
+            raise ValueError("expected one SDK pin")
+        required = (product, product + "-libretro")
     if any((name, version, None) not in ids for name in required):
         raise ValueError("product or version does not match lockfile")
-    for name, _, source in ids:
-        if source and source != REGISTRY:
-            pin = GIT.fullmatch(source)
-            expected = name if product == "retroflux" else "retroflux"
-            if not pin or pin[1] != expected or expected not in GIT_PRODUCTS:
-                raise ValueError(f"unexpected or unpinned dependency: {name}")
-    if product != "retroflux":
-        pins = {source for _, _, source in ids if source and source != REGISTRY}
-        if len(pins) != 1 or not any(name == "retroflux-sdk" and source in pins for name, _, source in ids):
-            raise ValueError("expected one SDK pin")
+    return ids
+
+
+def sdk_checkout(packages, source):
+    pin = GIT.fullmatch(source)
+    matches = [p for p in packages if p["name"] == "retroflux-sdk" and p["source"] == source]
+    if not pin or pin[1] not in ("retroflux", "retroflux-sdk") or len(matches) != 1:
+        raise ValueError("expected a pinned Git SDK")
+    return Path(matches[0]["manifest_path"]).parents[2], pin[2]
+
+
+def export_sdk(repo, revision, root):
+    # Lab embeds files outside its crate. Export the workspace, not just Cargo's
+    # vendored player dependencies, and retain its independent lock and version.
+    root.mkdir()
+    archive_tree(repo, root, revision, "retroflux-sdk")
+    if not (root / "LICENSE").read_bytes().strip():
+        raise ValueError("missing SDK license")
+    ids = lock_ids(root)
+    version = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+    if (any(source not in (None, REGISTRY) for _, _, source in ids)
+            or any((name, version, None) not in ids for name in ("retroflux-lab", "retroflux-pulse-libretro"))):
+        raise ValueError("unexpected SDK workspace lock")
     return ids
 
 
@@ -132,15 +192,15 @@ def notices(root, packages):
         if not path.is_relative_to(root / "vendor") or not license_id:
             raise ValueError(f"missing vendored source or license for {name}")
         verify_crate(path)
-        if any(p.name.upper().startswith(("LICENSE", "UNLICENSE", "COPYING")) for p in path.iterdir()):
+        if any(p.name.upper().startswith(("LICENSE", "LICENCE", "UNLICENSE", "COPYING")) for p in path.iterdir()):
             notice = f"vendor/{path.name}"
-        elif package["source"].startswith("git+https://github.com/nchapman/retroflux.git?"):
+        elif (pin := GIT.fullmatch(package["source"])) and pin[1] in ("retroflux", "retroflux-sdk"):
             notice = "notices/retroflux/LICENSE"
-        elif (name == "stats_alloc" and package["source"] == REGISTRY
-              and package["version"] == "0.1.10" and license_id == "MIT"):
+        elif (package["source"] == REGISTRY and license_id == "MIT"
+              and (name, package.get("version")) in {("stats_alloc", "0.1.10"), ("vec_extract_if_polyfill", "0.1.0")}):
             # Neither the crate nor its upstream revision includes a license file.
-            notice = "notices/LICENSE-stats_alloc"
-            (root / notice).write_bytes(Path(__file__).with_name("LICENSE-stats_alloc").read_bytes())
+            notice = f"notices/LICENSE-{name}"
+            (root / notice).write_bytes(Path(__file__).with_name(f"LICENSE-{name}").read_bytes())
         elif name in EXTRA:
             repo, filename, digest = EXTRA[name]
             revision = json.loads((path / ".cargo_vcs_info.json").read_bytes())["git"]["sha1"]
@@ -169,54 +229,51 @@ def vendor(source, root, product, version, revision):
         raise ValueError("unexpected ancestor Cargo config")
     home = root.parent / "cargo"
     metadata = ("metadata", "--format-version=1", "--all-features")
-    if product == "retroflux":
-        repo, header = source, root / HEADER
-    else:
-        # Cargo packages individual SDK crates, omitting the workspace license.
-        # Locate its exact Git checkout before activating source replacement.
+    workspaces = [(root, ids)]
+    sync = []
+    sdk = sdk_source(ids)
+    if sdk:
         packages = json.loads(cargo(root, home, *metadata, "--locked"))["packages"]
-        sdk = next(p for p in packages if p["name"] == "retroflux-sdk")
-        pin = GIT.fullmatch(sdk["source"] or "")
-        if not pin or pin[1] != "retroflux":
-            raise ValueError("expected a pinned Git SDK")
-        revision = pin[2]
-        repo = Path(sdk["manifest_path"]).parents[2]
+        repo, revision = sdk_checkout(packages, sdk)
         header = root / "vendor/retroflux-libretro-sys/libretro.h"
-    config = cargo(root, home, "vendor", "--locked", "vendor")
+        if product == "retroflux":
+            workspaces.append((root / "sdk", export_sdk(repo, revision, root / "sdk")))
+            sync = ["--sync", "sdk/Cargo.toml"]
+    else:
+        repo, header = source, root / HEADER
+    config = cargo(root, home, "vendor", "--locked", *sync, "vendor")
     (root / ".cargo").mkdir()
     (root / ".cargo/config.toml").write_bytes(config)
-    packages = json.loads(cargo(root, root.parent / "empty", *metadata, "--frozen"))["packages"]
-    if {(p["name"], p["version"], p["source"]) for p in packages} != ids:
-        raise ValueError("offline resolution differs from Cargo.lock")
+    inventory = {}
+    for workspace, expected in workspaces:
+        packages = json.loads(cargo(workspace, root.parent / "empty", *metadata, "--frozen"))["packages"]
+        actual = {(p["name"], p["version"], p["source"]): p for p in packages}
+        if actual.keys() != expected:
+            raise ValueError("offline resolution differs from Cargo.lock")
+        inventory.update(actual)
     if header.read_bytes() != git(repo, "show", f"{revision}:{HEADER}"):
         raise ValueError("libretro.h differs from pinned source")
     sdk = root / "notices/retroflux"
     sdk.mkdir(parents=True)
     (sdk / "LICENSE").write_bytes(git(repo, "show", f"{revision}:LICENSE"))
-    notices(root, packages)
+    notices(root, inventory.values())
 
 
-def rebuild(product, profiled=False):
+def rebuild(product, *, split=False):
     intro = """From this directory with Rust 1.99.0 and a native C/C++ toolchain installed.
 Use a clean Cargo environment. No network or Git checkout is needed.
 The public commit is in REVISION; see notices/DEPENDENCIES.txt and vendor/ for terms.
 
 """
     if product == "retroflux":
-        return intro + """Desktop (Linux also requires pkg-config, ALSA and libudev development files):
-cargo build --frozen --release -p retroflux -p retroflux-lab -p retroflux-pulse-libretro
+        intro += "Desktop (Linux also requires pkg-config, ALSA and libudev development files):\n"
+        if split:
+            return intro + """Lab and Pulse use the SDK commit in sdk/REVISION.
+cargo build --frozen --release -p retroflux
+cargo build --frozen --release --manifest-path sdk/Cargo.toml --target-dir target -p retroflux-lab -p retroflux-pulse-libretro
 """
+        return intro + "cargo build --frozen --release -p retroflux -p retroflux-lab -p retroflux-pulse-libretro\n"
     build = f"cargo build --frozen --release --lib -p {product}-libretro"
-    if profiled:
-        # The recipe's build tool goes with the source that needs it.
-        build = PGO_BUILD
-        intro += """Use Python 3.12+ for the commands below. Each prints the library path.
-Targets use libretro/pgo-<target>.txt.gz if present, otherwise libretro/pgo.txt.gz.
-x86_64-unknown-linux-gnu accepts only the shared libretro/pgo.txt.gz.
-Profiled builds need `rustup component add llvm-tools`. Targets without either
-profile use the ordinary release build.
-
-"""
     return intro + f"""Desktop:
 {build}
 
@@ -240,21 +297,18 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="{ANDROID_RUSTFLAGS}"
 """
 
 
-def pgo_enabled(root, product, use_pgo):
-    if not use_pgo or product == "retroflux":
-        return False
-    if not pgo.profiled(root):
-        raise ValueError("--pgo requested but no play profile found in libretro/")
-    return True
+def add_instructions(root, product):
+    instructions = rebuild(product, split=(root / "sdk").is_dir())
+    (root / "REBUILD.txt").write_text(instructions, encoding="utf-8")
 
 
-def add_instructions(root, product, use_pgo=False):
-    profiled = pgo_enabled(root, product, use_pgo)
-    if profiled:
-        (root / "pgo").mkdir()
-        for tool in ("pgo.py", "rust_symbols.py"):
-            (root / "pgo" / tool).write_bytes(Path(__file__).with_name(tool).read_bytes())
-    (root / "REBUILD.txt").write_text(rebuild(product, profiled), encoding="utf-8")
+def source_scan(path, data):
+    # The macOS launcher tests home abbreviation using this literal. Suppress
+    # only the assertion for the generic path scan, never an actual local root.
+    if path.parts[-5:] == ("apps", "retroflux", "src", "launcher", "installation.rs"):
+        fixture = b'assert_eq!(show("/Users/' + b'me/Retroflux"), "~/Retroflux");'
+        return data.replace(fixture, b"")
+    return data
 
 
 def pack(root, archive, source):
@@ -278,7 +332,8 @@ def pack(root, archive, source):
                     wasmtime = b"/home/" + b"runner/.wasmtime/bin/wasmtime"
                     scan = re.sub(re.escape(wasmtime) + rb'(?=[\s"]|$)', b"", data)
                 if (any(key in scan for key in forbidden)
-                        or not path.is_relative_to(root / "vendor") and re.search(rb"/(Users|home)/[^/\s]+/", data)):
+                        or not path.is_relative_to(root / "vendor")
+                        and re.search(rb"/(Users|home)/[^/\s]+/", source_scan(path, data))):
                     raise ValueError("private path in source archive")
                 info = tarfile.TarInfo(path.relative_to(root.parent).as_posix())
                 info.size = len(data)
@@ -286,7 +341,7 @@ def pack(root, archive, source):
                 tar.addfile(info, io.BytesIO(data))
 
 
-def build(source, output, product, version, use_pgo=False):
+def build(source, output, product, version):
     if product not in PRODUCTS or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
         raise ValueError("expected a known product and stable version")
     if not all(p.is_absolute() and p.is_dir() for p in (source, output)):
@@ -302,8 +357,8 @@ def build(source, output, product, version, use_pgo=False):
         required = release_notices.required(root, product)
         if not all((root / file).read_bytes().strip() for file in required):
             raise ValueError("missing product notice")
-        add_instructions(root, product, use_pgo)
         vendor(source, root, product, version, revision)
+        add_instructions(root, product)
         release_notices.collect(root, product)
         with tempfile.TemporaryDirectory(dir=output) as staging:
             candidate = Path(staging) / archive.name
@@ -316,9 +371,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--product", choices=PRODUCTS, required=True)
+    parser.add_argument("--product", choices=("retroflux",), required=True)
     parser.add_argument("--version", required=True)
-    parser.add_argument("--pgo", dest="use_pgo", action="store_true", help="package core play-profile rebuild tools")
     try:
         print(build(**vars(parser.parse_args())))
     except (OSError, ValueError, subprocess.SubprocessError) as error:

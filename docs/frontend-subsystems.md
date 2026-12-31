@@ -6,7 +6,7 @@ and slot order. Supply one `--component` per slot instead of positional content.
 Use `-` for an omitted optional slot, including at the end. For a file literally
 named `-`, use `./-`.
 
-For example, the [diagnostic core](../tests/test-core/src/subsystem.rs) declares
+For example, the [diagnostic core](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core/src/subsystem.rs) declares
 `link` with a cartridge, an optional adapter and a second cartridge:
 
 ```sh
@@ -22,9 +22,9 @@ game. Use playlists and disc control, not subsystems, for multi-disc games.
 
 ## Contract and ownership
 
-The [libretro header](../crates/retroflux-libretro-sys/libretro.h#L1423-L1476)
+The [libretro header](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L1423-L1476)
 requires registration during `retro_set_environment`. The loader copies the
-[descriptors](../crates/retroflux-libretro-sys/libretro.h#L5701-L5813), including
+[descriptors](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L5701-L5813), including
 strings and per-ROM memory. A malformed replacement leaves the last valid
 table intact. Retroflux accepts up to 20 subsystems, each with 1–10 ROM slots
 and up to 32 memory descriptors per slot. Identifiers use `a`–`z`; identifiers
@@ -36,7 +36,7 @@ memory ID: the memory exports take only an ID, not a slot number.
 Each slot uses its own extensions, archive policy and full-path requirement.
 Content overrides apply to the selected extension, including an extracted
 member. The first matching override wins. Both the ordinary descriptor array
-passed to `retro_load_game_special` and the [extended array](../crates/retroflux-libretro-sys/libretro.h#L2297-L2314)
+passed to `retro_load_game_special` and the [extended array](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L2297-L2314)
 returned by `GET_GAME_INFO_EXT` preserve slot order and zero out absent slots.
 The first ROM's special status for categorization does **not** shorten either
 array. The session owns buffers and temporary extractions through deinit.
@@ -45,7 +45,7 @@ array. The session owns buffers and temporary extractions through deinit.
 the selected one. Use `component_readers` for identity, not `content_reader`.
 `subsystem_memory` lists only present slots. The session checks declarations
 before querying, reading or restoring a region. This is host support for
-third-party libretro cores. [SDK cores and their exports](sdk-subsystems.md)
+third-party libretro cores. [SDK cores and their exports](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/sdk-subsystems.md)
 can publish and load these modes. Library launch, handheld and Android hosts
 and Lab workloads do not select them. `info` remains a metadata query, not a registration pass.
 
@@ -62,7 +62,7 @@ compatibility still checks version and platform. Ordinary saves are unchanged.
 Only declared, nonempty regions are restored before stepping, including any
 explicitly declared save RAM or RTC IDs. Registration rejects other IDs below
 `0x100`, including system and video RAM. Custom IDs at or above `0x100` are
-normal for subsystems. As with standard saves, the [unsafe loader contract](../crates/retroflux-libretro/src/loader.rs)
+normal for subsystems. As with standard saves, the [unsafe loader contract](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader.rs)
 requires trusted cores to provide exclusively writable storage for every
 declared save region during restore. Neither a numeric ID nor a non-null
 pointer proves writability. Don't load cores that violate this contract.

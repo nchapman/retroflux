@@ -1,4 +1,7 @@
 mod fixtures;
+#[allow(dead_code)]
+#[path = "../../../tests/support/mod.rs"]
+mod support;
 
 use std::env;
 use std::path::Path;

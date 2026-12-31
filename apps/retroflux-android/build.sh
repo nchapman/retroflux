@@ -22,7 +22,8 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS='-C link-arg=-Wl,-z,max-page
 
 if [ "${1:-}" = check ]; then
     [ "$#" -eq 1 ] || { echo 'Usage: build.sh check' >&2; exit 1; }
-    exec cargo clippy --locked --target "$target" --release -p retroflux-android \
+    cargo clippy --locked --target "$target" --release -p retroflux-android -- -D warnings
+    exec python3 -B tools/sdk_cargo.py clippy --locked --target "$target" --release \
         -p retroflux-pulse-libretro -- -D warnings
 fi
 
@@ -63,7 +64,8 @@ for core do add_core "$core"; done
 sh tools/fetch-bundled-cores.sh android-arm64 "$stage/bundled"
 for core in "$stage"/bundled/*; do add_core "$core" bundled; done
 
-cargo build --locked --release --target "$target" -p retroflux-android -p retroflux-pulse-libretro
+cargo build --locked --release --target "$target" -p retroflux-android
+python3 -B tools/sdk_cargo.py build --locked --release --target "$target" -p retroflux-pulse-libretro
 for lib in libretroflux_android.so libretroflux_pulse_libretro.so; do
     "$bin/llvm-strip" -o "$libs/$lib" "${CARGO_TARGET_DIR:-target}/$target/release/$lib"
 done

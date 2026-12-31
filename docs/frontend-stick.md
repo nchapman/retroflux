@@ -23,7 +23,7 @@ query order, both sticks, multiple ports, force, digital overlap and release.
 
 RetroArch [maps a port to a driver](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/input/input_driver.c#L4568-L4588).
 Retroflux only advertises the interface for a capable AV sink. The
-[loader tests](../crates/retroflux-libretro/src/loader/input.rs) distinguish
+[loader tests](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/input.rs) distinguish
 synchronous sink acceptance from worker requests, which cannot promise
 physical delivery. Both paths respect a known user limit. The
 [gamepad adapter](../crates/retroflux-input/src/gamepads.rs) checks connected

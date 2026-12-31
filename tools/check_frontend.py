@@ -22,7 +22,7 @@ def check(packages):
         name = package["name"]
         deps = {d["name"] for d in package["dependencies"] if d["kind"] != "dev"}
         manifest = Path(package["manifest_path"])
-        if manifest.is_relative_to(ROOT / "apps") and name not in HOSTS | {"retroflux-lab"}:
+        if manifest.is_relative_to(ROOT / "apps") and name not in HOSTS:
             violations.append(
                 f"{name}: classify new app; interactive hosts must join the "
                 "frontend application and resolver behavior matrices"
@@ -31,7 +31,7 @@ def check(packages):
             violations.append(f"{name} must host {FRONTEND}")
         # Host binaries can use platform bindings and shared mechanisms directly.
         # Don't let a reusable package acquire application or host dependencies.
-        forbidden = deps & HOSTS
+        forbidden = deps & (HOSTS | {"retroflux-test-host"})
         if name not in HOSTS and manifest.is_relative_to(ROOT / "crates"):
             forbidden |= deps & {FRONTEND}
         if name not in {LOADER, EXPORTER}:

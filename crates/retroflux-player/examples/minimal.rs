@@ -1,8 +1,7 @@
 //! Drive Pulse for one second of emulated time, without sleeping or opening devices.
+use retroflux_test_host::{AudioRecorder, ScriptedInput};
 use std::time::Instant;
 
-use retroflux_audio::AudioRecorder;
-use retroflux_input::ScriptedInput;
 use retroflux_player::Player;
 use retroflux_pulse::Pulse;
 use retroflux_sdk::{Content, CoreError, NativeSession};

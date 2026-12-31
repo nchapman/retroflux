@@ -49,10 +49,10 @@ fn switch_cores_and_restart_after_rejection_shutdown_and_drop() {
 
     let run = |turn: u8| {
         let mut host = Host {
-            video: &mut retroflux_video::FrameRecorder::default(),
-            audio: &mut retroflux_audio::AudioRecorder::default(),
-            input: &mut retroflux_input::ScriptedInput::default(),
-            av: &mut retroflux_runtime::AvHistory::default(),
+            video: &mut retroflux_test_host::FrameRecorder::default(),
+            audio: &mut retroflux_test_host::AudioRecorder::default(),
+            input: &mut retroflux_test_host::ScriptedInput::default(),
+            av: &mut retroflux_test_host::AvHistory::default(),
         };
         let dirs = || Directories {
             system: root.join("system"),

@@ -83,7 +83,7 @@ mkdir -p "$out/linker"
 ln -sf "$(rustc --print target-libdir)/../bin/rust-lld" "$out/linker/ld"
 set -- "$@" -- -C "link-arg=-B$PWD/$out/linker" -C strip=symbols
 if [ "$mode" != audio ]; then
-    cargo rustc --locked --release --target "$target" --target-dir "$out/cargo" \
+    python3 -B tools/sdk_cargo.py rustc --locked --release --target "$target" --target-dir "$PWD/$out/cargo" \
         -p retroflux-pulse-libretro --features gles,vulkan --lib -- -C "link-arg=-B$PWD/$out/linker" -C strip=symbols
     sh tools/handheld-cores.sh "$out" "$out/cargo/$target/release/libretroflux_pulse_libretro.so"
 fi

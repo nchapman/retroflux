@@ -1,5 +1,5 @@
 use super::{Geometry, Scale, SoftwareVideo, SourcePixel, Viewport};
-use crate::{Rotation, software::Image};
+use crate::{Rotation, SoftwareImage as Image};
 
 /// Cached sampling grid and RGB565 scanlines. Never retains a game's pixels
 /// for use on a subsequent draw; repeats redraw from the retained source.

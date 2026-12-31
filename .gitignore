@@ -2,14 +2,12 @@
 *.rft
 *.rfm
 *.rfr
-!/regressions/*/recordings/*.rfr
 .retroflux/
 /.pi/
 .DS_Store
 /mise.local.toml
 .env
 .env.*
-!.env.example
 
 # Private Lab decision journals and screenshots
 *.rfdecisions/

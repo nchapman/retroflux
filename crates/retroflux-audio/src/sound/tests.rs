@@ -2,7 +2,7 @@ use retroflux_core::{Control, Geometry, InputSource, VideoFrame, VideoSink};
 use retroflux_runtime::PlaybackClock;
 
 use super::*;
-use crate::AudioRecorder;
+use retroflux_test_host::AudioRecorder;
 
 struct Unused;
 
@@ -448,7 +448,7 @@ fn audio_rate_tracking_preserves_host_notifications() {
 #[test]
 fn audio_rate_tracking_forwards_rumble_to_the_host() {
     use retroflux_core::RumbleMotor;
-    let mut history = retroflux_runtime::AvHistory::with_rumble();
+    let mut history = retroflux_test_host::AvHistory::with_rumble();
     let mut modes = Modes {
         rate: &Cell::new(48000.0),
         clock: &mut history,

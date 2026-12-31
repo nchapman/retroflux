@@ -10,11 +10,12 @@ applications. Neither side swaps, presents to a panel or plays audio.
 ## Repeat the workload
 
 Build only the trusted [contentless fixture](../tools/software-bench.c). On
-Linux with SDL2, EGL, GLES and the handheld build dependencies:
+Linux with SDL2, EGL, GLES, the handheld build dependencies and the
+[SDK checkout](https://github.com/nchapman/retroflux-sdk) alongside this one:
 
 ```sh
 for w in 320 640; do
-    cc -std=c11 -O2 -fPIC -shared -Icrates/retroflux-libretro-sys \
+    cc -std=c11 -O2 -fPIC -shared -I../retroflux-sdk/crates/retroflux-libretro-sys \
         -DWIDTH=$w -DHEIGHT=$((w * 3 / 4)) tools/software-bench.c -o sw$w.so
 done
 export EGL_PLATFORM=surfaceless SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy

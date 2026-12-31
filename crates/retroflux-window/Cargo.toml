@@ -13,11 +13,12 @@ sdk-graphics = ["retroflux-pulse/gl", "retroflux-pulse/vulkan", "retroflux-libre
 winit.workspace = true
 
 [dev-dependencies]
+retroflux-test-host.workspace = true
 retroflux-libretro.workspace = true
 retroflux-core.workspace = true
 retroflux-input.workspace = true
 retroflux-player.workspace = true
-retroflux-pulse = { path = "../../cores/pulse" }
+retroflux-pulse.workspace = true
 retroflux-sdk.workspace = true
 retroflux-library.workspace = true
 retroflux-ui = { workspace = true, features = ["gpu"] }

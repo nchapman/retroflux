@@ -60,6 +60,22 @@ class PlaytestTests(unittest.TestCase):
                 package.unpack(archive, self.root / "dest", checkout=True)
         self.assertFalse((self.root / "escape").exists())
 
+    def test_save_module_source_is_not_player_save_data(self):
+        folder = "crates/retroflux-frontend/src/playback/worker/saves"
+        archive = self.root / "tree.tar"
+        for name in ("tests.rs", "private", "save.srm"):
+            with tarfile.open(archive, "w") as tar:
+                item = tarfile.TarInfo(folder)
+                item.type = tarfile.DIRTYPE
+                tar.addfile(item)
+                tar.addfile(tarfile.TarInfo(f"{folder}/{name}"), io.BytesIO())
+            if name == "tests.rs":
+                package.unpack(archive, self.root / "dest", checkout=True)
+                self.assertTrue((self.root / "dest" / folder / name).is_file())
+            else:
+                with self.assertRaisesRegex(ValueError, "private"):
+                    package.unpack(archive, self.root / "dest", checkout=True)
+
     def test_normalized_archive_and_private_path_guard(self):
         archives = []
         for i, order in enumerate(("ab", "ba")):
@@ -89,6 +105,12 @@ class PlaytestTests(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [archive])
 
     def test_mac_staging_with_separate_libretro_cores(self):
+        self.mac_staging(split=False)
+
+    def test_mac_staging_with_locked_sdk(self):
+        self.mac_staging(split=True)
+
+    def mac_staging(self, split):
         source = self.root / "source"
         names = package.PROJECTS
         versions = dict.fromkeys(names, "0.1.0")
@@ -100,10 +122,17 @@ class PlaytestTests(unittest.TestCase):
             (src / "LICENSE").write_bytes(b"license")
         (source / "vendor/sample").mkdir(parents=True)
         (source / "vendor/sample/NOTICE").write_bytes(b"sample")
-        (source / "SOURCE.json").write_text(json.dumps({
-            "rust": package.RUST, "version": package.VERSION, "commits": dict.fromkeys(names, "1" * 40),
-            "layout": "libretro", "workspace_versions": versions,
-        }))
+        (source / "vendor/sample/LICENCE.md").write_bytes(b"MPL")
+        record = {"rust": package.RUST, "version": package.VERSION, "commits": dict.fromkeys(names, "1" * 40),
+                  "layout": "libretro", "workspace_versions": versions}
+        if split:
+            sdk = source / "retroflux/sdk"
+            sdk.mkdir()
+            (sdk / "Cargo.toml").write_text('[workspace.package]\nversion="0.3.0"')
+            (sdk / "LICENSE").write_bytes(b"SDK license")
+            record["sdk_revision"] = "a" * 40
+            (sdk / "REVISION").write_text(record["sdk_revision"])
+        (source / "SOURCE.json").write_text(json.dumps(record))
         archive = self.root / "src.tar.gz"
         package.pack(source, archive, set())
         out = self.root / "stage"
@@ -118,9 +147,13 @@ class PlaytestTests(unittest.TestCase):
                 self.assertEqual(list(Path(env["CARGO_HOME"]).iterdir()), [])
                 release = Path(env["CARGO_TARGET_DIR"]) / host / "release"
                 release.mkdir(parents=True, exist_ok=True)
-                if "--lib" not in args:
+                if args[1] == "build" and "--lib" not in args:
+                    self.assertIn("--frozen", args)
+                    if split:
+                        self.assertEqual(kwargs["cwd"].name, "sdk" if "retroflux-lab" in args else "retroflux")
                     for exe in ["retroflux", "retroflux-lab"]:
-                        (release / exe).write_bytes(b"app")
+                        if exe in args:
+                            (release / exe).write_bytes(b"app")
                 if args[1] == "build":
                     stem = args[-1].replace("-", "_")
                     header = bytes.fromhex("cffaedfe 0c000001 00000000 06000000") + bytes(16)
@@ -162,11 +195,76 @@ savestate_features = "basic"
                          {f"retroflux_{n}_libretro.dylib" for n in ("pulse", *names[1:])} |
                          {f"retroflux_{n}_libretro.info" for n in names[1:]})
         self.assertEqual((desktop / "notices/vendor/sample/NOTICE").read_bytes(), b"sample")
+        self.assertEqual((desktop / "notices/vendor/sample/LICENCE.md").read_bytes(), b"MPL")
         record = json.loads((desktop / "BUILD.json").read_bytes())
+        if split:
+            self.assertEqual(record["sdk_revision"], "a" * 40)
+            self.assertEqual((desktop / "notices/retroflux/sdk/LICENSE").read_bytes(), b"SDK license")
         self.assertEqual(record["source_sha256"], package.digest(archive))
         self.assertEqual((stage / "SHA256SUMS").read_bytes(), package.sums({
             p.relative_to(stage).as_posix(): package.digest(p) for p in stage.rglob("*")
             if p.is_file() and p.name != "SHA256SUMS"}))
+
+    def test_private_vendor_exports_the_player_pin_and_syncs_both_workspaces_offline(self):
+        root = self.root
+        player = root / "retroflux"
+        core = root / "gb"
+        player.mkdir()
+        core.mkdir()
+        rev = "a" * 40
+        source = f"git+https://github.com/nchapman/retroflux-sdk.git?rev={rev}#{rev}"
+        (player / "Cargo.toml").write_text(f'[workspace.package]\nversion="{package.VERSION}"')
+        lock = (f'[[package]]\nname="retroflux"\nversion="{package.VERSION}"\n'
+                f'[[package]]\nname="retroflux-sdk"\nversion="1.0.0"\nsource="{source}"\n')
+        (player / "Cargo.lock").write_text(lock)
+        (core / "Cargo.lock").write_text('[[package]]\nname="gb"\nversion="0.1.0"\n')
+        (core / "Cargo.toml").write_text('retroflux-sdk = { git = "https://github.com/nchapman/retroflux.git", '
+                                         f'rev = "{"b" * 40}" }}\n')
+        checkout = root / "cache"
+        sdk_lock = ''.join(f'[[package]]\nname="{name}"\nversion="1.0.0"\n'
+                           for name in ("retroflux-lab", "retroflux-pulse-libretro"))
+
+        def command(args, **kwargs):
+            if args[0] == "git":
+                self.assertEqual(kwargs["cwd"], checkout)
+                self.assertEqual(args[-1], rev)
+                with tarfile.open(args[-2].removeprefix("--output="), "w") as tar:
+                    for name, text in (("Cargo.toml", '[workspace.package]\nversion="1.0.0"'), ("Cargo.lock", sdk_lock),
+                                       (package.release_source.HEADER, "header"), ("LICENSE", "license")):
+                        item = tarfile.TarInfo(name)
+                        item.size = len(text)
+                        tar.addfile(item, io.BytesIO(text.encode()))
+                return b""
+            self.assertIn("--frozen", args)
+            if args[1] == "metadata":
+                manifest = checkout / "crates/retroflux-sdk/Cargo.toml"
+                return json.dumps({"packages": [{"name": "retroflux-sdk", "manifest_path": str(manifest), "source": source}]})
+            self.assertEqual(args[1], "vendor")
+            self.assertIn("retroflux/sdk/Cargo.toml", args)
+            self.assertIn("gb/Cargo.toml", args)
+            header = root / "vendor/retroflux-libretro-sys/libretro.h"
+            header.parent.mkdir(parents=True)
+            header.write_bytes(b"header")
+            return b"config"
+
+        with patch.object(subprocess, "check_output", side_effect=command), patch.object(subprocess, "run") as metadata:
+            self.assertEqual(package.vendor(root, ["retroflux", "gb"]), rev)
+            self.assertIn("--offline", metadata.call_args.args[0])
+        self.assertEqual((player / "Cargo.lock").read_text(), lock)
+        self.assertEqual((player / "sdk/REVISION").read_text().strip(), rev)
+        self.assertIn("../retroflux/sdk/crates/retroflux-sdk", (core / "Cargo.toml").read_text())
+
+    def test_split_sdk_redirect_preserves_dependency_flags_for_both_origins(self):
+        manifest = self.root / "Cargo.toml"
+        for repo in ("retroflux", "retroflux-sdk"):
+            manifest.write_text(f'retroflux-sdk = {{ git = "https://github.com/nchapman/{repo}.git", '
+                                f'rev = "{"a" * 40}", default-features = false, features = ["inspection"] }}\n')
+            package.redirect(manifest, "gb", "retroflux/sdk")
+            self.assertEqual(manifest.read_text(), 'retroflux-sdk = { path = "../retroflux/sdk/crates/retroflux-sdk", '
+                             'default-features = false, features = ["inspection"] }\n')
+        manifest.write_text('retroflux-sdk = { git = "https://example.com/other" }')
+        with self.assertRaisesRegex(ValueError, "unsupported Git"):
+            package.redirect(manifest, "gb", "retroflux/sdk")
 
     def test_sibling_overrides_and_frozen_build_after_relocation(self):
         root = self.root / "synthetic trees"

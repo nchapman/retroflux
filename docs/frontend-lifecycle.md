@@ -39,29 +39,29 @@ SDL 1.2 still polls physical input within 8 ms. No power measurement or
 physical controller, display or Android run is implied.
 
 [RetroArch checks active drivers and suspension](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3110-L3147).
-The [ABI flags](../crates/retroflux-libretro-sys/libretro.h#L5062-L5099)
+The [ABI flags](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L5062-L5099)
 request source output, not proof of a live device. Headless counters still
 consume pictures and samples; muted playback routes samples to the accepting
 [discard sink](../crates/retroflux-frontend/src/playback/worker.rs). The
-[environment test](../crates/retroflux-libretro/src/loader/environment.rs)
+[environment test](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/environment.rs)
 checks the null probe and exactly video plus audio for unblocked and normal
 pacing with and without a target rate. Mute is downstream of this query.
 
 ## Discs and identity
 
-The [diagnostic core](../tests/test-core/src/observe.rs) serializes its selected
+The [diagnostic core](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core/src/observe.rs) serializes its selected
 image. A [paused worker test](../crates/retroflux-frontend/tests/playback.rs)
 selects index 1, saves, selects 0, loads and resets. The old menu reported 0
 on load and, once load was fixed, 1 on reset. Both operations now refresh the
 snapshot from the core immediately, without resuming. Automatic resume already
-restores before the initial snapshot. [Loader tests](../crates/retroflux-libretro/src/loader/disc/tests.rs)
+restores before the initial snapshot. [Loader tests](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/disc/tests.rs)
 cover both callback tables: even a successful selection that reports another
 valid image now triggers a best-effort rollback before closing the tray.
 
 This does **not** persist a separate initial index. A core that omits the drive
 from serialized state cannot rely on restoration. RetroArch optionally
 [sets an index before content load and verifies it afterwards](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L4800-L4819).
-That needs [index and path validation](../crates/retroflux-libretro-sys/libretro.h#L7386-L7422),
+That needs [index and path validation](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L7386-L7422),
 not an unchecked post-load swap. See the [SDK and exporter limits](compatibility.md#standard-disk-control-for-psx).
 
 [Game preferences](../crates/retroflux-frontend/src/settings/preferences.rs)

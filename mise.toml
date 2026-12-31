@@ -2,7 +2,10 @@
 rust = { version = "1.99.0", components = ["rustfmt", "clippy", "llvm-tools"] }
 
 [tasks.build]
-run = "cargo build --locked --workspace"
+run = [
+    "cargo build --locked --workspace",
+    "python3 -B tools/sdk_cargo.py build --locked -p retroflux-test-core -p retroflux-pulse-libretro",
+]
 
 [tasks.test]
 run = "cargo test --locked --workspace"
@@ -22,50 +25,8 @@ run = [
     "python3 -B tools/check_docs.py",
 ]
 
-[tasks."dsp:check"]
-description = "Check DSP arithmetic, queue contracts and steady-state allocations"
-run = [
-    "python3 -B -m unittest tools.test_dsp_gate",
-    "cargo test --locked --release -p retroflux-dsp",
-    "cargo run --locked --release -p retroflux-dsp --example dsp_bench",
-]
-
-[tasks."dsp:bench"]
-description = "Compare trusted DSP sources with the current release workloads"
-run = "python3 -B -m tools.dsp_gate"
-
-[tasks."cpu:check"]
-description = "Check CPU semantics, gate tooling and ROM-free release code generation"
-run = [
-    "python3 -B -m unittest discover -s tools/cpu_gate -t .",
-    "cargo test --locked --release --all-features -p retroflux-cpu -p retroflux-cpu-macros",
-    "cargo test --locked --release -p retroflux-cpu --example cpu_bench",
-    "cargo build --locked --release -p retroflux-cpu --example cpu_bench",
-    "python3 -B -m tools.cpu_gate.smoke target/release/examples/cpu_bench",
-]
-
-[tasks."recompiler:check"]
-description = "Compare generated code with an interpreter on random programs"
-run = [
-    "python3 -B -m unittest discover -s tools/recompiler_gate -t .",
-    "cargo test --locked --release -p retroflux-recompiler",
-    "cargo test --locked --release -p retroflux-recompiler --example recompiler_bench",
-]
-
-[tasks."recompiler:bench"]
-description = "Count the host instructions that a recompiler change costs, without games"
-run = "python3 -B -m tools.recompiler_gate"
-
-[tasks."cpu:bench"]
-description = "Compare trusted CPU toolkit revisions in isolated release builds"
-run = "python3 -B -m tools.cpu_gate bench"
-
-[tasks."cpu:verify"]
-description = "Check all repinned guests and replay explicitly authorized frozen inputs"
-run = "python3 -B -m tools.cpu_gate verify"
-
 [tasks."sdk:graphics"]
-description = "Compare software, direct and exported Pulse on GL Core (macOS/Linux) and GLES and Vulkan (Linux Wayland)"
+description = "Check windowed Pulse on GL Core (macOS/Linux) and GLES and Vulkan (Linux Wayland)"
 run = '''
 set -eu
 case "$(uname -s)" in
@@ -74,23 +35,20 @@ case "$(uname -s)" in
         flock -w 120 9
         apis=gl,vulkan ;;
     Darwin) apis=gl ;;
-    *) echo 'SDK device checks require Linux or macOS' >&2; exit 1 ;;
+    *) echo 'Player graphics checks require Linux or macOS' >&2; exit 1 ;;
 esac
-cargo build --release --locked -p retroflux-pulse-libretro --features "$apis"
-cargo test --release --locked -p retroflux-pulse-libretro --features "$apis" --test graphics -- --ignored --nocapture --test-threads=1
+python3 -B tools/sdk_cargo.py build --release --locked -p retroflux-pulse-libretro --features "$apis"
 if test "$(uname -s)" = Linux; then
-    cargo test --release --locked -p retroflux-libretro --features vulkan --lib discarded_resize -- --ignored --nocapture
     WGPU_BACKEND=vulkan cargo test --release --locked -p retroflux-window --features sdk-graphics --test sdk_graphics -- --ignored --nocapture
     cargo test --release --locked -p retroflux --test hardware_bench compiled_pulse_desktop -- --ignored --exact --nocapture
     sh tools/sdk-gles.sh
 else
-    cargo test --release --locked -p retroflux-libretro --features gl,gpu --lib -- --ignored display_lease_survives_resize metal_preserves_gl_
     cargo test --release --locked -p retroflux --test hardware_macos compiled_pulse_macos_gl -- --ignored --exact --nocapture
 fi
 '''
 
 [tasks."sdk:graphics:gles"]
-description = "Check native and exported GLES 2.0–3.2, Lab and windowed playback on Linux Mesa/Wayland"
+description = "Check windowed playback with GLES 2.0 Pulse on Linux Mesa/Wayland"
 run = '''
 set -eu
 test "$(uname -s)" = Linux || { echo 'Requires Linux Mesa and Wayland' >&2; exit 1; }
@@ -100,13 +58,11 @@ sh tools/sdk-gles.sh
 '''
 
 [tasks."sdk:graphics:macos-vulkan"]
-description = "Check native, exported and windowed Vulkan on a Mac with MoltenVK"
+description = "Check native and exported Pulse in the Vulkan player on a Mac with MoltenVK"
 run = '''
 set -eu
 test "$(uname -s)" = Darwin || { echo 'Requires macOS and MoltenVK' >&2; exit 1; }
-cargo build --release --locked -p retroflux-pulse-libretro --features vulkan
-cargo test --release --locked -p retroflux-pulse-libretro --features vulkan --test graphics -- --ignored --nocapture
-cargo test --release --locked -p retroflux-libretro --features vulkan,gpu --lib loader::vulkan:: -- --include-ignored --test-threads=1
+python3 -B tools/sdk_cargo.py build --release --locked -p retroflux-pulse-libretro --features vulkan
 cargo test --release --locked -p retroflux-window --features sdk-graphics --test sdk_graphics -- --ignored --nocapture
 cargo test --release --locked -p retroflux --test hardware_macos compiled_pulse_macos_vulkan -- --ignored --exact --nocapture
 '''
@@ -121,9 +77,8 @@ cargo test --release --locked -p retroflux --test hardware_macos vulkan_metal --
 '''
 
 [tasks."release:check"]
-description = "Test PGO, core packaging and release tools without private inputs"
+description = "Test core packaging and release tools without private inputs"
 run = [
-    "python3 -B tools/test_pgo.py",
     "python3 -B tools/test_package_core.py",
     "python3 -B tools/test_bundled_cores.py",
     "python3 -B tools/test_build_binaries.py",
@@ -134,35 +89,23 @@ run = [
 run = [
     { task = "docs:check" },
     "python3 -B tools/test_check_frontend.py",
+    "python3 -B tools/test_sdk_cargo.py",
     "python3 -B tools/check_frontend.py",
-    "python3 -B tools/test_native_bench.py",
-    "python3 -B -m unittest discover -s tools/native -t .",
     "python3 -B tools/test_frontend_bench.py",
-    { task = "dsp:check" },
     { task = "saves:recovery" },
-    "python3 -B -m unittest discover -s tools/cpu_gate -t .",
-    "cargo test --locked -p retroflux-cpu --example cpu_bench",
-    { task = "recompiler:check" },
     "python3 -B tools/test_coverage.py",
     { task = "release:check" },
     "python3 -B tools/playtest_tests.py",
     "cargo test --locked -p retroflux-frontend --no-default-features --features device-audio --test playback",
-    "python3 -B -m unittest discover -s tools -p 'test_playtest_*.py'",
     "sh tools/test-fetch-core.sh",
     "sh tools/test-handheld-package.sh",
-    "python3 -B -m unittest discover -s tools/gb-investigate",
     "cargo fmt --all --check",
-    "cargo check --locked -p retroflux-player -p retroflux-test-host -p retroflux-browser -p retroflux-ui --no-default-features",
+    "cargo check --locked -p retroflux-player -p retroflux-browser -p retroflux-ui --no-default-features",
     "cargo check --locked -p retroflux-audio --no-default-features --features simulation",
     "cargo test --locked -p retroflux-ui --no-default-features --features software",
     "cargo clippy --locked --workspace --all-targets -- -D warnings",
     { task = "build" },
     { task = "test" },
-    "cargo test --locked -p retroflux-cpu --features record",
-    "cargo test --locked -p retroflux-libretro-export --features oracle --test export",
-    "cargo test --locked -p retroflux-libretro-export --features gles --test gles",
-    "cargo test --locked -p retroflux-graphics --features gl,gles",
-    "cargo test --locked -p retroflux-pulse --features gles",
 ]
 
 [tasks."pulse:stage-gles"]
@@ -182,9 +125,9 @@ env = { MESA_GLES_VERSION_OVERRIDE = "2.0" }
 run = [
     "cargo clippy --locked -p retroflux-handheld --features parity --all-targets -- -D warnings",
     "cargo test --locked -p retroflux-ui --no-default-features --features gles",
-    "cargo build --locked -p retroflux-test-core",
+    "python3 -B tools/sdk_cargo.py build --locked -p retroflux-test-core",
     "cargo test --locked -p retroflux-frontend --no-default-features --features device-audio --test playback",
-    "cargo build --locked -p retroflux-pulse-libretro --features gles",
+    "python3 -B tools/sdk_cargo.py build --locked -p retroflux-pulse-libretro --features gles",
     "cargo test --locked -p retroflux-video --no-default-features --features gles",
     "cargo test --locked -p retroflux-handheld --features parity -- --include-ignored --skip display::scaling::cached_stripes --skip software_core_to_gles --skip vulkan_composes_and_presents_retained_video --skip fallback_updates_launch_preference --skip restore_prefers_the_actual_library --test-threads=1",
     "MESA_GLES_VERSION_OVERRIDE=3.0 cargo test --locked -p retroflux-handheld --features parity --bin retroflux-handheld display::scaling::cached_stripes -- --ignored --exact --nocapture",
@@ -296,7 +239,7 @@ description = "Exercise bundled MoltenVK with Pulse on an Apple silicon desktop"
 run = '''
 set -eu
 test "$(uname -sm)" = "Darwin arm64" || { echo 'Requires Apple silicon' >&2; exit 1; }
-cargo build --release --locked -p retroflux-pulse-libretro --features vulkan
+python3 -B tools/sdk_cargo.py build --release --locked -p retroflux-pulse-libretro --features vulkan
 cargo test --release --locked -p retroflux --test hardware_macos \
     --config 'target.aarch64-apple-darwin.runner = ["sh", "macos/test-moltenvk.sh"]' \
     compiled_pulse_macos_vulkan -- --ignored --exact --nocapture
@@ -353,53 +296,6 @@ depends = ["pulse:stage"]
 description = "Open the launcher (optional trusted root containing ROMs, BIOS and Cores)"
 run = "cargo run --locked --release -p retroflux -- ui"
 
-[tasks.lab]
-run = "cargo run --locked --release -p retroflux-lab --"
-
-[tasks."lab:library"]
-description = "Split a cartridge library into a V2 playtest queue and no-input boot plan"
-run = "python3 -B tools/playtest_library.py"
-
-[tasks."lab:regressions"]
-description = "Promote, restore or compare reviewed gameplay and neutral boot suites"
-run = [
-    "cargo build --locked --release -p retroflux-lab",
-    "python3 -B tools/playtest_regressions.py",
-]
-
-[tasks."lab:campaign"]
-description = "Run a private model-play pilot or resume a reviewed campaign (Unix, Python 3.11+)"
-run = [
-    "cargo build --locked --release -p retroflux-lab",
-    "python3 -B tools/playtest_campaign.py",
-]
-
-[tasks."scaffold:check"]
-description = "Check a fresh emulator workspace against the published Git pin"
-run = "cargo test --locked -p retroflux-lab --test scaffold -- --ignored --exact generated_workspace_checks_published_pin"
-
-[tasks.demo]
-description = "Run Pulse through the native SDK and headless host"
-run = "cargo run --locked -p retroflux-pulse --example headless"
-
-[tasks."bindings:generate"]
-description = "Regenerate the standalone Rust ABI declarations"
-tools = { "cargo:bindgen-cli" = "0.72.1" }
-run = "sh tools/bindings.sh generate"
-
-[tasks."bindings:check"]
-description = "Check binding drift and compare Rust layouts with the public C header"
-tools = { "cargo:bindgen-cli" = "0.72.1" }
-run = "sh tools/bindings.sh check"
-
-[tasks."gambatte:trace"]
-description = "Build and verify the local instruction and CPU bus adapter from pinned sibling Gambatte source"
-run = [
-    "sh tools/gambatte-trace/build.sh",
-    "sh tools/gambatte-trace/test.sh",
-    'RETROFLUX_TRACE_ADAPTER="$PWD/target/gambatte-trace" cargo test --locked -p retroflux-lab --test trace -- --ignored --exact gambatte',
-]
-
 [tasks."gambatte:fetch"]
 description = "Fetch the pinned Gambatte core for opt-in macOS ARM64 tests"
 run = "sh tools/fetch-core.sh gambatte"
@@ -422,15 +318,10 @@ run = 'RETROFLUX_GAMBATTE="$PWD/target/compatibility/gambatte/gambatte_libretro.
 [tasks."video:check"]
 description = "Check GPU presentation, UI rendering and the custom Pulse example window"
 run = [
-    "cargo test --locked -p retroflux-gpu --lib -- --ignored --test-threads=1",
     "cargo test --locked -p retroflux-video --features slang presenter:: -- --ignored --test-threads=1",
     "cargo test --locked -p retroflux-ui --test renderer -- --ignored --test-threads=1",
     "cargo run --locked -p retroflux-window --example custom_player -- --smoke",
 ]
-
-[tasks."recording:bench"]
-description = "Compare synthetic controller recordings across input patterns"
-run = 'cargo run --locked --release -p retroflux-recording --example encodings'
 
 [tasks."video:bench"]
 description = "Measure software frame handoff and RGB565 Fit scaling without a GPU"
@@ -443,7 +334,6 @@ set -eu
 test "$(uname -s)" = Linux || { echo 'hardware:check requires Linux Wayland' >&2; exit 1; }
 exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
 flock -w 120 9
-cargo test --locked --release -p retroflux-libretro --features gpu,gles --lib native -- --ignored --nocapture --test-threads=1
 cargo test --locked --release -p retroflux --test hardware_bench ordinary_playback -- --ignored --nocapture --test-threads=1
 """
 
@@ -451,20 +341,9 @@ cargo test --locked --release -p retroflux --test hardware_bench ordinary_playba
 description = "Measure release CLI GL readback and windowed CPU/GPU transfer (Linux)"
 run = 'cargo test --locked --release -p retroflux --test hardware_bench hardware_pipeline -- --ignored --nocapture'
 
-[tasks."vulkan:bench"]
-description = "Measure Vulkan core-to-display transfers and fence waits (Linux)"
-run = """
-test "$(uname -s)" = Linux || { echo 'vulkan:bench requires Linux' >&2; exit 1; }
-WGPU_BACKEND=vulkan cargo test --locked --release -p retroflux-libretro --features gpu --lib loader::vulkan::bench:: -- --ignored --nocapture --test-threads=1
-"""
-
 [tasks."frontend:bench"]
 description = "Compare frontend release performance with a trusted checkout (--base PATH)"
 run = "python3 -B tools/frontend_bench.py"
-
-[tasks."vulkan:bench:copy"]
-description = "Compare host Vulkan pixel conversions without a GPU"
-run = "cargo test --locked --release -p retroflux-libretro --lib loader::vulkan::readback::tests::conversion::bench_copy_xrgb -- --exact --ignored --nocapture"
 
 [tasks."audio:bench"]
 description = "Measure streaming resampler and stereo queue throughput without an audio device"
@@ -498,7 +377,8 @@ run = "sh tools/oracle/fetch.sh"
 description = "Run both local fixtures under Retroflux and RetroArch in isolated directories"
 depends = ["oracle:fetch"]
 run = [
-    "cargo build --locked --target-dir target/oracle/build -p retroflux -p retroflux-test-core -p retroflux-pulse-libretro --features retroflux-pulse-libretro/oracle",
+    "cargo build --locked --target-dir target/oracle/build -p retroflux",
+    'python3 -B tools/sdk_cargo.py build --locked --target-dir "$PWD/target/oracle/build" -p retroflux-test-core -p retroflux-pulse-libretro --features retroflux-pulse-libretro/oracle',
     "cargo run --locked -p retroflux-oracle -- capture",
 ]
 
@@ -508,4 +388,4 @@ run = "cargo run --locked -p retroflux-oracle -- compare"
 
 [tasks.test-core]
 description = "Build the independent diagnostic libretro core"
-run = "cargo build --locked -p retroflux-test-core"
+run = "python3 -B tools/sdk_cargo.py build --locked -p retroflux-test-core"

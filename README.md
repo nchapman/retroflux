@@ -2,21 +2,13 @@
 
 [Download v0.2.0](https://github.com/nchapman/retroflux/releases/tag/v0.2.0) · [Emulator cores](docs/releases.md#emulator-cores) · [Installation and build instructions](docs/releases.md)
 
-Retroflux is a Rust frontend for libretro cores and an SDK for writing emulators.
-Play from a game library. For development, Retroflux Lab replays recorded
-inputs against two builds to find the first frame where they disagree.
+Retroflux is a Rust frontend for libretro cores. Open a [trusted library](docs/library.md)
+with `retroflux ui ROOT`, use a [keyboard or gamepad](docs/cli.md#controls),
+adjust [in-game options](docs/ui.md#in-game-options) and resume supported
+games where you left off.
 
-- **Play:** Open a [trusted library](docs/library.md) with `retroflux ui ROOT`.
-  Use a [keyboard or gamepad](docs/cli.md#controls), adjust [in-game options](docs/ui.md#in-game-options)
-  and resume supported games where you left off.
-- **Build:** Write a [native Rust core](CORE_SDK.md), test it without a display,
-  and export the same implementation as a libretro library.
-- **Port:** Use [Retroflux Lab and the AI playtester](#start-an-emulator-port-with-retroflux-lab)
-  to scaffold a new emulator and record gameplay on a reference core.
-- **Profile:** [Capture native timings and stacks](docs/profiling.md#run-a-native-capture),
-  compare sampled scenes offline and [benchmark two revisions](docs/bench-compare.md).
-- **Debug:** Compare pixels, audio samples, timing settings and selected memory.
-  For Game Boy ports, follow a mismatch down to an [instruction or bus access](docs/traces.md).
+To write emulators, build cores or compare recordings with Retroflux Lab,
+use the separate [Retroflux SDK](https://github.com/nchapman/retroflux-sdk).
 
 Retroflux is in development. The [Apple Silicon compatibility report](docs/compatibility.md)
 separates pinned core tests from a [250-core startup survey](docs/compatibility.md#macos-arm64-buildbot-survey).
@@ -29,32 +21,26 @@ The Mini build has been tested locally and under QEMU, not on hardware.
 
 ## Quick start
 
-Try [Pulse](cores/pulse), a tiny test machine with a moving bar and a stereo
-tone. No game, firmware or external emulator is needed.
-
-Install [mise](https://mise.jdx.dev/) and a C11 compiler and linker (Xcode
+Install [mise](https://mise.jdx.dev/), Python 3 and a C11 compiler and linker (Xcode
 Command Line Tools on macOS). Linux builds also need `pkg-config` and the
 development headers for libudev and ALSA. From a checkout of this repository,
-review [mise.toml](mise.toml), then install the pinned Rust toolchain and run
-the headless demo:
+review [mise.toml](mise.toml), then build the player:
 
 ```sh
 mise trust
 mise install
-mise run demo
-```
-
-```text
-Pulse: 60 frames, 16x8 Rgb565, 48000 stereo samples
-```
-
-Now run the **same machine through libretro**. These shell examples use macOS;
-on Linux, change `.dylib` to `.so`.
-
-```sh
 mise run build
 rf=target/debug/retroflux
-lab=target/debug/retroflux-lab
+"$rf" ui --help
+```
+
+The [pinned SDK](Cargo.toml) builds the diagnostic core and Pulse export
+in the player’s target directory. No sibling checkout is needed.
+To try the player without a game or firmware, use [Pulse](https://github.com/nchapman/retroflux-sdk/tree/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/cores/pulse),
+a tiny test machine with a moving bar and a stereo tone. These examples use
+macOS; on Linux use `.so` instead of `.dylib`:
+
+```sh
 pulse=target/debug/libretroflux_pulse_libretro.dylib
 "$rf" run --headless --frames 60 --core "$pulse"
 ```
@@ -74,48 +60,6 @@ Set the volume low, then open **pulse** and **Demo** with **Enter**.
 Hold **Z** to turn the green bar red and reverse its direction. **F1** opens
 the game menu; **Quit Game** returns to the library. Use a permanent
 [library root](docs/library.md#library-layout) for games whose saves you want to keep.
-
-## Start an emulator port with Retroflux Lab
-
-From this checkout, use `mise run lab -- new --help` for the [scaffold](docs/scaffold.md).
-For an existing port, start with its `mise tasks`, `retroflux.toml` and gameplay
-presets. Use `mise run lab -- playtest --help` for a [single route](docs/playtest.md)
-or `mise run lab -- suite generate --help` for [gameplay suites](docs/suites.md).
-
-**Use the approved AI playtester for new gameplay.** Lab defaults to offline
-`novelty`, not AI. [Project trials](docs/projects.md#prepare-a-new-trial) require
-`--player model` and an explicit `--endpoint` pointing to the approved model.
-If it’s unavailable, stop and report the blocker. Don’t substitute scripted inputs.
-
-[Review one pilot](docs/port-verification.md#first-session) before a batch:
-inspect it, watch the replay and identify a gameplay event and its frame.
-A repeatable title screen isn’t gameplay. Freeze reviewed inputs for offline
-comparison against the pinned reference.
-
-Already have recordings? [Review an existing route](docs/suites.md#use-existing-recordings)
-without generating new inputs. [Retroflux GB](https://github.com/nchapman/retroflux-gb)
-uses separate frozen suites for release checks and optional long-form replays.
-
-## Find the first difference
-
-`mise run build` builds two independent executables. Use `retroflux` to play
-and `retroflux-lab` to compare cores. On Unix, try comparing Pulse against
-itself with one change: make the second copy move two columns per frame
-instead of one.
-
-```sh
-"$lab" diff --reference "$pulse" --candidate "$pulse" \
-  --frames 60 --candidate-option pulse_stride=2
-```
-
-```text
-First difference at frame 2 (reference vs candidate; joypad 0x0000)
-  video: pixel (1, 0): #00ff00 vs #000000
-```
-
-Both draw the first bar in column zero. On frame two, only the reference draws
-in column one. Exit status **1** means a difference, **0** a match and **2** an
-error. Remove `--candidate-option pulse_stride=2` to see a match.
 
 ## Run a core
 
@@ -140,28 +84,18 @@ game=/path/to/game.gb
 ```
 
 An [input recording](docs/recordings.md) can supply the step limit instead.
-Pass it to [both builds](docs/diff.md) with `retroflux-lab diff --replay-input`
+Pass it to [both builds](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/diff.md) with `retroflux-lab diff --replay-input`
 to compare a playthrough. See the [CLI guide](docs/cli.md) for headless saves,
 [core options](docs/cli.md#core-options) and controller inspection.
 
 ## Development
 
-See the [release gates](docs/releases.md) for build targets and how to
-[check a compiled export](docs/export-conformance.md) before distribution.
+See the [release gates](docs/releases.md) for build targets and qualification.
+Run `mise run run -- --help` for frontend commands.
 
-Our [design principles](docs/design.md) favor one well-tested implementation
-for each job in our own emulators. Third-party cores keep their own options.
-For emulator ports, [one pinned upstream configuration](docs/diff.md#establish-port-parity)
-is the sole correctness reference.
-
-- [Architecture](docs/architecture.md) · [Core SDK](CORE_SDK.md) · [Roadmap](PLAN.md)
+- [Architecture](docs/architecture.md) · [Design principles](docs/design.md) · [Roadmap](PLAN.md)
+- [Build your own frontend](docs/frontends.md) · [Write a core](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/CORE_SDK.md)
 - [Compatibility research policy](docs/clean-room.md) · [Compatibility checks](docs/compatibility.md)
-
-Run `mise run run -- --help` for the frontend or `mise run lab -- --help`
-for the lab. See [gameplay suites](docs/suites.md) for repeatable comparisons
-and benchmarks. To see which code locations or hardware events a route adds,
-run [execution coverage](docs/execution-coverage.md) on compatible timeline
-captures. It doesn't infer hardware coverage from input recordings alone.
 
 Run `mise run check` for local documentation links, formatting, Clippy, the
 locked build and tests. The link check (`mise run docs:check`) uses Git and
@@ -174,10 +108,6 @@ firmware, saves and raw captures private.
 ## License
 
 Retroflux's original code and documentation are licensed under the
-[MIT License](LICENSE). The vendored [libretro header](crates/retroflux-libretro-sys/libretro.h)
-retains its own MIT notice.
-
-Emulator ports follow their upstream licenses and attribution requirements.
-For example, [Retroflux GB](docs/gambatte.md) is a separate GPL-2.0-only port
-of Gambatte. The [local trace build](docs/traces.md#reference-provenance)
-also includes GPL-licensed Gambatte code.
+[MIT License](LICENSE). The SDK’s [libretro header](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h)
+retains its own MIT notice. [Emulator cores](docs/releases.md#emulator-cores)
+have their own licenses and attribution requirements.

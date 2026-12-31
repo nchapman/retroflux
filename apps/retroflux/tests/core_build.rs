@@ -26,3 +26,13 @@ fn parallel_requests_keep_the_published_library_in_place() {
         assert_eq!(file.metadata().unwrap().ino(), published);
     }
 }
+
+#[test]
+fn sdk_fixture_profiles_use_separate_player_outputs() {
+    let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cores");
+    for (release, profile) in [(false, "debug"), (true, "release")] {
+        let path = support::build_cdylib_profile("retroflux-test-core", None, release);
+        assert_eq!(path.parent().unwrap(), target.join(profile));
+        assert!(path.is_file(), "missing SDK fixture: {}", path.display());
+    }
+}

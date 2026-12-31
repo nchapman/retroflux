@@ -1,6 +1,9 @@
 //! P9 feasibility probes, not a playback command. See docs/frontend-rewind.md.
 #![cfg(feature = "playback")]
 
+#[path = "../../../tests/support/sdk.rs"]
+mod sdk;
+
 use retroflux_core::{Host, Rtc, SaveRam, SaveState, Session, Step};
 use retroflux_libretro::{CoreError, Directories, LibretroCore, LibretroSession};
 use retroflux_runtime::SaveFolders;
@@ -23,6 +26,7 @@ fn live_state_boundaries() {
     if env::var_os(CHILD).is_none() {
         assert!(
             Command::new(env!("CARGO"))
+                .current_dir(sdk::root())
                 .args([
                     "build",
                     "--release",
@@ -70,9 +74,9 @@ fn live_state_boundaries() {
         save: dir.path().join("save"),
     };
     let mut host = Host {
-        video: &mut retroflux_video::FrameRecorder::default(),
-        audio: &mut retroflux_audio::AudioRecorder::default(),
-        input: &mut retroflux_input::ScriptedInput::default(),
+        video: &mut retroflux_test_host::FrameRecorder::default(),
+        audio: &mut retroflux_test_host::AudioRecorder::default(),
+        input: &mut retroflux_test_host::ScriptedInput::default(),
         av: &mut retroflux_runtime::PlaybackClock::default(),
     };
     #[allow(unsafe_code)]

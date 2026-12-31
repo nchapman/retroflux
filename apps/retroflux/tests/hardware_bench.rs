@@ -1,4 +1,6 @@
 //! Headless CLI benchmark and shared frontend presentation gates. See docs/hardware-bench.md.
+#[path = "../../../tests/support/sdk.rs"]
+mod sdk;
 #[cfg(target_os = "linux")]
 #[path = "hardware/window.rs"]
 mod window;
@@ -18,11 +20,9 @@ fn build_fixture(core: &Path, width: u32, height: u32) {
         .args(["-std=c11", "-O2", "-fPIC", "-shared"])
         .arg(format!("-DWIDTH={width}"))
         .arg(format!("-DHEIGHT={height}"))
-        .args([
-            "-I../../crates/retroflux-libretro-sys",
-            "../../tools/hardware-bench.c",
-            "-o",
-        ])
+        .arg("-I")
+        .arg(sdk::root().join("crates/retroflux-libretro-sys"))
+        .args(["../../tools/hardware-bench.c", "-o"])
         .arg(core)
         .status()
         .expect("compile GL fixture with cc");

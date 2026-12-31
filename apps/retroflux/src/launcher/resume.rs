@@ -1,6 +1,8 @@
 //! Exercise desktop resolution and real frontend playback without a display.
 #[path = "../../tests/fixtures/battery.rs"]
 mod battery;
+#[path = "../../../../tests/support/sdk.rs"]
+mod sdk;
 
 use std::env::consts::DLL_SUFFIX;
 use std::path::{Path, PathBuf};
@@ -18,7 +20,7 @@ use retroflux_runtime::{ContentId, SaveFolders, StateSlots};
 const PHASE: &str = "RETROFLUX_TEST_UI_PHASE";
 
 fn install_guest(root: &Path) {
-    let guest = battery::build_guest(root);
+    let guest = sdk::compile_cdylib(root, "retroflux-libretro-export", Some("save_guest"), false);
     fs::create_dir(root.join("Cores")).unwrap();
     fs::copy(
         guest,

@@ -1,8 +1,8 @@
 """Offline tests for the public corresponding-source recipe."""
 
+import json
 from pathlib import Path
 import subprocess
-import sys
 import tarfile
 import tempfile
 import unittest
@@ -103,6 +103,78 @@ class SourceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unpinned"):
                 recipe.locked(self.src, "retroflux-psx", "1.2.3")
 
+    def split_player(self):
+        self.write("Cargo.toml", '[workspace.package]\nversion="1.2.3"\n')
+        rev = "a" * 40
+        source = f"git+https://github.com/nchapman/retroflux-sdk.git?rev={rev}#{rev}"
+        lock = '[[package]]\nname="retroflux"\nversion="1.2.3"\n'
+        for name in ("retroflux-sdk", "retroflux-libretro-sys"):
+            lock += f'[[package]]\nname="{name}"\nversion="0.2.0"\nsource="{source}"\n'
+        self.write("Cargo.lock", lock)
+        return source
+
+    def test_player_requires_a_single_exact_sdk_source(self):
+        source = self.split_player()
+        recipe.locked(self.src, "retroflux", "1.2.3")
+        lock = (self.src / "Cargo.lock").read_text()
+        for bad in (source.replace("a" * 40, "b" * 40), source[:-1] + "b", source.replace("-sdk", "-dc")):
+            self.write("Cargo.lock", lock.replace(source, bad, 1))
+            with self.assertRaises(ValueError):
+                recipe.locked(self.src, "retroflux", "1.2.3")
+
+    def test_player_vendors_the_locked_sdk_workspace_and_its_notices(self):
+        source = self.split_player()
+        repo = self.out / "checkout"
+        self.write("LICENSE", "player")
+
+        def package(name, path, version="0.2.0", origin=None):
+            return dict(name=name, manifest_path=str(path / "Cargo.toml"), version=version, source=origin, license="MIT")
+
+        def git(path, command, *args):
+            self.assertEqual(path, repo)
+            if command == "archive":
+                self.assertEqual(args[-1], "a" * 40)
+                with tarfile.open(args[-2].removeprefix("--output="), "w") as tar:
+                    for item in (self.out / "fixture").iterdir():
+                        tar.add(item, arcname=item.name)
+            else:
+                self.assertEqual(command, "show")
+                return (self.out / "fixture" / args[-1].split(":")[1]).read_bytes()
+
+        sdk = self.src / "sdk"
+        lab = "retroflux-lab"
+        pulse = "retroflux-pulse-libretro"
+        for name, text in (("Cargo.toml", '[workspace.package]\nversion="0.2.0"'), ("LICENSE", "sdk"),
+                           (recipe.HEADER, "header"), ("Cargo.lock", ''.join(
+                               f'[[package]]\nname="{n}"\nversion="0.2.0"\n' for n in (lab, pulse)))):
+            self.write("../fixture/" + name, text)
+
+        def cargo(root, home, command, *args):
+            if command == "vendor":
+                self.assertIn("--sync", args)
+                self.assertIn("sdk/Cargo.toml", args)
+                self.write("vendor/retroflux-libretro-sys/libretro.h", "header")
+                for name in ("retroflux-sdk", "retroflux-libretro-sys"):
+                    self.write(f"vendor/{name}/.cargo-checksum.json", '{"files":{}}')
+                return b"config"
+            self.assertEqual(command, "metadata")
+            if "--locked" in args:
+                packages = [package("retroflux-sdk", repo / "crates/retroflux-sdk", origin=source)]
+            elif root == sdk:
+                packages = [package(n, sdk / n) for n in (lab, pulse)]
+            else:
+                packages = [package("retroflux", self.src, "1.2.3")] + [
+                    package(n, self.src / "vendor" / n, origin=source) for n in ("retroflux-sdk", "retroflux-libretro-sys")]
+            return json.dumps({"packages": packages})
+
+        with patch.object(recipe, "git", side_effect=git), patch.object(recipe, "cargo", side_effect=cargo):
+            recipe.vendor(self.src, self.src, "retroflux", "1.2.3", "c" * 40)
+        self.assertEqual((sdk / "REVISION").read_text().strip(), "a" * 40)
+        self.assertEqual((self.src / "notices/retroflux/LICENSE").read_text(), "sdk")
+        self.assertIn("notices/retroflux/LICENSE", (self.src / "notices/DEPENDENCIES.txt").read_text())
+        recipe.add_instructions(self.src, "retroflux")
+        self.assertIn("--manifest-path sdk/Cargo.toml", (self.src / "REBUILD.txt").read_text())
+
     def test_stats_alloc_notice_is_limited_to_the_reviewed_mit_release(self):
         self.write("vendor/stats_alloc/Cargo.toml", "")
         self.write("vendor/stats_alloc/.cargo-checksum.json", '{"files":{}}')
@@ -118,6 +190,36 @@ class SourceTests(unittest.TestCase):
         for change in ({"version": "0.1.11"}, {"license": "ISC"}):
             with self.assertRaisesRegex(ValueError, "missing license text"):
                 recipe.notices(self.src, [dict(pkg, **change)])
+
+    def test_split_archive_includes_shader_and_video_dependency_notices(self):
+        (self.src / "notices").mkdir()
+        deps = [
+            ("librashader-common", "0.12.1", "MPL-2.0 OR GPL-3.0-only"),
+            ("rusty_h264-decoder", "0.19.0", "BSD-2-Clause"),
+            ("smartstring", "1.0.1", "MPL-2.0+"),
+            ("vec_extract_if_polyfill", "0.1.0", "MIT"),
+        ]
+        packages = []
+        for name, version, license_id in deps:
+            path = f"vendor/{name}"
+            self.write(f"{path}/Cargo.toml", "")
+            self.write(f"{path}/.cargo-checksum.json", '{"files":{}}')
+            self.write(f"{path}/.cargo_vcs_info.json", json.dumps({"git": {"sha1": "a" * 40}}))
+            packages.append({"source": recipe.REGISTRY, "name": name, "version": version,
+                             "license": license_id, "manifest_path": str(self.src / path / "Cargo.toml")})
+        self.write("vendor/smartstring/LICENCE.md", "Mozilla Public License Version 2.0")
+        with patch.object(recipe, "upstream_license", return_value=b"license") as fetch:
+            recipe.notices(self.src, packages)
+            self.assertEqual([call.args[:3] for call in fetch.call_args_list], [
+                ("SnowflakePowered/librashader", "a" * 40, "LICENSE.md"),
+                ("remade-with-rust/rusty_h264", "a" * 40, "LICENSE"),
+            ])
+        self.assertIn("vendor/smartstring", (self.src / "notices/DEPENDENCIES.txt").read_text())
+        notice = (self.src / "notices/LICENSE-vec_extract_if_polyfill").read_text()
+        self.assertIn("chyyran", notice)
+        self.assertIn("Permission is hereby granted", notice)
+        with self.assertRaisesRegex(ValueError, "missing license text"):
+            recipe.notices(self.src, [dict(packages[-1], version="0.1.1")])
 
     def test_unknown_missing_or_changed_dependency_notice_fails(self):
         self.write("vendor/test/Cargo.toml", "")
@@ -156,28 +258,14 @@ class SourceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "private path"):
                 recipe.pack(self.src, self.out / "other.tar.gz", self.out / "checkout")
 
-    def test_sdk_pgo_tests_pass_source_privacy_check(self):
-        self.write("tools/test_pgo.py", Path(__file__).with_name("test_pgo.py").read_text(encoding="utf-8"))
-        recipe.pack(self.src, self.out / "sdk.tar.gz", self.out / "checkout")
-
-    def test_opt_in_requires_a_profile_only_for_cores(self):
-        with self.assertRaisesRegex(ValueError, "no play profile"):
-            recipe.add_instructions(self.src, "retroflux-psx", use_pgo=True)
-        recipe.add_instructions(self.src, "retroflux", use_pgo=True)
-        self.assertNotIn("pgo", (self.src / "REBUILD.txt").read_text())
-
-    def test_a_profiled_core_is_archived_with_its_build_tool(self):
-        recipe.add_instructions(self.src, "retroflux-psx")
-        self.assertIn("cargo build", (self.src / "REBUILD.txt").read_text())
-        self.assertFalse((self.src / "pgo").exists())
-        self.write("libretro/pgo-armv7-unknown-linux-gnueabihf.txt.gz", "profile")
-        recipe.add_instructions(self.src, "retroflux-psx")
-        self.assertIn("cargo build", (self.src / "REBUILD.txt").read_text())
-        self.assertFalse((self.src / "pgo").exists())
-        recipe.add_instructions(self.src, "retroflux-psx", use_pgo=True)
-        self.assertIn("python3 pgo/pgo.py build", (self.src / "REBUILD.txt").read_text())
-        help_text = subprocess.check_output([sys.executable, "-B", "pgo/pgo.py", "--help"], cwd=self.src, text=True)
-        self.assertIn("record", help_text)
+    def test_launcher_fixture_does_not_mask_private_paths(self):
+        name = "apps/retroflux/src/launcher/installation.rs"
+        fixture = 'assert_eq!(show("/Users/' + 'me/Retroflux"), "~/Retroflux");'
+        self.write(name, fixture)
+        recipe.pack(self.src, self.out / "ok.tar.gz", self.out / "checkout")
+        self.write(name, fixture + "\n" + "/Users/" + "other/Retroflux")
+        with self.assertRaisesRegex(ValueError, "private path"):
+            recipe.pack(self.src, self.out / "bad.tar.gz", self.out / "checkout")
 
     def test_rebuild_scope(self):
         self.assertNotIn("--features", recipe.rebuild("retroflux"))
@@ -186,9 +274,6 @@ class SourceTests(unittest.TestCase):
             self.assertIn(f"--lib -p {product}-libretro --target aarch64-linux-android", text)
             self.assertIn("aarch64-linux-android24-clang", text)
             self.assertIn("max-page-size=16384", text)
-            profiled = recipe.rebuild(product, profiled=True)
-            self.assertIn("python3 pgo/pgo.py build --target aarch64-linux-android", profiled)
-            self.assertNotIn("cargo build", profiled)
         for version in ("v1.2.3", "1.2.3-rc.1", "1.2.3+dev", "1.2.03"):
             with self.assertRaisesRegex(ValueError, "stable version"):
                 recipe.build(self.src, self.out, "retroflux", version)

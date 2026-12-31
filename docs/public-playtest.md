@@ -54,7 +54,7 @@ GB `ffe7c8b`, GBA `7114177`, NES `3228a4f` and SNES `259d798`. No issues were
 open on those four guest repositories. Genesis and PSX were local previews.
 These CI results do **not** cover later local commits.
 
-[Previous CPU campaign](cpu-toolkit-results.md#11-cross-core-performance-gate):
+[Previous CPU campaign](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/cpu-toolkit-results.md#11-cross-core-performance-gate):
 336 matched routes, 288 reset and full-context restores and 60 exercised save
 ownership probes. Counts below are historical, not current candidate results
 or distinct-title counts. The screening target is 600 distinct authorized
@@ -80,7 +80,7 @@ Snes9x reference. Keep all notices and verify the actual source bundle.
 
 `mise run cpu:verify -- --base 4f1fbee --trusted-local --jobs 6 --json`
 passed using SDK/Lab `5f0edbb`, frontend tree `4997753` and the prerelease
-CPU dependency override in the [gate](cpu-performance.md). Lab rebuilt the
+CPU dependency override in the [gate](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/cpu-performance.md). Lab rebuilt the
 locked release libraries in the guest checkouts. These are **not** the
 separately packaged libraries. Recordings were replayed offline, not newly
 played for this baseline. Routes can overlap and must not
@@ -122,7 +122,7 @@ feature reruns. Sega and PSX used `--all-features` for this phase.
 | 1,005 / 26 | 458 / 4 | 277 / 0 | 223 / 0 | 250 / 1 | 175 / 0 | 260 / 5 |
 
 Independent reviews covered the changes. The CPU gate review flagged
-non-inline Cargo declarations: the [supported matrix](cpu-performance.md)
+non-inline Cargo declarations: the [supported matrix](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/cpu-performance.md)
 requires a single-line inline dependency, not arbitrary Cargo TOML. All six
 pins meet that constraint. Recheck it on any new pin.
 
@@ -256,7 +256,7 @@ speakers or gamepad. CachyOS was tested headlessly only.
   and listen on the affected handheld before closing. Throughput alone does
   not establish that the amplifier is quiet.
 - [#19](https://github.com/nchapman/retroflux/issues/19): nonblocking Lab
-  enhancement. [Shared profiling](profiling.md) documents exposure, contrasts
+  enhancement. [Shared profiling](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/profiling.md) documents exposure, contrasts
   and drill-downs. GBA has drill-downs but still needs integrated windowed
   samples, alternating paired profile capture and detailed cause counters.
   Keep open; a benchmark comparison is not a paired profile capture.

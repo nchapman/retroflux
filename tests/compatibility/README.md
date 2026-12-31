@@ -38,7 +38,7 @@ the comparison report are for review, not a raw trace equality test.
   change. Validate the probe responses separately: no options, logging or
   directories and, where queried, no-game accepted then declined. These are
   observations of this release, not requirements for other frontends. The
-  [C regression](../test-core/smoke.c) exercises nested metadata and environment
+  [C regression](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core/smoke.c) exercises nested metadata and environment
   calls without replacing the live environment route.
 - Both require accepted RGB565 and the ordered [diagnostic](v1/diagnostic.frames)
   or [Pulse](v1/pulse.frames) events: AV, polling, input coordinates and values,

@@ -1,8 +1,7 @@
+use retroflux_test_host::{AudioRecorder, ScriptedInput};
 use std::time::{Duration, Instant};
 
-use retroflux_audio::AudioRecorder;
 use retroflux_core::{AvInfo, AvSink, SaveState, Step};
-use retroflux_input::ScriptedInput;
 use retroflux_player::{Command, Error, Player, State, Tick};
 use retroflux_pulse::Pulse;
 use retroflux_sdk::{Content, NativeSession};

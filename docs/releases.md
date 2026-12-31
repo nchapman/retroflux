@@ -4,10 +4,10 @@
 Choose the desktop ZIP for your CPU and operating system. Compare its SHA-256
 with `SHA256SUMS` (`shasum -a 256 FILE`, `sha256sum FILE` or PowerShell
 `Get-FileHash FILE`). Extract to a new directory and follow `INSTALL.md`.
-Keep the frontend, Lab and Pulse together. The published v0.2.0 ZIP needs
+Keep the v0.2.0 frontend, Lab and Pulse together. That ZIP needs
 separate emulator downloads. For new builds, put trusted libretro libraries
 and their `.info` files in `Cores/` beside the executable. New frontend ZIPs
-place the [Pulse export](../cores/pulse-libretro) there too. For interactive
+place the [Pulse export](https://github.com/nchapman/retroflux-sdk/tree/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/cores/pulse-libretro) there too. For interactive
 play, open `retroflux ui ROOT` with a [trusted library](library.md#launch-games).
 `run` is headless only. The [combined layout](#offline-desktop-bundle) is not
 a published download.
@@ -51,18 +51,18 @@ builds. Provide this archive alongside redistributed core binaries. GitHub's
 automatic source links omit dependencies. The [playtest notes](public-playtest.md)
 describe scope and upgrade precautions.
 
-Retroflux versions the frontend, Lab and SDK together. Each emulator has
-its own version, release notes and approval process. A core pins a full
-Retroflux commit; neither the libretro API version
-nor a machine's snapshot version follows the product version. Record all four
-identifiers in release notes. Don't bump snapshot formats for packaging changes.
+The player and [Retroflux SDK](https://github.com/nchapman/retroflux-sdk)
+are separate projects. Record the player revision, SDK pin, emulator release,
+libretro API and snapshot version independently. Don't bump snapshot formats
+for packaging changes. See [core releases](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/releases.md) for emulator
+builds, conformance, licensing and offline rebuilds.
 
 ## App emulator pins
 
 The [Android](android.md#bundled-emulators) and [macOS](macos.md#build) builds
 use `tools/bundled-cores.lock`. Each ARM64 entry records a release tag or
 libretro build date and the SHA-256 of **both** the ZIP and the library before
-packaging. Pulse is built from this checkout. Explicit local overrides are not
+packaging. Pulse comes from the SDK. Explicit local overrides are not
 pinned.
 
 Keep a backup of `.retroflux/bundled-cores/` outside the checkout. The build
@@ -93,19 +93,14 @@ the updater doesn't publish anything.
 
 ## Build scope
 
-| Target | Retroflux frontend and Lab | Independent core exports |
-| --- | --- | --- |
-| Windows x86-64 (MSVC) | Yes | `.dll` |
-| Linux x86-64 | Yes | `.so` |
-| Linux ARMv7 hard-float | No desktop ZIP | `.so` |
-| macOS ARM64 | Yes | `.dylib` |
-| Android ARM64 (`arm64-v8a`) | No | `.so` |
-
-These are build targets, **not** compatibility claims. The manual
-[desktop workflow](../.github/workflows/desktop-builds.yml) builds release
-binaries, checks Pulse with Lab and runs it in the headless frontend. It
-doesn't upload binaries, sign anything or publish a release. The independent
-ports' manual export workflows check architecture and ABI symbols only.
+Desktop ZIP targets are Windows x86-64 (MSVC), Linux x86-64 and macOS ARM64.
+Use matching `.dll`, `.so` or `.dylib` libraries respectively. See the
+[desktop workflow](../.github/workflows/desktop-builds.yml) for preflight
+checks. The workflow builds the player here, then Lab and Pulse in the
+pinned SDK. Desktop source archives include that workspace in `sdk/`;
+verify `sdk/REVISION` and use `REBUILD.txt` to rebuild both offline.
+See the [SDK release guide](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/releases.md) for independent
+core targets. Build targets are **not** compatibility claims.
 
 ## Offline desktop bundle
 
@@ -205,7 +200,7 @@ Snes9x on the laptop. Arch’s signed 1.22.2-6 package saved and reloaded all fo
 third-party cores and all four Retroflux cores there. The fault is unresolved;
 use a native package instead of that AppImage for these checks.
 
-The Linux check first runs the [independent diagnostic](../tests/test-core/src/lib.rs) without the SDK.
+The Linux check first runs the [independent diagnostic](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core/src/lib.rs) without the SDK.
 It must reach three frames, request shutdown, save a state and unload. A
 failure here helps distinguish host issues from release-core regressions.
 The four release probes must still complete without requesting shutdown.
@@ -233,21 +228,16 @@ tar xzf candidates.tar.gz
 
 **Keep these test directories private.** They aren't
 installers or distribution archives and do not contain the required notices
-and corresponding source. Follow the [packaging steps](core-packaging.md)
+and corresponding source. Follow the [packaging steps](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/core-packaging.md)
 and the release gates below before shipping any binaries.
 
 ## Before tagging Retroflux
 
-1. From a clean candidate run `mise run check`, `mise run coverage` and
-   `mise run scaffold:check`. Check that the [starter](scaffold.md) works
-   against both this source and the published revision. For libretro ABI changes
-   run `mise run bindings:check` against the vendored header. Review the changes
-   since the previous release and record any changed SDK contracts.
-2. Build each [emulator core](#emulator-cores) against the candidate in
-   an isolated checkout. Until the revision is public, test overrides only
-   in disposable workspaces. Never commit a path override or unreachable pin.
-   Run the port tests, [compiled export checks](export-conformance.md), frozen
-   acceptance and lifecycle checks, and compare the existing benchmarks.
+1. From a clean candidate run `mise run check` and `mise run coverage`.
+   Review changes since the previous release and verify the pinned SDK revision.
+   Never commit a path override or unreachable pin.
+2. Verify each [emulator core](#emulator-cores) against its own
+   [release gates](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/releases.md#before-tagging-a-core).
 3. Run the desktop preflight, then test actual packaged binaries on each
    target: [library playback](library.md#launch-games), input, audio, persistence
    and headless replay.
@@ -265,30 +255,12 @@ A stable `vMAJOR.MINOR.PATCH` tag starts the [release workflow](../.github/workf
 for **separate products only**. Tag pushes also publish those separate releases.
 Use an annotated tag with public notes. Run qualification **before** pushing:
 the [packaging jobs](../.github/workflows/package-release.yml) are independent of CI.
-Each core pins both the reusable workflow and the packaging scripts to the same
-Retroflux commit. Update both references together when changing the recipe.
 
 1. Validate the tag, workspace and lockfile, then archive the exact revision
    with vendored dependencies. No private ROMs, firmware or local profiles.
-2. Build offline from that archive on all three desktops. Check metadata and
-   exports, run ROM-free smoke tests where possible (PSX requires firmware)
-   and inspect both cross-built libraries on Linux. **Linux ARM 32-bit**
-   (`linux-armv7`) means ARMv7 hard-float for the Miyoo Mini's Cortex-A7,
-   not x86 or Android. The Linux runner uses the [handheld SDK](miyoo-mini.md)
-   for this target and the NDK for Android ARM64. These checks do not establish
-   hardware compatibility or substitute for real-device qualification.
-   Core releases **ignore [play profiles](pgo.md) by default**. To opt in,
-   set `pgo: true` under `with:` in the core’s reusable workflow call and run
-   the [profile check](pgo.md#keep-it-current) before tagging. When packaging manually, pass `--pgo`
-   to both `release_source.py` and `release_build.py` so `REBUILD.txt` matches
-   the binaries. The frontend always builds normally.
-
-   Opting in requires at least one committed profile. Each target uses
-   `libretro/pgo-<target-triple>.txt.gz` first, then `libretro/pgo.txt.gz`.
-   Linux x86-64 accepts only the shared profile; a target override is an error.
-   Without a matching profile the job logs that target and builds it without PGO.
-   A stale target-specific profile fails the build, as does a stale shared
-   profile when used on Linux x86-64.
+2. Build offline from that archive on all three desktops. Verify library
+   metadata, headless playback and packaged notices. These checks don't
+   substitute for real-device qualification.
 3. Verify the complete set and create `SHA256SUMS`. For publication,
    check the tag again and upload source before
    binaries. Check GitHub's asset digests before
@@ -300,57 +272,3 @@ enter the tag and leave **publish** off for a rehearsal. Enable it to
 backfill an approved release. Do not move a tag to rerun packaging.
 Verify the published assets, not just the CI result. The older v0.1.0
 candidate recipe above is for historical reproduction only.
-
-## After the SDK commit is public
-
-Update the starter and each port's manifest, lockfile, Lab launcher and pin
-references together. Rerun the clean gates without overrides. The same core
-binary must work in Retroflux and RetroArch on desktop; verify Android on an
-ARM64 device in RetroArch. Include reviewed `.info` metadata, license texts,
-notices and complete corresponding source including dependencies and build
-instructions for each GPL binary. Validate source rebuilds independently.
-An individual core can remain unreleased without holding back another.
-On macOS ARM64, perform a [paired playback check](compatibility.md#paired-core-playback)
-on the extracted library. Investigate a RetroArch failure as a possible SDK
-or frontend defect even if the Retroflux run passed.
-
-Use the [local packager](core-packaging.md) to assemble and verify a ZIP from
-explicitly reviewed inputs. Official Core Downloader onboarding is separate
-from downloadable archives.
-
-## Rehearse an offline core build
-
-Start with `git archive` of the exact approved core commit, extracted into an
-empty staging directory. Record the revision alongside `Cargo.lock`. Don't
-archive a working checkout: it can contain private configuration and content.
-From the staged root, with no pre-existing Cargo configuration, run:
-
-```sh
-mkdir -p .cargo
-cargo vendor --locked vendor > .cargo/config.toml
-```
-
-Keep Cargo's default directory names. The libretro host's [C build](../crates/retroflux-libretro/build.rs)
-looks for `../retroflux-libretro-sys/libretro.h`. With `--versioned-dirs` the
-export can build while a diagnostic or conformance example fails to compile.
-Check that the generated configuration uses relative paths and the expected
-Git revision. Add the SDK's root `LICENSE` from that revision separately;
-vendoring individual crates doesn't include the repository-level notice.
-Review the entire archive, including development and platform dependencies.
-
-Include build instructions and toolchain versions. Extract the archive into a
-new directory outside a checkout. Set `RETROFLUX_LAB` to the absolute path of
-a trusted, separately provisioned Lab at the pinned revision. Use empty Cargo
-and target directories and build from the extracted root. For example, for
-NES on macOS ARM64:
-
-```sh
-export CARGO_HOME="$(mktemp -d)" CARGO_TARGET_DIR="$(mktemp -d)"
-export CARGO_NET_OFFLINE=true
-cargo build --frozen --release -p retroflux-nes-libretro
-python3 -B tools/conformance.py --core "$CARGO_TARGET_DIR/release/libretroflux_nes_libretro.dylib"
-```
-
-Record hashes of the archive, library and generated metadata. This checks
-rebuildability, not bit-for-bit reproducibility or permission to distribute
-the archive.

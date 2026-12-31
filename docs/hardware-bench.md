@@ -35,7 +35,7 @@ requires native presentation; both `auto` and `gpu` require zero readbacks.
 A separate GLES-only Pulse run uses automatic selection, the game menu
 and a scanline shader. It requires an actual GLES renderer, a live window
 and at least 30 readbacks. This is not a GPU-transfer gate. Use
-`mise run sdk:graphics:gles` to repeat the [GLES checks](sdk-video.md#opengl-es)
+`mise run sdk:graphics:gles` to repeat the [GLES checks](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/sdk-video.md#opengl-es)
 without the external-FD tests.
 
 In a separate instrumented Wayland run before the library migration on Intel Lunar Lake, the ES 2.0
@@ -72,7 +72,7 @@ tests do not exercise menu interactions.
 - Manual state saves can request an unfiltered preview. Opening the menu
   or reading an existing preview doesn't capture a new frame. Software
   frames start in CPU memory; uploading them isn't readback.
-- The [libretro callback](../crates/retroflux-libretro/src/loader/callbacks.rs)
+- The [libretro callback](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/callbacks.rs)
   lets the headless CLI and Lab timing worker count a new frame without
   fetching pixels. GL finishes rendering; Vulkan validates the image,
   submits core work and waits on a fence even for direct queue submissions.
@@ -316,6 +316,7 @@ don't support claims about shader cost or parity with RetroArch.
 
 ## Vulkan host conversion
 
+In the [SDK checkout](https://github.com/nchapman/retroflux-sdk),
 `mise run vulkan:bench:copy` compares the previous copy-then-convert
 loop with direct conversion into native-endian opaque XRGB. It checks the
 bytes first and alternates order for 11 pairs. On an M4 Max (macOS arm64,
@@ -355,12 +356,12 @@ authorized PSX workloads separately.
 
 ## Vulkan transfer benchmark
 
-On Linux, run `mise run vulkan:bench` with a Vulkan GPU that supports external
+The original Linux benchmark used a Vulkan GPU that supports external
 memory and semaphore FDs. The producer and wgpu must select the same GPU and
 driver. No window, ROM or installed core is needed. An unavailable sharing
 path fails the test rather than falling back to CPU transfer.
 
-The [fixture](../crates/retroflux-libretro/src/loader/vulkan/bench.rs) reuses
+The [fixture](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/vulkan/bench.rs) reuses
 a two-color Vulkan image, warming up for 30 transfers and measuring 180
 unpaced transfers per size and orientation. It drops each display lease
 immediately and checks a separate capture outside the timed loop. The test

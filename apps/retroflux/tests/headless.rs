@@ -1,10 +1,9 @@
-use retroflux_audio::AudioRecorder;
 use retroflux_core::{
     AvInfo, Control, Device, Geometry, Host, PixelFormat, Session, Step, StereoSample, VideoFrame,
 };
-use retroflux_input::{ScriptedInput, Snapshot};
-use retroflux_runtime::{AvHistory, run_steps};
-use retroflux_video::FrameRecorder;
+use retroflux_test_host::{
+    AudioRecorder, AvHistory, FrameRecorder, ScriptedInput, Snapshot, run_steps,
+};
 
 const AXIS: Control = Control {
     device: Device::Analog,

@@ -313,7 +313,7 @@ fn with_ram(test: impl FnOnce(SaveFile, &mut Host<'_>)) {
             video: &mut Unused,
             audio: &mut Unused,
             input: &mut Unused,
-            av: &mut crate::AvHistory::default(),
+            av: &mut retroflux_test_host::AvHistory::default(),
         },
     );
 }

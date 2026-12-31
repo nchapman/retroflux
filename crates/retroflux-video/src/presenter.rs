@@ -564,7 +564,7 @@ struct Renderer {
     #[cfg(feature = "slang")]
     slang: Option<Box<slang::Chain>>,
     frame: Option<Frame>,
-    identity: Option<crate::software::FrameIdentity>,
+    identity: Option<crate::FrameIdentity>,
     texture_cache: Vec<Image>,
     notification: Option<Image>,
     pending_notification: Option<String>,
@@ -684,7 +684,7 @@ impl Renderer {
 
     fn update(&mut self, video: &mut SoftwareVideo) -> Result<()> {
         self.rotation = video.rotation();
-        let identity = video.identity;
+        let identity = video.identity();
         if self
             .identity
             .is_some_and(|old| old.timeline != identity.timeline)

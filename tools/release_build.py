@@ -14,7 +14,6 @@ import tomllib
 import zipfile
 
 import build_binaries as desktop
-import pgo
 import release_notices
 import release_source
 from package_core import NUMBER, SAVESTATE_FEATURES, regular
@@ -205,7 +204,7 @@ def render_info(meta, product, version, target, abi):
     return "".join(lines).encode()
 
 
-NOTICE = re.compile(r"(?:^|[-_.])(?:UNLICENSE|LICENSE|COPYING|NOTICE|COPYRIGHT|OFL|ATTRIBUTION|AUTHOR)S?(?:$|[-_.])", re.I)
+NOTICE = re.compile(r"(?:^|[-_.])(?:UNLICENSE|LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|OFL|ATTRIBUTION|AUTHOR)S?(?:$|[-_.])", re.I)
 
 
 def notices(src, product):
@@ -230,7 +229,13 @@ def notices(src, product):
         if dest.as_posix() in files:
             raise ValueError(f"duplicate notice: {dest}")
         files[dest.as_posix()] = path
-    header = "crates" if product == FRONTEND else "vendor"
+    split = product == FRONTEND and (src / "sdk/Cargo.toml").is_file()
+    if split:
+        regular(src / "sdk/LICENSE")
+        regular(src / "sdk" / release_source.HEADER)
+        regular(src / "sdk/REVISION")
+        files["notices/retroflux/REVISION"] = src / "sdk/REVISION"
+    header = "crates" if product == FRONTEND and not split else "vendor"
     regular(src / header / "retroflux-libretro-sys/libretro.h")
     return files
 
@@ -326,14 +331,13 @@ def armv7_env(env, sdk):
                 CARGO_ENCODED_RUSTFLAGS="\x1f".join([env["CARGO_ENCODED_RUSTFLAGS"], *flags]))
 
 
-def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pgo=False):
+def build_files(src, output, product, version, ndk, work, miyoo_sdk=None):
     validate_source(src, output, product, version)
     src = src.resolve()
-    use_pgo = release_source.pgo_enabled(src, product, use_pgo)
     if product != FRONTEND:
         instructions = (src / "REBUILD.txt").read_text(encoding="utf-8")
-        if use_pgo != (release_source.PGO_BUILD in instructions):
-            raise ValueError("--pgo setting must match the source archive's REBUILD.txt")
+        if "python3 pgo/pgo.py build" in instructions:
+            raise ValueError("cannot rebuild a core requiring PGO in REBUILD.txt for a desktop bundle")
     rust = subprocess.check_output(["rustc", "-vV"], cwd=src, text=True, timeout=30).splitlines()
     host = next((line[6:] for line in rust if line.startswith("host: ")), None)
     if host not in desktop.HOSTS or "release: 1.99.0" not in rust:
@@ -361,7 +365,9 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
         env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f-Clink-arg=/PDBALTPATH:%_PDB%"
     if product == FRONTEND:
         stem = "retroflux_pulse_libretro"
-        packages = ["-p", "retroflux", "-p", "retroflux-lab", "-p", "retroflux-pulse-libretro"]
+        sdk_manifest = src / "sdk/Cargo.toml"
+        pulse_version = (tomllib.loads(sdk_manifest.read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+                         if sdk_manifest.is_file() else version)
     else:
         stem = product.replace("-", "_") + "_libretro"
         packages = ["--lib", "-p", product + "-libretro"]
@@ -377,17 +383,11 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
             build_env = armv7_env(env, miyoo_sdk)
         elif triple == desktop.ANDROID:
             build_env = desktop.android_env(env, tools)
-        if use_pgo and pgo.profile_path(src, triple).is_file():
-            build_env = pgo.profile_env(build_env)
-            profile = pgo.rustflags(src, triple, build_env, work)
-            # One target shows whether the shared profile is stale. Others may use less of it.
-            pgo.check(src, build_env, work, triple, required=target == "linux-x86_64")
-            flags = "\x1f".join([build_env["CARGO_ENCODED_RUSTFLAGS"], *profile])
-            build_env = dict(build_env, CARGO_ENCODED_RUSTFLAGS=flags)
-        elif use_pgo:
-            print(f"{triple}: no matching play profile; building without PGO", flush=True)
-        desktop.run("cargo", "build", "--frozen", "--release", "--target", triple,
-                    *packages, env=build_env, cwd=src)
+        if product == FRONTEND:
+            desktop.build_frontend(src, triple, build_env, frozen=True)
+        else:
+            desktop.run("cargo", "build", "--frozen", "--release", "--target", triple,
+                        *packages, env=build_env, cwd=src)
         release = work / "target" / triple / "release"
         core = desktop.library(release, stem, folder, target)
         if product == NG and (src / "src/m68k/NOTICE").read_bytes() not in core.read_bytes():
@@ -402,7 +402,7 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
         else:
             abi = probe(core, product, src, work, env)
         if product == FRONTEND:
-            if abi[:2] != ["Pulse", version]:
+            if abi[:2] != ["Pulse", pulse_version]:
                 raise ValueError("wrong Pulse name or version")
             for app in ("retroflux", "retroflux-lab"):
                 name = app + (".exe" if host.endswith("msvc") else "")
@@ -420,9 +420,9 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
         yield target, files
 
 
-def build(src, output, product, version, ndk, work, miyoo_sdk=None, use_pgo=False):
+def build(src, output, product, version, ndk, work, miyoo_sdk=None):
     with ExitStack() as rollback:
-        for target, files in build_files(src, output, product, version, ndk, work, miyoo_sdk, use_pgo):
+        for target, files in build_files(src, output, product, version, ndk, work, miyoo_sdk):
             archive = output / f"{product}-{version}-{target}.zip"
             write_zip(archive, files, rollback)
             print(archive.name)
@@ -433,15 +433,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--product", required=True, choices=(FRONTEND, *LICENSES))
+    parser.add_argument("--product", required=True, choices=(FRONTEND,))
     parser.add_argument("--version", required=True)
-    parser.add_argument("--android-ndk", type=Path)
-    parser.add_argument("--miyoo-sdk", type=Path)
-    parser.add_argument("--pgo", action="store_true", help="use matching core play profiles")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        build(args.source, args.output, args.product, args.version, args.android_ndk, Path(tmp).resolve(),
-              args.miyoo_sdk, args.pgo)
+        build(args.source, args.output, args.product, args.version, None, Path(tmp).resolve())
 
 
 if __name__ == "__main__":

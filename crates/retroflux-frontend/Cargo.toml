@@ -44,6 +44,7 @@ retroflux-video.workspace = true
 wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]
+retroflux-test-host.workspace = true
 image-webp.workspace = true
 png.workspace = true
 retroflux-ui = { workspace = true, features = ["software"] }

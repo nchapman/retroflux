@@ -8,9 +8,9 @@ need a repeat-capable sink and an image from the current timeline.
 
 ## Contract and source
 
-The [pinned header](../crates/retroflux-libretro-sys/libretro.h#L787-L795)
+The [pinned header](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L787-L795)
 distinguishes an available environment command from the boolean it writes.
-[The `retro_run` note](../crates/retroflux-libretro-sys/libretro.h#L10005-L10008)
+[The `retro_run` note](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L10005-L10008)
 describes passing `NULL` for a dropped frame when duping is supported. It
 doesn't prescribe how a frontend must handle an omitted query.
 
@@ -30,7 +30,7 @@ In [RetroArch 1.22.2](https://github.com/libretro/RetroArch/tree/69a4f0ea1e8aaf4
 
 On macOS ARM64, I verified the cached [release pin](compatibility.md#phase-3-retroarch-oracle)
 (executable SHA-256, signature and architecture). I used Retroflux based on
-`947a041` and the same locally built [diagnostic core](../tests/test-core/src/observe.rs)
+`947a041` and the same locally built [diagnostic core](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core/src/observe.rs)
 with this change for both frontends. Release binary SHA-256 values:
 
 - Retroflux: `633f45f1f6be59017be70eb27272378415930d1ac13ced12d0a2ba58380cdfd9`
@@ -55,7 +55,7 @@ The [observation tests](../apps/retroflux/tests/observations.rs) cover these
 separate steps. The [session diagnostic](../apps/retroflux/tests/diagnostic.rs)
 also checks two callbacks in one step (one presentation), startup and reset
 nulls (no stale presentation), and loss of the repeat source. The
-[software callback](../crates/retroflux-libretro/src/loader/callbacks.rs)
+[software callback](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro/src/loader/callbacks.rs)
 skips null updates while running before new pixels arrive. Afterward it
-requires both negotiation and a successful [sink repeat](../crates/retroflux-core/src/video.rs).
+requires both negotiation and a successful [sink repeat](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-core/src/video.rs).
 No hardware behavior or native SDK contract changed.

@@ -339,7 +339,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::ScriptedInput;
+    use retroflux_test_host::ScriptedInput;
 
     const B: Control = Control {
         device: Device::Joypad,

@@ -28,5 +28,8 @@ rubato = { workspace = true, optional = true }
 [target.'cfg(target_os = "android")'.dependencies]
 cpal = { workspace = true, optional = true, features = ["realtime"] }
 
+[dev-dependencies]
+retroflux-test-host.workspace = true
+
 [lints]
 workspace = true

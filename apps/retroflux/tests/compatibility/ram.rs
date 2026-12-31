@@ -3,7 +3,7 @@ use std::process::Command;
 
 use retroflux_core::{Host, Step};
 use retroflux_libretro::{Directories, LibretroCore, MemoryRegion};
-use retroflux_runtime::run_steps;
+use retroflux_test_host::run_steps;
 
 fn probe(cgb: bool) -> (Vec<u8>, Vec<u8>) {
     let mut program = vec![0xf3]; // DI
@@ -82,10 +82,10 @@ fn gambatte_ram_layout() {
         save: dir.0.join("save"),
     };
     let mut host = Host {
-        video: &mut retroflux_video::FrameRecorder::default(),
-        audio: &mut retroflux_audio::AudioRecorder::default(),
-        input: &mut retroflux_input::ScriptedInput::default(),
-        av: &mut retroflux_runtime::AvHistory::default(),
+        video: &mut retroflux_test_host::FrameRecorder::default(),
+        audio: &mut retroflux_test_host::AudioRecorder::default(),
+        input: &mut retroflux_test_host::ScriptedInput::default(),
+        av: &mut retroflux_test_host::AvHistory::default(),
     };
     #[allow(unsafe_code)]
     // SAFETY: opt-in compatibility run with the verified, trusted synchronous
