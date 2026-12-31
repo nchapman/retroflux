@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# PRs compare the whole change. Preserve each push: the next push only
+# compares against its immediate predecessor, which might have changed code.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.diff.outputs.docs-only }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select checks from the complete diff
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # No reliable base (new branch, tag, force push)? Run everything.
+          if [[ $GITHUB_REF_TYPE == tag || ! $BASE =~ [1-9a-f] ]]; then exit 0; fi
+          git cat-file -e "$BASE^{commit}" || git fetch --depth=1 origin "$BASE" || exit 0
+          # Crate READMEs and template Markdown can be build inputs.
+          if git diff --quiet "$BASE" HEAD -- . ':!README.md' ':!AGENTS.md' \
+              ':!CHANGELOG.md' ':!CORE_SDK.md' ':!docs/*.md'; then
+            echo 'docs-only=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check documentation
+        run: |
+          python3 -B tools/test_check_docs.py
+          python3 -B tools/check_docs.py
+
+  # A bad link must not suppress checks of code in the same push.
+  coverage:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
+    uses: ./.github/workflows/coverage.yml
+
+  release-checks:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
+    uses: ./.github/workflows/release-checks.yml

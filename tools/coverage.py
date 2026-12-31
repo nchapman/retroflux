@@ -62,13 +62,14 @@ def require_minimum(counts):
         raise SystemExit(f"Routine production line coverage {hits}/{total} is below 90%")
 
 
-def report(name):
+def report(name, *, lcov_only=False):
     dest = ROOT / "target" / "coverage" / name
     dest.mkdir(parents=True, exist_ok=True)
     lcov = dest / "coverage.lcov"
     cov("report", "--lcov", "--output-path", lcov)
-    cov("report", "--html", "--output-dir", dest)
-    print(f"{name} production line coverage: {dest / 'html/index.html'}")
+    if not lcov_only:
+        cov("report", "--html", "--output-dir", dest)
+        print(f"{name} production line coverage: {dest / 'html/index.html'}")
     counts = summarize(lcov.read_text(encoding="utf-8"))
     for package, (hits, total) in counts.items():
         print(f"{package:28} {hits:5}/{total:5} {hits/total:7.1%}")
@@ -78,14 +79,15 @@ def report(name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--devices", action="store_true")
+    parser.add_argument("--lcov-only", action="store_true", help="skip the local HTML report")
     args = parser.parse_args()
     cov("clean", "--workspace", "--locked")
     test("--workspace")
-    require_minimum(report("routine"))
+    require_minimum(report("routine", lcov_only=args.lcov_only))
     if args.devices:
         test("-p", "retroflux-video", "--", "--ignored", "presenter::")
         test("-p", "retroflux-ui", "--test", "renderer", "--", "--ignored", "--test-threads=1")
-        report("combined")
+        report("combined", lcov_only=args.lcov_only)
 
 
 if __name__ == "__main__":

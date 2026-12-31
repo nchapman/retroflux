@@ -30,6 +30,27 @@ class CoverageSummary(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "8999/10000.*90%"):
             coverage.require_minimum({"Total": (8999, 10000)})
 
+    def test_lcov_only_still_counts_production_lines_without_rendering_html(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = root / "crates/demo/src/lib.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text("fn hit() {}\n")
+            reports = []
+
+            def run(command, **_):
+                args = command[2:]
+                if args[:2] == ["report", "--lcov"]:
+                    Path(args[-1]).write_text(f"SF:{source}\nDA:1,1\nend_of_record\n")
+                if args[0] == "report":
+                    reports.append(args[1])
+
+            with patch.object(coverage, "ROOT", root), patch("subprocess.run", run):
+                self.assertEqual(coverage.report("routine", lcov_only=True)["Total"], (1, 1))
+                self.assertEqual(reports, ["--lcov"])
+                coverage.report("routine")
+                self.assertEqual(reports, ["--lcov", "--lcov", "--html"])
+
     def test_empty_report_cannot_claim_a_percentage(self):
         with self.assertRaisesRegex(ValueError, "no instrumented"):
             coverage.summarize("")
