@@ -274,8 +274,11 @@ impl Menu {
     }
 
     /// Read the host battery off the UI thread for library and pause headers.
-    pub fn set_battery_reader(&mut self, read: fn() -> Option<Battery>) {
-        self.power.reader = Some(read);
+    pub fn set_battery_reader(
+        &mut self,
+        read: impl Fn() -> Option<Battery> + Send + Sync + 'static,
+    ) {
+        self.power.reader = Some(std::sync::Arc::new(read));
     }
 
     /// Opt into a trusted, immutable ES-DE directory. On manifest failure

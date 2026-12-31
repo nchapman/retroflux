@@ -230,6 +230,29 @@ The host writes `ready\n` once after the first successful buffer swap returns,
 not when the window opens. Invalid paths and write failures are reported on
 stderr without ending the session. Otherwise leave the variable unset.
 
+### Read the supervisor battery
+
+Only `--device` (including fullscreen probes) reads `RETROFLUX_SESSION_FD`.
+A trusted supervisor may pass exclusive ownership of one connected Unix stream
+socketpair endpoint across exec. Supply its decimal descriptor number (above 2)
+with close-on-exec clear. The client validates it and sets close-on-exec before
+SDL starts. Leave it unset for normal Linux battery discovery in interactive
+sessions. An invalid grant disables the indicator instead of reading local power
+supply files.
+
+The existing library and pause battery worker sends `{"v":1,"get":"battery"}`
+followed by LF. The [v1 fixture](../apps/retroflux-handheld/tests/fixtures/battery-v1.jsonl)
+shows the request and both possible responses. A reply must fit in 256 bytes
+including LF. `battery` is either null (unavailable) or an object with integer
+`percent` (0–100) and boolean `charging`. Additional fields are ignored. A null
+sample clears the indicator but permits another poll. Invalid data, disconnect
+or a 500 ms exchange timeout clears it and retires the stream. For verification,
+set `RETROFLUX_LAUNCH_LOG=1` to log received percent and charging on stderr.
+
+This is a host protocol, not a libretro requirement. [RetroArch v1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_powerstate.c#L33-L94)
+queues frontend power queries and stores the latest result globally. Retroflux
+keeps the reader and result in the application's own asynchronous monitor.
+
 ### Probe a fullscreen device without a library
 
 Run the device build with its bundled `Cores/` beside it. Turn down the volume

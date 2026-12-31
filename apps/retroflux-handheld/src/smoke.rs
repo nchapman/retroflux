@@ -40,12 +40,19 @@ fn check_frame(screens: &Screens, mode: &Mode) -> AppResult<()> {
     Ok(())
 }
 
-pub fn run(mode: Mode, fullscreen: Option<Device>) -> AppResult<()> {
+pub fn run(
+    mode: Mode,
+    fullscreen: Option<Device>,
+    battery: Option<crate::battery::Reader>,
+) -> AppResult<()> {
     let window = mode != Mode::Headless;
     let sdl = sdl2::init()?;
     let temp = tempfile::tempdir()?;
     let storage = Storage::local(fullscreen.unwrap_or(Device::Brick), temp.path())?;
     let mut library = storage.application([])?;
+    if let Some(reader) = battery {
+        library.set_battery_reader(move || reader.read());
+    }
     let mut screens = window
         .then(|| Screens::open(storage.device, fullscreen.is_some(), &mut library))
         .transpose()?;

@@ -294,7 +294,10 @@ impl<B: Backend> Application<B> {
         self.menu.shader_error(message);
     }
 
-    pub fn set_battery_reader(&mut self, read: fn() -> Option<crate::menu::Battery>) {
+    pub fn set_battery_reader(
+        &mut self,
+        read: impl Fn() -> Option<crate::menu::Battery> + Send + Sync + 'static,
+    ) {
         self.menu.set_battery_reader(read);
     }
 

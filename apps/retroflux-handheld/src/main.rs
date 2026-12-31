@@ -1,4 +1,5 @@
 //! One SDL host for Linux handhelds and the windowed Brick development profile.
+mod battery;
 mod display;
 mod drivers;
 mod host;
@@ -103,8 +104,13 @@ fn diagnostic(
 fn main() -> AppResult<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let model = std::env::var_os("RETROFLUX_DEVICE");
+    let battery = if args.first().is_some_and(|arg| arg == "--device") {
+        battery::inherited()
+    } else {
+        None
+    };
     if let Some((mode, device)) = diagnostic(&args, model.as_deref())? {
-        return smoke::run(mode, device);
+        return smoke::run(mode, device, battery);
     }
     let mut args = args.into_iter();
     let usage = "Usage: retroflux-handheld (--local SD_DIRECTORY | --lessui | --device) [--trusted-core LIBRARY EXT[,EXT...]] | --smoke | [--device] (--probe | --probe-offscreen | --probe-software)";
@@ -145,7 +151,7 @@ fn main() -> AppResult<()> {
         }
         _ => return Err(usage.into()),
     };
-    host::run(storage, fullscreen, ready, core)
+    host::run(storage, fullscreen, ready, core, battery)
 }
 
 #[cfg(test)]

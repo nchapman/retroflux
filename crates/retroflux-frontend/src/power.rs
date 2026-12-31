@@ -1,4 +1,5 @@
 //! Optional, read-only system battery indicator. Never poll a device on the UI thread.
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ pub struct Battery {
 #[derive(Default)]
 pub(super) struct Monitor {
     pub battery: Option<Battery>,
-    pub reader: Option<fn() -> Option<Battery>>,
+    pub reader: Option<Arc<dyn Fn() -> Option<Battery> + Send + Sync>>,
     pending: Option<(Receiver<Option<Battery>>, Instant)>,
     due: Option<Instant>,
 }
@@ -32,10 +33,11 @@ impl Monitor {
             self.pending = None;
             return std::mem::replace(&mut self.battery, value) != value;
         }
-        if let Some(read) = self.reader
+        if let Some(read) = &self.reader
             && self.due.is_none_or(|t| now >= t)
         {
             self.due = Some(now + Duration::from_secs(60));
+            let read = Arc::clone(read);
             let (tx, rx) = mpsc::channel();
             if std::thread::Builder::new()
                 .name("retroflux-power".into())
@@ -59,6 +61,34 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_polls_share_reader_state_off_the_ui_thread() {
+        let caller = std::thread::current().id();
+        let sample = Battery {
+            percent: 73,
+            charging: true,
+        };
+        let next = std::sync::Mutex::new(Some(sample));
+        let mut monitor = Monitor {
+            reader: Some(Arc::new(move || {
+                assert_ne!(std::thread::current().id(), caller);
+                next.lock().unwrap().take()
+            })),
+            ..Monitor::default()
+        };
+        let mut now = Instant::now();
+        for expected in [Some(sample), None] {
+            assert!(!monitor.update(now));
+            let end = Instant::now() + Duration::from_secs(2);
+            while !monitor.update(now) {
+                assert!(Instant::now() < end);
+                std::thread::yield_now();
+            }
+            assert_eq!(monitor.battery, expected);
+            now = monitor.deadline().unwrap();
+        }
+    }
 
     #[test]
     fn pending_power_reads_only_redraw_on_changes_and_clear_stale_values_on_disconnect() {
