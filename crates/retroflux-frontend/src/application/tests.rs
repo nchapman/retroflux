@@ -397,17 +397,51 @@ fn interactive_hosts_schedule_metadata_only_for_an_active_library() {
         app.draw(&mut Surface::default(), (640, 480), || {})
             .unwrap();
         settle(&mut app);
-        assert!(!app.menu.loading());
+        assert_eq!(app.menu.last_metadata, None);
         app.enable_automatic_metadata();
-        // Arm the debounce without polling it to expiry or opening a socket.
-        app.request_metadata();
-        assert!(app.menu.loading());
-        app.set_menu_active(false);
-        app.request_metadata();
-        assert!(!app.menu.loading());
-        app.set_menu_active(true);
-        app.request_metadata();
-        assert!(app.menu.loading());
+        app.update();
+        assert_eq!(
+            app.menu.last_metadata,
+            Some((MetadataScope::Nearby, true, vec![]))
+        );
+
+        app.enable_library_metadata();
+        let active = Some((MetadataScope::Library, true, vec![0]));
+        let paused = Some((MetadataScope::Library, false, vec![]));
+        app.update();
+        assert_eq!(app.menu.last_metadata, active);
+        app.set_activity(Activity::window(false, true));
+        assert_eq!(app.menu.last_metadata, paused);
+        app.update();
+        assert_eq!(app.menu.last_metadata, paused);
+        app.set_activity(Activity::window(true, true));
+        app.draw(&mut Surface::default(), (640, 480), || {})
+            .unwrap();
+        assert_eq!(app.menu.last_metadata, active);
+
+        press_play(&mut app, Button::A);
+        assert_eq!(app.menu.last_metadata, paused);
+        app.update();
+        assert_eq!(app.menu.last_metadata, paused);
+        let _video = start_game(&mut app);
+        app.update();
+        assert_eq!(app.menu.last_metadata, paused);
+        app.set_activity(Activity::window(false, true));
+        app.finished(Some(&mut Surface::default()));
+        app.update();
+        assert_eq!(app.menu.last_metadata, paused);
+        app.set_activity(Activity::window(true, true));
+        app.draw(&mut Surface::default(), (640, 480), || {})
+            .unwrap();
+        assert_eq!(app.menu.last_metadata, active);
+
+        app.input(Event::Back);
+        app.update();
+        assert_eq!(
+            app.menu.last_metadata,
+            Some((MetadataScope::Library, true, vec![])),
+            "never submit the previous page's indices before layout"
+        );
     }
 }
 

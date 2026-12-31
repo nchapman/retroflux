@@ -2835,15 +2835,11 @@ name = "retroflux-browser"
 version = "0.2.0"
 dependencies = [
  "blake3",
- "chrono",
  "image-webp",
  "png",
  "retroflux-library",
- "serde",
- "serde_json",
+ "retroflux-metadata",
  "tempfile",
- "ureq",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -3007,6 +3003,22 @@ version = "0.2.0"
 source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55#a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55"
 dependencies = [
  "ash",
+]
+
+[[package]]
+name = "retroflux-metadata"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "chrono",
+ "image-webp",
+ "png",
+ "retroflux-library",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "zune-jpeg",
 ]
 
 [[package]]

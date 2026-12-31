@@ -13,8 +13,8 @@ in-process code from its `Cores/` directory and known core IDs beside the
 executable, plus emulator choices from the library’s
 `retroflux.toml`. To disable playback and ignore both, use
 `mise run ui -- "$HOME/Retroflux" --browse-only`. **Browsing can update your
-shared library**, even with playback disabled: highlighting a game can
-[fetch missing data](#automatic-game-information). Favorites and play history
+shared library**, even with playback disabled: the launcher can
+[fetch missing data for the entire library](#automatic-game-information). Favorites and play history
 also use the shared gamelist. Without a root, the launcher runs its generated demo; on macOS it
 opens the folder you chose in the app.
 
@@ -179,10 +179,12 @@ order. Missing files are skipped without erasing their metadata.
 
 ## Automatic game information
 
-Pause on a game for 300 ms and the launcher checks it first, then the games
-one row below and above it. It checks one game at a time in the background,
-without wrapping to the other end of the list. Moving onto a game that's
-already loading reuses the lookup. Fast scrolling doesn't start new lookups.
+The launcher automatically checks for missing information across the
+**whole library**, even for games you haven't opened. After scrolling
+settles for 300 ms, it prioritizes the selected game, other visible games
+and adjacent rows. Clean and themed lists, grids and carousels share the
+same queue. The background pass runs once per library session. Gameplay
+and suspension pause new requests; outstanding work can finish.
 
 For each game, **a custom title, descriptive metadata, artwork or a video
 is enough to skip the whole lookup**, wherever it came from. A filename as
@@ -195,8 +197,8 @@ For an eligible game the launcher checks the supported systems and sends
 [Retroflux DB](https://db.retroflux.io) over HTTPS. It doesn't send the
 directory path, game contents, hashes, saves or play history. This happens
 automatically in Clean and ES-DE themes, including in `--browse-only`.
-Browsing and playing still work offline. There is no library-wide scan for
-downloads, no setup step and no video download.
+Browsing and playing still work offline. There's no setup step and no
+video download.
 
 Only an unambiguous name match for that system is saved. Retroflux rechecks
 the library before adding the title and available details to the system's
@@ -204,8 +206,10 @@ the library before adding the title and available details to the system's
 `ES-DE/downloaded_media/<system>/miximages/`, keeping subfolders and the
 original filename stem. It prefers a miximage, then a screenshot, title
 screen or front cover. You can move these files with the library.
-The preview updates in place; sorting and filtering use the new fields
-the next time the page is read.
+Text can appear before the artwork. A private pending record under
+`.retroflux/` lets a later pass finish a missing image without overwriting
+your edits or media. The preview updates in place; sorting and filtering
+use the new fields the next time the page is read.
 
 ## Artwork
 
@@ -527,13 +531,20 @@ and [asynchronous browser](../crates/retroflux-browser/src/lib.rs).
 
 The catalog itself never uses the network. Embedders can call
 `Browser::request_metadata(visible)` for just the selected game or
-`Browser::request_nearby_metadata(visible)` to include adjacent rows like
-the launcher. Call when selection or visibility changes. The worker checks
-`Catalog::needs_metadata`
-before contacting the service, then submits validated data to the ordinary
-library writer through `Catalog::enrich`. An image and XML are two file
-replacements, not one transaction: an interrupted write can leave the image
-alone. The lookup follows Retroflux DB's v1 contract at `66dbeb8` and the
+`Browser::request_nearby_metadata(visible)` to include adjacent rows.
+Call when selection or visibility changes. Only
+`Browser::request_library_metadata(visible, indices)` opts the browser
+into the background sweep and restores durable jobs. Report current visible
+row indices after layout. Poll for updates and observe `metadata_deadline`.
+
+The [metadata service](metadata-service.md) also supports explicit downloads
+without the UI. Use `Mode::Jobs` to restore and accept explicit jobs without
+the sweep, or `Mode::Scoped` for viewport requests alone. Pass clones of one
+catalog, not separate writers. `download(Scope::System("gb".into()))`
+returns a receiver for the durable job ID. Use `progress` to inspect the
+current pass and `pause`, `resume` or `cancel` with that ID. On restart,
+unfinished jobs rediscover their scope, skipping completed files. The
+lookup follows Retroflux DB's v1 contract at `1544218` and the
 [ES-DE field and media conventions at 6cfa6f8](https://gitlab.com/es-de/emulationstation-de/-/tree/6cfa6f8d830fe913e30112e9041d62bb185d4741/es-app/src).
 
 ## Contracts and verification
@@ -566,18 +577,15 @@ with the same flags after building, not around Cargo. RSS includes fixture
 generation but excludes the UI, artwork decoding and emulator.
 
 To measure **live Retroflux DB** performance rather than disk access, run
-`mise run metadata:bench -- --live`. This uses the browser's Rust HTTP client
-with ten fixed public Game Boy titles. It never reads your library or writes
-a gamelist. Without `--live` it prints usage and sends nothing.
-
-The first pass uses normal single-game lookups. The remaining passes compare
-metadata batch sizes, gzip versus uncompressed JSON, and one versus three
-image workers sharing a connection pool. These alternatives are benchmark
-experiments, not changes to launcher behavior. Each run checks titles and
-artwork against the first pass. HTTP bytes include response headers and
-framing before decompression but exclude TLS. Timings include parsing and
-WebP validation, not menu delays or disk writes. Compare the initial passes
-with the three warm rounds; server caches and network conditions can vary.
+`mise run metadata:bench -- --live`. Without `--live` it prints usage
+and sends nothing. It uses ten fixed public Game Boy titles and never
+opens your library. It compares metadata batch sizes, gzip versus
+uncompressed JSON, and one versus three image workers sharing a pool.
+HTTP bytes include headers and framing before decompression but exclude
+TLS. Initial passes and warm timings include parsing and WebP validation,
+not storage. The separate system-job timing includes creation of a
+disposable library, discovery, publishing and verification of saved titles
+and image hashes. Server caches and network conditions can vary.
 
 The library tests interrupt child processes just before and after replacement
 and reopen the library. They also simulate truncated or altered temporary

@@ -13,7 +13,7 @@ use crate::setup::{Installation, Outcome, Setup};
 use retroflux_input::{Button, Pad};
 use retroflux_ui::{Frame, Navigation, Press, Ui, Viewport};
 
-use crate::menu::{Menu, Message, Movement};
+use crate::menu::{Menu, Message, MetadataScope, Movement};
 use crate::pause::Key;
 use crate::repeat::Held;
 use crate::ui;
@@ -106,7 +106,6 @@ impl UiScale {
 pub struct Application<B> {
     platform: Platform,
     menu: Menu,
-    automatic_metadata: bool,
     /// Present when the player, not the host, chooses the library.
     setup: Option<Setup>,
     ui: Ui,
@@ -129,7 +128,6 @@ impl<B: Backend> Application<B> {
         Self {
             platform,
             menu,
-            automatic_metadata: false,
             setup: None,
             ui: ui::new(),
             size: (0, 0),
@@ -194,6 +192,7 @@ impl<B: Backend> Application<B> {
     pub fn start(&mut self, result: Result<B, String>) {
         match result {
             Ok(game) => {
+                self.menu.request_metadata(false);
                 self.game = Some(game);
                 self.wait_release = true;
                 self.held = None;
@@ -222,7 +221,7 @@ impl<B: Backend> Application<B> {
         // Like ES-DE 0b2897d FileData::setPlayMetadata, consume the start once.
         let end = Instant::now();
         let session = std::mem::take(&mut self.session);
-        self.frame = None;
+        self.invalidate();
         self.system = None;
         if let Some(game) = self.game.take() {
             game.finish()?;
@@ -329,23 +328,30 @@ impl<B: Backend> Application<B> {
         }
     }
 
-    /// Interactive hosts allow missing data lookups for a settled game and
-    /// its adjacent rows. Headless tools and embedded previews stay local by default.
+    /// Authorize lookups for the selected game and adjacent rows only.
+    /// Embedded previews and headless tools stay local by default.
     pub fn enable_automatic_metadata(&mut self) {
-        self.automatic_metadata = true;
+        self.menu.metadata_scope = MetadataScope::Nearby;
+    }
+
+    /// Authorize lookups for visible games and a background pass over the
+    /// library. This can send system IDs and filename stems to Retroflux DB.
+    pub fn enable_library_metadata(&mut self) {
+        self.menu.metadata_scope = MetadataScope::Library;
     }
 
     fn request_metadata(&mut self) {
-        if self.automatic_metadata {
-            self.menu.request_metadata(!self.setup_visible());
-        }
+        self.menu.request_metadata(
+            !self.setup_visible()
+                && !self.playing()
+                && matches!(self.session, LibrarySession::Idle),
+        );
     }
 
     pub fn update(&mut self) -> bool {
         if self.playing() {
             return false;
         }
-        self.request_metadata();
         let (changed, structural) = self.menu.poll_updates();
         if structural {
             self.invalidate();
@@ -353,6 +359,7 @@ impl<B: Backend> Application<B> {
             // Keep the visible hit targets live until the host draws again.
             self.repaint = true;
         }
+        self.request_metadata();
         changed
     }
 
@@ -396,13 +403,13 @@ impl<B: Backend> Application<B> {
 
     fn invalidate(&mut self) {
         self.frame = None;
+        self.menu.visible_rows.clear();
         self.press = None;
     }
 
     fn layout(&mut self) {
         if self.repaint || self.frame.is_none() {
             self.repaint = false;
-            self.request_metadata();
             let zoom = self.ui_scale.zoom(self.size, self.menu.layout_percent());
             self.frame =
                 Viewport::new(self.size.0, self.size.1, 480.0, zoom).map(
@@ -415,6 +422,7 @@ impl<B: Backend> Application<B> {
                         _ => self.menu.layout(&mut self.ui, viewport),
                     },
                 );
+            self.request_metadata();
         }
     }
 
@@ -541,6 +549,9 @@ impl<B: Backend> Application<B> {
     /// Finish a setup step, whichever input or host answer caused it.
     fn set_up(&mut self, step: impl FnOnce(&mut Setup) -> Outcome) -> Option<Request> {
         let outcome = step(self.setup.as_mut()?);
+        if self.setup_visible() {
+            self.menu.request_metadata(false);
+        }
         self.invalidate();
         match outcome {
             Outcome::None | Outcome::Close => None,
@@ -644,6 +655,7 @@ impl<B: Backend> Application<B> {
             && let Some(setup) = &mut self.setup
         {
             setup.show();
+            self.menu.request_metadata(false);
         }
         let game = game?;
         self.system = Some(game.system.name.clone());

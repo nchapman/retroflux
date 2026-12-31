@@ -406,6 +406,7 @@ fn settings_offer_the_folder_only_when_the_player_chose_it() {
     let host = Host::new(false);
     host.games("Mine/ROMs");
     let mut app = host.start();
+    app.enable_library_metadata();
     pick(&mut app, &host.path("Mine"));
     settle(&mut app);
     for _ in 0..2 {
@@ -421,9 +422,19 @@ fn settings_offer_the_folder_only_when_the_player_chose_it() {
         app.input(Event::Button(Button::Right, false));
         app.input(Event::Button(Button::A, false));
         assert!(app.setup_visible());
+        app.update();
+        assert_eq!(
+            app.menu.last_metadata,
+            Some((MetadataScope::Library, false, vec![]))
+        );
         app.input(Event::Back);
         assert!(!app.setup_visible() && app.can_go_back());
         app.input(Event::Back);
+        app.update();
+        assert_eq!(
+            app.menu.last_metadata,
+            Some((MetadataScope::Library, true, vec![]))
+        );
     }
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());

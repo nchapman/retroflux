@@ -1,5 +1,37 @@
 use super::*;
+use retroflux_library::Enrichment;
+use retroflux_metadata::{Match, Provider};
 use std::fs;
+use std::sync::Mutex;
+
+type Lookup = io::Result<Option<Enrichment>>;
+type Handler = dyn FnMut(&str, &str) -> Lookup + Send;
+
+#[derive(Clone)]
+struct Fixture(Arc<Mutex<Box<Handler>>>);
+
+impl Provider for Fixture {
+    fn identify(&mut self, system: &str, stems: &[&str]) -> io::Result<Vec<Option<Match>>> {
+        let mut lookup = self.0.lock().unwrap();
+        stems
+            .iter()
+            .map(|stem| {
+                let Some(mut data) = lookup(system, stem)? else {
+                    return Ok(None);
+                };
+                let path = data
+                    .artwork
+                    .take()
+                    .map(|_| format!("/{system}/{stem}.webp"));
+                Ok(Some((data, path)))
+            })
+            .collect()
+    }
+
+    fn artwork(&self, _: &str) -> io::Result<Vec<u8>> {
+        Ok(matched().artwork.unwrap())
+    }
+}
 
 fn library(
     lookup: impl FnMut(&str, &str) -> Lookup + Send + 'static,
@@ -9,7 +41,7 @@ fn library(
 
 fn games(
     names: &[&str],
-    mut lookup: impl FnMut(&str, &str) -> Lookup + Send + 'static,
+    lookup: impl FnMut(&str, &str) -> Lookup + Send + 'static,
 ) -> (tempfile::TempDir, Browser) {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("roms");
@@ -18,8 +50,19 @@ fn games(
         fs::write(root.join("gb").join(name), []).unwrap();
     }
     let mut browser = Browser::new(root, home.path().into(), &["gb"], ListingOptions::default());
-    browser.metadata.worker =
-        Some(Worker::start(browser.catalog.clone(), move |id, stem, _| lookup(id, stem)).unwrap());
+    browser.metadata.service = Some(
+        Service::with_provider(
+            browser.catalog.clone(),
+            browser.root.clone(),
+            browser.base.clone(),
+            browser.extensions.clone(),
+            Mode::Scoped,
+            Fixture(Arc::new(Mutex::new(Box::new(lookup)))),
+            Duration::from_millis(25),
+            Duration::from_millis(150),
+        )
+        .unwrap(),
+    );
     drain(&mut browser);
     browser.open(0, false);
     drain(&mut browser);
@@ -38,16 +81,15 @@ fn drain(browser: &mut Browser) -> Vec<Update> {
     updates
 }
 
-fn settle(browser: &mut Browser) {
-    browser.request_metadata(true);
-    browser.metadata.due = browser.metadata.due.map(|_| Instant::now());
-    browser.poll();
-}
-
-fn settle_nearby(browser: &mut Browser) {
-    browser.request_nearby_metadata(true);
-    browser.metadata.due = browser.metadata.due.map(|_| Instant::now());
-    browser.poll();
+fn through_retry(browser: &mut Browser) -> Vec<Update> {
+    let mut updates = drain(browser);
+    let end = Instant::now() + Duration::from_secs(5);
+    while browser.metadata_deadline().is_some() || browser.loading() {
+        assert!(Instant::now() < end);
+        updates.extend(browser.poll());
+        thread::sleep(Duration::from_millis(1));
+    }
+    updates
 }
 
 #[test]
@@ -62,7 +104,7 @@ fn settled_window_loads_selected_first_then_adjacent_rows_and_only_the_new_edge(
     b.request_nearby_metadata(true);
     assert!(b.select(2));
     b.artwork(true);
-    settle_nearby(&mut b);
+    b.request_nearby_metadata(true);
     drain(&mut b);
     assert_eq!(observed.try_iter().collect::<Vec<_>>(), ["C", "D", "B"]);
     assert_eq!(b.index(), 2);
@@ -72,11 +114,11 @@ fn settled_window_loads_selected_first_then_adjacent_rows_and_only_the_new_edge(
         b.artwork(true).is_some(),
         "prefetched cover is ready on arrival"
     );
-    settle_nearby(&mut b);
+    b.request_nearby_metadata(true);
     drain(&mut b);
     assert_eq!(observed.try_iter().collect::<Vec<_>>(), ["E"]);
     b.select(4);
-    settle_nearby(&mut b);
+    b.request_nearby_metadata(true);
     drain(&mut b);
     assert_eq!(
         observed.try_recv(),
@@ -98,10 +140,10 @@ fn a_local_selection_still_prefetches_missing_neighbours_and_ignores_populated_o
         fs::write(covers.join(name), []).unwrap();
     }
     b.select(1);
-    settle(&mut b);
+    b.request_metadata(true);
     drain(&mut b);
     assert_eq!(observed.try_recv(), Err(TryRecvError::Empty));
-    settle_nearby(&mut b);
+    b.request_nearby_metadata(true);
     drain(&mut b);
     assert_eq!(observed.try_iter().collect::<Vec<_>>(), ["A"]);
 }
@@ -118,7 +160,7 @@ fn moving_onto_a_prefetch_reuses_it_but_leaving_the_window_cancels_the_rest() {
         }
         Ok(None)
     });
-    settle_nearby(&mut b);
+    b.request_nearby_metadata(true);
     let next = || observed.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(next(), "A");
     let end = Instant::now() + Duration::from_secs(5);
@@ -132,7 +174,7 @@ fn moving_onto_a_prefetch_reuses_it_but_leaving_the_window_cancels_the_rest() {
         thread::yield_now();
     }
     b.select(1);
-    settle_nearby(&mut b);
+    b.request_nearby_metadata(true);
     resume.send(()).unwrap();
     while !matches!(b.poll(), Some(Update::Metadata)) {
         assert!(Instant::now() < end);
@@ -142,7 +184,7 @@ fn moving_onto_a_prefetch_reuses_it_but_leaving_the_window_cancels_the_rest() {
     b.poll();
     assert_eq!(next(), "C");
     b.select(4);
-    settle_nearby(&mut b);
+    b.request_nearby_metadata(true);
     resume.send(()).unwrap();
     drain(&mut b);
     assert_eq!(observed.try_iter().collect::<Vec<_>>(), ["E", "D"]);
@@ -183,7 +225,7 @@ fn settled_match_updates_details_and_clean_preview_without_resorting_or_losing_a
     assert!(b.artwork(true).is_none());
     b.toggle_favorite();
     b.open(1, false);
-    settle(&mut b);
+    b.request_metadata(true);
     let updates = drain(&mut b);
     assert!(updates.contains(&Update::Metadata));
     let game = b.details().unwrap();
@@ -212,9 +254,7 @@ fn scrolling_and_local_content_never_reach_the_provider() {
         Ok(None)
     });
     b.request_nearby_metadata(true);
-    let before = b.metadata.due.unwrap() - Duration::from_millis(1);
-    b.metadata
-        .poll(b.page.metadata_games(true), &b.catalog, before);
+    assert!(b.loading());
     b.request_nearby_metadata(false);
     assert!(!b.loading());
     let list = home.path().join("ES-DE/gamelists/gb");
@@ -229,7 +269,7 @@ fn scrolling_and_local_content_never_reach_the_provider() {
     fs::write(art.join("B.png"), []).unwrap();
     for index in [0, 1] {
         b.select(index);
-        settle_nearby(&mut b);
+        b.request_nearby_metadata(true);
         drain(&mut b);
     }
     assert_eq!(observed.try_recv(), Err(TryRecvError::Empty));
@@ -248,10 +288,10 @@ fn a_slow_provider_cannot_hold_up_navigation_or_publish_after_selection_changes(
             Ok(None)
         }
     });
-    settle(&mut b);
+    b.request_metadata(true);
     assert_eq!(observed.recv_timeout(Duration::from_secs(5)).unwrap(), "A");
     b.select(1);
-    settle(&mut b);
+    b.request_metadata(true);
     assert!(b.open(1, true).unwrap().path.ends_with("B.gb"));
     resume.send(()).unwrap();
     drain(&mut b);
@@ -259,41 +299,70 @@ fn a_slow_provider_cannot_hold_up_navigation_or_publish_after_selection_changes(
     assert!(!home.path().join("ES-DE/gamelists").exists());
     b.request_metadata(false);
     b.request_metadata(true);
-    assert!(!b.loading(), "remember an unmatched game across visits");
+    drain(&mut b);
+    assert_eq!(
+        observed.try_recv(),
+        Err(TryRecvError::Empty),
+        "remember an unmatched game across visits"
+    );
+}
+
+#[test]
+fn a_missing_rom_can_retry_on_the_next_visit() {
+    let (home, mut b) = library(|_, _| Ok(Some(matched())));
+    let rom = home.path().join("roms/gb/A.gb");
+    fs::remove_file(&rom).unwrap();
+    b.request_metadata(true);
+    assert!(!drain(&mut b).contains(&Update::Metadata));
+    b.request_metadata(false);
+    fs::write(rom, []).unwrap();
+    b.request_metadata(true);
+    assert!(drain(&mut b).contains(&Update::Metadata));
 }
 
 #[test]
 fn a_failed_preflight_can_retry_on_the_next_visit() {
     let (home, mut b) = library(|_, _| Ok(Some(matched())));
-    let rom = home.path().join("roms/gb/A.gb");
-    fs::remove_file(&rom).unwrap();
-    settle(&mut b);
+    let list = home.path().join("ES-DE/gamelists/gb/gamelist.xml");
+    fs::create_dir_all(&list).unwrap();
+    b.request_metadata(true);
     assert!(!drain(&mut b).contains(&Update::Metadata));
     b.request_metadata(false);
-    fs::write(rom, []).unwrap();
-    settle(&mut b);
+    fs::remove_dir(list).unwrap();
+    b.request_metadata(true);
     assert!(drain(&mut b).contains(&Update::Metadata));
 }
 
 #[test]
 fn metadata_never_holds_a_listing_and_repairs_reads_that_cross_publication() {
-    let (_home, mut b) = library(|_, _| unreachable!());
+    let (home, mut b) = library(|_, _| Ok(Some(matched())));
     let game = b.open(0, true).unwrap();
     let stale = PageRead {
-        entries: vec![Entry::Game(game.clone())],
+        entries: vec![Entry::Game(game)],
         local: None,
         partial: false,
     };
-    assert!(b.queue_edit(game, saves::Edit::Metadata(Box::new(matched()))));
-    let saves = b.saves.as_ref().unwrap();
-    assert!(!saves.affects(b.location()));
-    assert!(!saves.affects(&Location::AllGames));
+    drain(&mut b);
+    b.request_metadata(true);
+    assert!(!b.polling_history());
     let (tx, rx) = mpsc::channel();
     b.page.listing = Listing::Reading;
     b.pending = Some(rx);
+    let end = Instant::now() + Duration::from_secs(5);
+    while !home
+        .path()
+        .join("ES-DE/downloaded_media/gb/miximages/A.webp")
+        .exists()
+    {
+        assert!(Instant::now() < end);
+        assert_eq!(b.poll(), None);
+        thread::yield_now();
+    }
+    assert_eq!(b.poll(), None);
     tx.send(Ok(stale)).unwrap();
+    assert_eq!(b.poll(), Some(Update::Listing));
     let updates = drain(&mut b);
-    assert_eq!(updates, [Update::Listing, Update::Metadata]);
+    assert!(updates.contains(&Update::Metadata));
     assert_eq!(b.open(0, true).unwrap().name, matched().name);
 }
 
@@ -307,12 +376,9 @@ fn a_failed_write_can_retry_without_leaving_the_game() {
         }
         Ok(Some(result))
     });
-    settle(&mut b);
+    b.request_metadata(true);
     assert!(!drain(&mut b).contains(&Update::Metadata));
-    let retry = b.metadata_deadline().expect("retry failed write");
-    b.metadata
-        .poll(b.page.metadata_games(false), &b.catalog, retry);
-    assert!(drain(&mut b).contains(&Update::Metadata));
+    assert!(through_retry(&mut b).contains(&Update::Metadata));
 }
 
 #[test]
@@ -327,15 +393,8 @@ fn a_failed_neighbour_write_retries_only_that_row_without_moving_the_cursor() {
         }
         Ok(Some(data))
     });
-    settle_nearby(&mut b);
-    drain(&mut b);
-    assert!(
-        b.metadata_deadline().is_some(),
-        "retry the failed neighbour"
-    );
-    b.metadata.retry = Some(Instant::now());
-    b.poll();
-    assert!(drain(&mut b).contains(&Update::Metadata));
+    b.request_nearby_metadata(true);
+    assert!(through_retry(&mut b).contains(&Update::Metadata));
     assert_eq!(observed.try_iter().collect::<Vec<_>>(), ["A", "B", "B"]);
     assert_eq!(b.index(), 0);
     assert_eq!(b.open(1, true).unwrap().name, matched().name);
@@ -347,9 +406,9 @@ fn an_outage_backs_off_across_games_without_changing_the_library() {
     let (calls, observed) = mpsc::channel();
     let (home, mut b) = library(move |_, _| {
         calls.send(()).unwrap();
-        Err(())
+        Err(io::Error::other("offline"))
     });
-    settle_nearby(&mut b);
+    b.request_nearby_metadata(true);
     drain(&mut b);
     assert_eq!(
         observed.try_iter().count(),
@@ -358,12 +417,9 @@ fn an_outage_backs_off_across_games_without_changing_the_library() {
     );
     b.select(1);
     b.request_nearby_metadata(true);
-    assert!(!b.loading());
     assert_eq!(b.notice(), None);
-    let retry = b.metadata_deadline().unwrap();
-    b.metadata
-        .poll(b.page.metadata_games(true), &b.catalog, retry);
-    drain(&mut b);
+    assert!(b.metadata_deadline().is_some());
+    through_retry(&mut b);
     assert_eq!(
         observed.try_iter().count(),
         1,
@@ -371,4 +427,128 @@ fn an_outage_backs_off_across_games_without_changing_the_library() {
     );
     assert_eq!(b.metadata_deadline(), None);
     assert!(!home.path().join("ES-DE/gamelists").exists());
+}
+
+#[test]
+fn failed_startup_defers_repeated_layout_attempts_and_hiding_clears_the_wake() {
+    let (_home, mut b) = library(|_, _| unreachable!());
+    b.metadata.service = None;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    b.metadata.retry_start = Some(deadline);
+    b.request_metadata(true);
+    assert!(b.metadata_service().is_none());
+    assert_eq!(b.metadata_deadline(), Some(deadline));
+    b.request_metadata(false);
+    assert!(b.metadata_deadline().is_none());
+}
+
+#[test]
+fn hidden_or_scoped_root_does_not_create_a_session() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("roms");
+    fs::create_dir_all(root.join("gb")).unwrap();
+    let mut b = Browser::new(root, home.path().into(), &["gb"], ListingOptions::default());
+    drain(&mut b);
+    b.request_library_metadata(false, &[0]);
+    b.request_nearby_metadata(true);
+    assert!(b.metadata_service().is_none());
+    assert_eq!(b.metadata_deadline(), None);
+}
+
+#[test]
+fn layout_prioritizes_selection_then_distinct_visible_games_then_neighbours() {
+    let (_home, mut b) = games(&["A.gb", "B.gb", "C.gb", "D.gb", "E.gb"], |_, _| Ok(None));
+    b.select(2);
+    b.request_library_metadata(true, &[4, 2, 4, usize::MAX, 0]);
+    let paths: Vec<_> = b
+        .metadata
+        .paths
+        .iter()
+        .map(|p| p.file_stem().unwrap().to_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["C", "E", "A", "D", "B"]);
+    assert_eq!(b.metadata.visible, 3);
+    b.request_library_metadata(false, &[1]);
+    assert!(b.metadata.paths.is_empty());
+    assert!(!b.loading());
+    assert_eq!(b.metadata_deadline(), None);
+}
+
+#[test]
+fn a_dense_layout_caps_the_window_without_displacing_the_selection() {
+    let (_home, mut b) = library(|_, _| unreachable!());
+    let game = b.open(0, true).unwrap();
+    let indices: Vec<_> = (0..300).collect();
+    b.page.listing = Listing::Ready(
+        indices
+            .iter()
+            .map(|i| {
+                let mut row = game.clone();
+                row.path.set_file_name(format!("{i}.gb"));
+                Entry::Game(row)
+            })
+            .collect(),
+    );
+    b.select(299);
+    let (games, visible) = b.page.metadata_games(Window::Library(&indices));
+    assert_eq!((games.len(), visible), (256, 256));
+    assert!(games[0].path.ends_with("299.gb"));
+    assert!(games[255].path.ends_with("254.gb"));
+}
+
+#[test]
+fn enabling_library_at_root_upgrades_the_session_and_reports_offscreen_commits() {
+    let (home, mut b) = library(|_, stem| {
+        Ok(Some(Enrichment {
+            name: format!("Title {stem}"),
+            ..Default::default()
+        }))
+    });
+    b.back();
+    drain(&mut b);
+    let revision = b.revision();
+    b.request_library_metadata(true, &[0]);
+    assert!(b.metadata.paths.is_empty());
+    let mut paths = Vec::new();
+    let end = Instant::now() + Duration::from_secs(5);
+    while paths.len() < 2 {
+        assert!(Instant::now() < end);
+        if b.poll() == Some(Update::Metadata) {
+            assert!(!b.metadata_visible());
+            paths.extend_from_slice(b.metadata_changes());
+        }
+        thread::yield_now();
+    }
+    assert_eq!(b.revision(), revision);
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            home.path().join("roms/gb/A.gb"),
+            home.path().join("roms/gb/B.gb")
+        ]
+    );
+}
+
+#[test]
+fn out_of_order_activity_and_description_snapshots_repair_details_and_cached_parents() {
+    let (_home, mut b) = library(|_, _| unreachable!());
+    let mut description = b.open(0, true).unwrap();
+    let action = Action::Favorite(true);
+    let stale_activity = b.catalog.commit(&description, action).unwrap();
+    description.name = "Downloaded".into();
+    // Keep the physical page behind a delayed detail snapshot of the same game.
+    b.enter(Location::AllGames);
+    drain(&mut b);
+    b.open(0, false);
+    b.merge_descriptions(std::slice::from_ref(&description));
+    b.saved(stale_activity.game, action, stale_activity.parent);
+    assert_eq!(b.details().unwrap().name, "Downloaded");
+    b.merge_descriptions(&[description]);
+    assert!(b.details().unwrap().is_favorite());
+    b.back();
+    b.back();
+    let game = b.open(0, true).unwrap();
+    assert!(game.is_favorite());
+    assert_eq!(game.name, "Downloaded");
 }

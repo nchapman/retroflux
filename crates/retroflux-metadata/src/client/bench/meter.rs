@@ -1,5 +1,5 @@
 //! Count HTTP bytes after TLS but before ureq removes framing and decodes gzip.
-//! Keep the unversioned ureq transport hooks out of normal browser builds.
+//! Keep the unversioned ureq transport hooks out of normal metadata builds.
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering::Relaxed},

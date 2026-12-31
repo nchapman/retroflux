@@ -153,7 +153,7 @@ impl<'a> Page<'a> {
         }
     }
 
-    fn source(&self, index: usize) -> Option<(&Path, &System, &Metadata)> {
+    pub fn source(&self, index: usize) -> Option<(&Path, &System, &Metadata)> {
         let Self::Library(_, entries) = self else {
             return None;
         };

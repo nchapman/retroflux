@@ -36,6 +36,9 @@ impl<B: Backend> Application<B> {
         }
         if let Some(game) = self.game() {
             game.set_active(active);
+            // The backend may finish before the next host activity event.
+            // Keep the returning library suspended when the window is hidden.
+            self.menu.set_active(active);
             false
         } else {
             self.set_menu_active(active)

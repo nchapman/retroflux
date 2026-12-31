@@ -21,9 +21,6 @@ mod artwork;
 use artwork::Artwork;
 pub use artwork::{Image, raster};
 mod metadata;
-#[cfg(feature = "metadata-bench")]
-#[doc(hidden)]
-pub use metadata::client::bench::run as run_metadata_benchmark;
 mod saves;
 use retroflux_library::Change as Action;
 use saves::Saves;
@@ -184,6 +181,16 @@ struct Page {
     listing: Listing,
 }
 
+fn apply_activity(game: &mut Game, saved: &Game) {
+    // A first activity write materializes the fallback title in the XML.
+    // Keep that canonical snapshot when there are no existing fields to lose.
+    if game.metadata == Default::default() && game.name == saved.name {
+        game.metadata.clone_from(&saved.metadata);
+    } else {
+        game.merge_activity(saved);
+    }
+}
+
 impl Page {
     fn new(location: Location) -> Self {
         Self {
@@ -225,12 +232,12 @@ impl Page {
         }
     }
 
-    fn refresh_game(&mut self, game: &Game, action: Option<Action>) {
+    fn refresh_game(&mut self, game: &Game, action: Action) {
         if let Location::Folder(folder) = &mut self.location
             && let Some(link) = folder.linked_game.as_deref_mut()
             && link.path == game.path
         {
-            link.clone_from(game);
+            apply_activity(link, game);
         }
         let Listing::Ready(entries) = &mut self.listing else {
             return;
@@ -242,16 +249,11 @@ impl Page {
             return;
         };
         if let Entry::Folder(Location::Folder(folder)) = &mut entries[row] {
-            folder.linked_game = Some(Box::new(game.clone()));
+            apply_activity(folder.linked_game.as_deref_mut().unwrap(), game);
             return;
         }
         let Entry::Game(previous) = &mut entries[row] else {
             unreachable!("only games and linked folders have play targets")
-        };
-        // Automatic downloads must not move the cursor or its neighbours.
-        let Some(action) = action else {
-            previous.clone_from(game);
-            return;
         };
         let played = !matches!(action, Action::Favorite(_));
         // Recent has an implicit order even when a filter is active.
@@ -260,8 +262,9 @@ impl Page {
         } else {
             &self.arrange
         };
-        let reorder = order.order_changed(previous, game);
-        previous.clone_from(game);
+        let before = previous.clone();
+        apply_activity(previous, game);
+        let reorder = order.order_changed(&before, previous);
         if self.arrange == Arrange::Unplayed && game.play_count() > 0 {
             entries.remove(row);
             self.index =
@@ -381,42 +384,36 @@ impl Browser {
     /// refresh, not when all work is done. Poll periodically even after `false`
     /// while [`Self::loading`] or [`Self::polling_history`] is true.
     pub fn update(&mut self) -> bool {
-        self.poll().is_some()
+        match self.poll() {
+            Some(Update::Metadata) => self.metadata_visible(),
+            update => update.is_some(),
+        }
     }
 
     /// Like [`Self::update`], distinguishing visual-only changes so an image
     /// arriving between pointer down and up doesn't cancel the press.
+    /// [`Update::Metadata`] includes off-screen cache invalidations; check
+    /// [`Self::metadata_changes`] against the current layout before repainting.
     pub fn poll(&mut self) -> Option<Update> {
         if self.artwork.update() {
             return Some(Update::Artwork);
         }
-        let reading = matches!(self.page.listing, Listing::Reading);
-        if let Some(done) = self.saves.as_mut().and_then(|s| s.result(reading)) {
+        if let Some(done) = self.saves.as_mut().and_then(Saves::result) {
             let failed = done.result.is_err();
-            if let Ok(Some(saved)) = done.result {
-                if done.action.is_none() {
-                    self.artwork.invalidate(&saved.game);
-                }
+            if let Ok(saved) = done.result {
                 self.saved(saved.game, done.action, saved.parent);
-                if done.action.is_none() {
-                    self.metadata.remember(&done.path);
-                    return Some(Update::Metadata);
-                }
             }
-            if let Some(action) = done.action {
-                if self.page.location == Location::Favorites {
-                    self.settle_favorite(&done.path);
-                }
-                if failed {
-                    self.notice = Some(saves::failure(action));
-                }
-                return Some(Update::Listing);
+            if self.page.location == Location::Favorites {
+                self.settle_favorite(&done.path);
             }
             if failed {
-                self.metadata.write_failed(&done.path);
+                self.notice = Some(saves::failure(done.action));
             }
+            return Some(Update::Listing);
         }
-        self.poll_metadata();
+        if let Some(update) = self.poll_metadata() {
+            return Some(update);
+        }
         self.update_listing().then_some(Update::Listing)
     }
 
@@ -645,18 +642,16 @@ impl Browser {
     }
 
     fn save(&mut self, game: Game, action: Action) {
-        if !self.queue_edit(game, saves::Edit::Activity(action)) {
-            self.notice = Some(saves::failure(action));
-        }
-    }
-
-    fn queue_edit(&mut self, game: Game, edit: saves::Edit) -> bool {
         if self.saves.is_none() {
             self.saves = Saves::new(self.catalog.clone()).ok();
         }
-        self.saves
+        if !self
+            .saves
             .as_mut()
-            .is_some_and(|s| s.push(game, edit).is_ok())
+            .is_some_and(|s| s.push(game, action).is_ok())
+        {
+            self.notice = Some(saves::failure(action));
+        }
     }
 
     /// Loaded zoom percentage, or `None` before loading or without a valid setting.
@@ -721,18 +716,18 @@ impl Browser {
         }
     }
 
-    fn saved(&mut self, game: Game, action: Option<Action>, parent: Option<Folder>) {
+    fn saved(&mut self, game: Game, action: Action, parent: Option<Folder>) {
         self.revision = self.revision.wrapping_add(1);
-        if matches!(action, Some(Action::Started(_) | Action::Finished(..))) {
+        if matches!(action, Action::Started(_) | Action::Finished(..)) {
             self.shortcut(Location::Recent);
         }
-        if action.is_some() && game.is_favorite() {
+        if game.is_favorite() {
             self.shortcut(Location::Favorites);
         }
         if let Some(details) = &mut self.details
             && details.path == game.path
         {
-            *details = game.clone();
+            apply_activity(details, &game);
         }
         for page in &mut self.parents {
             if let Some(folder) = &parent {
@@ -806,7 +801,7 @@ impl Browser {
             .or_else(|| (!self.parents.is_empty()).then_some(&self.page.location))
     }
 
-    /// Changes after a committed edit or explicit refresh. Use this to
+    /// Changes after an activity edit or explicit refresh. Use this to
     /// discard stale asynchronous summaries, not as a filesystem stamp.
     pub fn revision(&self) -> u64 {
         self.revision

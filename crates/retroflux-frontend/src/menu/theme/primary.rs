@@ -59,6 +59,10 @@ impl Painter<'_> {
             "grid" => self.grid(&items, cursor, scenes),
             _ => self.list(&items, cursor),
         };
+        // Selected-last grid painting, carousel stacking and repeated wrapped
+        // cards must not change demand when the visible set is unchanged.
+        self.visible_rows.sort_unstable();
+        self.visible_rows.dedup();
         self.canvas.set_clip(None);
         mode
     }
@@ -159,6 +163,9 @@ impl Painter<'_> {
                 );
             }
             self.canvas.text(label, &name, style);
+            if matches!(page, Page::Library(..)) && self.canvas.visible(row) {
+                self.visible_rows.push(index);
+            }
             self.canvas.target(row, page.action(index), active);
         }
         NavigationMode::List
@@ -243,6 +250,9 @@ impl Painter<'_> {
         let active = index == items.selected;
         if tile.intersect(bounds).is_none() && card.degrees == 0. && !card.reflect {
             return;
+        }
+        if matches!(page, Page::Library(..)) && self.canvas.visible(tile) {
+            self.visible_rows.push(index);
         }
         let carousel = e.kind == "carousel";
         let dim = e

@@ -156,8 +156,20 @@ fn swipe_list(cursor: &mut ListState, count: usize, forward: bool) -> bool {
     cursor.selected() != before
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum MetadataScope {
+    #[default]
+    Local,
+    Nearby,
+    Library,
+}
+
 #[derive(Default)]
 pub struct Menu {
+    pub(super) metadata_scope: MetadataScope,
+    pub(super) visible_rows: Vec<usize>,
+    #[cfg(test)]
+    pub(super) last_metadata: Option<(MetadataScope, bool, Vec<usize>)>,
     pub(super) cadence: crate::cadence::Cadence,
     browser: Option<Browser>,
     browser_view: BrowserView,
@@ -186,6 +198,25 @@ pub struct Menu {
     /// Name of a library that the player can change in the app.
     pub(crate) folder: Option<String>,
     pub(crate) power: super::power::Monitor,
+}
+
+fn metadata_visible(browser: &Browser, rows: &[usize], paths: &[PathBuf]) -> bool {
+    // Setup, settings and retained outgoing scenes have no current browser rows.
+    if rows.is_empty() {
+        return false;
+    }
+    if browser
+        .details()
+        .is_some_and(|game| paths.contains(&game.path))
+    {
+        return true;
+    }
+    let retroflux_browser::Listing::Ready(entries) = browser.listing() else {
+        return false;
+    };
+    rows.iter().copied().chain([browser.index()]).any(|i| {
+        matches!(entries.get(i), Some(retroflux_browser::Entry::Game(game)) if paths.contains(&game.path))
+    })
 }
 
 impl Menu {
@@ -266,11 +297,13 @@ impl Menu {
         drop(old.browser);
         *self = Self {
             cadence,
+            metadata_scope: old.metadata_scope,
             preferences,
             power,
             folder: Some(folder),
             ..open()
         };
+        self.set_active(!old.suspended);
     }
 
     /// Read the host battery off the UI thread for library and pause headers.
@@ -369,17 +402,35 @@ impl Menu {
     }
 
     pub(super) fn request_metadata(&mut self, visible: bool) {
+        if self.metadata_scope == MetadataScope::Local || self.browser.is_none() {
+            return;
+        }
+        let visible = visible
+            && !self.suspended
+            && self.error.is_none()
+            && self.actions.is_none()
+            && self.emulator.is_none()
+            && self.organizer.is_none()
+            && self.picker.is_none()
+            && self.sizes.is_none();
+        let rows = if visible && self.metadata_scope == MetadataScope::Library {
+            self.visible_rows.as_slice()
+        } else {
+            &[]
+        };
+        // Replace the external boundary in unit tests: even a background pass
+        // on a disposable library must never send its filenames to a provider.
+        #[cfg(test)]
+        {
+            self.last_metadata = Some((self.metadata_scope, visible, rows.to_vec()));
+        }
+        #[cfg(not(test))]
         if let Some(browser) = &mut self.browser {
-            browser.request_nearby_metadata(
-                visible
-                    && !self.suspended
-                    && self.error.is_none()
-                    && self.actions.is_none()
-                    && self.emulator.is_none()
-                    && self.organizer.is_none()
-                    && self.picker.is_none()
-                    && self.sizes.is_none(),
-            );
+            match self.metadata_scope {
+                MetadataScope::Nearby => browser.request_nearby_metadata(visible),
+                MetadataScope::Library => browser.request_library_metadata(visible, rows),
+                MetadataScope::Local => unreachable!(),
+            }
         }
     }
 
@@ -435,13 +486,18 @@ impl Menu {
         let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
         let battery = self.browser.is_some() && self.power.update(now);
         let update = self.browser.as_mut().and_then(Browser::poll);
+        let mut repaint = update.is_some();
         if update == Some(retroflux_browser::Update::Metadata)
-            && let Some(theme) = &mut self.theme
+            && let Some(browser) = &self.browser
         {
-            theme.metadata_changed();
+            let paths = browser.metadata_changes();
+            if let Some(theme) = &mut self.theme {
+                theme.metadata_changed(paths);
+            }
+            repaint = !self.suspended && metadata_visible(browser, &self.visible_rows, paths);
         }
         (
-            animation || battery || update.is_some(),
+            animation || battery || repaint,
             update == Some(retroflux_browser::Update::Listing),
         )
     }
@@ -934,6 +990,7 @@ impl Menu {
 
     /// Lay out a browser frame, including the optional absolute theme layer.
     pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
+        self.visible_rows.clear();
         if self.picker.is_none()
             && let Some(mut theme) = self.theme.take()
         {
@@ -942,6 +999,8 @@ impl Menu {
             if let Some(frame) = themed {
                 return frame;
             }
+            // A rejected primary may have reported rows before falling back.
+            self.visible_rows.clear();
         }
         let visible = self.artwork_visible();
         let image = self.browser.as_mut().and_then(|b| b.artwork(visible));
@@ -1011,8 +1070,14 @@ impl Menu {
                 appearance::picker_controls().into_iter().filter(|_| hints),
             );
         } else if let Some(browser) = &self.browser {
-            self.browser_view
-                .draw(&mut screen, browser, self.play, header, image);
+            self.browser_view.draw(
+                &mut screen,
+                browser,
+                self.play,
+                header,
+                image,
+                &mut self.visible_rows,
+            );
             if let Some(panel) = &mut self.emulator {
                 panel.draw(&mut screen);
             } else if let Some(organizer) = &mut self.organizer {

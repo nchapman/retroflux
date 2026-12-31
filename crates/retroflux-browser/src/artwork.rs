@@ -1,5 +1,5 @@
-pub mod raster;
 use retroflux_library::Media;
+pub use retroflux_metadata::raster;
 use std::sync::{Arc, mpsc};
 use std::task::Poll;
 use std::thread;

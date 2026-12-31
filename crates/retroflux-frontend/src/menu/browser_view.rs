@@ -151,6 +151,7 @@ impl BrowserView {
         play: bool,
         header: Header<'_>,
         image: Option<retroflux_browser::Image>,
+        visible: &mut Vec<usize>,
     ) {
         screen.header(Header {
             title: location_name(browser.location()),
@@ -210,6 +211,7 @@ impl BrowserView {
                 }
                 let compact = !screen.stacked_preview();
                 screen.list(self.cursor(browser), entries.len(), |i| {
+                    visible.push(i);
                     entry_row(browser, &entries[i], i, compact)
                 });
             }

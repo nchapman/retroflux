@@ -7,7 +7,7 @@ machine that needs no game or firmware. The app uses the same
 [Rust application and menus](architecture.md#graphical-application) as desktop.
 It works offline. The Internet permission lets the launcher
 [fetch missing game information and artwork](library.md#automatic-game-information)
-from Retroflux DB as you browse. It asks for file access when you
+from Retroflux DB for the whole library as you browse. It asks for file access when you
 [set up your Retroflux folder](#set-up-your-retroflux-folder).
 
 ## Build and install

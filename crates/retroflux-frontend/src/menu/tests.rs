@@ -475,3 +475,50 @@ fn emulator_actions_cannot_write_from_browse_only() {
     );
     assert!(!temp.path().join("Saves").exists());
 }
+
+#[test]
+fn clean_metadata_matches_the_rows_built_and_skips_offscreen_repaints() {
+    let dir = tempfile::tempdir().unwrap();
+    let system = dir.path().join("roms/gb");
+    fs::create_dir_all(&system).unwrap();
+    for n in 0..40 {
+        fs::write(system.join(format!("{n:02}.gb")), []).unwrap();
+    }
+    let mut menu = library(dir.path(), true);
+    let mut ui = crate::ui::new();
+    settle(&mut menu);
+    let open = focused(&mut ui, &mut menu).unwrap();
+    menu.apply(open);
+    settle(&mut menu);
+    for (width, height) in [(640, 480), (480, 960)] {
+        let viewport = Viewport::new(width, height, 480., 1.).unwrap();
+        let frame = menu.layout(&mut ui, viewport);
+        let mut rows: Vec<_> = (0..height)
+            .filter_map(|y| match frame.hit_test(width as f32 * 0.25, y as f32) {
+                Some(Message::Browse(i)) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        rows.dedup();
+        assert!(rows.len() > 1 && rows.len() < 40);
+        assert_eq!(menu.visible_rows, rows);
+        let browser = menu.browser.as_ref().unwrap();
+        let retroflux_browser::Listing::Ready(entries) = browser.listing() else {
+            panic!()
+        };
+        for (index, expected) in [(1, true), (39, false)] {
+            let retroflux_browser::Entry::Game(game) = &entries[index] else {
+                panic!()
+            };
+            assert!(!metadata_visible(
+                browser,
+                &[],
+                std::slice::from_ref(&game.path)
+            ));
+            assert_eq!(
+                metadata_visible(browser, &rows, std::slice::from_ref(&game.path)),
+                expected
+            );
+        }
+    }
+}

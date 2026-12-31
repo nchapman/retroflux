@@ -2,12 +2,14 @@
 //! MetaData.cpp (declarations and createFromXML), GamelistFileParser.cpp
 //! (parseGamelist), FileData.cpp (flag comparisons and sort-name fallback).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+mod eligibility;
+pub(super) use eligibility::inspect;
 mod stream;
 mod write;
 pub(crate) use write::{Edit, rewrite};
@@ -194,12 +196,10 @@ impl Gamelist {
         edits: &[Edit<'_>],
     ) -> io::Result<Self> {
         let mut changed = Self::default();
+        let targets: HashSet<_> = edits.iter().map(|edit| (edit.path, edit.folder)).collect();
         for item in stream::records(BufReader::new(input), root) {
             let (key, value) = item?;
-            if edits
-                .iter()
-                .any(|e| e.path == key && e.folder == value.folder)
-            {
+            if targets.contains(&(key.as_path(), value.folder)) {
                 let entries = if value.folder {
                     &mut changed.folders
                 } else {
@@ -286,62 +286,6 @@ impl Metadata {
             prevents_enrichment(field, self.value(index), false, stem)
         })
     }
-}
-
-/// Scan the current source, not a cached index. Check every matching record
-/// and field, including duplicates the display index would collapse. A path
-/// may come last, so only retain the decision for the current record.
-pub(super) fn can_enrich(
-    path: &Path,
-    meta: &fs::Metadata,
-    root: &Path,
-    relative: &Path,
-) -> io::Result<bool> {
-    use quick_xml::events::Event;
-    if meta.len() > MAX_BYTES {
-        return Err(stream::invalid("gamelist too large"));
-    }
-    let stem = crate::content_stem(relative)
-        .and_then(|s| s.to_str())
-        .unwrap();
-    let mut eligible = true;
-    let mut seen = false;
-    let mut target = false;
-    let mut paths = 0;
-    let mut excluded = false;
-    stream::walk(
-        BufReader::new(fs::File::open(path)?),
-        |folder, depth, event, _, value| {
-            let (Some(folder), Event::End(end)) = (folder, event) else {
-                return Ok(());
-            };
-            if depth == 3 {
-                let field = std::str::from_utf8(end).map_err(stream::invalid)?;
-                if field == "path" {
-                    paths += 1;
-                    if let Some(key) = relative_key(value, root) {
-                        target |= if folder {
-                            relative != key && relative.starts_with(key)
-                        } else {
-                            relative == key
-                        };
-                    }
-                } else {
-                    excluded |= prevents_enrichment(field, value, folder, stem);
-                }
-            } else if depth == 2 {
-                if target {
-                    eligible &= !excluded && paths == 1 && (folder || !seen);
-                    seen |= !folder;
-                }
-                target = false;
-                paths = 0;
-                excluded = false;
-            }
-            Ok(())
-        },
-    )?;
-    Ok(eligible)
 }
 
 #[cfg(test)]

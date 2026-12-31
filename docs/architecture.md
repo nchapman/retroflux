@@ -75,6 +75,7 @@ and the [recording format](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc
 | [retroflux-audio](../crates/retroflux-audio/src/lib.rs) | Streaming resampling, bounded queue and device output |
 | [retroflux-input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, bindings and polled snapshots |
 | [retroflux-library](library.md) | ES-DE system registry, on-demand discovery, shared metadata edits, collections and media; no UI or player dependency |
+| [retroflux-metadata](metadata-service.md) | Session scheduling, durable system and library jobs, Retroflux DB requests and artwork acquisition |
 | [retroflux-browser](../crates/retroflux-browser/src/lib.rs) | Asynchronous library navigation, shared play history, favorites and artwork without a UI or player |
 | [retroflux-theme](emulationstation-themes.md) | Compile ES-DE themes into typed views |
 | [retroflux-ui](ui.md) | Scalable controller-first elements, virtual lists, activation and optional GPU drawing; no window or core dependency |

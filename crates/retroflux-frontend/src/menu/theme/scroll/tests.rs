@@ -35,6 +35,7 @@ fn draw(e: &Element, previous: Option<Scroll>, now: Instant, index: usize) -> (S
     let mut ui = crate::ui::new();
     let mut p = Painter {
         canvas: ui.canvas(viewport),
+        visible_rows: &mut Vec::new(),
         assets: &mut Default::default(),
         playback: &mut Default::default(),
         now,

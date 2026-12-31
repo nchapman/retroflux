@@ -90,18 +90,21 @@ impl Catalog {
         existing: Option<&fs::Metadata>,
     ) -> io::Result<bool> {
         let system = &game.system;
-        if relative
-            .ancestors()
-            .skip(1)
-            .any(|dir| discovery::disabled(&system.root.join(dir)))
-            || media::has_artwork(&self.data, &system.id, relative)?
-        {
+        if self.excluded(system, relative)? {
             return Ok(false);
         }
         let Some(meta) = existing.filter(|m| m.len() > 0) else {
             return Ok(true);
         };
-        metadata::can_enrich(path, meta, &system.root, relative)
+        Ok(metadata::inspect(path, Some(meta), &system.root, &[relative])?[0].eligible())
+    }
+
+    pub(super) fn excluded(&self, system: &System, relative: &Path) -> io::Result<bool> {
+        Ok(relative
+            .ancestors()
+            .skip(1)
+            .any(|dir| discovery::disabled(&system.root.join(dir)))
+            || media::has_artwork(&self.data, &system.id, relative)?)
     }
 
     pub(super) fn stage_artwork(

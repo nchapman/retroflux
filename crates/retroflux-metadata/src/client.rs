@@ -1,4 +1,5 @@
 //! Synchronous Retroflux DB client owned by the metadata worker.
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::NaiveDate;
@@ -7,7 +8,7 @@ use serde::{Deserialize, de::IgnoredAny};
 use serde_json::json;
 use ureq::{Agent, Body, http::Response};
 
-use crate::artwork::raster;
+use crate::{Match, raster};
 
 #[cfg(feature = "metadata-bench")]
 pub(crate) mod bench;
@@ -15,9 +16,11 @@ pub(crate) mod bench;
 const ORIGIN: &str = "https://db.retroflux.io";
 const MAX_JSON: u64 = 1024 * 1024;
 
-pub(super) struct Client {
+// Cloning ureq::Agent shares its HTTPS connection pool across the image workers.
+#[derive(Clone)]
+pub(crate) struct Client {
     agent: Agent,
-    systems: Option<Systems>,
+    systems: Option<Arc<Systems>>,
 }
 
 fn agent_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
@@ -38,48 +41,49 @@ impl Default for Client {
 }
 
 impl Client {
-    pub(super) fn lookup(
+    /// Retroflux DB 1544218, schema/openapi.yaml: one result per ROM, in input order.
+    /// Keep slots for invalid stems, but never send paths to the provider.
+    pub(crate) fn identify_games(
         &mut self,
         system: &str,
-        stem: &str,
-        current: impl Fn() -> bool,
-    ) -> Result<Option<Enrichment>, ()> {
-        if stem.len() > 255 || stem.trim().is_empty() || stem.contains(['/', '\\', '\0']) {
-            return Ok(None);
+        stems: &[&str],
+    ) -> Result<Vec<Option<Match>>, ()> {
+        let mut matches: Vec<_> = stems.iter().map(|_| None).collect();
+        let mut slots = Vec::new();
+        let mut names = Vec::new();
+        for (slot, &stem) in matches.iter_mut().zip(stems) {
+            if stem.len() <= 255 && !stem.trim().is_empty() && !stem.contains(['/', '\\', '\0']) {
+                slots.push(slot);
+                names.push(stem);
+            }
+        }
+        if names.is_empty() {
+            return Ok(matches);
         }
         if self.systems.is_none() {
-            if !current() {
-                return Ok(None);
-            }
             self.load_systems()?;
         }
         let Some(id) = self.systems.as_ref().and_then(|s| s.resolve(system)) else {
-            return Ok(None);
+            return Ok(matches);
         };
-        if !current() {
-            return Ok(None);
+        let answer = self.identify(id, &names)?;
+        if answer.results.len() != slots.len() {
+            return Err(());
         }
-        let answer = self.identify(id, &[stem])?;
-        let Some(game) = answer.exact(id) else {
-            return Ok(None);
-        };
-
-        // Saving even text alone would prevent a retry after an artwork outage.
-        let artwork = match game.artwork_path() {
-            None => None,
-            Some(path) => {
-                if !current() {
-                    return Ok(None);
-                }
-                Some(self.artwork(path)?)
+        for (slot, result) in slots.into_iter().zip(answer.results) {
+            if let Some(game) = result.exact(id) {
+                let path = game.artwork_path().map(str::to_owned);
+                *slot = Some((game.enrichment(), path));
             }
-        };
-        Ok(Some(game.enrichment(artwork)))
+        }
+        Ok(matches)
     }
 
     fn load_systems(&mut self) -> Result<(), ()> {
         let response = self.agent.get(format!("{ORIGIN}/v1/systems")).call();
-        self.systems = Some(serde_json::from_slice(&read(response, MAX_JSON)?).map_err(|_| ())?);
+        self.systems = Some(Arc::new(
+            serde_json::from_slice(&read(response, MAX_JSON)?).map_err(|_| ())?,
+        ));
         Ok(())
     }
 
@@ -97,7 +101,10 @@ impl Client {
         serde_json::from_slice(&read(response, MAX_JSON)?).map_err(|_| ())
     }
 
-    fn artwork(&self, path: &str) -> Result<Vec<u8>, ()> {
+    pub(crate) fn artwork(&self, path: &str) -> Result<Vec<u8>, ()> {
+        if !safe_path(path) {
+            return Err(());
+        }
         // WebP is already compressed. Reserve gzip for the JSON endpoints.
         let response = self
             .agent
@@ -161,15 +168,6 @@ struct Identification {
     game: Option<Game>,
 }
 
-impl Answer {
-    fn exact(mut self, system: &str) -> Option<Game> {
-        if self.results.len() != 1 {
-            return None;
-        }
-        self.results.pop()?.exact(system)
-    }
-}
-
 impl Identification {
     fn exact(self, system: &str) -> Option<Game> {
         if self.identified_by.as_deref() != Some("name") || !self.candidates.is_empty() {
@@ -228,7 +226,7 @@ impl Game {
             })
     }
 
-    fn enrichment(self, artwork: Option<Vec<u8>>) -> Enrichment {
+    fn enrichment(self) -> Enrichment {
         let genre = self.genres.join(", ");
         Enrichment {
             name: self.title,
@@ -239,12 +237,12 @@ impl Game {
             players: self.max_players.filter(|&n| n > 0).map(|n| n.to_string()),
             rating: self.rating.filter(|n| (0.0..=1.0).contains(n)),
             release_date: self.release_date.as_deref().and_then(release_date),
-            artwork,
+            artwork: None,
         }
     }
 }
 
-fn safe_path(path: &str) -> bool {
+pub(crate) fn safe_path(path: &str) -> bool {
     let Some((prefix, file)) = path
         .strip_prefix("/images/")
         .and_then(|p| p.strip_suffix(".webp"))
@@ -295,10 +293,7 @@ mod tests {
 
     // Intercept before the transport, with no sockets or resolver involved.
     fn mock(status: u16, artwork: Vec<u8>) -> Client {
-        counted(status, artwork, Default::default())
-    }
-
-    fn counted(status: u16, artwork: Vec<u8>, calls: std::sync::Arc<AtomicUsize>) -> Client {
+        let calls = AtomicUsize::new(0);
         let agent = Agent::config_builder()
             .middleware(move |req: Request<SendBody>, _: MiddlewareNext| {
                 let url = req.uri().to_string();
@@ -341,7 +336,7 @@ mod tests {
         }
     }
 
-    fn webp() -> Vec<u8> {
+    pub(super) fn webp() -> Vec<u8> {
         let mut bytes = Vec::new();
         image_webp::WebPEncoder::new(&mut bytes)
             .encode(&[1, 2, 3], 1, 1, image_webp::ColorType::Rgb8)
@@ -409,17 +404,15 @@ mod tests {
     fn caches_systems_and_sends_only_canonical_id_and_stem() {
         let bytes = webp();
         let mut client = mock(200, bytes.clone());
+        let worker = client.clone();
         for stem in ["folder/file", "folder\\file", "", &"x".repeat(256)] {
-            assert!(client.lookup("sfc", stem, || true).unwrap().is_none());
+            assert!(client.identify_games("sfc", &[stem]).unwrap()[0].is_none());
         }
-        assert!(
-            client
-                .lookup("unknown", "Example", || true)
-                .unwrap()
-                .is_none()
-        );
-        let game = client
-            .lookup("sfc", "Example (World)", || true)
+        assert!(client.identify_games("unknown", &["Example"]).unwrap()[0].is_none());
+        let (game, path) = client
+            .identify_games("sfc", &["Example (World)"])
+            .unwrap()
+            .pop()
             .unwrap()
             .unwrap();
         assert_eq!(game.name, "Example");
@@ -430,19 +423,71 @@ mod tests {
         assert_eq!(game.players.as_deref(), Some("2"));
         assert_eq!(game.rating, Some(0.75));
         assert_eq!(game.release_date.as_deref(), Some("19940301T000000"));
-        assert_eq!(game.artwork, Some(bytes));
+        assert!(game.artwork.is_none());
+        assert_eq!(worker.artwork(&path.unwrap()).unwrap(), bytes);
+    }
+
+    fn first(answer: Value) -> Identification {
+        serde_json::from_value::<Answer>(answer)
+            .unwrap()
+            .results
+            .remove(0)
     }
 
     #[test]
-    fn leaving_during_a_response_prevents_the_next_request() {
-        for stop_after in 0..=2 {
-            let calls = std::sync::Arc::new(AtomicUsize::new(0));
-            let mut client = counted(200, webp(), calls.clone());
-            let result = client.lookup("sfc", "Example (World)", || {
-                calls.load(Ordering::Relaxed) < stop_after
-            });
-            assert_eq!(calls.load(Ordering::Relaxed), stop_after);
-            assert!(result.unwrap().is_none());
+    fn batch_preserves_slots_and_rejects_wrong_cardinality() {
+        for count in [2, 3, 4] {
+            let agent = agent_config()
+                .middleware(move |req: Request<SendBody>, _: MiddlewareNext| {
+                    if req.uri().path() == "/v1/systems" {
+                        return Ok(Response::new(
+                            Body::builder()
+                                .data(r#"{"systems":[{"id":"snes","aliases":["sfc"]}]}"#),
+                        ));
+                    }
+                    assert_eq!(req.uri().path(), "/v1/identify");
+                    let data: Value =
+                        serde_json::from_reader(req.into_body().into_reader()).unwrap();
+                    assert_eq!(
+                        data,
+                        json!({"roms":[
+                            {"system":"snes","name":"First"},
+                            {"system":"snes","name":"Unknown"},
+                            {"system":"snes","name":"Last"}
+                        ]})
+                    );
+                    let mut rows = vec![identified()["results"][0].clone(); count];
+                    rows[1] = json!({"identified_by":null,"game":null,"candidates":[]});
+                    if count >= 3 {
+                        rows[2]["game"]["title"] = json!("Last");
+                        rows[2]["game"]["images"] = json!([]);
+                    }
+                    Ok(Response::new(
+                        Body::builder().data(json!({"results": rows}).to_string()),
+                    ))
+                })
+                .build()
+                .into();
+            let mut client = Client {
+                agent,
+                systems: None,
+            };
+            let result =
+                client.identify_games("sfc", &["First", "private/path", "Unknown", "Last"]);
+            if count != 3 {
+                assert!(result.is_err());
+                continue;
+            }
+            let rows = result.unwrap();
+            assert_eq!(rows.len(), 4);
+            let (game, path) = rows[0].as_ref().unwrap();
+            assert_eq!(game.name, "Example");
+            assert_eq!(path.as_deref(), Some("/images/ab/mix.webp"));
+            assert!(game.artwork.is_none());
+            assert!(rows[1].is_none() && rows[2].is_none());
+            let (game, path) = rows[3].as_ref().unwrap();
+            assert_eq!(game.name, "Last");
+            assert!(path.is_none());
         }
     }
 
@@ -458,19 +503,9 @@ mod tests {
         ] {
             let mut answer = identified();
             answer["results"][0][key] = value;
-            assert!(
-                serde_json::from_value::<Answer>(answer)
-                    .unwrap()
-                    .exact("snes")
-                    .is_none()
-            );
+            assert!(first(answer).exact("snes").is_none());
         }
-        assert!(
-            serde_json::from_value::<Answer>(identified())
-                .unwrap()
-                .exact("nes")
-                .is_none()
-        );
+        assert!(first(identified()).exact("nes").is_none());
         let systems: Systems = serde_json::from_value(json!({"systems":[
             {"id":"a", "aliases":["b"]}, {"id":"b", "aliases":[]}
         ]}))
@@ -479,24 +514,17 @@ mod tests {
     }
 
     #[test]
-    fn a_single_lookup_does_not_accept_extra_results() {
-        let mut answer = identified();
-        let first = answer["results"][0].clone();
-        answer["results"].as_array_mut().unwrap().push(first);
-        assert!(
-            serde_json::from_value::<Answer>(answer)
-                .unwrap()
-                .exact("snes")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn failed_artwork_does_not_commit_text_alone() {
+    fn failed_artwork_is_separate_from_identification() {
         assert_eq!(Client::default().agent.config().max_redirects(), 0);
         for (status, bytes) in [(200, b"RIFFinvalid".to_vec()), (302, webp()), (503, webp())] {
             let mut client = mock(status, bytes);
-            assert!(client.lookup("snes", "Example (World)", || true).is_err());
+            let (_, path) = client
+                .identify_games("snes", &["Example (World)"])
+                .unwrap()
+                .pop()
+                .unwrap()
+                .unwrap();
+            assert!(client.artwork(&path.unwrap()).is_err());
         }
         let response = Response::new(Body::builder().data("too many"));
         assert!(read(Ok(response), 3).is_err());
@@ -504,6 +532,7 @@ mod tests {
 
     #[test]
     fn only_local_small_webp_paths_are_eligible() {
+        let client = mock(200, webp());
         for path in [
             "https://other.example/a.webp",
             "//other.example/a.webp",
@@ -514,11 +543,9 @@ mod tests {
             "/images/ab/a.png",
         ] {
             assert!(!safe_path(path));
+            assert!(client.artwork(path).is_err());
         }
-        let mut game = serde_json::from_value::<Answer>(identified())
-            .unwrap()
-            .exact("snes")
-            .unwrap();
+        let mut game = first(identified()).exact("snes").unwrap();
         game.images[2].files.small.as_mut().unwrap().url = "//other.example/a.webp".into();
         assert_eq!(game.artwork_path(), Some("/images/00/box.webp"));
     }

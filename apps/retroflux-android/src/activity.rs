@@ -270,7 +270,7 @@ pub fn run(app: AndroidApp) -> Result<()> {
     let mut host = Host::new(&app)?;
     host.frontend
         .configure_ui_base(system::ui_base(&app).as_deref());
-    host.frontend.enable_automatic_metadata();
+    host.frontend.enable_library_metadata();
     // NativeActivity refreshes this shared configuration before ConfigChanged.
     let config = app.config();
     host.frontend.set_display_density_dpi(config.density());

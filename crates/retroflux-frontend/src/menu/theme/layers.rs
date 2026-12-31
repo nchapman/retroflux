@@ -233,7 +233,8 @@ impl Painter<'_> {
                 if matches!(kind, "manual" | "video") {
                     return None;
                 }
-                self.assets.media(page.media(index, kind)?, raster)
+                self.assets
+                    .media(page.source(index)?.0, page.media(index, kind)?, raster)
             })
     }
 

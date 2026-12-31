@@ -716,3 +716,46 @@ fn grid_image_and_video_still_use_derived_folder_and_game_art() {
         }
     }
 }
+
+#[test]
+fn metadata_rows_follow_clipped_primary_geometry_not_stacking_order() {
+    for (primary, expected) in [
+        (
+            r#"<textlist name="games"><pos>0 0</pos><size>1 0.4</size><fontSize>0.1</fontSize><lineSpacing>1</lineSpacing></textlist>"#,
+            vec![0, 1, 2, 3],
+        ),
+        (
+            r#"<grid name="games"><pos>0 0</pos><size>1 0.4</size><itemSize>0.25 0.25</itemSize><itemScale>1</itemScale><fractionalRows>true</fractionalRows></grid>"#,
+            (0..8).collect(),
+        ),
+        (
+            r#"<carousel name="games"><pos>0 0</pos><size>1 1</size><maxItemCount>3</maxItemCount><itemSize>0.2 0.2</itemSize><itemStacking>descending</itemStacking></carousel>"#,
+            vec![0, 1, 19],
+        ),
+    ] {
+        let dir = fixture(&format!(r#"<view name="gamelist">{primary}</view>"#));
+        let root = dir.path().join("roms");
+        fs::create_dir_all(root.join("gb")).unwrap();
+        for n in 0..20 {
+            fs::write(root.join(format!("gb/{n:02}.gb")), []).unwrap();
+        }
+        let mut menu = Menu::with_storage(
+            Library {
+                root,
+                options: Default::default(),
+            },
+            dir.path().into(),
+            true,
+            EXTENSIONS,
+        );
+        menu.set_theme(dir.path(), Settings::default()).unwrap();
+        let mut ui = crate::ui::new();
+        let frame = settle(&mut menu, &mut ui);
+        menu.apply(*frame.confirm().unwrap());
+        settle(&mut menu, &mut ui);
+        assert_eq!(menu.visible_rows, expected, "{primary}");
+        menu.apply(Message::Settings);
+        menu.layout(&mut ui, viewport());
+        assert!(menu.visible_rows.is_empty());
+    }
+}

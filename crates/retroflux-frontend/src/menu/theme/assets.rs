@@ -64,7 +64,7 @@ impl Raster {
 #[derive(Clone, PartialEq)]
 enum Source {
     Theme(PathBuf),
-    Media(Media),
+    Media(PathBuf, Media),
     Manual(Media),
 }
 
@@ -111,24 +111,36 @@ pub(super) struct Assets {
     bytes: usize,
     waiting: VecDeque<Request>,
     deferred: bool,
-    active: VecDeque<(Request, bool)>,
-    before_download: usize,
+    // Keep a slot for invalidated requests until their ordered replies arrive.
+    active: VecDeque<Option<(Request, bool)>>,
     worker: Option<Worker>,
 }
 
 impl Assets {
-    pub fn retry_media(&mut self) {
-        self.cache
-            .retain(|e| e.asset.is_some() || !matches!(e.request.source, Source::Media(_)));
-        // An old probe can still report a miss after the file appeared.
-        self.before_download = self.active.len();
+    pub fn retry_media(&mut self, paths: &[PathBuf]) {
+        let changed = |request: &Request| matches!(&request.source, Source::Media(path, _) if paths.contains(path));
+        // An existing fallback may have been superseded by a higher priority
+        // image. Drop hits as well as misses, but never unrelated theme assets.
+        self.cache.retain(|entry| {
+            if !changed(&entry.request) {
+                return true;
+            }
+            self.bytes -= entry.asset.as_ref().map_or(0, Asset::bytes);
+            false
+        });
+        self.overflow.retain(|entry| !changed(&entry.request));
+        for slot in &mut self.active {
+            if slot.as_ref().is_some_and(|(request, _)| changed(request)) {
+                *slot = None;
+            }
+        }
     }
 
     pub fn begin_frame(&mut self) {
         self.overflow.retain(|e| e.last_frame == self.frame);
         self.waiting.clear();
         self.deferred = false;
-        for (_, wanted) in &mut self.active {
+        for (_, wanted) in self.active.iter_mut().flatten() {
             *wanted = false;
         }
         self.frame += 1;
@@ -151,8 +163,8 @@ impl Assets {
         self.image(Source::Theme(path.into()), raster)
     }
 
-    pub fn media(&mut self, media: Media, raster: Raster) -> Option<Bitmap> {
-        self.image(Source::Media(media), raster)
+    pub fn media(&mut self, path: &Path, media: Media, raster: Raster) -> Option<Bitmap> {
+        self.image(Source::Media(path.to_owned(), media), raster)
     }
 
     pub fn manual(&mut self, media: Media) -> Option<bool> {
@@ -182,7 +194,12 @@ impl Assets {
             entry.last_frame = self.frame;
             return None;
         }
-        if let Some((_, wanted)) = self.active.iter_mut().find(|(r, _)| *r == request) {
+        if let Some((_, wanted)) = self
+            .active
+            .iter_mut()
+            .flatten()
+            .find(|(r, _)| *r == request)
+        {
             *wanted = true;
         } else if self.waiting.contains(&request) {
             return None;
@@ -236,11 +253,10 @@ impl Assets {
             .as_ref()
             .is_some_and(|w| w.requests.try_send(request.clone()).is_ok())
         {
-            self.active.push_back((request, true));
+            self.active.push_back(Some((request, true)));
         } else {
             self.worker = None;
             self.active.clear();
-            self.before_download = 0;
             self.waiting.clear();
         }
     }
@@ -282,22 +298,13 @@ impl Assets {
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.worker = None;
                 self.active.clear();
-                self.before_download = 0;
                 self.waiting.clear();
                 return false;
             }
         };
-        let Some((request, wanted)) = self.active.pop_front() else {
-            return false;
-        };
+        let slot = self.active.pop_front().flatten();
         self.dispatch();
-        if self.before_download > 0 {
-            self.before_download -= 1;
-            if asset.is_none() && matches!(request.source, Source::Media(_)) {
-                return wanted;
-            }
-        }
-        wanted && self.insert(request, asset)
+        slot.is_some_and(|(request, wanted)| wanted && self.insert(request, asset))
     }
 
     fn insert(&mut self, request: Request, asset: Option<Asset>) -> bool {
@@ -365,7 +372,7 @@ impl Request {
     fn load(&self) -> Option<Asset> {
         match &self.source {
             Source::Theme(path) => self.load_image(path),
-            Source::Media(media) => media.find_map(|path| self.load_image(path)),
+            Source::Media(_, media) => media.find_map(|path| self.load_image(path)),
             Source::Manual(media) => Some(Asset::Manual(media.resolve().is_some())),
         }
     }

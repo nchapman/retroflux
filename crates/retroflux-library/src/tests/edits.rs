@@ -1,6 +1,7 @@
 use super::*;
 use std::time::Duration;
 
+mod batch;
 mod enrichment;
 mod publication;
 

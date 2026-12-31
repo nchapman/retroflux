@@ -8,7 +8,10 @@ use std::io::{BufWriter, Write};
 use std::time::Duration;
 use tempfile::NamedTempFile;
 
+mod batch;
 mod enrichment;
+mod receipts;
+pub use batch::MetadataNeed;
 pub use enrichment::Enrichment;
 
 // Per-catalog test hooks let a child process stop at a precise file boundary
@@ -128,7 +131,7 @@ impl Catalog {
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let dir = self.writable_directory(&list_dir)?;
+        self.writable_directory(&list_dir)?;
         let (temp, changes) = self.stage(&path, existing.as_ref(), &system.root, &mut edits)?;
         let updated = changes.get(relative, false).cloned().unwrap_or_default();
         let parent = edits.iter().find(|edit| edit.folder).map(|edit| {
@@ -151,8 +154,23 @@ impl Catalog {
         {
             return Ok(None);
         }
+        self.publish_list(system, temp, &path, existing.as_ref(), artwork)?;
+        Ok(Some(Committed {
+            game: Game::with_metadata(game.path.clone(), system.clone(), updated),
+            parent,
+        }))
+    }
+
+    fn publish_list(
+        &self,
+        system: &System,
+        temp: NamedTempFile,
+        path: &Path,
+        existing: Option<&fs::Metadata>,
+        artwork: Option<(NamedTempFile, PathBuf)>,
+    ) -> io::Result<()> {
         let mut cache = self.cache.lock().unwrap();
-        let published_image = publish(temp, &path, existing.as_ref(), artwork)?;
+        let published_image = publish(temp, path, existing, artwork)?;
         #[cfg(test)]
         (self.on_save)(SavePoint::Replaced);
         // Rename is the commit point. Even a size/mtime match can't prove
@@ -167,11 +185,8 @@ impl Catalog {
         if let Some(image) = published_image {
             sync_directory(image.parent().unwrap());
         }
-        sync_directory(&dir);
-        Ok(Some(Committed {
-            game: Game::with_metadata(game.path.clone(), system.clone(), updated),
-            parent,
-        }))
+        sync_directory(path.parent().unwrap());
+        Ok(())
     }
 
     fn stage(
@@ -210,28 +225,23 @@ impl Catalog {
     }
 
     fn check_game<'a>(&self, game: &'a Game) -> io::Result<&'a Path> {
-        let system = &game.system;
-        let relative = game
-            .path
-            .strip_prefix(&system.root)
-            .map_err(|_| io::ErrorKind::InvalidInput)?;
+        self.check_system(&game.system)?;
+        let relative = Self::game_path(game)?;
+        if !directory(&game.system.root)? || regular(&game.system.root, relative)?.is_none() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(relative)
+    }
+
+    fn check_system(&self, system: &System) -> io::Result<()> {
         // Public game values can be constructed by callers. Derive the destination
         // from the validated physical directory, not an arbitrary system ID.
         if system.root.parent() != Some(&self.root)
-            || System::new(system.root.clone(), self.data.clone()) != **system
+            || System::new(system.root.clone(), self.data.clone()) != *system
             || system.root.file_name().and_then(|s| s.to_str()).is_none()
             || !visible(Path::new(&system.id))
-            || !visible(relative)
-            || !relative.iter().all(|part| {
-                part.to_str().is_some_and(|s| {
-                    !s.contains([':', '\\', '\r', '\n']) && !s.chars().any(char::is_control)
-                })
-            })
         {
             return Err(io::ErrorKind::InvalidInput.into());
-        }
-        if !directory(&system.root)? || regular(&system.root, relative)?.is_none() {
-            return Err(io::ErrorKind::NotFound.into());
         }
         // Registered system IDs are case-insensitive, but the ROM filesystem
         // may contain distinct gb/ and GB/ trees. Neither owns the shared XML.
@@ -250,6 +260,24 @@ impl Catalog {
                     found = true;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn game_path(game: &Game) -> io::Result<&Path> {
+        let system = &game.system;
+        let relative = game
+            .path
+            .strip_prefix(&system.root)
+            .map_err(|_| io::ErrorKind::InvalidInput)?;
+        if !visible(relative)
+            || !relative.iter().all(|part| {
+                part.to_str().is_some_and(|s| {
+                    !s.contains([':', '\\', '\r', '\n']) && !s.chars().any(char::is_control)
+                })
+            })
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         Ok(relative)
     }

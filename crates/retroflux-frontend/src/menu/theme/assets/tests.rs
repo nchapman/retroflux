@@ -353,7 +353,13 @@ fn a_new_download_retries_cached_and_outstanding_media_misses() {
     let mix = game.system.media.join("miximages/A.png");
     for in_flight in [false, true] {
         let mut assets = Assets::default();
-        let fetch = |a: &mut Assets| a.media(game.media("image").unwrap(), request(&mix).raster);
+        let fetch = |a: &mut Assets| {
+            a.media(
+                &game.path,
+                game.media("image").unwrap(),
+                request(&mix).raster,
+            )
+        };
         assets.begin_frame();
         assert!(fetch(&mut assets).is_none());
         if !in_flight {
@@ -361,7 +367,7 @@ fn a_new_download_retries_cached_and_outstanding_media_misses() {
         }
         fs::create_dir_all(mix.parent().unwrap()).unwrap();
         fs::write(&mix, png()).unwrap();
-        assets.retry_media();
+        assets.retry_media(std::slice::from_ref(&game.path));
         assets.begin_frame();
         fetch(&mut assets);
         assert!(finish(&mut assets));
@@ -390,7 +396,7 @@ fn media_tries_next_kind_after_corrupt_image_but_never_renders_svg() {
     .unwrap();
     fs::write(&cover, png()).unwrap();
     let mut r = request(&mix);
-    r.source = Source::Media(game.media("image").unwrap());
+    r.source = Source::Media(game.path.clone(), game.media("image").unwrap());
     let Some(Asset::Image(bitmap)) = r.load() else {
         panic!()
     };
@@ -436,5 +442,40 @@ fn static_grid_revisits_deferred_art_after_negative_results_and_settles() {
         }
         assert_eq!(visible, misses < MAX_ENTRIES);
         assert!(!assets.pending());
+    }
+}
+
+#[test]
+fn download_invalidates_only_the_physical_games_hits_and_misses() {
+    use retroflux_library::{Game, System};
+    let dir = tempfile::tempdir().unwrap();
+    let system = Arc::new(System::new(
+        dir.path().join("roms/gb"),
+        dir.path().join("ES-DE"),
+    ));
+    let a = Game::new(system.root.join("A/Game.gb"), system.clone());
+    let b = Game::new(system.root.join("B/Game.gb"), system);
+    let mut assets = Assets::default();
+    let theme = request(&a.path);
+    let image = |game: &Game, kind| Request {
+        source: Source::Media(game.path.clone(), game.media(kind).unwrap()),
+        raster: theme.raster,
+    };
+    let hit = Asset::Image(Bitmap {
+        width: 1,
+        height: 1,
+        pixels: vec![0; 4].into(),
+        aspect: 1.,
+    });
+    for game in [&a, &b] {
+        assets.insert(image(game, "image"), Some(hit.clone()));
+        assets.insert(image(game, "marquee"), None);
+    }
+    assets.insert(theme.clone(), None);
+    assets.retry_media(std::slice::from_ref(&a.path));
+    assert_eq!(assets.bytes, 4);
+    assert_eq!(assets.cache.len(), 3);
+    for request in [theme.clone(), image(&b, "image"), image(&b, "marquee")] {
+        assert!(assets.cache.iter().any(|entry| entry.request == request));
     }
 }

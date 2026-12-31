@@ -125,8 +125,8 @@ impl Runtime {
         Ok(())
     }
 
-    pub fn metadata_changed(&mut self) {
-        self.assets.retry_media();
+    pub fn metadata_changed(&mut self, paths: &[std::path::PathBuf]) {
+        self.assets.retry_media(paths);
     }
 
     pub fn stop(&mut self) {
@@ -305,6 +305,7 @@ impl Runtime {
         };
         let mut p = Painter {
             canvas: ui.canvas(viewport),
+            visible_rows: &mut menu.visible_rows,
             assets: &mut self.assets,
             playback: &mut self.playback,
             now,
@@ -379,6 +380,7 @@ impl Runtime {
         };
         let mut p = Painter {
             canvas: ui.canvas(viewport),
+            visible_rows: &mut menu.visible_rows,
             assets: &mut self.assets,
             playback: &mut self.playback,
             now,
@@ -410,6 +412,7 @@ impl Runtime {
 
 struct Painter<'a> {
     canvas: Canvas<'a, Message>,
+    visible_rows: &'a mut Vec<usize>,
     assets: &'a mut Assets,
     playback: &'a mut media::Playback,
     now: Instant,

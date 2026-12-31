@@ -243,7 +243,8 @@ impl<M> Canvas<'_, M> {
         self.frame.clear_targets();
     }
 
-    pub(crate) fn visible(&self, bounds: Rect) -> bool {
+    /// Whether these logical bounds intersect the current clip and viewport.
+    pub fn visible(&self, bounds: Rect) -> bool {
         self.clip
             .intersect(self.frame.viewport.pixels(bounds))
             .is_some()

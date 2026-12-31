@@ -70,7 +70,7 @@ pub fn run(
     shader: Option<PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
     frontend.configure_ui_base(None);
-    frontend.enable_automatic_metadata();
+    frontend.enable_library_metadata();
     let events = EventLoop::<()>::with_user_event().build()?;
     let mut app = App {
         frontend: Some(frontend),

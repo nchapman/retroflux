@@ -18,7 +18,7 @@ pub(super) fn invalid(message: impl std::fmt::Display) -> io::Error {
 // First direct child wins even if empty. Stage only non-default field text,
 // then pack in declaration order regardless of the input order.
 #[derive(Default)]
-struct Record {
+pub(super) struct Record {
     path: Option<PathBuf>,
     saw_path: bool,
     text: String,
@@ -30,38 +30,51 @@ impl Record {
         if key == "path" && !self.saw_path {
             self.saw_path = true;
             self.path = relative_key(value, root);
-        } else if let Some(i) = field_index(key, folder)
-            && self.fields[i].is_none()
-        {
-            let start = self.text.len();
-            if value != FIELDS[i].1 {
-                self.text.push_str(value);
-            }
-            self.fields[i] = Some(start..self.text.len());
+        } else if let Some(i) = field_index(key, folder) {
+            self.insert(i, value);
         }
     }
 
-    fn finish(&mut self, folder: bool) -> Option<(PathBuf, Metadata)> {
-        let item = self.path.take().map(|path| {
-            let values = (!self.text.is_empty()).then(|| {
-                let mut text = String::with_capacity(self.text.len());
-                let ends = std::array::from_fn(|i| {
-                    if let Some(range) = &self.fields[i] {
-                        text.push_str(&self.text[range.clone()]);
-                    }
-                    text.len() as u32
-                });
-                Arc::new(Values {
-                    text: text.into_boxed_str(),
-                    ends,
-                })
+    // The display index ignores duplicates; automatic editing must detect them.
+    pub(super) fn insert(&mut self, i: usize, value: &str) -> bool {
+        if self.fields[i].is_some() {
+            return false;
+        }
+        let start = self.text.len();
+        if value != FIELDS[i].1 {
+            self.text.push_str(value);
+        }
+        self.fields[i] = Some(start..self.text.len());
+        true
+    }
+
+    pub(super) fn metadata(&self, folder: bool) -> Metadata {
+        let values = (!self.text.is_empty()).then(|| {
+            let mut text = String::with_capacity(self.text.len());
+            let ends = std::array::from_fn(|i| {
+                if let Some(range) = &self.fields[i] {
+                    text.push_str(&self.text[range.clone()]);
+                }
+                text.len() as u32
             });
-            (path, Metadata { folder, values })
+            Arc::new(Values {
+                text: text.into_boxed_str(),
+                ends,
+            })
         });
+        Metadata { folder, values }
+    }
+
+    fn finish(&mut self, folder: bool) -> Option<(PathBuf, Metadata)> {
+        let item = self.path.take().map(|path| (path, self.metadata(folder)));
+        self.saw_path = false;
+        self.clear_fields();
+        item
+    }
+
+    pub(super) fn clear_fields(&mut self) {
         self.text.clear();
         self.fields.fill(None);
-        self.saw_path = false;
-        item
     }
 }
 

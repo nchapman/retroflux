@@ -1,0 +1,369 @@
+//! One coordinator owns the scheduler, discovery cursors and publication. Only
+//! HTTP and image decoding fan out. Neither the UI nor a library lock waits on HTTP.
+use super::jobs::Jobs;
+use super::queue::{Outcome, Queue, Stage};
+use super::{
+    Catalog, Command, Duration, Game, Instant, JobId, Mailbox, Match, Mode, PathBuf, Provider, io,
+    store,
+};
+use retroflux_library::{MetadataNeed, content_stem};
+use std::path::Path;
+use std::sync::{
+    Arc, Mutex,
+    mpsc::{self, Receiver, SyncSender},
+};
+use std::thread;
+
+pub struct Config {
+    pub catalog: Catalog,
+    pub base: PathBuf,
+    pub root: PathBuf,
+    pub extensions: Arc<[String]>,
+    pub mode: Mode,
+    pub settle: Duration,
+    pub retry: Duration,
+}
+
+pub(super) enum Event {
+    Wake,
+    Command(Command, mpsc::Sender<io::Result<JobId>>),
+    Identified(Vec<PathBuf>, io::Result<Vec<Option<Match>>>),
+    Fetched(usize, PathBuf, String, io::Result<Vec<u8>>),
+}
+
+fn worker<T: Send + 'static>(
+    name: &str,
+    events: SyncSender<Event>,
+    mut run: impl FnMut(T) -> Event + Send + 'static,
+) -> io::Result<SyncSender<T>> {
+    let (send, jobs) = mpsc::sync_channel(1);
+    thread::Builder::new().name(name.into()).spawn(move || {
+        for job in jobs {
+            if events.send(run(job)).is_err() {
+                break;
+            }
+        }
+    })?;
+    Ok(send)
+}
+
+struct Lane<T> {
+    send: SyncSender<T>,
+    busy: bool,
+}
+
+impl<T> Lane<T> {
+    fn start(&mut self, job: T) -> io::Result<()> {
+        self.send
+            .try_send(job)
+            .map_err(|_| io::ErrorKind::BrokenPipe)?;
+        self.busy = true;
+        Ok(())
+    }
+}
+
+struct Session<'a> {
+    config: &'a Config,
+    directory: &'a Path,
+    shared: Arc<Mutex<Mailbox>>,
+    jobs: Jobs<'a>,
+    queue: Queue,
+    text: Lane<(String, Vec<PathBuf>)>,
+    images: Vec<Lane<(PathBuf, String)>>,
+    offline: Option<Instant>,
+}
+
+pub(super) fn run(
+    config: Config,
+    shared: Arc<Mutex<Mailbox>>,
+    send: SyncSender<Event>,
+    receive: Receiver<Event>,
+    mut provider: impl Provider,
+) -> io::Result<()> {
+    let directory = store::directory(&config.root, &config.base, config.catalog.data_dir())?;
+    let extensions: Vec<_> = config.extensions.iter().map(String::as_str).collect();
+    let mut images = vec![];
+    for slot in 0..3 {
+        let client = provider.clone();
+        let send = worker(
+            "metadata-image",
+            send.clone(),
+            move |(path, remote): (PathBuf, String)| {
+                let result = client.artwork(&remote);
+                Event::Fetched(slot, path, remote, result)
+            },
+        )?;
+        images.push(Lane { send, busy: false });
+    }
+    let send = worker(
+        "metadata-identify",
+        send,
+        move |(system, paths): (String, Vec<PathBuf>)| {
+            let stems: Vec<_> = paths
+                .iter()
+                .map(|p| content_stem(p).and_then(|s| s.to_str()).unwrap_or_default())
+                .collect();
+            let result = provider.identify(&system, &stems);
+            Event::Identified(paths, result)
+        },
+    )?;
+    let mut session = Session {
+        config: &config,
+        directory: &directory,
+        shared,
+        jobs: Jobs::new(&config.catalog, &extensions, &directory),
+        queue: Queue::default(),
+        text: Lane { send, busy: false },
+        images,
+        offline: None,
+    };
+    session.jobs.enable(config.mode, &mut session.queue)?;
+    session.drive(receive)
+}
+
+impl Session<'_> {
+    fn drive(&mut self, receive: Receiver<Event>) -> io::Result<()> {
+        let mut event = Event::Wake;
+        loop {
+            let (active, viewport, upgrade) = {
+                let mut state = self.shared.lock().unwrap();
+                if state.closed {
+                    return Ok(());
+                }
+                (
+                    state.active,
+                    state.viewport.take(),
+                    std::mem::take(&mut state.upgrade),
+                )
+            };
+            if upgrade {
+                self.jobs.enable(Mode::Library, &mut self.queue)?;
+            }
+            if let Some(games) = viewport {
+                self.queue
+                    .viewport(games, Instant::now() + self.config.settle);
+            }
+            match event {
+                Event::Command(command, send) => {
+                    let result = self.jobs.apply(command, &mut self.queue);
+                    self.shared.lock().unwrap().progress = self.jobs.snapshot();
+                    let _ = send.send(result);
+                }
+                Event::Identified(paths, result) => self.identified(paths, result),
+                Event::Fetched(slot, path, remote, result) => {
+                    self.fetched(slot, path, remote, result)
+                }
+                Event::Wake => (),
+            }
+            let now = Instant::now();
+            self.offline = self.offline.filter(|at| *at > now);
+            self.jobs.collect(&mut self.queue)?;
+            let mut again = false;
+            if active {
+                if self.offline.is_none() {
+                    again = self.dispatch_text(now)?;
+                    if !again {
+                        again = self.jobs.feed(&mut self.queue);
+                    }
+                }
+                self.dispatch_images(now)?;
+            }
+            // More immediately useful work? Give controls and completions a turn first.
+            let deadline = self.queue.wake(now).into_iter().chain(self.offline).min();
+            {
+                let mut state = self.shared.lock().unwrap();
+                if state.viewport.is_none() {
+                    state.pending = self.queue.pending(now) && self.offline.is_none();
+                    state.deadline = deadline;
+                }
+                state.initialized = true;
+                state.progress = self.jobs.snapshot();
+            }
+            event = if again {
+                receive.try_recv().unwrap_or(Event::Wake)
+            } else if let Some(due) = deadline.filter(|_| active) {
+                receive
+                    .recv_timeout(due.saturating_duration_since(Instant::now()))
+                    .unwrap_or(Event::Wake)
+            } else {
+                receive.recv().map_err(|_| io::ErrorKind::BrokenPipe)?
+            };
+        }
+    }
+
+    fn changed(&self, game: Game) {
+        let mut state = self.shared.lock().unwrap();
+        if let Some(old) = state.changes.iter_mut().find(|g| g.path == game.path) {
+            *old = game;
+        } else if state.changes.len() < 512 {
+            state.changes.push(game);
+        } else {
+            state.overflow = true;
+        }
+    }
+
+    fn dispatch_text(&mut self, now: Instant) -> io::Result<bool> {
+        if self.text.busy {
+            return Ok(false);
+        }
+        let paths = self.queue.ready(false, now);
+        if paths.is_empty() {
+            return Ok(false);
+        }
+        let games: Vec<_> = paths
+            .iter()
+            .map(|p| self.queue.items[p].game.clone())
+            .collect();
+        let mut eligible = vec![];
+        let catalog = &self.config.catalog;
+        let needs = catalog.metadata_needs(&games, self.directory);
+        // Isolate a disappearing ROM instead of discarding its whole screen.
+        let needs: Vec<_> = match needs {
+            Ok(needs) => needs.into_iter().map(Some).collect(),
+            Err(_) => games
+                .iter()
+                .map(|g| {
+                    catalog
+                        .metadata_needs(std::slice::from_ref(g), self.directory)
+                        .ok()?
+                        .pop()
+                })
+                .collect(),
+        };
+        for (path, need) in paths.into_iter().zip(needs) {
+            match need {
+                Some(MetadataNeed::Present) => self.queue.finish(&path, Outcome::Present),
+                Some(MetadataNeed::Identify) => eligible.push(path),
+                Some(MetadataNeed::Artwork(remote)) => self.queue.image(&path, remote),
+                None => self.queue.finish(&path, Outcome::Failed),
+            }
+        }
+        if !eligible.is_empty() {
+            let state = self.shared.lock().unwrap();
+            if state.closed || !state.active || state.viewport.is_some() {
+                return Ok(true);
+            }
+            for path in &eligible {
+                self.queue.items.get_mut(path).unwrap().stage = Stage::Identifying;
+            }
+            self.text.start((games[0].system.id.clone(), eligible))?;
+        }
+        Ok(true)
+    }
+
+    fn identified(&mut self, paths: Vec<PathBuf>, result: io::Result<Vec<Option<Match>>>) {
+        self.text.busy = false;
+        let Some(results) = result.ok().filter(|r| r.len() == paths.len()) else {
+            let retry = Instant::now() + self.config.retry;
+            self.offline = Some(retry);
+            for path in paths {
+                self.queue.failure(&path, retry, Stage::Check);
+            }
+            return;
+        };
+        let mut updates = vec![];
+        for (path, result) in paths.into_iter().zip(results) {
+            let work = &self.queue.items[&path];
+            if !work.wanted() {
+                self.queue.finish(&path, Outcome::Failed);
+            } else if let Some((data, remote)) = result {
+                updates.push((work.game.clone(), data, remote));
+            } else {
+                self.queue.finish(&path, Outcome::Unmatched);
+            }
+        }
+        if !updates.is_empty() {
+            self.publish(&updates);
+        }
+    }
+
+    fn publish(&mut self, updates: &[(Game, super::Enrichment, Option<String>)]) {
+        let saved = match self
+            .config
+            .catalog
+            .publish_metadata(updates, self.directory)
+        {
+            Ok(games) => games,
+            Err(e)
+                if updates.len() > 1
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::InvalidInput
+                            | io::ErrorKind::InvalidData
+                            | io::ErrorKind::NotFound
+                    ) =>
+            {
+                let mid = updates.len() / 2;
+                self.publish(&updates[..mid]);
+                self.publish(&updates[mid..]);
+                return;
+            }
+            Err(_) => {
+                for (game, _, _) in updates {
+                    self.queue.failure(
+                        &game.path,
+                        Instant::now() + self.config.retry,
+                        Stage::Check,
+                    );
+                }
+                return;
+            }
+        };
+        for (game, _, remote) in updates {
+            let path = &game.path;
+            let Some(committed) = saved.iter().find(|g| &g.path == path) else {
+                self.queue.finish(path, Outcome::Present);
+                continue;
+            };
+            self.changed(committed.clone());
+            if let Some(remote) = remote {
+                self.queue.items.get_mut(path).unwrap().game = committed.clone();
+                self.queue.image(path, remote.clone());
+            } else {
+                self.queue.finish(path, Outcome::Downloaded);
+            }
+        }
+    }
+
+    fn dispatch_images(&mut self, now: Instant) -> io::Result<()> {
+        let paths = self.queue.ready(true, now);
+        let state = self.shared.lock().unwrap();
+        if state.closed || !state.active || state.viewport.is_some() {
+            return Ok(());
+        }
+        for (lane, path) in self.images.iter_mut().filter(|l| !l.busy).zip(paths) {
+            let work = self.queue.items.get_mut(&path).unwrap();
+            let Stage::Image(remote) = std::mem::replace(&mut work.stage, Stage::Fetching) else {
+                unreachable!()
+            };
+            lane.start((path, remote))?;
+        }
+        Ok(())
+    }
+
+    fn fetched(&mut self, slot: usize, path: PathBuf, remote: String, result: io::Result<Vec<u8>>) {
+        self.images[slot].busy = false;
+        let work = &self.queue.items[&path];
+        if !work.wanted() {
+            self.queue.finish(&path, Outcome::Failed);
+            return;
+        }
+        match result.and_then(|bytes| {
+            self.config
+                .catalog
+                .publish_artwork(&work.game, &remote, &bytes, self.directory)
+        }) {
+            Ok(installed) => {
+                if installed {
+                    self.changed(work.game.clone());
+                }
+                self.queue.finish(&path, Outcome::Downloaded);
+            }
+            Err(_) => self.queue.failure(
+                &path,
+                Instant::now() + self.config.retry,
+                Stage::Image(remote),
+            ),
+        }
+    }
+}

@@ -12,7 +12,14 @@ fn draw(
     browser: &Browser,
 ) -> Frame<Message> {
     let mut screen = Screen::new(ui, viewport, Style::Library);
-    view.draw(&mut screen, browser, false, Header::default(), None);
+    view.draw(
+        &mut screen,
+        browser,
+        false,
+        Header::default(),
+        None,
+        &mut Vec::new(),
+    );
     screen.finish()
 }
 
