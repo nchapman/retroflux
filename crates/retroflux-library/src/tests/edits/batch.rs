@@ -66,6 +66,78 @@ fn eligibility_is_reused_across_batches_and_images_only_for_one_generation() {
 }
 
 #[test]
+fn curated_preflight_skips_xml_only_without_a_pending_image() {
+    let home = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb", "gb/B.gb"]);
+    gamelist(
+        home.path(),
+        "<game><path>A.gb</path><desc>Mine</desc></game>",
+    );
+    let games = catalog
+        .games(&["*"])
+        .collect::<io::Result<Vec<_>>>()
+        .unwrap();
+    let [a, b] = games.as_slice() else { panic!() };
+    let reads = || crate::metadata::ELIGIBILITY_READS.with(|count| count.get());
+    let before = reads();
+    assert_eq!(need(&catalog, a, state.path()), Present);
+    assert_eq!(
+        reads(),
+        before,
+        "a populated listing should not need another scan"
+    );
+    let saved = catalog
+        .publish_metadata(&[update(b)], state.path())
+        .unwrap();
+    let before = reads();
+    assert_eq!(need(&catalog, a, state.path()), Present);
+    assert_eq!(reads(), before, "another game's receipt is unrelated");
+    assert_eq!(
+        need(&catalog, &saved[0], state.path()),
+        Artwork(REMOTE.into())
+    );
+    assert_eq!(reads(), before + 1);
+}
+
+#[test]
+fn bare_selection_can_decline_from_a_current_listing_but_not_after_reload() {
+    let home = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    gamelist(home.path(), "<game><path>A.gb</path><name>B</name></game>");
+    let listed = first(&catalog);
+    let bare = Game::new(listed.path.clone(), listed.system.clone());
+    let reads = || crate::metadata::ELIGIBILITY_READS.with(|count| count.get());
+    let before = reads();
+    assert_eq!(need(&catalog, &bare, state.path()), Present);
+    assert_eq!(
+        reads(),
+        before,
+        "a warm selection should not need a second index"
+    );
+
+    let path = catalog.data.join("gamelists/gb/gamelist.xml");
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    gamelist(home.path(), "<game><path>A.gb</path><name>A</name></game>");
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    // Same-stamp external edits are invisible to the listing until reload.
+    // The shortcut may only suppress IO; it must not authorize any request.
+    assert_eq!(need(&catalog, &bare, state.path()), Present);
+    assert_eq!(reads(), before);
+    catalog.invalidate();
+    assert_eq!(need(&catalog, &bare, state.path()), Identify);
+    let refreshed = first(&catalog);
+    assert_eq!(need(&catalog, &refreshed, state.path()), Identify);
+    assert_eq!(need(&catalog, &listed, state.path()), Identify);
+}
+
+#[test]
 fn repeated_path_fields_cannot_bypass_the_eligibility_index_limit() {
     use std::fmt::Write;
     let home = tempfile::tempdir().unwrap();

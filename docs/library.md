@@ -524,6 +524,10 @@ a collection entry. Use `catalog.commit(&game, change)?` when you also
 need the updated parent folder. Catalog clones serialize edits and share
 one system index. A commit discards that system's index; the next read
 rebuilds it. Between commits, reads check file size and modification time.
+After external edits, call `catalog.invalidate()` and refresh the listing
+before starting another sweep. With the same size and modification time,
+an old populated listing can still suppress a lookup until refreshed.
+No listing snapshot can authorize a download or publication.
 Both `Game::media` and `Folder::media` create deferred lookups;
 `Media::resolve` does I/O.
 See the [window example](../crates/retroflux-window/examples/library_browser.rs)
@@ -582,10 +586,29 @@ or `mise run metadata:sweep -- empty 10000` (100–10,000 games). Each run creat
 a disposable system, uses a local provider and verifies the resulting titles,
 descriptions, artwork count and activity. The timed job includes a selection,
 favorite and play save after a quarter of the games have been discovered.
-XML passes and parsed bytes count completed parser walks, not raw file reads,
-OS cache misses or physical writes. Timings exclude fixture setup and final
-validation. For peak RSS, time the built `metadata_sweep` executable directly
-with the same arguments. Neither workload measures network or device latency.
+The sweep excludes fixture setup, final validation and cleanup. Selection
+measures time to settle, including storage contention; for a new match the
+benchmark also reports when text and artwork reach the observer. XML passes
+and parsed bytes count completed parser walks. Output counts calls and bytes
+to the staging file; coarse stamp hashing counts separate fingerprint reads.
+None of these count physical I/O. This is not a network or rendering test.
+
+For a handheld, run the release `metadata_sweep` executable directly. Set
+`TMPDIR` to an empty writable directory on the **library volume**, not a RAM
+disk. For example, on a stock TrimUI Brick with a mounted microSD:
+
+```sh
+scratch=$(mktemp -d /mnt/SDCARD/rf-sweep.XXXXXX) || exit 1
+TMPDIR="$scratch" /usr/bin/time -v /tmp/metadata_sweep curated 10000
+rmdir "$scratch"
+```
+
+Check the mount and available space first. Keep stock mount flags (notably
+`sync`), record the filesystem and power state and run one job per process.
+Wall time and peak RSS include setup and verification. Creating and deleting
+10,000 separate files on FAT can take longer than the sweep. A disconnected
+shell can leave synthetic files behind; inspect only that run's scratch
+directory before cleanup.
 
 To measure **live Retroflux DB** performance rather than disk access, run
 `mise run metadata:bench -- --live`. Without `--live` it prints usage

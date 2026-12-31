@@ -192,6 +192,15 @@ struct Cached {
     list: Arc<Gamelist>,
 }
 
+impl Cached {
+    fn matches(&self, generation: usize, system: &System, meta: &fs::Metadata) -> bool {
+        self.generation == generation
+            && self.root == system.root
+            && Some(self.modified) == meta.modified().ok()
+            && self.len == meta.len()
+    }
+}
+
 impl Catalog {
     pub fn new(root: PathBuf, options: ListingOptions) -> Self {
         let data = options
@@ -240,10 +249,7 @@ impl Catalog {
         let modified = meta.modified().ok();
         let mut cache = self.cache.lock().unwrap();
         if let Some(entry) = cache.as_ref()
-            && entry.generation == generation
-            && entry.root == system.root
-            && Some(entry.modified) == modified
-            && entry.len == meta.len()
+            && entry.matches(generation, system, &meta)
         {
             return Ok(entry.list.clone());
         }

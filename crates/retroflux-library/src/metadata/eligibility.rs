@@ -121,6 +121,8 @@ impl Stamp {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         file.rewind()?;
+        #[cfg(feature = "metadata-bench")]
+        crate::acquisition_stats::digested(meta.len());
         Ok(Self::Content(hash.finalize()))
     }
 }

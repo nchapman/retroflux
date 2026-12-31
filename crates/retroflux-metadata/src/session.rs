@@ -7,6 +7,7 @@ use super::{
     Provider, io, store,
 };
 use retroflux_library::{MetadataNeed, content_stem};
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{
     Arc, Mutex,
@@ -30,6 +31,33 @@ pub(super) enum Event {
     Prepared(Vec<PathBuf>, io::Result<()>),
     Identified(Vec<PathBuf>, io::Result<Vec<Option<Match>>>),
     Fetched(usize, PathBuf, String, io::Result<Vec<u8>>),
+}
+
+#[cfg(test)]
+mod tests;
+
+// Dispatch order doesn't determine completion order. Among results already
+// waiting for disk, prefer the current viewport. Don't cross a control or wake,
+// and never wait for another HTTP result to arrive.
+fn next_event(events: &mut VecDeque<Event>, queue: &Queue, now: Instant) -> Event {
+    let mut best = 0;
+    let mut rank = super::queue::MAX_VIEW;
+    for (index, event) in events.iter().enumerate() {
+        let paths = match event {
+            Event::Prepared(paths, _) | Event::Identified(paths, _) => paths.as_slice(),
+            Event::Fetched(_, path, ..) => std::slice::from_ref(path),
+            Event::Command(..) | Event::Wake => break,
+        };
+        for path in paths {
+            if let Some(priority) = queue.foreground(path, now)
+                && priority < rank
+            {
+                best = index;
+                rank = priority;
+            }
+        }
+    }
+    events.remove(best).expect("at least one event")
 }
 
 fn worker<T: Send + 'static>(
@@ -145,7 +173,7 @@ pub(super) fn run(
 
 impl Session<'_> {
     fn drive(&mut self, receive: Receiver<Event>) -> io::Result<()> {
-        let mut event = Event::Wake;
+        let mut events = VecDeque::from([Event::Wake]);
         loop {
             let (active, viewport, upgrade) = {
                 let mut state = self.shared.lock().unwrap();
@@ -165,7 +193,14 @@ impl Session<'_> {
                 self.queue
                     .viewport(games, Instant::now() + self.config.settle);
             }
-            match event {
+            // At most one result per busy worker. A buffered result still
+            // owns its lane, so this doesn't grow the image memory budget.
+            let now = Instant::now();
+            if self.queue.pending(now) {
+                let room = 1 + self.images.len() - events.len();
+                events.extend(receive.try_iter().take(room));
+            }
+            match next_event(&mut events, &self.queue, now) {
                 Event::Command(command, send) => {
                     let result = self.jobs.apply(command, &mut self.queue);
                     self.shared.lock().unwrap().progress = self.jobs.snapshot();
@@ -198,15 +233,11 @@ impl Session<'_> {
             let now = Instant::now();
             self.offline = self.offline.filter(|at| *at > now);
             self.jobs.collect(&mut self.queue)?;
-            let mut again = false;
-            if active {
-                if self.offline.is_none() {
-                    again = self.dispatch_text(now)?;
-                    if !again {
-                        again = self.jobs.feed(&mut self.queue);
-                    }
-                }
-                again |= self.dispatch_images()?;
+            // Give newly committed art the first free lane before starting
+            // another potentially expensive text preflight.
+            let mut again = active && self.dispatch_images()?;
+            if active && self.offline.is_none() {
+                again |= self.dispatch_text(now)? || self.jobs.feed(&mut self.queue);
             }
             #[cfg(feature = "metadata-bench")]
             super::PEAK_QUEUED
@@ -223,7 +254,10 @@ impl Session<'_> {
                 state.recovery_error = self.jobs.recovery_error();
                 state.progress = self.jobs.snapshot();
             }
-            event = if again {
+            if !events.is_empty() {
+                continue;
+            }
+            let event = if again {
                 receive.try_recv().unwrap_or(Event::Wake)
             } else if let Some(due) = deadline.filter(|_| active) {
                 receive
@@ -232,6 +266,7 @@ impl Session<'_> {
             } else {
                 receive.recv().map_err(|_| io::ErrorKind::BrokenPipe)?
             };
+            events.push_back(event);
         }
     }
 
@@ -298,10 +333,10 @@ impl Session<'_> {
             let now = Instant::now();
             if let Some(games) = state.viewport.take() {
                 self.queue.viewport(games, now + self.config.settle);
-                eligible.retain(|path| self.queue.authorized(path, now));
-                if eligible.is_empty() {
-                    return Ok(true);
-                }
+            }
+            self.queue.recheck(&mut eligible, now);
+            if eligible.is_empty() {
+                return Ok(true);
             }
             for path in &eligible {
                 self.queue.items.get_mut(path).unwrap().stage = Stage::Identifying;

@@ -65,8 +65,18 @@ impl Record {
         Metadata { folder, values }
     }
 
-    fn finish(&mut self, folder: bool) -> Option<(PathBuf, Metadata)> {
-        let item = self.path.take().map(|path| (path, self.metadata(folder)));
+    fn finish(
+        &mut self,
+        folder: bool,
+        include: &impl Fn(&Path, bool) -> bool,
+    ) -> Option<(PathBuf, Metadata)> {
+        // Verification still validates every event, but shouldn't allocate
+        // another packed description for each unrelated game on the card.
+        let item = self
+            .path
+            .take()
+            .filter(|path| include(path, folder))
+            .map(|path| (path, self.metadata(folder)));
         self.saw_path = false;
         self.clear_fields();
         item
@@ -197,7 +207,7 @@ impl Parser {
 impl Gamelist {
     pub(super) fn parse(input: impl BufRead, system_root: &Path) -> io::Result<Self> {
         let mut list = Self::default();
-        for item in records(input, system_root) {
+        for item in records(input, system_root, |_, _| true) {
             let (path, metadata) = item?;
             let entries = if metadata.folder {
                 &mut list.folders
@@ -215,6 +225,7 @@ impl Gamelist {
 pub(super) fn records(
     input: impl BufRead,
     system_root: &Path,
+    include: impl Fn(&Path, bool) -> bool,
 ) -> impl Iterator<Item = io::Result<(PathBuf, Metadata)>> {
     let mut record = Record::default();
     stream(input, move |folder, depth, event, _, value| {
@@ -226,7 +237,7 @@ pub(super) fn records(
                     folder,
                     system_root,
                 ),
-                2 => return Ok(record.finish(folder)),
+                2 => return Ok(record.finish(folder, &include)),
                 _ => (),
             }
         }

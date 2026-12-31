@@ -183,11 +183,30 @@ impl Queue {
         Some((rank, work.sequence))
     }
 
+    pub fn foreground(&self, path: &Path, now: Instant) -> Option<usize> {
+        self.items
+            .get(path)?
+            .foreground
+            .filter(|_| self.settle.is_none_or(|at| at <= now))
+    }
+
     /// Recheck consumers after preflight, independently of dispatch and retry state.
     pub fn authorized(&self, path: &Path, now: Instant) -> bool {
         self.items
             .get(path)
             .is_some_and(|work| self.priority(work, now).is_some())
+    }
+
+    pub fn recheck(&self, paths: &mut Vec<PathBuf>, now: Instant) {
+        // A viewport can settle while the writer is checking disk. Leave
+        // lower-priority work queued instead of making it part of the same
+        // storage transaction or occupying the only identification lane.
+        if self.settle.is_some_and(|due| due <= now) {
+            let ready = self.ready(false, now);
+            paths.retain(|path| ready.contains(path));
+        } else {
+            paths.retain(|path| self.authorized(path, now));
+        }
     }
 
     pub fn ready(&self, images: bool, now: Instant) -> Vec<PathBuf> {
@@ -303,6 +322,23 @@ mod tests {
         queue.image(Path::new("selected"), "art".into());
         queue.image(Path::new("nearby"), "art".into());
         assert_eq!(queue.ready(false, now), [game("bulk").path]);
+    }
+
+    #[test]
+    fn selection_settled_during_preflight_does_not_wait_for_a_bulk_commit() {
+        let mut queue = Queue::default();
+        let now = Instant::now();
+        queue.discover(1, game("bulk"));
+        let mut batch = queue.ready(false, now);
+        let settled = now + Duration::from_millis(300);
+        queue.viewport(vec![game("selected")], settled);
+        queue.recheck(&mut batch, now);
+        assert_eq!(batch, [game("bulk").path]);
+        queue.recheck(&mut batch, settled);
+        assert!(batch.is_empty());
+        assert_eq!(queue.ready(false, settled), [game("selected").path]);
+        queue.finish(Path::new("selected"), Outcome::Present);
+        assert_eq!(queue.ready(false, settled), [game("bulk").path]);
     }
 
     #[test]

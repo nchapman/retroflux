@@ -40,6 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !(100..=10000).contains(&count) || !matches!(mode.as_str(), "curated" | "empty") {
         return Err("expected curated or empty and 100..10000 games".into());
     }
+    let setup = Instant::now();
     let home = tempfile::tempdir()?;
     let root = home.path().join("roms");
     let gb = root.join("gb");
@@ -72,6 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let system = System::new(gb.clone(), catalog.data_dir().into());
     let selected = Game::new(gb.join(format!("{:05}.gb", count - 1)), system.into());
+    let setup = setup.elapsed();
     let start = Instant::now();
     let mut service = Service::with_provider(
         catalog.clone(),
@@ -87,13 +89,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .download(Scope::System("gb".into()))?
         .recv_timeout(Duration::from_secs(10))??;
     let mut probed = false;
-    let mut selected_at = None;
+    let mut selected_at: Option<Instant> = None;
+    let mut text_at = None;
+    let mut artwork_at = None;
     let mut latencies = Vec::new();
     loop {
         if let Some(error) = service.error() {
             return Err(io::Error::from(error).into());
         }
-        let _ = service.changes();
+        for change in service.changes() {
+            if change.path == selected.path
+                && let Some(at) = selected_at
+            {
+                if change.descriptions.is_some() {
+                    text_at = Some(at.elapsed());
+                }
+                if change.artwork {
+                    artwork_at = Some(at.elapsed());
+                }
+            }
+        }
         let progress = service.progress().into_iter().find(|p| p.id == id).unwrap();
         if !probed && progress.discovered >= count / 4 {
             probed = true;
@@ -132,6 +147,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let peak = PEAK_QUEUED.load(Ordering::Relaxed);
     println!(
         "{mode} {count}: {elapsed:.3?}; XML passes={scans}, parsed={bytes} bytes, replacements={writes}, peak queue={peak}, activity lock wait max={wait:.3?}, selection/favorite/play={latencies:.3?}"
+    );
+    if let (Some(text), Some(art)) = (text_at, artwork_at) {
+        println!("selected text={text:.3?}; selected artwork={art:.3?}");
+    }
+    let (calls, staged, digested) = acquisition_stats::storage();
+    println!(
+        "setup={setup:.3?}; XML output={calls} writes, {staged} bytes; coarse stamp hashing={digested} bytes"
     );
     catalog.invalidate();
     let games = catalog.games(&["gb"]).collect::<io::Result<Vec<_>>>()?;

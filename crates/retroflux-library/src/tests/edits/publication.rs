@@ -9,6 +9,30 @@ const ORIGINAL: &str = "<game><path>./Set/A.gb</path><playcount>7</playcount></g
     <game><path>./B.gb</path><name>Other</name></game>";
 
 #[test]
+fn large_saves_do_not_issue_a_synchronous_write_per_parser_chunk() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    let description = "D".repeat(512 * 1024);
+    gamelist(
+        home.path(),
+        &format!("<game><path>./A.gb</path><desc>{description}</desc></game>"),
+    );
+    let writes = || crate::edits::STAGE_WRITES.with(|count| count.get());
+    let before = writes();
+    let saved = catalog.set_favorite(&first(&catalog), true).unwrap();
+    assert!(
+        writes() - before <= 5,
+        "{} writes for a half-MiB list",
+        writes() - before
+    );
+    assert!(saved.is_favorite());
+    assert_eq!(
+        first(&catalog).metadata.description(),
+        Some(description.as_str())
+    );
+}
+
+#[test]
 fn damaged_replacements_never_publish_or_leak_into_the_cache() {
     let faults: [fn(SavePoint<'_>); 3] = [
         |point| {

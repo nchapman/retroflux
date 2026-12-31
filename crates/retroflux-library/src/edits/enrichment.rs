@@ -62,12 +62,18 @@ impl Enrichment {
     }
 }
 
+impl Metadata {
+    pub(super) fn curated_for(&self, path: &Path) -> bool {
+        content_stem(path)
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| self.curated(stem))
+    }
+}
+
 impl Catalog {
     /// Blocking, read-only preflight. Check before sending a lookup to a provider.
     pub fn needs_metadata(&self, game: &Game) -> io::Result<bool> {
-        if let Some(stem) = content_stem(&game.path).and_then(|s| s.to_str())
-            && game.metadata.curated(stem)
-        {
+        if game.metadata.curated_for(&game.path) {
             return Ok(false);
         }
         let _writer = self.lock_writer()?;

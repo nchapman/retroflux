@@ -7,6 +7,28 @@ static BYTES: AtomicU64 = AtomicU64::new(0);
 static WRITES: AtomicU64 = AtomicU64::new(0);
 static WAIT: AtomicU64 = AtomicU64::new(0);
 
+static STAGE_WRITES: AtomicU64 = AtomicU64::new(0);
+static STAGE_BYTES: AtomicU64 = AtomicU64::new(0);
+static DIGEST_BYTES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn staged(bytes: usize) {
+    STAGE_WRITES.fetch_add(1, Relaxed);
+    STAGE_BYTES.fetch_add(bytes as u64, Relaxed);
+}
+
+pub(crate) fn digested(bytes: u64) {
+    DIGEST_BYTES.fetch_add(bytes, Relaxed);
+}
+
+/// Gamelist output calls, bytes staged, and bytes hashed for coarse file stamps.
+pub fn storage() -> (u64, u64, u64) {
+    (
+        STAGE_WRITES.load(Relaxed),
+        STAGE_BYTES.load(Relaxed),
+        DIGEST_BYTES.load(Relaxed),
+    )
+}
+
 pub(crate) fn scan(bytes: u64) {
     SCANS.fetch_add(1, Relaxed);
     BYTES.fetch_add(bytes, Relaxed);

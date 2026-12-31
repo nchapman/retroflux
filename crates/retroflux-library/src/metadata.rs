@@ -201,16 +201,16 @@ impl Gamelist {
     ) -> io::Result<Self> {
         let mut changed = Self::default();
         let targets: HashSet<_> = edits.iter().map(|edit| (edit.path, edit.folder)).collect();
-        for item in stream::records(BufReader::new(input), root) {
+        for item in stream::records(BufReader::new(input), root, |path, folder| {
+            targets.contains(&(path, folder))
+        }) {
             let (key, value) = item?;
-            if targets.contains(&(key.as_path(), value.folder)) {
-                let entries = if value.folder {
-                    &mut changed.folders
-                } else {
-                    &mut changed.games
-                };
-                entries.insert(key, value);
-            }
+            let entries = if value.folder {
+                &mut changed.folders
+            } else {
+                &mut changed.games
+            };
+            entries.insert(key, value);
         }
         for edit in edits {
             let default = Metadata::empty(edit.folder);

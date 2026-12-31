@@ -63,9 +63,18 @@ impl<T> Checked<T> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static STAGE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<T: Write> Write for Checked<T> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let n = self.inner.write(bytes)?;
+        #[cfg(test)]
+        STAGE_WRITES.with(|count| count.set(count.get() + 1));
+        #[cfg(feature = "metadata-bench")]
+        crate::acquisition_stats::staged(n);
         self.hash.update(&bytes[..n]);
         Ok(n)
     }
@@ -211,7 +220,13 @@ impl Catalog {
         let temp = NamedTempFile::new_in(path.parent().expect("gamelist directory"))?;
         let mut written = Checked::new(temp.as_file());
         {
-            let mut out = BufWriter::new(&mut written);
+            // On sync-mounted FAT each write can wait for the card. Coalesce
+            // small XML splices without buffering a whole (up to 96 MiB) list.
+            let capacity = existing
+                .map_or(0, fs::Metadata::len)
+                .saturating_add(32 * 1024)
+                .min(512 * 1024) as usize;
+            let mut out = BufWriter::with_capacity(capacity, &mut written);
             metadata::rewrite(source, &mut out, root, edits)?;
             out.flush()?;
         }

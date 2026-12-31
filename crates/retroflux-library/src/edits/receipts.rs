@@ -21,6 +21,14 @@ impl Receipt {
         }
     }
 
+    pub fn exists(&self) -> io::Result<bool> {
+        match self.path.symlink_metadata() {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     fn checksum(&self, fields: blake3::Hash, remote: &[u8]) -> blake3::Hash {
         let mut hash = blake3::Hasher::new();
         hash.update(self.key.as_bytes());
@@ -72,8 +80,10 @@ impl Receipt {
         // Exclusive creation under the writer: a partial write is an invalid
         // orphan, safe to discard. Never rename over another pending request.
         let mut file = fs::File::create_new(&self.path)?;
-        file.write_all(self.checksum(fields, remote.as_bytes()).as_bytes())?;
-        file.write_all(remote.as_bytes())?;
+        let mut record = Vec::with_capacity(blake3::OUT_LEN + remote.len());
+        record.extend_from_slice(self.checksum(fields, remote.as_bytes()).as_bytes());
+        record.extend_from_slice(remote.as_bytes());
+        file.write_all(&record)?;
         file.sync_all()?;
         drop(file);
         if self.recover(Some(fields))?.as_deref() != Some(remote) {
@@ -90,12 +100,12 @@ fn valid(remote: &str) -> bool {
     !remote.is_empty() && remote.len() <= MAX_REMOTE && !remote.contains(char::is_control)
 }
 
-pub(super) fn check(state: &Path) -> io::Result<()> {
+/// Validate private storage and report whether receipts can exist.
+pub(super) fn check(state: &Path) -> io::Result<bool> {
     if !state.symlink_metadata()?.is_dir() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    checked_directory(state, Path::new(DIRECTORY))?;
-    Ok(())
+    Ok(checked_directory(state, Path::new(DIRECTORY))?.is_some())
 }
 
 pub(super) fn save_all(state: &Path, pending: &[(Receipt, blake3::Hash, &str)]) -> io::Result<()> {
