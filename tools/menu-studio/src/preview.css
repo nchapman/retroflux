@@ -334,7 +334,8 @@
   letter-spacing: -0.02em;
 }
 .clean .console {
-  padding-block: 3.8cqh 3.3cqh;
+  --title-inset: 3.8cqh;
+  padding-block: var(--title-inset) 3.3cqh;
 }
 .clean .titlebar {
   align-items: center;
@@ -403,6 +404,9 @@
   flex: 1;
   min-height: 0;
   margin-block: 2.1cqh;
+}
+.clean .detail .titlebar + .list-space {
+  margin-block-start: var(--title-inset);
 }
 /* Fit whole rows, including after a scale change. */
 .clean .detail .choices {
