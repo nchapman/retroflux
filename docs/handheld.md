@@ -344,6 +344,24 @@ but doesn't accelerate holds. Desktop and Android don't supply this grant.
 The V's physical volume buttons worked in-game during an attended session
 at low volume. That session did not verify the full 0–30 range.
 
+### Exercise power coordination without suspending
+
+A supervised interactive `--device` trial can supply a second inherited
+Unix stream, `RETROFLUX_POWER_FD`. It is independent of status queries.
+The [one-shot v1 transcript](../apps/retroflux-handheld/tests/fixtures/power-trial-v1.jsonl)
+starts with the client. The supervisor selects a simulated tap, idle interval
+or hold. Idle resets on input. Hold requests normal exit and game teardown;
+it never powers off the device. No stream means no listener or timer.
+
+Preparation blocks new input and presentation, clears held actions and
+opens Pause if needed. The playback worker closes its stream and checkpoints
+supported RAM and RTC after earlier commands. Publication warnings, worker
+loss and timeouts are failures, not permission to sleep. Launch transitions,
+pending library or level operations and themes without verified audio
+teardown can veto preparation. A mock wake or cancellation leaves a prepared
+game paused until explicit resume. The display must be available and controls
+released before input is accepted. This is not a real kernel suspend test.
+
 ### Probe a fullscreen device without a library
 
 Run the device build with its bundled `Cores/` beside it. Turn down the volume

@@ -209,6 +209,52 @@ fn menu_retains_healthy_audio_but_resume_replaces_a_lost_device() {
     assert_eq!(third.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 }
 
+#[test]
+fn sleep_waits_for_stream_release_and_preserves_pause_until_explicit_resume() {
+    use retroflux_audio::{Output, Sound};
+    use retroflux_frontend::{Activity, Application, menu::Menu, pause::Key};
+
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("sleep.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let (opened, devices) = mpsc::channel();
+    let game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        move |mode, volume| {
+            let output = Output::custom(mode.sample_rate_hz, 48_000, 32, volume, 512, |reader| {
+                let (stream, closed) = mpsc::channel::<()>();
+                opened.send((closed, reader)).unwrap();
+                stream
+            })
+            .unwrap();
+            Some(Sound::new(output, mode))
+        },
+    );
+    let mut app = Application::new(Platform::TrimuiBrick, Menu::new(None, true));
+    app.start(game);
+    let active = Activity::window(true, true);
+    app.set_activity(active);
+    let (closed, _reader) = devices.recv_timeout(TIMEOUT).unwrap();
+    next(app.game().unwrap(), &wakes);
+    for _ in 0..2 {
+        let reply = app.prepare_sleep().unwrap();
+        assert!(app.prepare_sleep().is_none());
+        reply.recv_timeout(TIMEOUT).unwrap().unwrap();
+        assert_eq!(closed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        app.set_activity(active);
+        let game = app.game().unwrap();
+        assert!(game.menu_open() && !game.running());
+        assert!(matches!(devices.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+    app.game().unwrap().menu_key(Key::Toggle);
+    let (_closed, _reader) = devices.recv_timeout(TIMEOUT).unwrap();
+    app.close().unwrap();
+}
+
 fn next(game: &mut Game, wakes: &mpsc::Receiver<()>) -> Status {
     let end = std::time::Instant::now() + TIMEOUT;
     loop {
@@ -597,6 +643,43 @@ fn losing_focus_releases_momentary_fast_forward_even_without_a_key_up() {
     game.set_active(true);
     assert_eq!(next(&mut game, &wakes).indicator, None);
     game.finish().unwrap();
+}
+
+#[test]
+fn power_checkpoint_rejects_a_conflict_without_overwriting_the_other_save() {
+    use retroflux_frontend::{Activity, Application, menu::Menu};
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("power-conflict.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let ram = files(&dir.0, &rom).ram(1).unwrap().path().to_owned();
+    let (wake, wakes) = mpsc::channel();
+    let mut app = Application::new(Platform::Rg40xxV, Menu::default());
+    app.start(Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    ));
+    let active = Activity::window(true, true);
+    app.set_activity(active);
+    next(app.game().unwrap(), &wakes);
+    std::fs::write(&ram, [99]).unwrap();
+    for _ in 0..2 {
+        let error = app
+            .prepare_sleep()
+            .unwrap()
+            .recv_timeout(TIMEOUT)
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("RAM save failed"), "{error}");
+        assert_eq!(std::fs::read(&ram).unwrap(), [99]);
+        app.set_activity(active);
+        assert!(!app.game().unwrap().running());
+    }
+    std::fs::remove_file(&ram).unwrap();
+    app.shutdown(Ok(())).unwrap();
+    assert!(slots(&dir.0, &rom).path(StateSlots::RESUME).exists());
 }
 
 #[test]

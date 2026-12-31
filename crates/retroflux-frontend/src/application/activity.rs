@@ -79,6 +79,31 @@ impl WakeSources {
 
 #[cfg(feature = "playback")]
 impl Application<crate::playback::Game> {
+    /// Refuse unsafe transitions without changing activity. Once accepted,
+    /// keep the host inhibited (including input and rendering) until wake or
+    /// cancellation. Only an explicit Ok from the worker is a checkpoint.
+    /// Unlike RetroArch 69a4f0e runloop.c:6540-6600, restoring focus must
+    /// never toggle away a pause imposed by a power transition.
+    pub fn prepare_sleep(&mut self) -> Option<std::sync::mpsc::Receiver<Result<(), String>>> {
+        if self.inactive
+            || self.setup_visible()
+            || self.menu.sleep_busy(self.playing())
+            || matches!(self.session, super::LibrarySession::AwaitingFrame)
+            || self
+                .game()
+                .is_some_and(|game| game.transitioning() || game.finished())
+        {
+            return None;
+        }
+        self.set_activity(Activity::window(false, false));
+        if let Some(game) = self.game() {
+            return Some(game.checkpoint());
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = tx.send(Ok(()));
+        Some(rx)
+    }
+
     /// Compute one absolute deadline. Hosts only round to their OS wait units
     /// and may cap the wait for an unreliable wake transport.
     pub fn next_wake(

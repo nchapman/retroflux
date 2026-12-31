@@ -5,6 +5,7 @@ mod host;
 mod input;
 #[cfg(all(test, feature = "parity"))]
 mod parity;
+mod power;
 mod renderer;
 mod session;
 mod smoke;
@@ -112,6 +113,17 @@ fn main() -> AppResult<()> {
     if let Some((mode, device)) = diagnostic(&args, model.as_deref())? {
         return smoke::run(mode, device, session);
     }
+    let power = if session.is_some() {
+        std::env::var_os("RETROFLUX_POWER_FD")
+            .map(|fd| {
+                fd.to_str()
+                    .and_then(session::take_stream)
+                    .ok_or("Invalid lifecycle stream")
+            })
+            .transpose()?
+    } else {
+        None
+    };
     let mut args = args.into_iter();
     let usage = "Usage: retroflux-handheld (--local SD_DIRECTORY | --lessui | --device) [--trusted-core LIBRARY EXT[,EXT...]] | --smoke | [--device] (--probe | --probe-offscreen | --probe-software)";
     let (storage, fullscreen, ready) = match args.next().as_deref().and_then(|s| s.to_str()) {
@@ -151,7 +163,7 @@ fn main() -> AppResult<()> {
         }
         _ => return Err(usage.into()),
     };
-    host::run(storage, fullscreen, ready, core, session)
+    host::run(storage, fullscreen, ready, core, session, power)
 }
 
 #[cfg(test)]

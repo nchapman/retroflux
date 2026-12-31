@@ -410,6 +410,24 @@ impl Menu {
         true
     }
 
+    // Theme media teardown is asynchronous and has no completion
+    // acknowledgement. Don't infer silence from hiding the browser.
+    #[cfg(feature = "playback")]
+    pub(super) fn sleep_busy(&mut self, playing: bool) -> bool {
+        if self.theme.is_some() || self.level_deadline().is_some() {
+            return true;
+        }
+        // The hidden library doesn't poll the launch's history write. Consume
+        // finished results, but never wait for storage on the event thread.
+        if let Some(browser) = &mut self.browser {
+            if playing && browser.polling_history() {
+                browser.poll();
+            }
+            return browser.loading() || browser.polling_history() || browser.notice().is_some();
+        }
+        false
+    }
+
     pub fn loading(&self) -> bool {
         self.theme.as_ref().is_some_and(theme::Runtime::pending)
             || self

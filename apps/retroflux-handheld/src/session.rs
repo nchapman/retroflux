@@ -83,7 +83,7 @@ fn label(value: &OsStr) -> Option<String> {
 }
 
 #[allow(unsafe_code)]
-fn take_stream(value: &str) -> Option<UnixStream> {
+pub(super) fn take_stream(value: &str) -> Option<UnixStream> {
     if !value.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -227,8 +227,16 @@ fn confirmed_level(sample: &Value, requested: Option<u8>) -> Option<(u8, u8)> {
         .then_some((level, max))
 }
 
-fn query(stream: &mut UnixStream, mut pending: &[u8]) -> Option<Value> {
-    let deadline = Instant::now() + TIMEOUT;
+fn query(stream: &mut UnixStream, pending: &[u8]) -> Option<Value> {
+    exchange(stream, pending, TIMEOUT)
+}
+
+pub(super) fn exchange(
+    stream: &mut UnixStream,
+    mut pending: &[u8],
+    timeout: Duration,
+) -> Option<Value> {
+    let deadline = Instant::now() + timeout;
     // Retry only unsent bytes, never the request, within the same deadline.
     while !pending.is_empty() {
         let remaining = deadline.checked_duration_since(Instant::now())?;

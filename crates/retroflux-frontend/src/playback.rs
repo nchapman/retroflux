@@ -272,6 +272,18 @@ impl Game {
         control.sync();
     }
 
+    /// Called only while inactive. Open Pause without a second transport
+    /// command; an existing Pause page and its selection must survive wake.
+    pub(crate) fn checkpoint(&mut self) -> Receiver<Result<(), String>> {
+        if !self.menu_open() {
+            self.menu_key(crate::pause::Key::Toggle);
+        }
+        let control = &mut self.screen.control;
+        control.pad.reset();
+        while control.inputs.try_recv().is_ok() {}
+        control.player.checkpoint()
+    }
+
     pub fn running(&self) -> bool {
         self.screen.control.state.phase == Phase::Playing
     }

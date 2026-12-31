@@ -1,0 +1,161 @@
+use super::*;
+use retroflux_frontend::{Application, Platform, menu::Menu};
+use std::io::{BufRead, BufReader, Write};
+
+const TRIAL: &str = include_str!("../../tests/fixtures/power-trial-v1.jsonl");
+
+fn read(stream: &UnixStream) -> String {
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    line
+}
+
+#[test]
+fn trial_drains_input_until_a_matching_wake_and_neutral_pad() {
+    let (stream, mut server) = UnixStream::pair().unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut client = Some(
+        Client::start(stream, move || {
+            let _ = wake.send(());
+        })
+        .unwrap(),
+    );
+    let mut host = Session::new(
+        Application::new(Platform::Rg40xxV, Menu::default()),
+        (640, 480),
+        None,
+        |_| unreachable!(),
+    );
+    server
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    for (index, line) in TRIAL.split_inclusive('\n').enumerate() {
+        if index % 2 == 0 {
+            assert_eq!(read(&server), line);
+        } else {
+            server.write_all(line.as_bytes()).unwrap();
+            if index >= 3 {
+                wakes.recv_timeout(IO).unwrap();
+                assert!(Client::service(&mut client, &mut host, true, || false).unwrap());
+                assert!(host.inhibited());
+            }
+        }
+    }
+    assert!(Client::service(&mut client, &mut host, false, || true).unwrap());
+    assert!(host.inhibited());
+    assert!(Client::service(&mut client, &mut host, true, || true).unwrap());
+    assert!(client.is_none() && !host.inhibited());
+}
+
+#[test]
+fn lost_reply_stale_wake_or_close_in_place_of_prepare_never_restores_or_quits() {
+    for response in [
+        "",
+        r#"{"v":1,"op":"wake","id":2}"#,
+        r#"{"v":1,"op":"wake","id":1}"#,
+        r#"{"v":1,"op":"close","id":1}"#,
+    ] {
+        let (stream, mut server) = UnixStream::pair().unwrap();
+        let peer = std::thread::spawn(move || {
+            server.set_read_timeout(Some(IO)).unwrap();
+            let mut lines = TRIAL.lines();
+            assert_eq!(read(&server).trim(), lines.next().unwrap());
+            writeln!(server, "{}", lines.next().unwrap().replace("tap", "idle")).unwrap();
+            assert_eq!(read(&server).trim(), lines.next().unwrap());
+            if !response.contains("close") {
+                writeln!(server, "{}", lines.next().unwrap()).unwrap();
+                assert_eq!(read(&server).trim(), r#"{"v":1,"op":"busy","id":1}"#);
+            }
+            if !response.is_empty() {
+                writeln!(server, "{response}").unwrap();
+            }
+        });
+        let result = run(
+            stream,
+            |delay, idle| {
+                assert!(idle && delay == Duration::from_secs(1));
+                Some(Instant::now())
+            },
+            |event| {
+                let Event::Prepare { reply, .. } = event else {
+                    panic!("unexpected transition")
+                };
+                reply.send(None).unwrap();
+                Some(())
+            },
+        );
+        assert!(result.is_none());
+        peer.join().unwrap();
+    }
+}
+
+#[test]
+fn idle_loses_to_a_new_press_even_after_the_timer_fires() {
+    let (tx, events) = mpsc::sync_channel(2);
+    let (input, _activity) = mpsc::sync_channel(1);
+    let mut client = Some(Client {
+        events,
+        input,
+        last_input: Instant::now(),
+        restoring: None,
+    });
+    let (reply, barrier) = mpsc::sync_channel(1);
+    tx.send(Event::Prepare {
+        idle_since: Some(Instant::now() - Duration::from_secs(1)),
+        reply,
+    })
+    .unwrap();
+    client.as_mut().unwrap().interaction();
+    let mut host = Session::new(
+        Application::new(Platform::Rg40xxV, Menu::default()),
+        (640, 480),
+        None,
+        |_| unreachable!(),
+    );
+    assert!(Client::service(&mut client, &mut host, true, || true).unwrap());
+    assert!(barrier.try_recv().unwrap().is_none());
+    assert!(!host.inhibited());
+    drop(tx);
+    assert!(Client::service(&mut client, &mut host, true, || true).is_err());
+}
+
+#[test]
+fn missing_controller_on_restore_fails_closed_instead_of_waiting_forever() {
+    let (_tx, events) = mpsc::sync_channel(2);
+    let (input, _activity) = mpsc::sync_channel(1);
+    let mut client = Some(Client {
+        events,
+        input,
+        last_input: Instant::now(),
+        restoring: Some(Instant::now()),
+    });
+    let mut host = Session::new(
+        Application::new(Platform::Rg40xxV, Menu::default()),
+        (640, 480),
+        None,
+        |_| unreachable!(),
+    );
+    host.prepare_sleep().unwrap();
+    assert!(Client::service(&mut client, &mut host, true, || false).is_err());
+    assert!(host.inhibited());
+}
+
+#[test]
+fn missing_failed_blocked_or_late_checkpoints_are_not_prepared() {
+    for result in [None, Some(Ok(())), Some(Err("save conflict".to_string()))] {
+        let (reply, request) = mpsc::sync_channel(1);
+        let (worker, barrier) = mpsc::channel();
+        reply.send(Some(barrier)).unwrap();
+        let mut deadline = Instant::now();
+        if let Some(result) = result {
+            if result.is_err() {
+                deadline += IO;
+            }
+            worker.send(result).unwrap();
+        }
+        assert_eq!(outcome(request, deadline), "failed");
+    }
+    let (reply, request) = mpsc::sync_channel(1);
+    drop(reply);
+    assert_eq!(outcome(request, Instant::now() + IO), "failed");
+}

@@ -98,6 +98,7 @@ pub struct Session<F> {
     ready: Option<PathBuf>,
     pad: Pad,
     focused: bool,
+    inhibited: bool,
     pub dirty: bool,
 }
 
@@ -119,12 +120,16 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
             ready,
             pad: Pad::default(),
             focused: true,
+            inhibited: false,
             dirty: true,
         }
     }
 
     /// Returns false when the user asks to leave the library.
     pub fn handle(&mut self, action: Action) -> bool {
+        if self.inhibited {
+            return true;
+        }
         match action {
             Action::Pad(pad) => {
                 self.pad = pad;
@@ -180,21 +185,52 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         }
         self.focused = focused;
         self.sync_activity();
-        if !focused {
+        if !focused && !self.inhibited {
             // set_activity cancelled frontend input; release the physical pad too.
             self.pad = Pad::default();
             self.sample();
         }
     }
 
+    fn activity(&self) -> Activity {
+        Activity {
+            resumed: !self.inhibited,
+            ..Activity::window(self.focused, true)
+        }
+    }
+
     fn sync_activity(&mut self) {
-        self.dirty |= self.app.set_activity(Activity::window(self.focused, true));
+        self.dirty |= self.app.set_activity(self.activity());
+    }
+
+    pub fn prepare_sleep(&mut self) -> Option<std::sync::mpsc::Receiver<Result<(), String>>> {
+        if !self.activity().interactive() {
+            return None;
+        }
+        let reply = self.app.prepare_sleep()?;
+        self.inhibited = true;
+        self.pad = Pad::default();
+        Some(reply)
+    }
+
+    pub fn inhibited(&self) -> bool {
+        self.inhibited
+    }
+
+    /// The event source has drained transition input and observed neutral.
+    pub fn restore(&mut self) {
+        self.inhibited = false;
+        self.app.reset_input();
+        self.sync_activity();
+        self.dirty = true;
     }
 
     pub fn reset(&mut self) {
         self.pad = Pad::default();
         self.app.reset_input();
-        self.sample();
+        if !self.inhibited {
+            self.sample();
+        }
     }
 
     pub fn update(&mut self, screen: &mut impl Presentation) -> AppResult<u32> {
@@ -204,6 +240,9 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
 
     /// Process worker teardown before the host restores the library driver.
     pub fn advance(&mut self, screen: &mut impl Presentation) {
+        if self.inhibited {
+            return;
+        }
         if self.app.game().is_some_and(|game| game.finished()) {
             self.app.finished(Some(screen));
             self.dirty = true;
@@ -230,6 +269,9 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         &mut self,
         render: impl FnOnce(&mut Application<Game>, (u32, u32), &mut dyn FnMut()) -> AppResult<Draw>,
     ) -> AppResult<u32> {
+        if self.inhibited {
+            return Ok(self.timeout());
+        }
         if self.dirty
             || self.focused && self.app.deadline().is_some_and(|due| due <= Instant::now())
         {
@@ -247,10 +289,10 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
             .app
             .next_wake(
                 now,
-                Activity::window(self.focused, true),
+                self.activity(),
                 WakeSources {
                     poll_pad: false,
-                    retry_draw: self.dirty,
+                    retry_draw: self.dirty && !self.inhibited,
                 },
             )
             .map(|due| due.saturating_duration_since(now))
@@ -338,6 +380,29 @@ mod tests {
             assert!(!host.app.set_menu_active(true), "already resumed");
         }
         Ok(())
+    }
+
+    #[test]
+    fn power_inhibits_input_repeats_and_drawing_across_focus_changes() {
+        use retroflux_frontend::{Platform, menu::Menu};
+        let app = Application::new(Platform::TrimuiBrick, Menu::new(None, true));
+        let mut host = Session::new(app, (640, 480), None, |_| unreachable!());
+        let mut held = Pad::default();
+        held.buttons[Button::Down as usize] = true;
+        host.handle(Action::Pad(held));
+        host.prepare_sleep().unwrap().try_recv().unwrap().unwrap();
+        host.set_focused(false);
+        host.set_focused(true);
+        assert!(host.handle(Action::Quit));
+        host.handle(Action::Pad(held));
+        assert_eq!(host.pad, Pad::default());
+        assert_eq!(host.render_with(|_, _, _| unreachable!()).unwrap(), 1000);
+        host.set_focused(false);
+        host.restore();
+        assert!(!host.focused());
+        host.set_focused(true);
+        assert!(host.dirty);
+        assert!(!host.handle(Action::Quit));
     }
 
     #[test]

@@ -165,6 +165,7 @@ pub fn run(
     ready: Option<PathBuf>,
     trusted: Option<(PathBuf, String)>,
     session: Option<crate::session::Reader>,
+    power: Option<std::os::unix::net::UnixStream>,
 ) -> AppResult<()> {
     let device = storage.device;
     eprintln!("Retroflux device: {device:?}");
@@ -186,6 +187,10 @@ pub fn run(
     let library_vulkan = screens.library_vulkan.clone();
     let (started, queued) = std::sync::mpsc::channel();
     let wakes = Wakes::default();
+    let mut power = power
+        .map(|stream| crate::power::Client::start(stream, wakes.sender(&events)))
+        .transpose()?;
+    let mut quitting = false;
     let granted = session
         .as_ref()
         .is_some_and(|reader| reader.has_brightness || reader.has_speaker_volume);
@@ -301,7 +306,9 @@ pub fn run(
             };
             let first = pump.wait_event_timeout(timeout);
             let mut check_display = false;
+            let mut drained = 0;
             for event in first.into_iter().chain(pump.poll_iter()).take(128) {
+                drained += 1;
                 let id = stick.as_ref().map(Joystick::instance_id);
                 match event {
                     // Failed startup windows can leave focus or close events queued.
@@ -314,7 +321,12 @@ pub fn run(
                     | SdlEvent::Window {
                         win_event: WindowEvent::Close,
                         ..
-                    } => break 'main,
+                    } => {
+                        if !host.inhibited() {
+                            break 'main;
+                        }
+                        quitting = true;
+                    }
                     SdlEvent::Display { .. } => check_display = true,
                     SdlEvent::Window { win_event, .. } => {
                         screens.drawable.update(win_event);
@@ -355,15 +367,39 @@ pub fn run(
                         controls.device_keys = shortcuts(stick.as_ref());
                     }
                     _ if wakes.received(&event) => host.dirty |= host.app.playing(),
-                    _ if host.focused() => {
-                        if let Some(action) = controls.handle(&event, id)
-                            && !host.handle(action)
-                        {
-                            break 'main;
+                    _ if host.focused() && !host.inhibited() => {
+                        if let Some(action) = controls.handle(&event, id) {
+                            if let Some(client) = &mut power {
+                                client.interaction();
+                            }
+                            if !host.handle(action) {
+                                break 'main;
+                            }
                         }
                     }
                     _ => (),
                 }
+            }
+            let inhibited = host.inhibited();
+            let available = ready && !screens.drawable.suspended.load(Ordering::Acquire);
+            if !crate::power::Client::service(&mut power, &mut host, available, || {
+                drained < 128
+                    && pump.keyboard_state().pressed_scancodes().next().is_none()
+                    && stick.as_ref().is_some_and(|pad| {
+                        pad.attached()
+                            && (0..pad.num_buttons()).all(|i| matches!(pad.button(i), Ok(false)))
+                            && (0..pad.num_hats()).all(|i| {
+                                matches!(pad.hat(i), Ok(sdl2::joystick::HatState::Centered))
+                            })
+                    })
+            })? {
+                break;
+            }
+            if inhibited != host.inhibited() {
+                controls.reset();
+            }
+            if quitting && !host.inhibited() {
+                break;
             }
             if check_display {
                 let rate = screens.refresh();

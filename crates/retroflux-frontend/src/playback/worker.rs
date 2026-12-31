@@ -10,7 +10,7 @@ mod transport;
 use super::log_launch;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 use transport::Actions;
@@ -124,6 +124,22 @@ impl Playback {
         self.controls.changed.notify_one();
     }
 
+    /// Queue after Suspend, with gameplay inhibited until the host cancels
+    /// or restores. Rejections are ready immediately; queued replies wake the host.
+    pub(crate) fn checkpoint(&self) -> mpsc::Receiver<Result<(), String>> {
+        let (reply, result) = mpsc::channel();
+        let mut state = self.controls.state.lock().unwrap();
+        if state.stop || state.finished {
+            let _ = reply.send(Err(STOPPED.into()));
+        } else if !state.started {
+            let _ = reply.send(Err("Playback has not started".into()));
+        } else {
+            state.queue.push_back(Event::Checkpoint(reply));
+            self.controls.changed.notify_one();
+        }
+        result
+    }
+
     /// Drain on wake. In particular a later update cannot overwrite a load notice.
     pub fn try_status(&self) -> Option<Status> {
         // The display polls every draw; ordinary frames need no queue lock.
@@ -188,6 +204,7 @@ struct Pending {
     running: bool,
     queue: VecDeque<Event>,
     updates: VecDeque<Status>,
+    started: bool,
     stop: bool,
     finished: bool,
 }
@@ -197,6 +214,7 @@ enum Event {
     Redraw,
     Control(Command),
     Action(Action),
+    Checkpoint(mpsc::Sender<Result<(), String>>),
 }
 
 impl Controls {
@@ -277,13 +295,58 @@ struct Worker<'a> {
     wake: &'a dyn Fn(),
 }
 
+const STOPPED: &str = "Playback stopped before checkpoint";
+
+impl Worker<'_> {
+    fn checkpoint(
+        self,
+        reply: mpsc::Sender<Result<(), String>>,
+        state: State,
+        stream_open: bool,
+        suspend_capture: Option<String>,
+        publish: impl FnOnce() -> Result<String, String>,
+    ) -> Result<(), String> {
+        let mut pending = self.controls.state.lock().unwrap();
+        let mut fatal = Ok(());
+        let response = if pending.stop {
+            Err(STOPPED.into())
+        } else if state != State::Paused || stream_open {
+            Err("Playback is not suspended".into())
+        } else {
+            drop(pending);
+            let result = suspend_capture.map_or_else(publish, Ok);
+            pending = self.controls.state.lock().unwrap();
+            match result {
+                Err(error) => {
+                    fatal = Err(error.clone());
+                    Err(error)
+                }
+                Ok(_) if pending.stop => Err(STOPPED.into()),
+                Ok(warning) if !warning.is_empty() => Err(warning),
+                Ok(_) => Ok(()),
+            }
+        };
+        let _ = reply.send(response);
+        drop(pending);
+        (self.wake)();
+        fatal
+    }
+}
+
 // Keep this guard outside `run` so teardown completes before the last wake,
 // including when the worker unwinds. The JoinHandle isn't finished yet.
 struct OnExit<'a>(Worker<'a>);
 
 impl Drop for OnExit<'_> {
     fn drop(&mut self) {
-        self.0.controls.state.lock().unwrap().finished = true;
+        let mut state = self.0.controls.state.lock().unwrap();
+        state.finished = true;
+        for event in state.queue.drain(..) {
+            if let Event::Checkpoint(reply) = event {
+                let _ = reply.send(Err(STOPPED.into()));
+            }
+        }
+        drop(state);
         (self.0.wake)();
     }
 }
@@ -317,7 +380,7 @@ fn menu_can_claim_audio_after_a_failed_open_or_closed_stream() {
 }
 
 fn run(
-    Worker { controls, wake }: Worker<'_>,
+    worker @ Worker { controls, wake }: Worker<'_>,
     name: &str,
     session: &mut LibretroSession,
     player: &mut Player,
@@ -337,6 +400,7 @@ fn run(
     let mut announce = false;
     let mut first_frame = true;
     let mut started = None;
+    let mut suspended = None;
     while player.state() != State::Finished {
         let speed = menu.speed();
         announce |= menu.refresh_speed(session, player.state() == State::Paused);
@@ -356,7 +420,19 @@ fn run(
             }
             event => event,
         };
+        // Only reuse an immediately preceding playing -> suspended capture.
+        // In a menu, frame advance or load may have changed both regions.
+        let previous = suspended.take();
         match event {
+            Event::Checkpoint(reply) => {
+                worker.checkpoint(reply, player.state(), sound.is_some(), previous, || {
+                    // RetroArch 69a4f0e runloop.c:7364-7367,7432-7435 locks
+                    // autosave around iteration. Here only this worker reads
+                    // core memory; the writer owns independent staged images.
+                    menu.saves
+                        .checkpoint(session, &mut player.host(&mut Discard, input))
+                })?;
+            }
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             Event::Redraw => {
                 if session.presents_natively()
@@ -418,11 +494,14 @@ fn run(
                     active.pause();
                 }
                 if player.state() == State::Paused {
-                    // Focus lost inside the menu: already checkpointed.
+                    // No menu transition. A barrier takes its own snapshot.
                     continue;
                 }
                 player.command(Transport::Pause, Instant::now());
-                menu.pause(session, player, input)?;
+                let warning = menu.pause(session, player, input)?;
+                if matches!(command, Command::Suspend) {
+                    suspended = Some(warning);
+                }
                 player.set_speed(menu.speed(), Instant::now());
                 controls.publish(menu.status(true));
                 wake();
@@ -503,6 +582,9 @@ fn run(
                     first_frame = false;
                 }
                 if tick.stepped && player.state() != State::Finished {
+                    if player.stats().steps == 1 {
+                        controls.state.lock().unwrap().started = true;
+                    }
                     announce |= menu.saves.after_step(
                         Instant::now,
                         session,

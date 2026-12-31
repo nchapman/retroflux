@@ -350,7 +350,7 @@ impl Saves {
         self.report(&warning)
     }
 
-    fn drain(&mut self) -> Result<(), String> {
+    fn drain(&mut self) -> Result<String, String> {
         if self.battery.is_none() {
             let result = self
                 .writer
@@ -360,25 +360,28 @@ impl Saves {
                 .recv()
                 .map_err(|_| WRITER_FAILED)?;
             self.complete(result);
+            return Ok(self.reported.clone());
         }
-        Ok(())
+        Ok(String::new())
     }
 
+    /// A read failure stops playback. Storage warnings are recoverable during
+    /// play, but must reach a suspend barrier even after status consumes them.
     pub fn checkpoint<S: SaveRam + Rtc>(
         &mut self,
         session: &mut S,
         host: &mut Host<'_>,
-    ) -> Result<(), String>
+    ) -> Result<String, String>
     where
         S::Error: std::fmt::Display,
     {
-        self.drain()?;
+        let drained = self.drain()?;
         let battery = self.battery.as_mut().unwrap();
         battery.stage(session, host)?;
         let warning = battery.publish();
         self.warn(&warning);
-        self.reported = warning;
-        Ok(())
+        self.reported.clone_from(&warning);
+        Ok(if warning.is_empty() { drained } else { warning })
     }
 
     /// Stop reading on core failure, retaining earlier independent captures.
