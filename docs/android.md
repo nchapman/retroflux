@@ -133,6 +133,17 @@ while a game is running.
   without a clean exit. A pause checkpoint isn't a new resume state, and
   progress since the last successful save may be lost.
 
+To try a fixed [UI base](ui.md) instead of automatic sizing, pass
+`RETROFLUX_UI_BASE` as a string extra on a fresh launch. For example,
+with **no game running** (`-S` stops the existing process):
+
+```sh
+adb -d shell am start -S -W -n org.retroflux.handheld/.MainActivity --es RETROFLUX_UI_BASE 110
+```
+
+The player's saved UI Size still applies on top. Resuming the activity
+keeps its base. Start again without the extra to restore automatic sizing.
+
 ## Check launcher re-entry
 
 With no game running, start the installed app by component to exercise a

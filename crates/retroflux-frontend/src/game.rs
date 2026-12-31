@@ -37,7 +37,7 @@ pub struct GameScreen<C> {
     pub(crate) portal: portal::Portal,
     pub(crate) cadence: crate::cadence::Cadence,
     pub(crate) accent: retroflux_ui::Color,
-    pub(crate) zoom: f32,
+    zoom: f32,
     menu: Option<Menu>,
     settings: Option<Arc<Snapshot>>,
     slot: preview::Slot,
@@ -134,6 +134,17 @@ impl<C: Control> GameScreen<C> {
             menu.slot = self.slot.clone();
             menu.set_undo(self.undo);
             self.menu = Some(menu);
+        }
+    }
+
+    pub(crate) fn set_zoom(&mut self, zoom: f32) {
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            self.cancel_pointer();
+            if let Some(menu) = &mut self.menu {
+                menu.zoom = zoom;
+                menu.reset_graphics();
+            }
         }
     }
 

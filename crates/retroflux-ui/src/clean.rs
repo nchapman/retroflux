@@ -95,7 +95,8 @@ impl<'a, M> Screen<'a, M> {
         // Studio container units, independent of pixel density. Apply the
         // user's text zoom once; margins stay anchored to the viewport.
         let unit = (w * 0.0111).min(w * 0.0065 + h * 0.0047).min(h * 0.014);
-        let em = unit * 2.3 * viewport.zoom.clamp(0.75, 1.25);
+        // Both the display baseline and the player's zoom can be 75–125%.
+        let em = unit * 2.3 * viewport.zoom.clamp(0.75 * 0.75, 1.25 * 1.25);
         let edge = (0.04 * w).max(0.5 * w - 0.85 * h);
         let mut canvas = ui.canvas(viewport);
         let full = rect(0., 0., w, h);

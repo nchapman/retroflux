@@ -68,6 +68,10 @@ macro_rules! show {
     };
 }
 
+pub fn ui_base(app: &AndroidApp) -> Option<String> {
+    text!(app, "uiBase")
+}
+
 pub fn shared_storage(app: &AndroidApp) -> Option<PathBuf> {
     text!(app, "sharedStorage").map(PathBuf::from)
 }

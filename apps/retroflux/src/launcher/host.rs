@@ -65,10 +65,11 @@ impl Quit {
 
 pub fn run(
     quit: Quit,
-    frontend: Application<Game>,
+    mut frontend: Application<Game>,
     fullscreen: bool,
     shader: Option<PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
+    frontend.configure_ui_base(None);
     let events = EventLoop::<()>::with_user_event().build()?;
     let mut app = App {
         frontend: Some(frontend),

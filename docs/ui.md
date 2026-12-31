@@ -63,7 +63,22 @@ enabled or change settings. Each hint is a separate tap target. Start and X also
 
 Click or tap a row or footer hint to activate it. Use `-`, `+` or `0` to
 change or reset zoom. With a library, the launcher remembers this setting
-locally in `.retroflux/zoom-*.txt` per library. The window opens at
+locally in `.retroflux/zoom-*.txt` per library.
+
+To set what **100%** means for one launch, set `RETROFLUX_UI_BASE` to a
+percentage from 75 to 125, without a percent sign. For example:
+
+```sh
+RETROFLUX_UI_BASE=110 mise run ui
+```
+
+This replaces automatic sizing, not the player's **UI Size**. A saved 105%
+on a 110% base gives 115.5%. Resetting UI Size returns to the 110% base.
+This works in desktop and handheld launchers; [Android](android.md#try-it)
+accepts the same value as a launch extra. Omit it to use automatic sizing.
+Invalid values are ignored. Neither setting scales game video.
+
+The window opens at
 1280×720 points, or smaller to fit the screen. F1–F8 request physical window sizes from 320×240 to
 3840×2160, including square and widescreen layouts. The window manager may
 constrain the size. During playback the same window shows the game.
@@ -229,10 +244,17 @@ API without learning anything about games, cores or Retroflux's menus?
 
 `Viewport::new(width_px, height_px, design_height, zoom)` derives a logical
 viewport from the physical **window**, independent of the game's aspect ratio.
-The launcher uses a design height of 480. At 640×480, 100% zoom gives 640×480
-logical units; 125% gives 512×384. At 1280×960 and 100%, the same 640×480
-layout draws with twice the pixel density. Don't apply the OS scale a second
-time. `None` means the surface or scale isn't usable.
+The launcher uses a design height of 480. Without a display density hint,
+a 640×480 window at 100% zoom gives 640×480 logical units; 125% gives
+512×384. At 1280×960 and 100%, the same 640×480 layout draws with twice
+the pixel density. Don't apply the OS scale a second time. `None` means
+the surface or scale isn't usable.
+
+On Android, 100% means the automatic menu size. Android supplies logical
+density, not a physical screen measurement. The frontend adjusts the baseline
+by `sqrt(640 / short_edge_dp)`, limited to 90–116%, then multiplies by the
+player's saved UI Size. This keeps controls readable on small displays
+without a device list. It doesn't scale the game or change the saved value.
 
 Keep one `Ui` for font discovery and shaping. `Ui::layout` fills the viewport
 with the root, computes flex layout in logical units and snaps shared edges

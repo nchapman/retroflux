@@ -106,6 +106,7 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         ready: Option<PathBuf>,
         start: F,
     ) -> Self {
+        app.configure_ui_base(None);
         if cfg!(target_os = "linux") {
             app.set_battery_reader(linux_power::battery);
         }

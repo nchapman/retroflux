@@ -78,6 +78,31 @@ enum LibrarySession {
     Playing(Instant),
 }
 
+#[derive(Default)]
+struct UiScale {
+    density_dpi: Option<u32>,
+    fixed_base: Option<f32>,
+}
+
+impl UiScale {
+    // Like RetroArch's Ozone (69a4f0e, gfx_display_get_dpi_scale), combine
+    // a display baseline with the player's zoom. Use logical density, not
+    // panel inches. The square root splits the difference between fixed-size
+    // controls and a fixed fraction of the window.
+    fn zoom(&self, (width, height): (u32, u32), percent: u16) -> f32 {
+        const REFERENCE_DP: f32 = 640.;
+        let base = match (self.fixed_base, self.density_dpi) {
+            (Some(base), _) => base,
+            (None, Some(dpi)) => {
+                let short_dp = width.min(height).max(1) as f32 * 160. / dpi as f32;
+                (REFERENCE_DP / short_dp).sqrt().clamp(0.90, 1.16)
+            }
+            (None, None) => 1.,
+        };
+        base * (f32::from(percent) / 100.)
+    }
+}
+
 pub struct Application<B> {
     platform: Platform,
     menu: Menu,
@@ -85,6 +110,7 @@ pub struct Application<B> {
     setup: Option<Setup>,
     ui: Ui,
     size: (u32, u32),
+    ui_scale: UiScale,
     frame: Option<Frame<Message>>,
     repaint: bool,
     press: Option<(Press<Message>, f32, f32)>,
@@ -105,6 +131,7 @@ impl<B: Backend> Application<B> {
             setup: None,
             ui: ui::new(),
             size: (0, 0),
+            ui_scale: UiScale::default(),
             frame: None,
             repaint: false,
             press: None,
@@ -225,6 +252,39 @@ impl<B: Backend> Application<B> {
         self.menu.cadence = crate::cadence::Cadence::from_millihertz(rate);
     }
 
+    /// At launch, use a host-supplied RETROFLUX_UI_BASE (e.g. an Android
+    /// intent extra) or read it from the environment. Never edit UI Size.
+    pub fn configure_ui_base(&mut self, launch_value: Option<&str>) {
+        let value = launch_value
+            .map(std::ffi::OsString::from)
+            .or_else(|| std::env::var_os("RETROFLUX_UI_BASE"));
+        let base = value
+            .as_deref()
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|p| (75.0..=125.0).contains(p))
+            .map(|p| p / 100.);
+        if value.is_some() && base.is_none() {
+            eprintln!("Ignoring RETROFLUX_UI_BASE: expected a percentage from 75 to 125");
+        }
+        if self.ui_scale.fixed_base != base {
+            self.ui_scale.fixed_base = base;
+            self.cancel_pointer();
+            self.invalidate();
+        }
+    }
+
+    /// Logical display density (160 dpi = one pixel per dp). Hosts without
+    /// this metric default to proportional layout. Redraw after a change.
+    pub fn set_display_density_dpi(&mut self, dpi: Option<u32>) {
+        let dpi = dpi.filter(|&d| d != 0);
+        if self.ui_scale.density_dpi != dpi {
+            self.ui_scale.density_dpi = dpi;
+            self.cancel_pointer();
+            self.invalidate();
+        }
+    }
+
     pub fn set_resolver(&mut self, resolver: crate::emulators::Resolver) {
         self.menu.set_resolver(resolver);
     }
@@ -327,7 +387,7 @@ impl<B: Backend> Application<B> {
     fn layout(&mut self) {
         if self.repaint || self.frame.is_none() {
             self.repaint = false;
-            let zoom = f32::from(self.menu.layout_percent()) / 100.0;
+            let zoom = self.ui_scale.zoom(self.size, self.menu.layout_percent());
             self.frame =
                 Viewport::new(self.size.0, self.size.1, 480.0, zoom).map(
                     |viewport| match &mut self.setup {
@@ -388,13 +448,13 @@ impl<B: Backend> Application<B> {
                     screen.system = Some(name);
                 }
                 screen.accent = self.menu.accent();
-                screen.zoom = f32::from(self.menu.percent()) / 100.;
             }
+            screen.set_zoom(self.ui_scale.zoom(size, self.menu.percent()));
             screen.cadence = self.menu.cadence;
             screen.prepare(presenter, now, Some(&mut self.menu.power));
             let draw = screen.draw_with_library(presenter, size, before_present, now, || {
                 let frame = self.frame.get_or_insert_with(|| {
-                    let zoom = f32::from(self.menu.layout_percent()) / 100.;
+                    let zoom = self.ui_scale.zoom(size, self.menu.layout_percent());
                     let viewport = Viewport::new(size.0, size.1, 480., zoom)
                         .expect("nonempty portal viewport");
                     self.menu.layout(&mut self.ui, viewport)

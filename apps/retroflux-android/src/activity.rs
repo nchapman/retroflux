@@ -268,6 +268,11 @@ impl Host {
 
 pub fn run(app: AndroidApp) -> Result<()> {
     let mut host = Host::new(&app)?;
+    host.frontend
+        .configure_ui_base(system::ui_base(&app).as_deref());
+    // NativeActivity refreshes this shared configuration before ConfigChanged.
+    let config = app.config();
+    host.frontend.set_display_density_dpi(config.density());
     let mut visible = false;
     let mut destroyed = false;
     let mut retrying = false;
@@ -304,10 +309,8 @@ pub fn run(app: AndroidApp) -> Result<()> {
                         return;
                     }
                     Destroy => destroyed = true,
-                    ConfigChanged { .. }
-                    | WindowResized { .. }
-                    | RedrawNeeded { .. }
-                    | ContentRectChanged { .. } => (),
+                    ConfigChanged { .. } => host.frontend.set_display_density_dpi(config.density()),
+                    WindowResized { .. } | RedrawNeeded { .. } | ContentRectChanged { .. } => (),
                     _ => return,
                 },
                 _ => return,

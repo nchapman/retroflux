@@ -7,6 +7,7 @@ use retroflux_video::{FramePublisher, Scale, frame_channel};
 // no window, sound device or emulator worker.
 #[derive(Default)]
 struct Surface {
+    viewport: Option<Viewport>,
     draws: usize,
     video_draws: usize,
     last_menu_interactive: bool,
@@ -49,6 +50,7 @@ impl Presentation for Surface {
         if let Some(pixels) = &mut self.capture {
             retroflux_ui::SoftwareRenderer::default().draw(ui, frame, pixels, 640)?;
         }
+        self.viewport = Some(frame.viewport());
         self.draws += 1;
         self.last_menu_interactive = frame.confirm().is_some();
         before_present();
@@ -398,6 +400,166 @@ fn publish(video: &mut FramePublisher) -> Instant {
     };
     assert!(video.publish_sampled(geometry, sampled).unwrap());
     sampled
+}
+
+#[test]
+fn density_adjusts_the_baseline_without_rewriting_user_zoom() {
+    for platform in [Platform::Android, Platform::Desktop] {
+        let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
+        let mut surface = Surface::default();
+        let mut draw = |dpi, size: (u32, u32), step, expected_percent, baseline: f32| {
+            app.set_display_density_dpi(dpi);
+            if let Some(step) = step {
+                app.input(Event::Zoom(step));
+            }
+            app.draw(&mut surface, size, || {}).unwrap();
+            assert_eq!(app.menu.percent(), expected_percent);
+            let scale = surface.viewport.unwrap().scale() * 480. / size.1 as f32;
+            let expected = baseline * f32::from(expected_percent) / 100.;
+            assert!((scale - expected).abs() < 0.002, "{scale} vs {expected}");
+        };
+        let hd = (1920, 1080);
+        draw(None, hd, None, 100, 1.);
+        draw(Some(360), hd, None, 100, 1.155);
+        draw(Some(360), hd, Some(10), 110, 1.155);
+        draw(Some(240), (1280, 720), None, 110, 1.155);
+        draw(Some(240), (720, 1280), None, 110, 1.155);
+        draw(Some(270), hd, None, 110, 1.);
+        draw(Some(240), hd, None, 110, 0.943);
+        draw(Some(160), hd, None, 110, 0.90);
+        draw(Some(320), hd, Some(0), 100, 1.089);
+        draw(Some(0), hd, None, 100, 1.);
+        draw(Some(640), hd, None, 100, 1.16);
+        draw(None, hd, None, 100, 1.);
+    }
+}
+
+#[test]
+fn launch_base_replaces_density_but_composes_with_player_zoom() {
+    for platform in [Platform::Desktop, Platform::TrimuiBrick, Platform::Android] {
+        let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
+        let mut surface = Surface::default();
+        app.input(Event::Zoom(5));
+        app.configure_ui_base(Some("110"));
+        for dpi in [None, Some(360), Some(160)] {
+            app.set_display_density_dpi(dpi);
+            app.draw(&mut surface, (1920, 1080), || {}).unwrap();
+            assert_eq!(app.menu.percent(), 105);
+            assert!((surface.viewport.unwrap().scale() - 2.25 * 1.155).abs() < 0.001);
+        }
+        app.input(Event::Zoom(0));
+        app.draw(&mut surface, (1280, 720), || {}).unwrap();
+        assert_eq!(app.menu.percent(), 100);
+        assert!((surface.viewport.unwrap().scale() - 1.5 * 1.10).abs() < 0.001);
+    }
+}
+
+#[test]
+fn environment_base_composes_with_persisted_ui_size() {
+    // Isolate the launch environment from other tests in this process.
+    if std::env::var("RETROFLUX_UI_BASE").as_deref() != Ok("110") {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "application::tests::environment_base_composes_with_persisted_ui_size",
+            ])
+            .env("RETROFLUX_UI_BASE", "110")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = library_app(temp.path());
+    app.input(Event::Zoom(5));
+    settle(&mut app);
+    drop(app);
+
+    let mut app = library_app(temp.path());
+    app.configure_ui_base(None);
+    let mut surface = Surface::default();
+    app.draw(&mut surface, (1024, 768), || {}).unwrap();
+    assert_eq!(app.menu.percent(), 105);
+    assert!((surface.viewport.unwrap().scale() - 1.6 * 1.155).abs() < 0.001);
+    drop(app);
+    assert_eq!(library_app(temp.path()).menu.percent(), 105);
+}
+
+#[test]
+fn invalid_launch_bases_keep_automatic_sizing() {
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Android, Menu::default());
+    let mut surface = Surface::default();
+    app.set_display_density_dpi(Some(360));
+    for value in ["", "NaN", "inf", "foo", "74", "126", "110%"] {
+        app.configure_ui_base(Some(value));
+        app.draw(&mut surface, (1920, 1080), || {}).unwrap();
+        assert!((surface.viewport.unwrap().scale() - 2.25 * 1.155).abs() < 0.001);
+    }
+}
+
+#[test]
+fn every_size_step_changes_clean_hit_targets() {
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Android, Menu::default());
+    let mut surface = Surface::default();
+    app.menu.apply(Message::Settings);
+    for base in ["75", "100", "115.5", "125"] {
+        app.configure_ui_base(Some(base));
+        let mut last = 0;
+        for percent in (75..=125).step_by(5) {
+            app.input(Event::Zoom(percent - app.menu.percent() as i8));
+            app.draw(&mut surface, (1920, 1080), || {}).unwrap();
+            let frame = app.frame.as_ref().unwrap();
+            let height = (0..1080)
+                .filter(|&y| {
+                    matches!(
+                        frame.hit_test(1800., y as f32),
+                        Some(Message::Step(1, true))
+                    )
+                })
+                .count();
+            assert!(height > last, "{base} base, {percent}%: {height} vs {last}");
+            last = height;
+        }
+    }
+}
+
+#[test]
+fn density_changes_reach_transitions_open_pause_and_hud_without_scaling_video() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = library_app(temp.path());
+    app.set_display_density_dpi(Some(360));
+    app.input(Event::Zoom(25));
+    let mut surface = Surface::default();
+    let size = (1920, 1080);
+    app.draw(&mut surface, size, || {}).unwrap();
+    let library = surface.viewport.take().unwrap();
+    assert!((library.scale() - 2.25 * 1.155 * 1.25).abs() < 0.003);
+    press_play(&mut app, Button::A);
+    let mut video = start_game(&mut app);
+    publish(&mut video);
+    app.draw(&mut surface, size, || {}).unwrap();
+    assert_eq!(surface.viewport.take(), Some(library));
+    app.game().unwrap().portal.fast_forward();
+    app.draw(&mut surface, size, || {}).unwrap();
+    app.input(Event::Back);
+    app.draw(&mut surface, size, || {}).unwrap();
+    assert_eq!(surface.viewport.take(), Some(library));
+    app.set_display_density_dpi(None);
+    app.draw(&mut surface, size, || {}).unwrap();
+    assert_eq!(
+        surface.viewport.take(),
+        Viewport::new(1920, 1080, 480., 1.25)
+    );
+    app.input(Event::Back);
+    app.game().unwrap().control.status = Some(Status {
+        indicator: Some("Muted"),
+        ..Status::default()
+    });
+    app.set_display_density_dpi(Some(360));
+    app.draw(&mut surface, size, || {}).unwrap();
+    assert_eq!(surface.viewport, Some(library));
+    assert!(surface.scales.is_empty());
 }
 
 #[test]

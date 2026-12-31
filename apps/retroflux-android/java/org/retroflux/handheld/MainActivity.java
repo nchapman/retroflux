@@ -24,6 +24,7 @@ public final class MainActivity extends NativeActivity {
     private static final String CHOOSING = "choosing";
 
     // Written on the UI thread, read on the native thread.
+    private String uiBase;
     private String folder;
     private boolean choosing;
 
@@ -36,6 +37,7 @@ public final class MainActivity extends NativeActivity {
         // this first: super starts the native thread, which reads it.
         synchronized (this) {
             choosing = state != null && state.getBoolean(CHOOSING);
+            uiBase = getIntent().getStringExtra("RETROFLUX_UI_BASE");
         }
         super.onCreate(state);
     }
@@ -44,6 +46,10 @@ public final class MainActivity extends NativeActivity {
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean(CHOOSING, isChoosing());
+    }
+
+    synchronized String uiBase() {
+        return uiBase;
     }
 
     synchronized boolean isChoosing() {
