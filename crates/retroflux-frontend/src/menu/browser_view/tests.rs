@@ -41,7 +41,7 @@ fn start(base: &std::path::Path) -> Browser {
 
 fn wait_for_page(browser: &mut Browser) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !browser.update() {
+    while browser.poll() != Some(retroflux_browser::Update::Listing) {
         assert!(std::time::Instant::now() < deadline, "listing timed out");
         thread::sleep(std::time::Duration::from_millis(1));
     }
@@ -738,6 +738,25 @@ fn clean_artwork_is_a_visual_update_that_preserves_row_targets() {
     assert_ne!(
         artwork(renderer.draw_overlay(&mut ui, &next).unwrap()),
         blue
+    );
+    while menu.loading() {
+        let (_, structural) = menu.poll_updates();
+        assert!(!structural && std::time::Instant::now() < deadline);
+        thread::yield_now();
+    }
+    let missing = menu.layout(&mut ui, viewport);
+    let placeholder = artwork(renderer.draw_overlay(&mut ui, &missing).unwrap());
+    assert_ne!(
+        artwork(renderer.draw_overlay(&mut ui, &before).unwrap()),
+        placeholder,
+        "a game with local art must never flash the missing-art tile"
+    );
+    assert!(menu.navigate(Movement::List(Navigation::Up), false));
+    let back = menu.layout(&mut ui, viewport);
+    assert_eq!(
+        artwork(renderer.draw_overlay(&mut ui, &back).unwrap()),
+        blue,
+        "the previous game's cover is ready on the first frame back"
     );
 }
 

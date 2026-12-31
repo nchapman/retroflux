@@ -201,7 +201,12 @@ impl BrowserView {
             }
             Listing::Ready(entries) => {
                 if !matches!(browser.location(), Location::Root | Location::Collections) {
-                    preview::draw(screen, &entries[browser.index()], image);
+                    preview::draw(
+                        screen,
+                        &entries[browser.index()],
+                        image,
+                        browser.artwork_pending(),
+                    );
                 }
                 let compact = !screen.stacked_preview();
                 screen.list(self.cursor(browser), entries.len(), |i| {

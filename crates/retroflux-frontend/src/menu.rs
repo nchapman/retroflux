@@ -452,6 +452,12 @@ impl Menu {
             .into_iter()
             .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
             .chain(self.browser.as_ref().and_then(Browser::metadata_deadline))
+            .chain(
+                self.browser
+                    .as_ref()
+                    .filter(|b| b.artwork_pending())
+                    .map(|_| std::time::Instant::now() + std::time::Duration::from_millis(5)),
+            )
             .min()
     }
 

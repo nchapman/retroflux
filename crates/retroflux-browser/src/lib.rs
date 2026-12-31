@@ -391,10 +391,12 @@ impl Browser {
         if let Some(done) = self.saves.as_mut().and_then(|s| s.result(reading)) {
             let failed = done.result.is_err();
             if let Ok(Some(saved)) = done.result {
+                if done.action.is_none() {
+                    self.artwork.invalidate(&saved.game);
+                }
                 self.saved(saved.game, done.action, saved.parent);
                 if done.action.is_none() {
                     self.metadata.remember(&done.path);
-                    self.artwork.select(None);
                     return Some(Update::Metadata);
                 }
             }
@@ -571,7 +573,7 @@ impl Browser {
     /// the root also reloads preferences and restores the saved position.
     pub fn reload(&mut self) {
         self.catalog.invalidate();
-        self.artwork.select(None);
+        self.artwork.clear();
         self.revision = self.revision.wrapping_add(1);
         if let Some(key) = self.page.location.cursor_key() {
             self.cursors.retain(|(k, _)| *k != key);
@@ -834,14 +836,34 @@ impl Browser {
 
     /// Request the selected game's cover while visible, or clear it when hidden.
     /// Call again after selection changes and after [`Self::update`] signals a change.
-    /// Poll while [`Self::loading`] for a debounced read of ES-DE media.
-    /// Missing, invalid or oversized images yield `None`, as do pending reads.
+    /// Poll while [`Self::loading`] for local ES-DE media, including adjacent
+    /// rows. Only draw a missing-image fallback when [`Self::artwork_pending`]
+    /// is false. Invalid or oversized images count as missing.
     pub fn artwork(&mut self, visible: bool) -> Option<Image> {
-        let game = match self.page.selected() {
-            Some(Entry::Game(game)) if visible => Some(game),
-            _ => None,
-        };
-        self.artwork.select(game);
+        if visible
+            && let Listing::Ready(entries) = &self.page.listing
+            && let Some(Entry::Game(game)) = self.page.selected()
+        {
+            let index = self.page.index;
+            let neighbours = [
+                (index + 1) % entries.len(),
+                (index + entries.len() - 1) % entries.len(),
+            ];
+            self.artwork.select(
+                game,
+                neighbours.map(|i| match &entries[i] {
+                    Entry::Game(game) if i != index => Some(game),
+                    _ => None,
+                }),
+            );
+        } else {
+            self.artwork.clear();
+        }
         self.artwork.image()
+    }
+
+    /// Whether the visible cover is still unresolved, excluding prefetches.
+    pub fn artwork_pending(&self) -> bool {
+        self.artwork.selected_pending()
     }
 }

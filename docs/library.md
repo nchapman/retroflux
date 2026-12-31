@@ -206,16 +206,18 @@ the next time the page is read.
 ## Artwork
 
 Clean shows the selected game beside the list, or above it on narrow screens.
-The preview includes available gamelist details and play history. A placeholder
-keeps the rows and touch targets in place while artwork loads or if it's missing.
+The preview includes available gamelist details and play history. Clean starts
+loading local artwork immediately, then reads the adjacent games' images in
+the background. It reserves the space without moving rows or touch targets
+and shows a placeholder only if it finds no usable local image.
 The system and collection directories still use the full width.
 
 Mirror the ROM's subdirectories under the media type. Match the **original
 filename stem**, not a display name or a filename including its game extension.
 Clean and the [theme](emulationstation-themes.md#using-a-theme) property
 `imageType=image` try miximages, screenshots, title screens and covers in
-that order. Clean waits for selection to settle before reading files and
-fits the image without cropping. It skips images over 2048 pixels on either side. Themed folder art uses the complete physical folder
+that order. Clean fits the image without cropping and skips images over
+2048 pixels on either side. Themed folder art uses the complete physical folder
 name: `Series.v2` looks up `Series.v2.png`. As in ES-DE, use lowercase media
 extensions on case-sensitive filesystems: `.png`, `.jpg` or `.webp` for images.
 The theme engine skips corrupt or oversized candidates. Use files no larger

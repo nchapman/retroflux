@@ -77,8 +77,7 @@ fn settled_match_updates_details_and_clean_preview_without_resorting_or_losing_a
     b.back();
     assert_eq!(b.index(), 1);
     assert_eq!(b.favorite_selected(), Some(true));
-    assert!(b.artwork(true).is_none());
-    drain(&mut b);
+    assert!(updates.contains(&Update::Artwork));
     let (w, h, _) = b.artwork(true).unwrap();
     assert_eq!((w, h), (1, 1));
     b.arrange(Arrange::Default);

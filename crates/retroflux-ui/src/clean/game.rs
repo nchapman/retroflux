@@ -10,6 +10,8 @@ type Image = (u32, u32, Arc<[u8]>);
 pub struct GamePreview<'a> {
     pub title: &'a str,
     pub image: Option<Image>,
+    /// Reserve space but do not paint the missing-art tile during a local read.
+    pub image_pending: bool,
     pub folder: bool,
     pub rating: Option<f32>,
     pub facts: &'a str,
@@ -71,37 +73,41 @@ impl<M> Screen<'_, M> {
             )
         };
         let missing = game.image.is_none();
-        let (iw, ih, pixels) = game.image.unwrap_or_else(placeholder);
-        let scale = (art.width / iw as f32).min(art.height / ih as f32);
-        let (width, height) = (iw as f32 * scale, ih as f32 * scale);
-        self.canvas.image(
-            rect(
-                art.x + (art.width - width) * 0.5,
-                art.y + (art.height - height) * 0.5,
-                width,
-                height,
-            ),
-            iw,
-            ih,
-            pixels,
-        );
-        if missing {
-            let icon = if game.folder {
-                Icon::Folder
-            } else {
-                Icon::Cartridge
-            };
-            let size = (2.7 * em).min(height);
-            icon.draw(
-                &mut self.canvas,
+        if let Some((iw, ih, pixels)) = game
+            .image
+            .or_else(|| (!game.image_pending).then(placeholder))
+        {
+            let scale = (art.width / iw as f32).min(art.height / ih as f32);
+            let (width, height) = (iw as f32 * scale, ih as f32 * scale);
+            self.canvas.image(
                 rect(
-                    art.x + (art.width - size) * 0.5,
-                    art.y + (art.height - size) * 0.5,
-                    size,
-                    size,
+                    art.x + (art.width - width) * 0.5,
+                    art.y + (art.height - height) * 0.5,
+                    width,
+                    height,
                 ),
-                Color([255, 255, 255, 166]),
+                iw,
+                ih,
+                pixels,
             );
+            if missing {
+                let icon = if game.folder {
+                    Icon::Folder
+                } else {
+                    Icon::Cartridge
+                };
+                let size = (2.7 * em).min(height);
+                icon.draw(
+                    &mut self.canvas,
+                    rect(
+                        art.x + (art.width - size) * 0.5,
+                        art.y + (art.height - size) * 0.5,
+                        size,
+                        size,
+                    ),
+                    Color([255, 255, 255, 166]),
+                );
+            }
         }
 
         self.canvas.set_clip(Some(copy));

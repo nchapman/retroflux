@@ -1,96 +1,169 @@
 pub mod raster;
+use retroflux_library::Media;
 use std::sync::{Arc, mpsc};
+use std::task::Poll;
 use std::thread;
-use std::time::{Duration, Instant};
 
 use super::Game;
 
-const DEBOUNCE: Duration = Duration::from_millis(100);
 const MAX_SIDE: u32 = 2048;
 
 /// Cover width, height (at most 512 each), and tightly packed RGBA8 pixels.
 pub type Image = (u32, u32, Arc<[u8]>);
 
+// Like RetroArch 69a4f0e gfx/gfx_thumbnail.c, a pending request is not a
+// missing thumbnail. Local reads start immediately, independent of DB lookups.
+struct Slot {
+    media: Arc<Media>,
+    image: Poll<Option<Image>>,
+}
+
 #[derive(Default)]
 pub(super) struct Artwork {
-    game: Option<Game>,
-    due: Option<Instant>,
+    // Selected row first, then at most two neighbours. No queue of old
+    // selections, and at most three resident 512x512 thumbnails (3 MiB).
+    slots: Vec<Slot>,
+    active: Option<Arc<Media>>,
     worker: Option<Worker>,
-    loading: bool,
-    image: Option<Image>,
 }
 
 impl Artwork {
-    pub fn select(&mut self, game: Option<&Game>) {
-        // Display names, favorites and play history don't affect a media lookup.
-        if self.game.as_ref().map(|g| (&g.path, &g.system)) == game.map(|g| (&g.path, &g.system)) {
+    pub fn clear(&mut self) {
+        self.slots.clear();
+    }
+
+    pub fn select(&mut self, game: &Game, neighbours: [Option<&Game>; 2]) {
+        let Some(selected) = game.media("image") else {
+            self.clear();
+            return;
+        };
+        if self
+            .slots
+            .first()
+            .is_some_and(|slot| *slot.media == selected)
+        {
             return;
         }
-        self.image = None;
-        self.game = game.cloned();
-        self.due = game.map(|_| Instant::now() + DEBOUNCE);
+
+        // Pick up a completed prefetch even if input beat the next poll.
+        self.receive();
+        let mut old = std::mem::take(&mut self.slots);
+        let nearby = neighbours
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g.media("image"));
+        for media in std::iter::once(selected).chain(nearby) {
+            if self.slots.iter().any(|s| *s.media == media) {
+                continue;
+            }
+            let slot = match old.iter().position(|s| *s.media == media) {
+                Some(i) => old.swap_remove(i),
+                None => Slot {
+                    media: Arc::new(media),
+                    image: Poll::Pending,
+                },
+            };
+            self.slots.push(slot);
+        }
+        self.dispatch();
+    }
+
+    pub fn invalidate(&mut self, game: &Game) {
+        if let Some(media) = game.media("image")
+            && let Some(slot) = self.slots.iter_mut().find(|s| *s.media == media)
+        {
+            // A pre-publication miss may still be in flight.
+            slot.media = Arc::new(media);
+            slot.image = Poll::Pending;
+            self.dispatch();
+        }
     }
 
     pub fn pending(&self) -> bool {
-        // A hidden preview need not wake the host for an abandoned read.
-        // Drain it on the next update before submitting another request.
-        self.game.is_some() && (self.due.is_some() || self.loading)
+        self.slots.iter().any(|s| s.image.is_pending())
+    }
+
+    pub fn selected_pending(&self) -> bool {
+        self.slots.first().is_some_and(|s| s.image.is_pending())
     }
 
     pub fn image(&self) -> Option<Image> {
-        self.image.clone()
+        match &self.slots.first()?.image {
+            Poll::Ready(image) => image.clone(),
+            Poll::Pending => None,
+        }
     }
 
     pub fn update(&mut self) -> bool {
-        self.update_at(Instant::now())
+        let pending = self.selected_pending();
+        self.receive();
+        self.dispatch();
+        pending && !self.selected_pending()
     }
 
-    fn update_at(&mut self, now: Instant) -> bool {
-        if self.loading {
-            let result = match self.worker.as_ref().unwrap().results.try_recv() {
-                Ok(result) => result,
-                Err(mpsc::TryRecvError::Empty) => return false,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.worker = None;
-                    None
+    fn receive(&mut self) {
+        let Some(active) = &self.active else { return };
+        let result = match self.worker.as_ref().unwrap().results.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.worker = None;
+                None
+            }
+        };
+        if let Some(slot) = self
+            .slots
+            .iter_mut()
+            .find(|s| Arc::ptr_eq(&s.media, active))
+        {
+            slot.image = Poll::Ready(result);
+        }
+        self.active = None;
+    }
+
+    fn dispatch(&mut self) {
+        if self.active.is_some() {
+            return;
+        }
+        let Some(slot) = self.slots.iter().find(|s| s.image.is_pending()) else {
+            return;
+        };
+        if self.worker.is_none() {
+            self.worker = Worker::start();
+        }
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.requests.try_send(slot.media.clone()).is_ok())
+        {
+            self.active = Some(slot.media.clone());
+        } else {
+            self.worker = None;
+            for slot in &mut self.slots {
+                if slot.image.is_pending() {
+                    slot.image = Poll::Ready(None);
                 }
-            };
-            self.loading = false;
-            // Never queue behind a slow read. A new deadline supersedes it,
-            // even if the cursor moved away and back to the same game.
-            if self.due.is_none() && self.game.is_some() {
-                self.image = result;
-                return self.image.is_some();
             }
         }
-        if self.due.is_some_and(|due| now >= due) {
-            self.due = None;
-            if self.worker.is_none() {
-                self.worker = Worker::start();
-            }
-            if let (Some(worker), Some(game)) = (&self.worker, &self.game) {
-                self.loading = worker.requests.try_send(game.clone()).is_ok();
-            }
-        }
-        false
     }
 }
 
 struct Worker {
-    requests: mpsc::SyncSender<Game>,
+    requests: mpsc::SyncSender<Arc<Media>>,
     results: mpsc::Receiver<Option<Image>>,
 }
 
 impl Worker {
     fn start() -> Option<Self> {
-        let (requests, rx) = mpsc::sync_channel::<Game>(1);
+        let (requests, rx) = mpsc::sync_channel::<Arc<Media>>(1);
         let (tx, results) = mpsc::sync_channel(1);
         // Dropping the channels lets the worker exit without joining on I/O.
         thread::Builder::new()
             .name("retroflux-artwork".into())
             .spawn(move || {
-                while let Ok(game) = rx.recv() {
-                    if tx.send(load(&game)).is_err() {
+                while let Ok(media) = rx.recv() {
+                    let image = media.find_map(|path| decode(&raster::read(path)?));
+                    if tx.send(image).is_err() {
                         break;
                     }
                 }
@@ -98,11 +171,6 @@ impl Worker {
             .ok()?;
         Some(Self { requests, results })
     }
-}
-
-fn load(game: &Game) -> Option<Image> {
-    game.media("image")?
-        .find_map(|path| decode(&raster::read(path)?))
 }
 
 fn decode(bytes: &[u8]) -> Option<Image> {
@@ -134,6 +202,12 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    fn load(game: &Game) -> Option<Image> {
+        game.media("image")?
+            .find_map(|path| decode(&raster::read(path)?))
+    }
 
     fn png(color: png::ColorType, width: u32, pixels: &[u8]) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -161,9 +235,8 @@ mod tests {
         let path = dir.join("A.b.png");
         fs::write(&path, png(png::ColorType::Rgb, 1, &[1, 2, 3])).unwrap();
         let mut art = Artwork::default();
-        art.select(Some(&game));
+        art.select(&game, [None, None]);
         assert!(art.pending());
-        art.due = Some(Instant::now());
         let timeout = Instant::now() + Duration::from_secs(5);
         while !art.update() {
             assert!(art.pending() && Instant::now() < timeout);
@@ -174,11 +247,11 @@ mod tests {
         // Updating gamelist fields must not flash the placeholder or reread the file.
         let mut edited = game.clone();
         edited.name = "A new display name".into();
-        art.select(Some(&edited));
+        art.select(&edited, [None, None]);
         assert!(!art.pending());
         assert!(!art.update());
         assert!(art.image().is_some());
-        art.select(None);
+        art.clear();
         assert!(art.image().is_none());
         assert!(!art.pending());
     }
@@ -226,7 +299,7 @@ mod tests {
     }
 
     #[test]
-    fn only_latest_settled_game_loads_and_stale_results_never_draw() {
+    fn starts_immediately_prioritizes_the_latest_selection_and_redraws_on_miss() {
         let (requests, rx) = mpsc::sync_channel(1);
         let (tx, results) = mpsc::sync_channel(1);
         let mut art = Artwork {
@@ -236,30 +309,26 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let a = game(root.path(), "a.gb");
         let b = game(root.path(), "b.gb");
-        art.select(Some(&a));
-        let due = art.due.unwrap();
-        art.select(Some(&a));
-        assert_eq!(art.due, Some(due));
-        assert!(!art.update_at(due - Duration::from_millis(1)));
-        assert!(rx.try_recv().is_err());
-        art.select(Some(&b));
-        assert!(!art.update_at(art.due.unwrap()));
-        assert_eq!(rx.try_recv().unwrap(), b);
-        art.select(None);
-        assert!(
-            !art.pending(),
-            "hidden previews must not poll a blocked read"
-        );
-        art.select(Some(&a));
-        assert!(!art.update_at(art.due.unwrap()));
+        let c = game(root.path(), "c.gb");
+        art.select(&a, [Some(&b), None]);
+        assert_eq!(*rx.try_recv().unwrap(), a.media("image").unwrap());
+        art.clear();
+        assert!(!art.pending(), "don't poll hidden previews");
+        art.select(&b, [None, None]);
+        art.select(&c, [Some(&b), None]);
         assert!(rx.try_recv().is_err());
         tx.send(Some((1, 1, Arc::from([0; 4])))).unwrap();
-        assert!(!art.update_at(art.due.unwrap()));
-        assert!(art.image().is_none());
-        assert_eq!(rx.try_recv().unwrap(), a);
-        tx.send(None).unwrap();
         assert!(!art.update());
-        art.select(Some(&a));
+        assert!(art.image().is_none() && art.selected_pending());
+        assert_eq!(*rx.try_recv().unwrap(), c.media("image").unwrap());
+        tx.send(None).unwrap();
+        assert!(art.update(), "show the fallback only now");
+        assert!(!art.selected_pending());
+        assert_eq!(*rx.try_recv().unwrap(), b.media("image").unwrap());
+        let image = (1, 1, Arc::from([1; 4]));
+        tx.send(Some(image.clone())).unwrap();
+        art.select(&b, [Some(&c), None]);
+        assert_eq!(art.image(), Some(image));
         assert!(!art.pending());
     }
 
