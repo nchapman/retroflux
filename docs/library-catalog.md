@@ -24,16 +24,15 @@ ES-DE, a file manager or a scraper. External changes belong between sessions.
   before trusting its old snapshot, not as a blocking full-library startup scan.
 - **Run:** Route all changes through the shared library service. Advance its
   revisions and invalidate affected listings and media, including cached misses.
-  No external file watcher, polling, repeated XML hashing on navigation or
-  live merge. Starting a game, changing views or suspending and resuming with
+  No polling, pre-save check for outside edits or live merge. Edits made by
+  another application during the session are unsupported and may be lost. Starting a game, changing views or suspending and resuming with
   the same storage and ownership doesn't start a new session.
 - **Close or switch libraries:** Stop admitting work for the old session,
   fence late worker results, drain accepted edits and flush dirty systems.
   Release ownership only after its writers have stopped. A successful flush
   while still running does not invite another writer.
-- **Loss of continuity:** If storage disappears, ownership becomes uncertain
-  or a read reveals unexpected changes, stop affected writes. Preserve pending
-  work and use the open path again. A process restart is always a new session.
+- **Loss of continuity:** If storage disappears or ownership is relinquished,
+  stop affected writes. Preserve pending work and use the open path again. A process restart is always a new session.
 
 ## One library, not two inventories
 
@@ -177,7 +176,7 @@ physical target under the publication guard before installation.
 | --- | --- | --- |
 | Scan, import or rebase | Same generation and local revision, no preparation | Apply complete results, advance generation. |
 | Local edit | Current working snapshot and eligible target | Advance revision only; may append after a prepared prefix. |
-| Prepare through *N* | Same generation and source, no preparation, unchanged prefix | Record output receipt, advance generation. |
+| Prepare through *N* | Same generation, no preparation, unchanged prefix | Record output receipt, advance generation. |
 | Acknowledge | Same prepared generation, prefix and verified durable output | Retire through *N*, clear receipt, advance generation. |
 
 **While prepared, no refresh or second publisher can change the base**, even
@@ -213,12 +212,10 @@ own threads.
    (today's writer accepts only one increment per patch); supply final field
    values. Fold favorite toggles in order and combine shared parent timestamps.
    Bound outstanding work and apply backpressure to bulk jobs if storage fails.
-4. **Prepare, replace, acknowledge.** While streaming the source to patch it,
-   check its 32-byte BLAKE3 against `xml_hash` (or confirm expected absence).
-   Stop on mismatch rather than trying a live merge. Verify and sync a
-   same-directory temporary replacement. Durably record *N* and the expected
-   output hash before rename, keeping the accepted base unchanged. Recheck
-   session and generation, not a second full source read. Replace atomically
+4. **Prepare, replace, acknowledge.** Patch the document and verify and sync
+   the same-directory temporary replacement. Durably record *N* and the
+   expected output hash before rename. Use `xml_hash` and `prepared_hash`
+   for recovery only. Check our own session and generation, then replace atomically
    and sync the directory, including newly created parent
    links. Only after successful durability barriers, acknowledge in one SQL
    transaction: install the verified output projection, stamps and membership,
