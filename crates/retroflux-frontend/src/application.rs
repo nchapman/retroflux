@@ -118,6 +118,8 @@ pub struct Application<B> {
     press: Option<(Press<Message>, f32, f32)>,
     keys: device::Keys,
     inactive: bool,
+    #[cfg(feature = "playback")]
+    doze: Option<activity::Doze>,
     held: Option<Held<Button>>,
     wait_release: bool,
     game: Option<B>,
@@ -141,6 +143,8 @@ impl<B: Backend> Application<B> {
             press: None,
             keys: device::Keys::default(),
             inactive: false,
+            #[cfg(feature = "playback")]
+            doze: None,
             held: None,
             wait_release: false,
             game: None,

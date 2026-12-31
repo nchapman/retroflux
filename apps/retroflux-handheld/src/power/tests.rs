@@ -48,6 +48,88 @@ fn trial_drains_input_until_a_matching_wake_and_neutral_pad() {
 }
 
 #[test]
+fn button_trial_requires_quiet_before_deepening_and_allows_early_wake() {
+    let transcript = include_str!("../../tests/fixtures/power-button-v1.jsonl");
+    for deep in [false, true] {
+        let (stream, mut server) = UnixStream::pair().unwrap();
+        let (wake, wakes) = mpsc::channel();
+        let mut client = Some(
+            Client::start(stream, move || {
+                let _ = wake.send(());
+            })
+            .unwrap(),
+        );
+        let mut host = Session::new(
+            Application::new(Platform::Rg40xxV, Menu::default()),
+            (640, 480),
+            None,
+            |_| unreachable!(),
+        );
+        server.set_read_timeout(Some(IO)).unwrap();
+        for (index, line) in transcript.split_inclusive('\n').enumerate() {
+            if !deep && matches!(index, 5 | 6) {
+                continue;
+            }
+            if index % 2 == 0 {
+                assert_eq!(read(&server), line);
+            } else {
+                server.write_all(line.as_bytes()).unwrap();
+                if index >= 3 {
+                    wakes.recv_timeout(IO).unwrap();
+                    assert!(Client::service(&mut client, &mut host, true, || index == 7).unwrap());
+                    assert_eq!(host.inhibited(), index != 7);
+                }
+            }
+        }
+        assert!(client.is_none());
+    }
+}
+
+#[test]
+fn failed_doze_never_allows_wake_or_a_second_stage() {
+    for op in ["wake", "prepare", "cancel"] {
+        let (stream, mut server) = UnixStream::pair().unwrap();
+        let peer = std::thread::spawn(move || {
+            server.set_read_timeout(Some(IO)).unwrap();
+            for (index, line) in include_str!("../../tests/fixtures/power-button-v1.jsonl")
+                .split_inclusive('\n')
+                .take(4)
+                .enumerate()
+            {
+                if index % 2 == 0 {
+                    assert_eq!(read(&server), line);
+                } else {
+                    server.write_all(line.as_bytes()).unwrap();
+                }
+            }
+            assert_eq!(read(&server).trim(), r#"{"v":1,"op":"failed","id":1}"#);
+            writeln!(server, "{{\"v\":1,\"op\":\"{op}\",\"id\":1}}").unwrap();
+        });
+        let result = run(
+            stream,
+            |_, _| unreachable!(),
+            |event| {
+                match event {
+                    Event::Prepare {
+                        stage: Stage::Warm,
+                        reply,
+                    } => {
+                        let (tx, rx) = mpsc::channel();
+                        tx.send(Err("conflict".into())).unwrap();
+                        reply.send(Some(rx)).unwrap();
+                    }
+                    Event::Restore { user_wake: false } => assert_eq!(op, "cancel"),
+                    _ => panic!("unsafe transition"),
+                }
+                Some(())
+            },
+        );
+        assert_eq!(result.is_some(), op == "cancel");
+        peer.join().unwrap();
+    }
+}
+
+#[test]
 fn lost_reply_stale_wake_or_close_in_place_of_prepare_never_restores_or_quits() {
     for response in [
         "",
@@ -101,7 +183,9 @@ fn idle_loses_to_a_new_press_even_after_the_timer_fires() {
     });
     let (reply, barrier) = mpsc::sync_channel(1);
     tx.send(Event::Prepare {
-        idle_since: Some(Instant::now() - Duration::from_secs(1)),
+        stage: Stage::Sleep {
+            idle_since: Some(Instant::now() - Duration::from_secs(1)),
+        },
         reply,
     })
     .unwrap();
@@ -127,7 +211,7 @@ fn missing_controller_on_restore_fails_closed_instead_of_waiting_forever() {
         events,
         input,
         last_input: Instant::now(),
-        restoring: Some(Instant::now()),
+        restoring: Some((Instant::now(), false)),
     });
     let mut host = Session::new(
         Application::new(Platform::Rg40xxV, Menu::default()),

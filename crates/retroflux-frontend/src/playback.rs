@@ -3,6 +3,7 @@
 mod plan;
 pub use plan::LaunchPlan;
 mod worker;
+pub(crate) use worker::Checkpoint;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use worker::native::NativeDisplay;
 pub use worker::{content_id, restore_ram};
@@ -236,6 +237,10 @@ impl Game {
         self.screen.portal.busy()
     }
 
+    pub(crate) fn resume_pending(&self) -> bool {
+        self.screen.resume_pending()
+    }
+
     pub fn menu_open(&self) -> bool {
         self.screen.menu_open()
     }
@@ -272,16 +277,17 @@ impl Game {
         control.sync();
     }
 
-    /// Called only while inactive. Open Pause without a second transport
-    /// command; an existing Pause page and its selection must survive wake.
-    pub(crate) fn checkpoint(&mut self) -> Receiver<Result<(), String>> {
+    /// Warm doze opens Pause while active. After Suspend the same menu
+    /// transition sends no transport command. Keep any existing pause page.
+    pub(crate) fn checkpoint(&mut self, kind: Checkpoint) -> Receiver<Result<(), String>> {
+        self.keys = Pad::default();
         if !self.menu_open() {
             self.menu_key(crate::pause::Key::Toggle);
         }
         let control = &mut self.screen.control;
         control.pad.reset();
         while control.inputs.try_recv().is_ok() {}
-        control.player.checkpoint()
+        control.player.checkpoint(kind)
     }
 
     pub fn running(&self) -> bool {

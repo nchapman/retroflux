@@ -209,19 +209,19 @@ fn menu_retains_healthy_audio_but_resume_replaces_a_lost_device() {
     assert_eq!(third.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 }
 
-#[test]
-fn sleep_waits_for_stream_release_and_preserves_pause_until_explicit_resume() {
+fn power_game(
+    root: &Path,
+    opened: mpsc::Sender<(mpsc::Receiver<()>, retroflux_audio::StereoReader)>,
+) -> (retroflux_frontend::Application<Game>, mpsc::Receiver<()>) {
     use retroflux_audio::{Output, Sound};
-    use retroflux_frontend::{Activity, Application, menu::Menu, pause::Key};
+    use retroflux_frontend::{Application, menu::Menu};
 
-    let (_guard, dir) = fixture();
-    let rom = dir.0.join("sleep.pulse");
+    let rom = root.join("sleep.pulse");
     std::fs::write(&rom, [3]).unwrap();
     let (wake, wakes) = mpsc::channel();
-    let (opened, devices) = mpsc::channel();
     let game = Game::start_libretro_with_audio(
         launch(&rom),
-        &dir.0,
+        root,
         open,
         move || wake.send(()).unwrap(),
         move |mode, volume| {
@@ -236,6 +236,16 @@ fn sleep_waits_for_stream_release_and_preserves_pause_until_explicit_resume() {
     );
     let mut app = Application::new(Platform::TrimuiBrick, Menu::new(None, true));
     app.start(game);
+    (app, wakes)
+}
+
+#[test]
+fn sleep_waits_for_stream_release_and_preserves_pause_until_explicit_resume() {
+    use retroflux_frontend::{Activity, pause::Key};
+
+    let (_guard, dir) = fixture();
+    let (opened, devices) = mpsc::channel();
+    let (mut app, wakes) = power_game(&dir.0, opened);
     let active = Activity::window(true, true);
     app.set_activity(active);
     let (closed, _reader) = devices.recv_timeout(TIMEOUT).unwrap();
@@ -252,6 +262,76 @@ fn sleep_waits_for_stream_release_and_preserves_pause_until_explicit_resume() {
     }
     app.game().unwrap().menu_key(Key::Toggle);
     let (_closed, _reader) = devices.recv_timeout(TIMEOUT).unwrap();
+    app.close().unwrap();
+}
+
+#[test]
+fn doze_retains_audio_until_deepened_and_resumes_only_its_own_pause() {
+    use retroflux_frontend::{Activity, pause::Key};
+
+    let (_guard, dir) = fixture();
+    let (opened, devices) = mpsc::channel();
+    let (mut app, wakes) = power_game(&dir.0, opened);
+    let active = Activity::window(true, true);
+    app.set_activity(active);
+    let (closed, mut reader) = devices.recv_timeout(TIMEOUT).unwrap();
+    next(app.game().unwrap(), &wakes);
+    for deep in [false, true] {
+        assert!(app.deepen_doze().is_none());
+        let reply = app.begin_doze().unwrap();
+        assert!(app.begin_doze().is_none());
+        assert!(app.prepare_sleep().is_none());
+        reply.recv_timeout(TIMEOUT).unwrap().unwrap();
+        assert!(app.game().unwrap().menu_open());
+        assert_eq!(closed.try_recv(), Err(mpsc::TryRecvError::Empty));
+        let mut samples = [1; 1024];
+        reader.render(&mut samples); // Finish any fade to silence.
+        reader.render(&mut samples);
+        assert!(samples.iter().all(|sample| *sample == 0));
+        if deep {
+            app.deepen_doze()
+                .unwrap()
+                .recv_timeout(TIMEOUT)
+                .unwrap()
+                .unwrap();
+            assert!(app.deepen_doze().is_none());
+            assert_eq!(closed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        }
+        app.wake_doze(active);
+        assert!(app.game().unwrap().running());
+    }
+    let (_closed, _reader) = devices.recv_timeout(TIMEOUT).unwrap();
+    let game = app.game().unwrap();
+    game.menu_key(Key::Toggle);
+    game.pad(Pad::default());
+    game.pad(buttons(&[Button::Down]));
+    assert!(game.repeat_deadline().is_some());
+    app.begin_doze()
+        .unwrap()
+        .recv_timeout(TIMEOUT)
+        .unwrap()
+        .unwrap();
+    app.wake_doze(active);
+    assert!(app.game().unwrap().repeat_deadline().is_none());
+    assert!(app.game().unwrap().menu_open());
+    app.game().unwrap().menu_key(Key::Toggle);
+    app.begin_doze()
+        .unwrap()
+        .recv_timeout(TIMEOUT)
+        .unwrap()
+        .unwrap();
+    app.wake_doze(Activity::window(false, true));
+    app.set_activity(active);
+    assert!(app.game().unwrap().menu_open());
+
+    // Cancellation discards the right to resume even if success arrives late.
+    app.game().unwrap().menu_key(Key::Toggle);
+    let reply = app.begin_doze().unwrap();
+    app.restore(active);
+    reply.recv_timeout(TIMEOUT).unwrap().unwrap();
+    assert!(!app.wake_doze(active));
+    assert!(app.deepen_doze().is_none());
+    assert!(app.game().unwrap().menu_open());
     app.close().unwrap();
 }
 
@@ -646,6 +726,48 @@ fn losing_focus_releases_momentary_fast_forward_even_without_a_key_up() {
 }
 
 #[test]
+fn warm_checkpoint_conflict_is_visible_even_without_a_new_pause_transition() {
+    use retroflux_frontend::Activity;
+
+    let (_guard, dir) = fixture();
+    let ram = files(&dir.0, &dir.0.join("sleep.pulse"))
+        .ram(1)
+        .unwrap()
+        .path()
+        .to_owned();
+    let (opened, _devices) = mpsc::channel();
+    let (mut app, wakes) = power_game(&dir.0, opened);
+    let active = Activity::window(true, true);
+    app.set_activity(active);
+    next(app.game().unwrap(), &wakes);
+    std::fs::write(&ram, [99]).unwrap();
+    let game = app.game().unwrap();
+    game.menu_key(retroflux_frontend::pause::Key::Toggle);
+    assert!(next(game, &wakes).message.contains("RAM save failed"));
+
+    let error = app
+        .begin_doze()
+        .unwrap()
+        .recv_timeout(TIMEOUT)
+        .unwrap()
+        .unwrap_err();
+    app.restore(active);
+    assert!(error.contains("RAM save failed"), "{error}");
+    assert_eq!(std::fs::read(&ram).unwrap(), [99]);
+    std::fs::remove_file(&ram).unwrap();
+    let game = app.game().unwrap();
+    assert!(game.menu_open());
+    let status = game
+        .screen()
+        .unwrap()
+        .control
+        .status()
+        .expect("missing warning on return to Pause");
+    assert!(status.message.contains("RAM save failed"));
+    app.shutdown(Ok(())).unwrap();
+}
+
+#[test]
 fn power_checkpoint_rejects_a_conflict_without_overwriting_the_other_save() {
     use retroflux_frontend::{Activity, Application, menu::Menu};
     let (_guard, dir) = fixture();
@@ -677,6 +799,20 @@ fn power_checkpoint_rejects_a_conflict_without_overwriting_the_other_save() {
         app.set_activity(active);
         assert!(!app.game().unwrap().running());
     }
+    app.game()
+        .unwrap()
+        .menu_key(retroflux_frontend::pause::Key::Toggle);
+    let error = app
+        .begin_doze()
+        .unwrap()
+        .recv_timeout(TIMEOUT)
+        .unwrap()
+        .unwrap_err();
+    assert!(error.contains("RAM save failed"), "{error}");
+    assert!(app.deepen_doze().is_none());
+    app.wake_doze(active);
+    assert!(app.game().unwrap().menu_open());
+    assert_eq!(std::fs::read(&ram).unwrap(), [99]);
     std::fs::remove_file(&ram).unwrap();
     app.shutdown(Ok(())).unwrap();
     assert!(slots(&dir.0, &rom).path(StateSlots::RESUME).exists());

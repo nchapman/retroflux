@@ -439,6 +439,11 @@ impl Menu {
         None
     }
 
+    #[cfg(feature = "playback")]
+    pub(crate) fn resume_pending(&self) -> bool {
+        self.pending_resume.is_some()
+    }
+
     /// A reply can arrive after a retry, another action or a new pause.
     pub(crate) fn finish_request(&mut self, request: usize, succeeded: bool) -> bool {
         if self.pending_resume != Some(request) {

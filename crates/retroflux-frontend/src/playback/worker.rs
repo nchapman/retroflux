@@ -33,6 +33,23 @@ pub enum Command {
     Stop,
 }
 
+pub(crate) enum Checkpoint {
+    Sleep,
+    Warm {
+        ready: Arc<AtomicBool>,
+        entered_pause: bool,
+    },
+    Deep(Arc<AtomicBool>),
+}
+
+impl Checkpoint {
+    pub(crate) fn succeeded(&self) {
+        if let Self::Warm { ready, .. } | Self::Deep(ready) = self {
+            ready.store(true, Ordering::Release);
+        }
+    }
+}
+
 pub struct Playback {
     controls: Arc<Controls>,
     worker: Option<JoinHandle<Result<(), String>>>,
@@ -124,9 +141,9 @@ impl Playback {
         self.controls.changed.notify_one();
     }
 
-    /// Queue after Suspend, with gameplay inhibited until the host cancels
+    /// Queue after Pause or Suspend, with gameplay inhibited until the host cancels
     /// or restores. Rejections are ready immediately; queued replies wake the host.
-    pub(crate) fn checkpoint(&self) -> mpsc::Receiver<Result<(), String>> {
+    pub(crate) fn checkpoint(&self, kind: Checkpoint) -> mpsc::Receiver<Result<(), String>> {
         let (reply, result) = mpsc::channel();
         let mut state = self.controls.state.lock().unwrap();
         if state.stop || state.finished {
@@ -134,7 +151,7 @@ impl Playback {
         } else if !state.started {
             let _ = reply.send(Err("Playback has not started".into()));
         } else {
-            state.queue.push_back(Event::Checkpoint(reply));
+            state.queue.push_back(Event::Checkpoint(kind, reply));
             self.controls.changed.notify_one();
         }
         result
@@ -214,7 +231,7 @@ enum Event {
     Redraw,
     Control(Command),
     Action(Action),
-    Checkpoint(mpsc::Sender<Result<(), String>>),
+    Checkpoint(Checkpoint, mpsc::Sender<Result<(), String>>),
 }
 
 impl Controls {
@@ -300,21 +317,32 @@ const STOPPED: &str = "Playback stopped before checkpoint";
 impl Worker<'_> {
     fn checkpoint(
         self,
+        kind: Checkpoint,
         reply: mpsc::Sender<Result<(), String>>,
         state: State,
         stream_open: bool,
-        suspend_capture: Option<String>,
+        pause_capture: Option<String>,
         publish: impl FnOnce() -> Result<String, String>,
     ) -> Result<(), String> {
         let mut pending = self.controls.state.lock().unwrap();
         let mut fatal = Ok(());
         let response = if pending.stop {
             Err(STOPPED.into())
-        } else if state != State::Paused || stream_open {
+        } else if state != State::Paused
+            || (stream_open && !matches!(kind, Checkpoint::Warm { .. }))
+        {
             Err("Playback is not suspended".into())
         } else {
             drop(pending);
-            let result = suspend_capture.map_or_else(publish, Ok);
+            // The last worker event may be a manual pause from minutes ago.
+            // Reuse only a capture made for this transition.
+            let result = match kind {
+                Checkpoint::Warm {
+                    entered_pause: false,
+                    ..
+                } => publish(),
+                _ => pause_capture.map_or_else(publish, Ok),
+            };
             pending = self.controls.state.lock().unwrap();
             match result {
                 Err(error) => {
@@ -326,6 +354,9 @@ impl Worker<'_> {
                 Ok(_) => Ok(()),
             }
         };
+        if response.is_ok() {
+            kind.succeeded();
+        }
         let _ = reply.send(response);
         drop(pending);
         (self.wake)();
@@ -342,7 +373,7 @@ impl Drop for OnExit<'_> {
         let mut state = self.0.controls.state.lock().unwrap();
         state.finished = true;
         for event in state.queue.drain(..) {
-            if let Event::Checkpoint(reply) = event {
+            if let Event::Checkpoint(_, reply) = event {
                 let _ = reply.send(Err(STOPPED.into()));
             }
         }
@@ -400,7 +431,7 @@ fn run(
     let mut announce = false;
     let mut first_frame = true;
     let mut started = None;
-    let mut suspended = None;
+    let mut pause_capture = None;
     while player.state() != State::Finished {
         let speed = menu.speed();
         announce |= menu.refresh_speed(session, player.state() == State::Paused);
@@ -420,18 +451,32 @@ fn run(
             }
             event => event,
         };
-        // Only reuse an immediately preceding playing -> suspended capture.
+        // Only reuse an immediately preceding playing -> paused capture.
         // In a menu, frame advance or load may have changed both regions.
-        let previous = suspended.take();
+        let previous = pause_capture.take();
         match event {
-            Event::Checkpoint(reply) => {
-                worker.checkpoint(reply, player.state(), sound.is_some(), previous, || {
-                    // RetroArch 69a4f0e runloop.c:7364-7367,7432-7435 locks
-                    // autosave around iteration. Here only this worker reads
-                    // core memory; the writer owns independent staged images.
-                    menu.saves
-                        .checkpoint(session, &mut player.host(&mut Discard, input))
-                })?;
+            Event::Checkpoint(kind, reply) => {
+                worker.checkpoint(
+                    kind,
+                    reply,
+                    player.state(),
+                    sound.is_some(),
+                    previous,
+                    || {
+                        // RetroArch 69a4f0e runloop.c:7364-7367,7432-7435 locks
+                        // autosave around iteration. Here only this worker reads
+                        // core memory; the writer owns independent staged images.
+                        let warning = menu
+                            .saves
+                            .checkpoint(session, &mut player.host(&mut Discard, input))?;
+                        // An already paused game has no new Pause transition
+                        // to publish a failed checkpoint to the player.
+                        if !warning.is_empty() {
+                            controls.publish(menu.status(true));
+                        }
+                        Ok(warning)
+                    },
+                )?;
             }
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             Event::Redraw => {
@@ -498,10 +543,7 @@ fn run(
                     continue;
                 }
                 player.command(Transport::Pause, Instant::now());
-                let warning = menu.pause(session, player, input)?;
-                if matches!(command, Command::Suspend) {
-                    suspended = Some(warning);
-                }
+                pause_capture = Some(menu.pause(session, player, input)?);
                 player.set_speed(menu.speed(), Instant::now());
                 controls.publish(menu.status(true));
                 wake();

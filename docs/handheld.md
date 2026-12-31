@@ -362,6 +362,17 @@ teardown can veto preparation. A mock wake or cancellation leaves a prepared
 game paused until explicit resume. The display must be available and controls
 released before input is accepted. This is not a real kernel suspend test.
 
+The [button trial](../apps/retroflux-handheld/tests/fixtures/power-button-v1.jsonl)
+negotiates `watch` instead of a timer. The supervisor owns Power input,
+backlight recovery and the five-second grace period. On `doze` the shared
+frontend opens Pause and checkpoints with the stream still available for
+quick resume. Only `quiet` permits `prepare` to close audio and checkpoint
+again. A second tap can skip that stage. Only a confirmed user `wake`
+after the current checkpoint and neutral input can resume previously
+running play. A manual pause survives. Timeout, failure or cancellation
+never grants automatic resume. The supervisor can also disarm an unused
+watch with `done`. This protocol grants no kernel power authority.
+
 ### Probe a fullscreen device without a library
 
 Run the device build with its bundled `Cores/` beside it. Turn down the volume

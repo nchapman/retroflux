@@ -2,6 +2,21 @@
 use super::{Application, Backend};
 #[cfg(any(feature = "playback", test))]
 use super::{Duration, Instant};
+#[cfg(feature = "playback")]
+use crate::playback::Checkpoint;
+#[cfg(feature = "playback")]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::Receiver,
+};
+
+#[cfg(feature = "playback")]
+pub(super) struct Doze {
+    resume: bool,
+    deep: bool,
+    ready: Arc<AtomicBool>,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Activity {
@@ -31,6 +46,10 @@ impl<B: Backend> Application<B> {
     /// pause menu stays paused. Return whether the library needs repainting.
     pub fn set_activity(&mut self, activity: Activity) -> bool {
         let active = activity.interactive();
+        #[cfg(feature = "playback")]
+        if active && self.doze.is_some() {
+            return false;
+        }
         self.inactive = !active;
         if !active {
             self.reset_input();
@@ -84,24 +103,96 @@ impl Application<crate::playback::Game> {
     /// cancellation. Only an explicit Ok from the worker is a checkpoint.
     /// Unlike RetroArch 69a4f0e runloop.c:6540-6600, restoring focus must
     /// never toggle away a pause imposed by a power transition.
-    pub fn prepare_sleep(&mut self) -> Option<std::sync::mpsc::Receiver<Result<(), String>>> {
-        if self.inactive
+    pub fn prepare_sleep(&mut self) -> Option<Receiver<Result<(), String>>> {
+        if self.sleep_busy() {
+            return None;
+        }
+        self.set_activity(Activity::window(false, false));
+        Some(self.checkpoint(Checkpoint::Sleep))
+    }
+
+    fn sleep_busy(&mut self) -> bool {
+        self.inactive
             || self.setup_visible()
             || self.menu.sleep_busy(self.playing())
             || matches!(self.session, super::LibrarySession::AwaitingFrame)
             || self
                 .game()
                 .is_some_and(|game| game.transitioning() || game.finished())
-        {
+    }
+
+    /// Inhibit the UI but pause through the menu, leaving healthy audio open
+    /// and silent. This save barrier is NOT permission for kernel suspend.
+    pub fn begin_doze(&mut self) -> Option<Receiver<Result<(), String>>> {
+        // A queued load/reset could otherwise dismiss a manual pause on redraw.
+        if self.sleep_busy() || self.game().is_some_and(|game| game.resume_pending()) {
             return None;
         }
+        let resume = self.game().is_some_and(|game| game.running());
+        self.inactive = true;
+        self.reset_input();
+        if !self.playing() {
+            self.set_menu_active(false);
+        }
+        let ready = Arc::default();
+        self.doze = Some(Doze {
+            resume,
+            deep: false,
+            ready: Arc::clone(&ready),
+        });
+        Some(self.checkpoint(Checkpoint::Warm {
+            ready,
+            entered_pause: resume,
+        }))
+    }
+
+    /// The host owns the grace timer. Require a successful warm barrier and
+    /// use a distinct completion flag so a late reply cannot authorize wake.
+    pub fn deepen_doze(&mut self) -> Option<Receiver<Result<(), String>>> {
+        let doze = self.doze.as_mut()?;
+        if doze.deep || !doze.ready.load(Ordering::Acquire) {
+            return None;
+        }
+        doze.deep = true;
+        doze.ready = Arc::default();
+        let kind = Checkpoint::Deep(Arc::clone(&doze.ready));
         self.set_activity(Activity::window(false, false));
+        Some(self.checkpoint(kind))
+    }
+
+    fn checkpoint(&mut self, kind: Checkpoint) -> Receiver<Result<(), String>> {
         if let Some(game) = self.game() {
-            return Some(game.checkpoint());
+            return game.checkpoint(kind);
         }
         let (tx, rx) = std::sync::mpsc::channel();
+        kind.succeeded();
         let _ = tx.send(Ok(()));
-        Some(rx)
+        rx
+    }
+
+    /// Restore after cancellation or failure without dismissing Pause.
+    pub fn restore(&mut self, activity: Activity) {
+        self.doze = None;
+        self.reset_input();
+        self.set_activity(activity);
+    }
+
+    /// Only a confirmed user wake after neutral input may undo our pause.
+    pub fn wake_doze(&mut self, activity: Activity) -> bool {
+        let Some(doze) = self.doze.take() else {
+            return false;
+        };
+        self.restore(activity);
+        if activity.interactive()
+            && doze.resume
+            && doze.ready.load(Ordering::Acquire)
+            && let Some(game) = self.game()
+            && game.menu_open()
+            && !game.finished()
+        {
+            game.menu_key(crate::pause::Key::Toggle);
+        }
+        true
     }
 
     /// Compute one absolute deadline. Hosts only round to their OS wait units

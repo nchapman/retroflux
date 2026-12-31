@@ -208,9 +208,39 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
             return None;
         }
         let reply = self.app.prepare_sleep()?;
+        self.inhibit();
+        Some(reply)
+    }
+
+    /// Pause and checkpoint without requiring the audio stream to close.
+    pub fn begin_doze(&mut self) -> Option<std::sync::mpsc::Receiver<Result<(), String>>> {
+        if !self.activity().interactive() {
+            return None;
+        }
+        let reply = self.app.begin_doze()?;
+        self.inhibit();
+        Some(reply)
+    }
+
+    /// After warm success and the host's grace interval, release audio too.
+    pub fn deepen_doze(&mut self) -> Option<std::sync::mpsc::Receiver<Result<(), String>>> {
+        if !self.inhibited {
+            return None;
+        }
+        self.app.deepen_doze()
+    }
+
+    /// Confirmed user wake with a drawable display and neutral controls.
+    pub fn wake_doze(&mut self) {
+        if self.inhibited && self.app.wake_doze(Activity::window(self.focused, true)) {
+            self.inhibited = false;
+            self.dirty = true;
+        }
+    }
+
+    fn inhibit(&mut self) {
         self.inhibited = true;
         self.pad = Pad::default();
-        Some(reply)
     }
 
     pub fn inhibited(&self) -> bool {
@@ -220,8 +250,7 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
     /// The event source has drained transition input and observed neutral.
     pub fn restore(&mut self) {
         self.inhibited = false;
-        self.app.reset_input();
-        self.sync_activity();
+        self.app.restore(self.activity());
         self.dirty = true;
     }
 
@@ -402,6 +431,33 @@ mod tests {
         assert!(!host.focused());
         host.set_focused(true);
         assert!(host.dirty);
+        assert!(!host.handle(Action::Quit));
+    }
+
+    #[test]
+    fn doze_blocks_input_and_drawing_until_wake_or_cancellation() {
+        use retroflux_frontend::{Platform, menu::Menu};
+        let app = Application::new(Platform::Rg40xxV, Menu::default());
+        let mut host = Session::new(app, (640, 480), None, |_| unreachable!());
+        assert!(host.deepen_doze().is_none());
+        host.set_focused(false);
+        assert!(host.begin_doze().is_none());
+        host.set_focused(true);
+        host.begin_doze().unwrap().try_recv().unwrap().unwrap();
+        assert!(host.inhibited());
+        assert!(host.begin_doze().is_none());
+        assert!(host.prepare_sleep().is_none());
+        host.set_focused(false);
+        host.set_focused(true);
+        assert!(host.handle(Action::Quit));
+        assert_eq!(host.render_with(|_, _, _| unreachable!()).unwrap(), 1000);
+        host.deepen_doze().unwrap().try_recv().unwrap().unwrap();
+        assert!(host.deepen_doze().is_none());
+        host.wake_doze();
+        assert!(!host.inhibited());
+        host.begin_doze().unwrap().try_recv().unwrap().unwrap();
+        host.restore();
+        assert!(host.deepen_doze().is_none());
         assert!(!host.handle(Action::Quit));
     }
 

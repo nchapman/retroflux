@@ -1,0 +1,8 @@
+{"v":1,"op":"hello"}
+{"v":1,"op":"watch"}
+{"v":1,"op":"listening"}
+{"v":1,"op":"doze","id":1}
+{"v":1,"op":"quiet","id":1}
+{"v":1,"op":"prepare","id":1}
+{"v":1,"op":"prepared","id":1}
+{"v":1,"op":"wake","id":1}

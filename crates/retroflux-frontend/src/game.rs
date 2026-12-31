@@ -84,6 +84,11 @@ impl<C: Control> GameScreen<C> {
         }
     }
 
+    #[cfg(feature = "playback")]
+    pub(crate) fn resume_pending(&self) -> bool {
+        self.menu.as_ref().is_some_and(Menu::resume_pending)
+    }
+
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()
     }
