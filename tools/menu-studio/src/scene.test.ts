@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { firstScene, step, type SceneAction } from "./scene.ts";
+import { menuRows, move, value } from "./menu.ts";
+import { audioScene, firstScene, step, type SceneAction } from "./scene.ts";
 
 function run(...actions: SceneAction[]) {
   return actions.reduce(
@@ -8,6 +9,22 @@ function run(...actions: SceneAction[]) {
     firstScene,
   );
 }
+
+test("Audio preview opens on the long help and keeps channel adjustments independent", () => {
+  const { state } = audioScene();
+  const rows = menuRows(state);
+  assert.equal(rows[state.row].label, "Owl Resampler Quality");
+  assert.ok(rows[state.row].help?.includes("44100 Hz"));
+  const channel = move(state, "down");
+  const changed = move(channel, "left");
+  assert.equal(value(changed, channel.row), value(channel, channel.row) - 1);
+  assert.equal(
+    value(changed, channel.row + 1),
+    value(channel, channel.row + 1),
+  );
+  const parent = move(changed, "back");
+  assert.equal(menuRows(parent)[parent.row].label, "Audio");
+});
 
 test("Opening a system skips the launch effect; Try launch still demos a game", () => {
   const root = run({ screen: "Library" });

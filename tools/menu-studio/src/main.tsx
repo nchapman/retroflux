@@ -23,6 +23,7 @@ import { menuScale, accent, colors, screens } from "./menu.ts";
 import { Portal } from "./Portal";
 import {
   firstScene,
+  audioScene,
   step,
   transitions,
   type Scene,
@@ -47,10 +48,12 @@ const designs = [
   ["Friendly", "Soft shapes, bold type"],
 ];
 const ratios = { "4:3": 4 / 3, "16:9": 16 / 9, "1:1": 1 };
+const previewAudio =
+  new URLSearchParams(location.search).get("preview") === "audio";
 const defaults = {
   design: 0,
   transition: "Reveal" as Transition,
-  ratio: ratios["4:3"],
+  ratio: previewAudio ? ratios["16:9"] : ratios["4:3"],
 };
 const controls = [
   ["Navigate", "↑ ↓", "D-pad"],
@@ -123,7 +126,7 @@ function App() {
   const [{ state, pending, effect }, send] = useReducer(
     (scene: Scene, action: SceneAction) =>
       step(scene, action, prefs.transition),
-    firstScene,
+    previewAudio ? audioScene() : firstScene,
   );
   const [help, setHelp] = useState(false);
   const [toastOpen, setToastOpen] = useState(false);

@@ -10,6 +10,18 @@ export const transitions = [
 export type Transition = (typeof transitions)[number];
 export type Scene = { state: State; effect?: Transition; pending?: State };
 export const firstScene: Scene = { state: initial };
+// Direct comparison with the handheld settings screen, using normal navigation.
+export function audioScene(): Scene {
+  const path: Action[] = [
+    { screen: "Game settings" },
+    "next",
+    "down",
+    "select",
+    "down",
+    "down",
+  ];
+  return { state: path.reduce(move, initial) };
+}
 export type SceneAction = Action | "try" | "advance";
 
 function demo(state: State): State {

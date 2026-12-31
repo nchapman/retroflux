@@ -22,6 +22,7 @@ export type Choice = Label & {
   defaultIndex?: number;
   variant?: "color" | "binding" | "disc";
   clamp?: boolean;
+  restart?: boolean;
 };
 type Toggle = Label & {
   kind: "switch";
@@ -154,6 +155,33 @@ const appearance = [
   option("Font Size", "Medium", "Large", "Small"),
 ] satisfies Choice[];
 const stockAppearance = appearance.slice(0, 3);
+// A dense emulator page with long help, restart notes and repeated numeric values.
+const audio: Row[] = [
+  {
+    ...option("PSG Audio Chip", "HuC6280A", "HuC6280"),
+    restart: true,
+    help: "Choose which revision of the sound chip to emulate. Restart the game to apply this setting.",
+  },
+  {
+    ...option("Sound Output Rate", "Native", "44100 Hz", "48000 Hz"),
+    restart: true,
+    help: "Choose the sample rate for game audio. Restart the game to apply this setting.",
+  },
+  {
+    ...option("Owl Resampler Quality", "0", "1", "2", "3", "4", "5"),
+    help: "Only for a 'Sound Output Rate' of 44100 Hz. Higher values give better signal-to-noise ratio and preservation of higher frequencies but increase the computation cost and may cause higher latency and clipping if the volume is set too high.",
+  },
+  ...Array.from({ length: 6 }, (_, channel) => ({
+    ...option(
+      `PSG Channel ${channel} Volume`,
+      ...Array.from({ length: 21 }, (_, i) => i * 5 + "%"),
+    ),
+    defaultIndex: 20,
+    clamp: true,
+    help: `Adjust channel ${channel} independently of the other sound channels. Set it to 0% to mute it.`,
+  })),
+  toggle("Stereo", true, "Play the left and right channels separately."),
+];
 const pause: Row[] = [
   ...actions("Resume"),
   { kind: "action", label: "Save State", slots: true },
@@ -218,10 +246,7 @@ export const pages: Record<Screen, Category[]> = {
         {
           kind: "group",
           label: "Audio",
-          children: [
-            option("Sample Rate", "Automatic", "32 kHz", "44.1 kHz", "48 kHz"),
-            toggle("Stereo", true),
-          ],
+          children: audio,
         },
         {
           ...option("Region", "Automatic", "NTSC", "PAL"),

@@ -13,6 +13,7 @@ import {
 import {
   BatteryFull,
   Layers,
+  Info,
   Gamepad2,
   LogOut,
   Play,
@@ -76,6 +77,9 @@ export function Preview({
   const root = library && !folder;
   const rows = menuRows(s);
   const current = rows[s.row];
+  const help = [
+    ...new Set(rows.flatMap((row) => (row.help ? [row.help] : []))),
+  ];
   const slots = current?.kind === "action" && current.slots;
   const group = s.group === undefined ? undefined : tabs[s.tab].rows[s.group];
   const gameSettings = s.screen === "Game settings";
@@ -142,7 +146,7 @@ export function Preview({
         <>
           <div className="console" inert={overlay}>
             <div className="titlebar">
-              <div>
+              <div className="identity">
                 <div className="eyebrow">
                   <Identity />
                   {subtitle}
@@ -206,6 +210,11 @@ export function Preview({
                       >
                         {(pause || library) && <Icon />}
                         {label}
+                        {row.kind === "choice" && row.restart && (
+                          <span className="restart-note">
+                            <RotateCcw aria-hidden="true" /> Restart required
+                          </span>
+                        )}
                         {s.folder === systems.length && library && (
                           <span className="game-system">
                             {systems[gameSystem(label)].name}
@@ -226,7 +235,21 @@ export function Preview({
             </div>
             {!current && <div className="empty">No matches</div>}
             {slots && <Slots state={s} send={send} />}
-            {current?.help && <p className="help-line">{current.help}</p>}
+            {help.length > 0 && (
+              <div className="guidance">
+                {current?.help && <Info aria-hidden="true" />}
+                {/* Reserve the tallest note so moving focus never shifts the list. */}
+                {help.map((note) => (
+                  <p
+                    className="help-line"
+                    key={note}
+                    aria-hidden={note !== current?.help}
+                  >
+                    {note}
+                  </p>
+                ))}
+              </div>
+            )}
             <div className="legend">
               {library ? (
                 <>

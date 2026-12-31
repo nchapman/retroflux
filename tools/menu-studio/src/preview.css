@@ -253,24 +253,20 @@
 .list-space {
   display: contents;
 }
-/* Fit whole rows above help and the legend, including after a scale change. */
-.clean .detail .list-space {
-  display: block;
-  flex: 1;
-  min-height: 0;
-  margin: 0.25em 0 2cqh;
+.guidance {
+  display: contents;
 }
-.clean .detail .choices {
-  --pitch: 2.55em;
-  height: 100%;
-  height: round(down, calc(100% + 0.2em), var(--pitch));
-  margin: 0;
-  padding: 0;
-  scroll-snap-type: y proximity;
+.guidance > svg,
+.help-line[aria-hidden="true"] {
+  display: none;
 }
-.clean .detail .choice {
-  min-height: calc(var(--pitch) - 0.2em);
-  scroll-snap-align: start;
+.restart-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  font-weight: 500;
+  font-size: 0.75em;
+  opacity: 0.8;
 }
 .detail .choice {
   background-color: #ffffff0c;
@@ -325,6 +321,200 @@
   font-size: 1.4em;
   font-weight: 700;
   margin-bottom: 1em;
+}
+/* Clean: one shared inset, one type scale, and a stable list between
+   the title/navigation and the help/command strip. */
+.clean .picture {
+  --edge: max(4cqw, 50cqw - 85cqh);
+  --row-gap: 0.18em;
+  --pitch: 2.34em;
+  --radius: 0.44em;
+  --rule: 1px solid #ffffff30;
+  font-size: calc(var(--unit) * 2.3 * var(--scale));
+  letter-spacing: -0.02em;
+}
+.clean .console {
+  padding-block: 3.8cqh 3.3cqh;
+}
+.clean .titlebar {
+  align-items: center;
+  gap: 1em;
+  flex: none;
+}
+.clean .detail .eyebrow {
+  display: none;
+}
+.clean .pause .titlebar {
+  align-items: flex-start;
+}
+.clean .pause .identity {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 0.3em;
+}
+.clean .pause .eyebrow {
+  font-size: 0.88em;
+  color: #d4dae5;
+  gap: 0.48em;
+}
+.clean .pause .status {
+  margin-top: 0.25em;
+}
+.clean .picture h1 {
+  margin: 0;
+  font-size: 1.66em;
+  line-height: 1.12;
+  font-weight: 650;
+}
+.clean .status {
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.clean .categories {
+  margin: 1.4cqh 0 0;
+  font-size: min(0.91em, 2.44cqw);
+  border-bottom: var(--rule);
+  font-weight: 560;
+}
+.clean .categories button {
+  padding: 0.55em 0.4em;
+  color: #d0d5de;
+  border-bottom-width: 0.13em;
+}
+.clean .categories button[aria-pressed="true"] {
+  color: var(--accent-color);
+  font-weight: 650;
+}
+.clean .categories button:is(:first-child, :last-child) {
+  padding: 0;
+  color: #eef1f6;
+  border: 1px solid #ffffff65;
+  background: #ffffff0e;
+  border-radius: 0.3em;
+  height: 1.42em;
+  width: 1.86em;
+}
+.clean .categories button:hover {
+  color: white;
+}
+.clean .detail .list-space {
+  display: block;
+  flex: 1;
+  min-height: 0;
+  margin-block: 2.1cqh;
+}
+/* Fit whole rows, including after a scale change. */
+.clean .detail .choices {
+  height: 100%;
+  height: round(down, calc(100% + var(--row-gap)), var(--pitch));
+  gap: var(--row-gap);
+  margin: 0;
+  padding: 0;
+  scroll-snap-type: y proximity;
+  scrollbar-color: #ffffff65 transparent;
+}
+.clean .choice {
+  border-radius: var(--radius);
+  font-weight: 520;
+}
+.clean .detail .choice {
+  min-height: calc(var(--pitch) - var(--row-gap));
+  scroll-snap-align: start;
+}
+.clean .detail .choice:not([data-current="true"], :hover) {
+  background: #ffffff0e;
+}
+.clean .choice[data-current="true"] {
+  font-weight: 650;
+}
+.clean .choice > button:first-child {
+  gap: 0.7em;
+  padding-inline: 0.86em;
+}
+.clean .value {
+  align-self: stretch;
+  align-items: stretch;
+  font-size: 0.94em;
+  font-variant-numeric: tabular-nums;
+}
+.clean .value button {
+  justify-content: center;
+  padding: 0 0.7em;
+}
+.clean .value .current-value {
+  min-width: min(5.6em, 16cqw);
+}
+.clean .value > button:not(.current-value) {
+  opacity: 0.75;
+}
+.clean .value > button:hover {
+  opacity: 1;
+  background: #ffffff1c;
+}
+.clean .console > .legend {
+  flex: none;
+  border-top: var(--rule);
+  padding-top: 2.1cqh;
+  font-size: 0.87em;
+}
+.clean .guidance {
+  display: grid;
+  grid-template-columns: 1.32em 1fr;
+  column-gap: 0.52em;
+  font-size: 0.81em;
+  flex: none;
+  margin-bottom: 1.5cqh;
+}
+.clean .guidance > svg {
+  display: block;
+  width: 1.2em;
+  height: 1.2em;
+  margin-top: 0.06em;
+  color: var(--accent-color);
+}
+.clean .guidance .help-line {
+  display: block;
+  grid-area: 1 / 2;
+  margin: 0;
+  font-size: inherit;
+  font-weight: 450;
+  color: #d4dae5;
+  line-height: 1.32;
+}
+.clean .guidance .help-line[aria-hidden="true"] {
+  visibility: hidden;
+}
+.clean .pause .choice {
+  min-height: min(2.44em, 8.3cqh);
+}
+.clean .pause .choices {
+  gap: 0.26em;
+}
+.clean .slots {
+  transform: translateY(-50%);
+}
+.clean .picture .picker section,
+.clean .la-panel {
+  padding: 0.9em;
+  border-radius: 0.78em;
+}
+.clean .la-overlay {
+  font-size: min(1em, 3.9cqh);
+}
+.clean .pick-list button,
+.clean .la-list button {
+  border-radius: var(--radius);
+}
+/* Keep two-line notices in the space above the tabs. */
+.clean .console ~ .game-toast {
+  top: 1.8cqh;
+  padding-block: 0.34em;
+  font-size: 0.82em;
+  line-height: 1.2;
+}
+.clean .game-toast button {
+  height: 1.8em;
 }
 /* Retro: square windows, overscan frame and bitmap lettering. */
 .retro .picture {
