@@ -715,7 +715,7 @@ impl Picker {
             let help = if level.unavailable() {
                 "Retry to read the current level."
             } else if level.muted() {
-                "Speaker muted. Left and right adjust volume only."
+                "Speaker muted. Changing the level won’t turn sound on."
             } else if self.selected() == Message::SpeakerVolume {
                 "Left and right adjust speaker volume."
             } else {
@@ -747,7 +747,7 @@ impl Picker {
                     };
                     let row = CleanRow::new(title, action)
                         .trailing(Trailing::Value(level.label().into()));
-                    if level.ready().is_none() {
+                    if !level.has_reading() {
                         return row;
                     }
                     row

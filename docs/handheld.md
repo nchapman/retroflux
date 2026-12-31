@@ -258,8 +258,8 @@ keeps the reader and result in the application's own asynchronous monitor.
 With a valid session stream, an interactive `--device` supervisor can grant
 `RETROFLUX_SESSION_BRIGHTNESS=1`. From the library press **Start → L** to
 wrap to **Device**. Left and Right change Brightness one step at a time.
-The value is a confirmed level / maximum, not a percentage. Pending steps
-don't queue. If unavailable, **A** requests a fresh reading, never a replay
+The value is a confirmed level / maximum, not a percentage. The number
+and arrows stay in place while waiting for a reply. Steps don't queue. If unavailable, **A** requests a fresh reading, never a replay
 of the write. There is no reset or saved brightness preference. Without
 the grant, including in probes, Handheld doesn't install this control.
 

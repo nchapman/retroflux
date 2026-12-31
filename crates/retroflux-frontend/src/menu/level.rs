@@ -6,6 +6,8 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+// Check fast local replies within a frame; back off if the provider is slow.
+const FIRST_CHECK: Duration = Duration::from_millis(8);
 const POLL: Duration = Duration::from_millis(50);
 const NOTICE: Duration = Duration::from_millis(1500);
 
@@ -70,7 +72,7 @@ impl Level {
 
     fn request(&mut self, level: Option<u8>) {
         if self.requests.send(level).is_ok() {
-            self.wake = Some(Instant::now() + POLL);
+            self.wake = Some(Instant::now() + FIRST_CHECK);
         } else {
             self.confirmed = None;
         }
@@ -99,8 +101,8 @@ impl Level {
         true
     }
 
-    pub fn ready(&self) -> Option<(u8, u8, bool)> {
-        self.confirmed.filter(|_| self.wake.is_none())
+    pub fn has_reading(&self) -> bool {
+        self.confirmed.is_some()
     }
 
     pub fn muted(&self) -> bool {
@@ -108,7 +110,7 @@ impl Level {
     }
 
     pub fn step(&mut self, right: bool) -> bool {
-        let Some((level, max, _)) = self.ready() else {
+        let Some((level, max, _)) = self.confirmed.filter(|_| self.wake.is_none()) else {
             return false;
         };
         let next = level
@@ -134,9 +136,9 @@ impl Level {
     pub fn label(&self) -> String {
         match (self.wake, self.confirmed) {
             (Some(_), None) => "Reading…".into(),
-            (Some(_), Some(_)) => "Applying…".into(),
             (None, None) => "Unavailable".into(),
-            (None, Some((level, max, _))) => {
+            // Keep the confirmed value in place until readback, even on repeat.
+            (_, Some((level, max, _))) => {
                 let status = if self.muted() { " (muted)" } else { "" };
                 format!("{level} / {max}{status}")
             }
@@ -210,6 +212,7 @@ mod tests {
         finish(&mut volume);
         assert_eq!(volume.label(), "2 / 6 (muted)");
         assert!(volume.step(true));
+        assert_eq!(volume.label(), "2 / 6 (muted)");
         assert!(!volume.step(false));
         finish(&mut volume);
         assert_eq!(volume.label(), "5 / 6 (muted)");
@@ -231,7 +234,7 @@ mod tests {
         assert_eq!(brightness.label(), "0 / 10");
         assert!(!brightness.step(false));
         assert!(brightness.step(true));
-        assert_eq!(brightness.label(), "Applying…");
+        assert_eq!(brightness.label(), "0 / 10");
         assert!(!brightness.step(true));
         finish(&mut brightness);
         assert_eq!(brightness.label(), "Unavailable");

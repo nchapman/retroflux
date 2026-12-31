@@ -1426,6 +1426,8 @@ fn brightness_is_opt_in_and_updates_the_focused_device_row_off_thread() {
     app.input(button(Button::X));
     assert!(app.deadline().is_none());
     app.input(button(Button::Right));
+    app.layout();
+    tap_device_row(&mut app, Message::Step(0, false)); // Keep arrows visible, but don't queue.
     app.input(button(Button::Left)); // No second request while applying.
     finish(&mut app, Some(9));
     app.input(button(Button::Right));
