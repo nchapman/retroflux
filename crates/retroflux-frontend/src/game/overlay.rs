@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct Overlay {
     indicator: Option<&'static str>,
     notice: Option<(Instant, String)>,
+    pub(super) device: Option<String>,
     pub(super) reset: Option<Instant>,
 }
 
@@ -38,6 +39,8 @@ impl Overlay {
         }
         if self.reset.is_some() {
             Some("Press H again to reset")
+        } else if self.device.is_some() {
+            self.device.as_deref()
         } else {
             self.notice
                 .as_ref()

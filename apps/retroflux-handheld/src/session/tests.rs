@@ -278,6 +278,12 @@ fn volume_fixture() -> [&'static str; 6] {
 
 #[test]
 fn speaker_volume_requires_its_own_explicit_grant() {
+    let (live, _) = pair_with(None, Some("live"));
+    assert!(live.has_speaker_volume && live.live_volume);
+    let (library, _) = pair_with(None, Some("1"));
+    assert!(library.has_speaker_volume && !library.live_volume);
+    let invalid = from_env(Some(OsStr::new("0")), None, Some(OsStr::new("live")), None).unwrap();
+    assert!(!invalid.has_speaker_volume && !invalid.live_volume);
     for flag in [None, Some("0"), Some("true"), Some("1 ")] {
         let (reader, mut peer) = pair_with(Some("1"), flag);
         assert!(!reader.has_speaker_volume);

@@ -31,6 +31,7 @@ impl<B: Backend> Application<B> {
     /// pause menu stays paused. Return whether the library needs repainting.
     pub fn set_activity(&mut self, activity: Activity) -> bool {
         let active = activity.interactive();
+        self.inactive = !active;
         if !active {
             self.reset_input();
         }

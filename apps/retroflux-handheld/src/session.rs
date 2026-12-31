@@ -21,6 +21,7 @@ pub struct Reader {
     pub identity: Option<(String, String)>,
     pub has_brightness: bool,
     pub has_speaker_volume: bool,
+    pub live_volume: bool,
 }
 
 struct Connection {
@@ -61,10 +62,13 @@ fn from_env(
         .as_ref()
         .and(labels)
         .and_then(|(model, firmware)| Some((label(model)?, label(firmware)?)));
+    let live_volume = connection.is_some() && speaker_volume == Some(OsStr::new("live"));
     Some(Reader {
         identity,
+        live_volume,
         has_brightness: connection.is_some() && brightness == Some(OsStr::new("1")),
-        has_speaker_volume: connection.is_some() && speaker_volume == Some(OsStr::new("1")),
+        has_speaker_volume: live_volume
+            || (connection.is_some() && speaker_volume == Some(OsStr::new("1"))),
         connection: Arc::new(Mutex::new(connection)),
     })
 }

@@ -869,6 +869,16 @@ impl Menu {
             .get_or_insert_with(|| Level::new(provider));
     }
 
+    pub(crate) fn set_live_speaker_volume_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8, bool)> + Send + Sync + 'static,
+    ) {
+        if self.preferences.speaker_volume.is_none() {
+            self.set_speaker_volume_provider(provider);
+            self.live_volume = true;
+        }
+    }
+
     pub(super) fn open_settings(&mut self) {
         self.picker = Some(Picker::new(
             self.theme.as_ref().map(|t| &t.options),

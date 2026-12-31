@@ -82,6 +82,9 @@ impl Menu {
             Style::Settings
         };
         let mut screen = Screen::with_accent(&mut self.ui, viewport, style, self.accent);
+        let confirmation = self.confirming.as_ref().and_then(Action::confirmation);
+        let toast = status.filter(|s| *s != "Paused" && confirmation.is_none());
+        let clock = chrono::Local::now().format("%H:%M").to_string();
         screen.header(Header {
             title: &self.panel.name,
             context: if paused {
@@ -94,10 +97,11 @@ impl Menu {
             } else {
                 Icon::Cartridge
             },
-            ..crate::ui::status(
-                self.battery,
-                &chrono::Local::now().format("%H:%M").to_string(),
-            )
+            ..if toast.is_some() {
+                Header::default()
+            } else {
+                crate::ui::status(self.battery, &clock)
+            }
         });
         if let Some(tab) = tab {
             screen.tabs(&TABS.map(|(name, _)| name), tab, Hit::Tab);
@@ -171,9 +175,9 @@ impl Menu {
                 ],
             );
         }
-        if let Some(title) = self.confirming.as_ref().and_then(Action::confirmation) {
+        if let Some(title) = confirmation {
             screen.confirm(title, "", Hit::Key(Key::Back), Hit::Key(Key::Accept));
-        } else if let Some(text) = status.filter(|s| *s != "Paused") {
+        } else if let Some(text) = toast {
             screen.toast(text, crate::ui::toast_icon(text));
         }
         self.frame = Some(screen.finish());

@@ -172,6 +172,7 @@ pub struct Menu {
     storage: Option<appearance::Storage>,
     picker: Option<appearance::Picker>,
     preferences: appearance::Preferences,
+    pub(super) live_volume: bool,
     pub(super) device_notice: Option<(Message, std::time::Instant)>,
     play: bool,
     error: Option<(&'static str, String)>,
@@ -428,6 +429,15 @@ impl Menu {
         let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
         let battery =
             (self.browser.is_some() || self.preferences.info.is_some()) && self.power.update(now);
+        let levels = self.poll_levels(now);
+        let update = self.browser.as_mut().and_then(Browser::poll);
+        (
+            animation || battery || levels || update.is_some(),
+            update == Some(retroflux_browser::Update::Listing),
+        )
+    }
+
+    pub(super) fn poll_levels(&mut self, now: std::time::Instant) -> bool {
         let brightness = self
             .preferences
             .brightness
@@ -439,23 +449,24 @@ impl Menu {
             .as_mut()
             .is_some_and(|v| v.update(now));
         let expired = self.expire_notice(now);
-        let update = self.browser.as_mut().and_then(Browser::poll);
-        (
-            animation || battery || brightness || volume || expired || update.is_some(),
-            update == Some(retroflux_browser::Update::Listing),
-        )
+        brightness || volume || expired
     }
 
     pub fn deadline(&self) -> Option<std::time::Instant> {
         self.power
             .deadline()
             .into_iter()
-            .chain(
-                self.preferences
-                    .brightness
-                    .as_ref()
-                    .and_then(level::Level::deadline),
-            )
+            .chain(self.level_deadline())
+            .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
+            .min()
+    }
+
+    pub(super) fn level_deadline(&self) -> Option<std::time::Instant> {
+        self.preferences
+            .brightness
+            .as_ref()
+            .and_then(level::Level::deadline)
+            .into_iter()
             .chain(
                 self.preferences
                     .speaker_volume
@@ -463,7 +474,6 @@ impl Menu {
                     .and_then(level::Level::deadline),
             )
             .chain(self.device_notice.map(|(_, until)| until))
-            .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
             .min()
     }
 
@@ -947,19 +957,23 @@ impl Menu {
             && self.sizes.is_none()
     }
 
+    pub(super) fn device_label(&self) -> Option<(String, Icon)> {
+        let (action, _) = self.device_notice?;
+        let level = self.preferences.level(action)?;
+        let (title, icon) = if action == Message::Brightness {
+            ("Brightness", Icon::Display)
+        } else {
+            ("Speaker volume", Icon::Volume)
+        };
+        Some((format!("{title}: {}", level.label()), icon))
+    }
+
     /// Lay out a browser frame, including the optional absolute theme layer.
     pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
         let mut frame = self.library_layout(ui, viewport);
-        if let Some((action, _)) = self.device_notice
-            && let Some(level) = self.preferences.level(action)
-        {
-            let (title, icon) = if action == Message::Brightness {
-                ("Brightness", Icon::Display)
-            } else {
-                ("Speaker volume", Icon::Volume)
-            };
+        if let Some((text, icon)) = self.device_label() {
             let mut overlay = Screen::with_accent(ui, viewport, Style::Overlay, self.accent());
-            overlay.toast(&format!("{title}: {}", level.label()), icon);
+            overlay.toast(&text, icon);
             frame.overlay(overlay.finish());
         }
         frame

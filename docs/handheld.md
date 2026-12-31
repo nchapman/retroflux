@@ -280,8 +280,10 @@ don't supply one; the SDK, cores and rendering paths are unchanged.
 
 ### Adjust speaker volume without changing mute
 
-The independent `RETROFLUX_SESSION_SPEAKER_VOLUME=1` grant adds **Speaker
+The independent `RETROFLUX_SESSION_SPEAKER_VOLUME` grant adds **Speaker
 volume** to the library's Device tab, below Brightness when both are present.
+Use `1` for library only. Only a supervisor that verifies the active game
+audio route may send `live` to also support in-game volume keys.
 This is an output level, not the game's Sound preference. The supervisor
 reports mute separately: **5 / 6 (muted)** means a confirmed step of five
 and no speaker output. Left and Right never request an unmute. A failed
@@ -326,13 +328,16 @@ directions together cancels the adjustment.
 Each release requests at most one step. The temporary indicator uses the
 same readback as **Device** and doesn't move focus. Wait for confirmation
 before stepping again. An unavailable control retries the read, not the
-write. Neither shortcut adjusts levels during a game, including pause.
+write. With the explicit `live` grant, **Volume −/+** also works in a game
+and on pause. The game overlay returns to the previous status after 1.5 s;
+a reset confirmation takes priority. Brightness stays library-only.
 Stock launches keep their existing input handling.
 
 The SDL host supplies edges, not actions for cores. The shared frontend
 excludes simultaneous directions like [RetroArch v1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L6373-L6403),
-but doesn't accelerate holds. Scripted SDL events exercised this path;
-physical keys still need confirmation.
+but doesn't accelerate holds. Desktop and Android don't supply this grant.
+Scripted SDL events exercised live volume on the V; confirm physical
+in-game keys and sound separately.
 
 ### Probe a fullscreen device without a library
 

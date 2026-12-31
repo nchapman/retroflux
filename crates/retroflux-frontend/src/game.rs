@@ -234,6 +234,10 @@ impl<C: Control> GameScreen<C> {
         self.present(presenter, size, before_present, now)
     }
 
+    pub(crate) fn set_device_notice(&mut self, text: Option<String>) {
+        self.overlay.device = text;
+    }
+
     pub(crate) fn prepare(
         &mut self,
         presenter: &mut impl Presentation,

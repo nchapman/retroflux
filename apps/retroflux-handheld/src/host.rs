@@ -234,8 +234,12 @@ pub fn run(
         }
         if reader.has_speaker_volume {
             let volume = reader.clone();
-            host.app
-                .set_speaker_volume_provider(move |level| volume.speaker_volume(level));
+            let provider = move |level| volume.speaker_volume(level);
+            if reader.live_volume {
+                host.app.set_live_speaker_volume_provider(provider);
+            } else {
+                host.app.set_speaker_volume_provider(provider);
+            }
         }
         host.app.set_battery_reader(move || reader.battery());
     }

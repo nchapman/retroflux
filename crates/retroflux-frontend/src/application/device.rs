@@ -30,6 +30,9 @@ impl<B: Backend> Application<B> {
     /// Send both edges. Wait for release so either press order can form a
     /// brightness chord without also adjusting volume or opening the menu.
     pub fn device_key(&mut self, key: DeviceKey, down: bool) -> DeviceResponse {
+        if self.inactive {
+            return DeviceResponse::None;
+        }
         let keys = &mut self.keys;
         let up = key == DeviceKey::VolumeUp;
         let held = match key {
@@ -61,7 +64,10 @@ impl<B: Backend> Application<B> {
                 DeviceResponse::Menu
             };
         }
-        if conflict || self.playing() || self.setup_visible() {
+        if conflict
+            || self.setup_visible()
+            || (self.playing() && (brightness || !self.menu.live_volume))
+        {
             return DeviceResponse::None;
         }
         let target = if brightness {

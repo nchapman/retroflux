@@ -1265,6 +1265,7 @@ fn device_notice_replaces_the_status_area_then_returns_it_to_the_battery() {
     };
     let mut status = |app: &mut Application<GameScreen<Recorder>>, battery| {
         app.menu.power.battery = battery;
+        surface.capture.as_mut().unwrap().fill(0);
         app.repaint = true;
         app.draw(&mut surface, (640, 480), || {}).unwrap();
         surface.capture.as_ref().unwrap()[..640 * 64].to_vec()
@@ -1282,6 +1283,18 @@ fn device_notice_replaces_the_status_area_then_returns_it_to_the_battery() {
         shown == status(&mut app, None),
         "battery visible behind notification"
     );
+    app.menu.device_notice.as_mut().unwrap().1 = Instant::now();
+    assert!(app.update());
+    let restored = status(&mut app, full);
+    assert!(restored != shown && restored != status(&mut app, None));
+
+    app.set_live_speaker_volume_provider(|_| Some((3, 5, false)));
+    let _video = start_game(&mut app);
+    app.input(Event::Back);
+    app.device_key(DeviceKey::VolumeUp, true);
+    app.device_key(DeviceKey::VolumeUp, false);
+    let shown = status(&mut app, full);
+    assert!(shown == status(&mut app, None), "pause battery under toast");
     app.menu.device_notice.as_mut().unwrap().1 = Instant::now();
     assert!(app.update());
     let restored = status(&mut app, full);
@@ -1337,6 +1350,66 @@ fn device_keys_share_confirmed_rows_without_changing_focus() {
             app.frame.as_ref().unwrap().confirm(),
             Some(&Message::SpeakerVolume)
         );
+    }
+}
+
+#[test]
+fn live_volume_shows_readback_in_game_then_restores_the_worker_indicator() {
+    for platform in [Platform::Desktop, Platform::Rg40xxV] {
+        let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
+        let (tx, volume) = std::sync::mpsc::channel();
+        app.set_live_speaker_volume_provider(move |level| {
+            tx.send(level).unwrap();
+            Some((if level.is_some() { 4 } else { 2 }, 5, false))
+        });
+        let end = Instant::now() + Duration::from_secs(2);
+        while !app.update() {
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        let _video = start_game(&mut app);
+        let mut surface = Surface::default();
+        let draw = |app: &mut Application<GameScreen<Recorder>>, surface: &mut Surface| {
+            app.draw(surface, (640, 480), || {}).unwrap();
+            app.game().unwrap().control.labels.last().cloned().flatten()
+        };
+        app.game().unwrap().control.status = Some(Status {
+            indicator: Some("Fast forward"),
+            ..Status::default()
+        });
+        assert_eq!(
+            draw(&mut app, &mut surface).as_deref(),
+            Some("Fast forward")
+        );
+        let press = |app: &mut Application<GameScreen<Recorder>>| {
+            app.device_key(DeviceKey::VolumeUp, true);
+            app.device_key(DeviceKey::VolumeUp, false)
+        };
+        app.set_activity(Activity::window(false, false));
+        assert_eq!(press(&mut app), DeviceResponse::None);
+        app.set_activity(Activity::window(true, true));
+        assert_eq!(press(&mut app), DeviceResponse::Redraw);
+        assert!(app.deadline().is_some());
+        assert_eq!(
+            draw(&mut app, &mut surface).as_deref(),
+            Some("Speaker volume: 2 / 5")
+        );
+        while !app.update() {
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            draw(&mut app, &mut surface).as_deref(),
+            Some("Speaker volume: 4 / 5")
+        );
+        assert_eq!(volume.try_iter().collect::<Vec<_>>(), [None, Some(3)]);
+        app.menu.device_notice.as_mut().unwrap().1 = Instant::now();
+        assert!(app.update());
+        assert_eq!(
+            draw(&mut app, &mut surface).as_deref(),
+            Some("Fast forward")
+        );
+        assert!(app.deadline().is_none());
     }
 }
 

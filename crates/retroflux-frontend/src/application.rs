@@ -117,6 +117,7 @@ pub struct Application<B> {
     repaint: bool,
     press: Option<(Press<Message>, f32, f32)>,
     keys: device::Keys,
+    inactive: bool,
     held: Option<Held<Button>>,
     wait_release: bool,
     game: Option<B>,
@@ -139,6 +140,7 @@ impl<B: Backend> Application<B> {
             repaint: false,
             press: None,
             keys: device::Keys::default(),
+            inactive: false,
             held: None,
             wait_release: false,
             game: None,
@@ -230,6 +232,7 @@ impl<B: Backend> Application<B> {
         self.system = None;
         self.keys = device::Keys::default();
         if let Some(game) = self.game.take() {
+            self.menu.device_notice = None;
             game.finish()?;
             if let LibrarySession::Playing(start) = session {
                 self.menu.finished_playing(end.duration_since(start));
@@ -337,6 +340,15 @@ impl<B: Backend> Application<B> {
         self.menu.set_speaker_volume_provider(provider);
     }
 
+    /// Like set_speaker_volume_provider, but also allow adjustments with
+    /// the game audio device open. Only install for a route-aware provider.
+    pub fn set_live_speaker_volume_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8, bool)> + Send + Sync + 'static,
+    ) {
+        self.menu.set_live_speaker_volume_provider(provider);
+    }
+
     /// Drop menu media work and release its audio device while hidden.
     /// On return, rebuild even if no user input has arrived.
     pub fn set_menu_active(&mut self, active: bool) -> bool {
@@ -369,7 +381,7 @@ impl<B: Backend> Application<B> {
 
     pub fn update(&mut self) -> bool {
         if self.playing() {
-            return false;
+            return self.menu.live_volume && self.menu.poll_levels(Instant::now());
         }
         let (changed, structural) = self.menu.poll_updates();
         if structural {
@@ -388,7 +400,17 @@ impl<B: Backend> Application<B> {
                 .menu_open()
                 .then(|| self.menu.power.deadline())
                 .flatten();
-            return screen.deadline().into_iter().chain(power).min();
+            let device = self
+                .menu
+                .live_volume
+                .then(|| self.menu.level_deadline())
+                .flatten();
+            return screen
+                .deadline()
+                .into_iter()
+                .chain(power)
+                .chain(device)
+                .min();
         }
         self.menu
             .deadline()
@@ -491,6 +513,7 @@ impl<B: Backend> Application<B> {
             }
             screen.set_zoom(self.ui_scale.zoom(size, self.menu.percent()));
             screen.cadence = self.menu.cadence;
+            screen.set_device_notice(self.menu.device_label().map(|(text, _)| text));
             screen.prepare(presenter, now, Some(&mut self.menu.power));
             let draw = screen.draw_with_library(presenter, size, before_present, now, || {
                 let frame = self.frame.get_or_insert_with(|| {
