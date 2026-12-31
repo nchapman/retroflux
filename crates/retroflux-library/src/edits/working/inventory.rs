@@ -8,6 +8,9 @@ pub(crate) struct Scan {
     revision: i64,
     prefix: String,
     listed: HashSet<PathBuf>,
+    excluded: HashSet<PathBuf>,
+    flatten: Option<bool>,
+    discs: HashMap<PathBuf, HashSet<PathBuf>>,
     // Keep adjacent games on nearby SQLite pages. Random INSERT order
     // makes a fill of neighboring paths dirty pages across the whole system.
     children: BTreeMap<PathBuf, Child>,
@@ -16,11 +19,27 @@ pub(crate) struct Scan {
 struct Child {
     kind: &'static str,
     write: bool,
+    existing: Option<i64>,
 }
 
 impl Scan {
     pub(crate) fn listed(&mut self, path: &Path) {
         self.listed.insert(path.to_owned());
+    }
+
+    pub(crate) fn exclude(&mut self, path: &Path) {
+        self.excluded.insert(path.to_owned());
+    }
+
+    pub(crate) fn set_flatten(&mut self, flatten: bool) {
+        self.flatten = Some(flatten);
+    }
+
+    pub(crate) fn disc(&mut self, playlist: &Path, name: &str) {
+        self.discs
+            .entry(playlist.to_owned())
+            .or_default()
+            .insert(playlist.with_file_name(name));
     }
 
     pub(crate) fn folder(&mut self, path: &Path) {
@@ -29,11 +48,18 @@ impl Scan {
             Child {
                 kind: "folder",
                 write: true,
+                existing: None,
             },
         );
     }
 
     pub(crate) fn file(&mut self, path: &Path, game: bool) {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u"))
+        {
+            self.discs.entry(path.to_owned()).or_default();
+        }
         // An unregistered system may have been viewed with other extensions.
         // Confirm existing games but don't invent new ones for arbitrary files.
         self.children.insert(
@@ -41,6 +67,7 @@ impl Scan {
             Child {
                 kind: "game",
                 write: game,
+                existing: None,
             },
         );
     }
@@ -70,10 +97,23 @@ impl Scan {
     }
 
     fn apply_changes(&mut self, db: &Connection, system: &str, importing: bool) -> Result<()> {
+        // Guard the whole observation, including a change to grouping or
+        // exclusions with no change to physical presence.
+        if !importing
+            && !db
+                .prepare_cached(
+                    "SELECT 1 FROM systems WHERE system=? AND generation=? AND revision=?
+             AND prepared_through IS NULL",
+                )?
+                .exists(params![system, self.generation, self.revision])?
+        {
+            return Ok(());
+        }
+        let before = db.total_changes();
         let mut missing = Vec::new();
         {
             let mut query = db.prepare_cached(
-                "SELECT path,kind,present FROM entries WHERE system=? AND path>=? ORDER BY path",
+                "SELECT path,kind,present,parent_id,entry_id FROM entries WHERE system=? AND path>=? ORDER BY path",
             )?;
             let mut rows = query.query(params![system, self.prefix])?;
             while let Some(row) = rows.next()? {
@@ -86,46 +126,166 @@ impl Scan {
                 let present: Option<bool> = row.get(2)?;
                 if let Some(child) = self.children.get_mut(path) {
                     if child.kind == kind {
-                        child.write = present != Some(true);
+                        child.existing = Some(row.get(4)?);
+                        child.write = present != Some(true)
+                            || (key.contains('/') && row.get::<_, Option<i64>>(3)?.is_none());
                         continue;
                     }
                 } else if !self.missing(path) {
                     continue;
                 }
                 if present != Some(false) {
-                    missing.push((key.to_owned(), kind.to_owned()));
+                    missing.push(row.get::<_, i64>(4)?);
                 }
             }
         }
-        let mut additions = self
-            .children
-            .iter()
-            .filter_map(|(path, child)| child.write.then_some((path.to_str()?, child.kind)))
-            .peekable();
-        if missing.is_empty() && additions.peek().is_none() {
-            return Ok(());
-        }
-        if !importing
-            && db.execute(
-                "UPDATE systems SET generation=generation+1 WHERE system=? AND generation=?
-             AND revision=? AND prepared_through IS NULL",
-                params![system, self.generation, self.revision],
-            )? == 0
-        {
-            return Ok(());
-        }
         // Clear stale kinds first: physical_path allows only one present kind.
-        let mut clear =
-            db.prepare_cached("UPDATE entries SET present=0 WHERE system=? AND path=? AND kind=?")?;
-        for (path, kind) in missing {
-            clear.execute(params![system, path, kind])?;
+        let mut clear = db.prepare_cached("UPDATE entries SET present=0 WHERE entry_id=?")?;
+        for id in missing {
+            clear.execute([id])?;
         }
-        let mut mark = db.prepare_cached(
-            "INSERT INTO entries(system,path,kind,present) VALUES (?,?,?,1)
-             ON CONFLICT(system,path,kind) DO UPDATE SET present=1",
+        self.mark_present(db, system)?;
+        self.directories(db, system)?;
+        self.playlists(db, system)?;
+        if !importing && db.total_changes() != before {
+            require_one(db.execute(
+                "UPDATE systems SET generation=generation+1 WHERE system=? AND generation=?
+                 AND revision=? AND prepared_through IS NULL",
+                params![system, self.generation, self.revision],
+            )?)?;
+        }
+        Ok(())
+    }
+
+    fn mark_present(&self, db: &Connection, system: &str) -> Result<()> {
+        // A caller can open a nested folder before visiting its parent.
+        // Its validated ancestors exist, but we haven't listed their contents.
+        let mut parents = HashMap::new();
+        let mut lookup = db.prepare_cached(
+            "SELECT entry_id FROM entries WHERE system=? AND path=? AND kind='folder'",
         )?;
-        for (path, kind) in additions {
-            mark.execute(params![system, path, kind])?;
+        let mut mark = db.prepare_cached(
+            "INSERT INTO entries(system,path,kind,present,parent_id) VALUES (?,?,?,1,?)
+             ON CONFLICT(system,path,kind) DO UPDATE SET present=1,parent_id=excluded.parent_id
+             WHERE present IS NOT 1 OR parent_id IS NOT excluded.parent_id",
+        )?;
+        let mut parent_id: Option<i64> = None;
+        let mut ancestor = PathBuf::new();
+        for component in Path::new(&self.prefix) {
+            ancestor.push(component);
+            let path = key(&ancestor)?;
+            db.prepare_cached("UPDATE entries SET present=0 WHERE system=? AND path=? AND kind='game' AND present=1")?
+                .execute([system,path])?;
+            mark.execute(params![system, path, "folder", parent_id])?;
+            parent_id = Some(lookup.query_row([system, path], |r| r.get(0))?);
+        }
+        // The reconciliation pass already looked up each identity. Avoid
+        // running both INSERT and UPDATE triggers for every curated game.
+        let mut insert = db.prepare_cached(
+            "INSERT INTO entries(system,path,kind,present,parent_id) VALUES(?,?,?,1,?)",
+        )?;
+        let mut update =
+            db.prepare_cached("UPDATE entries SET present=1,parent_id=? WHERE entry_id=?")?;
+        // The BTreeMap visits a parent before its children. Resolve its ID
+        // once per directory, not once per ROM.
+        for (path, child) in self.children.iter().filter(|(_, c)| c.write) {
+            let Some(path) = path.to_str() else { continue };
+            let parent = if let Some((dir, _)) = path.rsplit_once('/') {
+                let id = match parents.get(dir) {
+                    Some(&id) => id,
+                    None => {
+                        let id: i64 = lookup.query_row([system, dir], |r| r.get(0))?;
+                        parents.insert(dir, id);
+                        id
+                    }
+                };
+                Some(id)
+            } else {
+                None
+            };
+            if let Some(id) = child.existing {
+                require_one(update.execute(params![parent, id])?)?;
+            } else {
+                insert.execute(params![system, path, child.kind, parent])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn directories(&self, db: &Connection, system: &str) -> Result<()> {
+        if let Some(flatten) = self.flatten {
+            db.prepare_cached("UPDATE systems SET flatten=?1 WHERE system=?2 AND flatten<>?1")?
+                .execute(params![flatten, system])?;
+        }
+        let mut old = db.prepare_cached(
+            "SELECT path,excluded FROM directories WHERE system=? AND path>=? ORDER BY path",
+        )?;
+        let mut rows = old.query(params![system, self.prefix])?;
+        let mut forget = Vec::new();
+        while let Some(row) = rows.next()? {
+            let name = row.get_ref(0)?.as_str()?;
+            if !name.starts_with(&self.prefix) {
+                break;
+            }
+            let path = Path::new(name);
+            if self.missing(path)
+                || (row.get::<_, bool>(1)?
+                    && self.children.contains_key(path)
+                    && !self.excluded.contains(path))
+            {
+                forget.push(name.to_owned());
+            }
+        }
+        for path in forget {
+            db.prepare_cached("DELETE FROM directories WHERE system=? AND path=?")?
+                .execute([system, &path])?;
+        }
+        let mut record = db.prepare_cached(
+            "INSERT INTO directories VALUES(?,?,?)
+            ON CONFLICT(system,path) DO UPDATE SET excluded=excluded.excluded
+            WHERE directories.excluded<>excluded.excluded",
+        )?;
+        for path in self.listed.iter().chain(&self.excluded) {
+            if let Some(name) = path.to_str() {
+                record.execute(params![system, name, self.excluded.contains(path)])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn playlists(&self, db: &Connection, system: &str) -> Result<()> {
+        // Reconcile only observed playlists, not every disc in the library.
+        // The physical scan retires removed playlists via the presence trigger.
+        for (playlist, discs) in &self.discs {
+            let Some(path) = playlist.to_str() else {
+                continue;
+            };
+            let mut read = db.prepare_cached(
+                "SELECT j.playlist_id,j.disc_id,d.path FROM entries p
+                 JOIN playlist_discs j ON j.playlist_id=p.entry_id
+                 JOIN entries d ON d.entry_id=j.disc_id
+                 WHERE p.system=? AND p.path=? AND p.kind='game'",
+            )?;
+            let mut rows = read.query([system, path])?;
+            let mut forget = Vec::new();
+            while let Some(row) = rows.next()? {
+                if !discs.contains(Path::new(row.get_ref(2)?.as_str()?)) {
+                    forget.push((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
+                }
+            }
+            for pair in forget {
+                db.prepare_cached("DELETE FROM playlist_discs WHERE playlist_id=? AND disc_id=?")?
+                    .execute(pair)?;
+            }
+            for disc in discs {
+                db.prepare_cached(
+                    "INSERT INTO playlist_discs SELECT p.entry_id,d.entry_id
+                     FROM entries p JOIN entries d USING(system)
+                     WHERE p.system=? AND p.path=? AND p.kind='game' AND d.path=? AND d.kind='game'
+                     ON CONFLICT DO NOTHING",
+                )?
+                .execute([system, path, key(disc)?])?;
+            }
         }
         Ok(())
     }
@@ -200,7 +360,12 @@ impl Store {
             }
             // Keep at most the first two folder reads (e.g. system and
             // subfolder). Cap total paths too, including empty folders.
-            let cost = |scan: &Scan| scan.children.len() + scan.listed.len();
+            let cost = |scan: &Scan| {
+                scan.children.len()
+                    + scan.listed.len()
+                    + scan.excluded.len()
+                    + scan.discs.values().map(HashSet::len).sum::<usize>()
+            };
             if listing.scans.len() < 2
                 && listing.scans.iter().map(cost).sum::<usize>() + cost(&scan) <= 12 * 1024
             {
@@ -262,7 +427,71 @@ mod tests {
         let games = catalog.games(&["*"]).collect::<io::Result<Vec<_>>>()?;
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].name, "B");
+        assert!(store.db()?.query_row(
+            "SELECT s.flatten AND p.path='sub' AND m.hidden
+             FROM entries g JOIN entries p ON g.parent_id=p.entry_id
+             JOIN metadata m ON g.entry_id=m.entry_id JOIN systems s ON s.system=g.system
+             WHERE g.path='sub/A.gb'",
+            [],
+            |r| r.get::<_, bool>(0)
+        )?);
         assert_eq!(count()?, 2);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_and_playlist_observations_follow_complete_listings() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let set = home.join("ROMs/Test/Set");
+        fs::create_dir_all(&set)?;
+        fs::create_dir_all(home.join("ROMs/Test/Skip"))?;
+        fs::write(home.join("ROMs/Test/Skip/noload.txt"), [])?;
+        fs::create_dir(home.join("ES-DE"))?;
+        fs::create_dir(home.join("private"))?;
+        for file in ["1.chd", "2.chd"] {
+            fs::write(set.join(file), [])?;
+        }
+        fs::write(set.join("Both.m3u"), "1.chd\n2.chd\n")?;
+        let catalog =
+            Catalog::open_working(home.join("ROMs"), Default::default(), &home.join("private"))?;
+        let store = catalog.working.as_ref().unwrap();
+        let listings = || -> Result<usize> {
+            let games = catalog.all_games_report(&["m3u", "chd"])?;
+            assert_eq!(games.skipped_systems, 0);
+            catalog.checkpoint()?;
+            Ok(games.games.len())
+        };
+        let count = |sql| {
+            store
+                .db()
+                .unwrap()
+                .query_row(sql, [], |r| r.get::<_, i64>(0))
+        };
+        assert_eq!(listings()?, 1);
+        assert_eq!(count("SELECT count(*) FROM playlist_discs")?, 2);
+        assert_eq!(
+            count("SELECT count(*) FROM directories WHERE excluded=0")?,
+            2
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM directories WHERE excluded=1 AND path='Skip'")?,
+            1
+        );
+        let before = store.db()?.total_changes();
+        assert_eq!(listings()?, 1);
+        assert_eq!(store.db()?.total_changes(), before);
+        fs::write(set.join("Both.m3u"), "bad.chd\n")?;
+        assert_eq!(listings()?, 3);
+        assert_eq!(count("SELECT count(*) FROM playlist_discs")?, 0);
+        fs::remove_dir_all(set)?;
+        fs::write(home.join("ROMs/Test/Other.chd"), [])?;
+        assert_eq!(listings()?, 1);
+        assert_eq!(
+            count("SELECT count(*) FROM directories WHERE path='Set'")?,
+            0
+        );
         Ok(())
     }
 

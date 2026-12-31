@@ -1,6 +1,6 @@
 # SQLite browsing and ES-DE interchange
 
-**Design decision, not a storage migration.** Keep the [ES-DE layout](library.md#library-layout)
+**Portable layout unchanged.** Keep the [ES-DE layout](library.md#library-layout)
 as the portable library. No conversion wizard, second collection format,
 private favorites list or periodic full XML export. Someone can add ROMs,
 use an external scraper between sessions and return to ES-DE after a successful
@@ -8,13 +8,13 @@ flush. As with [today's writer](library.md#saving-library-changes), close
 Retroflux before editing the library elsewhere.
 
 The player still reads and patches XML directly. The opt-in **working catalog**
-now uses the [catalog schema](../schemas/es-de/catalog.sql) for real inventory,
+uses the [v2 schema](../schemas/es-de/catalog.sql) for inventory,
 gamelist projection and pending writes. It is separate from the earlier flat
 [storage sweep](library.md#contracts-and-verification).
 
-See the [schema review and target data model](catalog-schema.md) for what
-to keep from v1, how to separate activity, relationships and publication,
-and which indexes need measurement. The field table below describes the
+See the [database design](catalog-schema.md) for how v2 separates activity,
+metadata, relationships and publication. [Opening a v1 database](catalog-schema.md#upgrade-a-working-database)
+upgrades it transactionally unless recovery is needed first. The field table below describes the
 **ES-DE adapter**, not a required list of database columns.
 
 ## Target: virtual lists backed by SQLite
@@ -91,10 +91,10 @@ it cannot exclude other applications editing the portable files.
 Run `mise run library:catalog -- 10000 viewport` (games per system, two
 systems). The [experiment](../crates/retroflux-library/examples/catalog_bench/viewport.rs)
 uses a single immutable All Games revision. Time the current working import
-and sort, then save dense positions, identities and titles in the disposable
-database. Drop the full list. Reopen SQLite read-only, seek by integer primary
-key and join just that range to the working rows for favorite, plays and
-rating. Look up identity by system and relative path. Finally compare every
+and sort, then save only dense positions and integer entry IDs in the
+disposable database. Drop the full list. Reopen SQLite read-only, seek by
+integer primary key and join just that range to entries, metadata and activity
+for title, favorite, plays and rating. Look up identity by system and relative path. Finally compare every
 card and its position against an independent direct XML listing.
 
 Single release runs with warm OS cache, milliseconds. First view includes
@@ -106,19 +106,22 @@ thread delivery or full player startup.
 
 | Machine / games | DB reopen | First view | 256 one-row moves, total | Jump to end | Jump p95 | XML full list |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Brick / 2,000 | 28.123 | 1.815 | 4.754 | 1.147 | 0.786 | 78.285 |
-| Desktop / 20,000 | 0.245 | 0.070 | 0.162 | 0.057 | 0.046 | 43.528 |
-| Desktop / 100,000 | 0.356 | 0.080 | 0.171 | 0.086 | 0.062 | 245.609 |
+| Brick / 2,000 | 33.230 | 1.779 | 5.008 | 0.653 | 0.812 | 77.720 |
+| Desktop / 20,000 | 0.492 | 0.097 | 0.165 | 0.027 | 0.029 | 69.881 |
+| Desktop / 100,000 | 0.769 | 0.108 | 0.169 | 0.027 | 0.060 | 354.395 |
 
 Each run retained at most 48 cards between requests. The first screen plus
 256 steps needed 15 range queries and decoded 286 cards. Hits issued no SQL.
 The benchmark refills synchronously on a miss to measure the underlying work;
 the menu needs worker delivery before a miss, not a DB call in the draw loop.
 
-**Build cost matters.** On the Brick the working import and sort took 880 ms,
-then the order table added 296 ms and 128 KiB. At 100,000 games on desktop
-those costs were 669 ms, 90 ms and 6.24 MiB. This proves bounded reads, not
-cheap maintenance. The experiment still materializes all games at import and
+**Build cost matters.** On the Brick the v2 working import and sort took
+1,512 ms, then the order table added 186 ms and 56 KiB. At 100,000 games
+on desktop those costs were 2,530 ms, 148 ms and 2.32 MiB. The ID-only
+order is smaller than v1's title/path copy (128 KiB and 6.24 MiB), but
+fresh import is slower than the earlier v1 runs (880 and 669 ms). V2 writes
+additional relations and indexes. These are separate runs, not an isolated
+estimate of each change. This proves bounded reads, not cheap maintenance. The experiment still materializes all games at import and
 verification. Don't add this second pass to every launch or renumber an entire
 live library on edits. Before adoption, measure incremental maintenance,
 concurrent writes, live selection and frame times in both menus.
@@ -154,7 +157,7 @@ after a successful flush. Changed means reopening after editing GB XML and
 adding a ROM. Use `mise run library:catalog -- 10000 working` or replace
 `working` with `xml` for separate processes.
 
-Single release runs, warm OS cache, milliseconds. The Brick used its stock
+Historical **v1** release runs, warm OS cache, milliseconds. The Brick used its stock
 synchronous FAT microSD for everything. Before is the working catalog at
 `91aa2a0`. Each pair is **playable Shelf / complete listing**; changed
 includes GB only.
@@ -175,6 +178,19 @@ took 207 and 35 ms respectively (direct XML: 71 and 29 ms). After indexing,
 ten working edits plus flush and close took 274 + 373 ms on the Brick versus
 473 ms for direct XML including publication. Don't switch the player on the
 strength of first-page or local commit time alone.
+
+**V2 on the Brick.** A repeat with 1,000 games per system on the same
+synchronous card measured these times from open (ms):
+
+| Backend | Fresh root | Fresh GB | Fresh Shelf / full | Warm Shelf / full | Changed Shelf / GB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| XML | 6 | 26 | 47 / 69 | 42 / 64 | 43 / 44 |
+| Working v2 | 195 | 218 | 246 / 1,274 | 101 / 151 | 85 / 539 |
+
+Switching to GBA during import took 625 ms. Ten working edits took 218 ms
+plus 450 ms for publication and close, against 478 ms with direct XML.
+The [viewport timings](#how-fast-is-a-sqlite-only-viewport) don't include
+this work. Keep import and maintenance off the interactive path.
 
 ### Why warm browsing still costs more
 
@@ -198,18 +214,15 @@ the closed database by about a quarter. Investigate which reads actually
 need reconciliation before adding indexes. Keep physical visibility checks,
 removed-subtree handling and protection against incomplete or crossed scans.
 
-Two other queries merit separate index tests. On a sparse system the
-[metadata load](../crates/retroflux-library/src/metadata/projection.rs)
-examines inventory-only rows to find the few with XML or working values.
-A partial index on `entries(system)` with that exact predicate cut GBA
-metadata load from 1.75 ms to 0.01 ms in a separate desktop trial. During
-[acquisition](../crates/retroflux-library/src/edits/working/acquisition.rs),
-the pending-fill check can seek only by system: `revision` precedes `path`
-in the journal key. A partial index on `edits(system, path) WHERE operation='fill'`
-made the lookup use both keys in `EXPLAIN QUERY PLAN`. Neither experimental
-index is in the schema. Measure their write cost before adoption.
+V1 also had to scan inventory-only rows to find populated metadata and could
+seek only by system for pending fills. In v2, the [metadata load](../crates/retroflux-library/src/metadata/projection.rs)
+still starts at the system's entries. The [acquisition](../crates/retroflux-library/src/edits/working/acquisition.rs)
+fill check now seeks by entry ID using the partial `pending_fill` index.
 
 ## Sustained acquisition
+
+The measurements below are the v1 baseline. The commands exercise the
+current implementation.
 
 ```sh
 mise run metadata:catalog -- empty 1000 working
@@ -324,7 +337,7 @@ in that document. Local transactions change the working values, not those facts.
 | Missing | No entry | No browse result. Don't cascade-delete unresolved collection lines or pending work. |
 | Unknown or failed scan | Either | Not evidence of deletion. Retain the last complete snapshot; don't authorize access from stale rows. |
 
-In v1, `entries.present` is nullable (not yet observed), `in_xml` describes the last
+`entries.present` is nullable (not yet observed), `in_xml` describes the last
 accepted document, and `systems.xml_state` distinguishes unread from confirmed
 absence. An offline root, I/O error or malformed XML is **not** an empty list.
 Fence reads on a valid current system snapshot; skip affected systems with a
@@ -344,9 +357,8 @@ removing the physical game.
 
 ## XML to SQL contract
 
-This is the import and export boundary. SQL names in this section refer to
-v1. Keep the same portable behavior when [internal relations](catalog-schema.md#what-belongs-together)
-change.
+This is the import and export boundary. The [adapter](../crates/retroflux-library/src/metadata/projection.rs)
+maps these XML names to [internal relations](catalog-schema.md#what-belongs-together).
 
 Audited against ES-DE [0b2897d][pin], the [library oracle](library.md#contracts-and-verification)
 revision. `MetaData.cpp`, `GamelistFileParser.cpp`, `SystemData.cpp`, `FileData.cpp`,
@@ -382,10 +394,10 @@ runtime reads. Don't reject a whole library for an unknown field.
 ### Field coverage
 
 The [declarations and defaults][fields] give **17 shared fields, seven game-only
-and one folder-only** (24 game, 18 folder, excluding `path`). In v1 the column
-names match XML exactly. The table groups fields by meaning, not serialization order.
+and one folder-only** (24 game, 18 folder, excluding `path`). The table
+groups fields by meaning, not serialization order.
 
-| Scope | XML children / `entries` columns | Default | Interpretation |
+| Scope | XML children | Default | Interpretation |
 | --- | --- | --- | --- |
 | Both | `name`, `desc` | empty | Fallback title is derived; description may be multiline. |
 | Both | `rating` | `0` | Decimal 0–1 for display. Keep `0.80` as written. |
@@ -407,16 +419,13 @@ retain unmatched XML rather than reclassifying it. [Play metadata][play] can
 update folders, including an ES-DE linked cursor. Preserve those records even
 where Retroflux only authors the immediate non-root parent timestamp.
 
-V1 stores decoded field **text** in nullable columns. Missing/empty reads use
-the declared default; `NULL` means no override. Preserve observable spellings,
-including leading zeros, when introducing [typed values](catalog-schema.md#value-rules).
-Use the library's conversions, not SQLite's lossy numeric casts. Index candidate
-sets, then apply eligibility, order and limits. Recent candidates require a
-stored `playcount`, **not** a timestamp. Filter for a positive `u64` before
-limiting; `007` qualifies even with no `lastplayed` (sort as `0`), unlike
-`000` or malformed counts. Don't sort counts as strings or
-assume a title index solves substring search. Add derived search keys only with
-measured queries; never write them back as metadata.
+V2 stores non-default values in `metadata` and `activity`. Flags are checked
+integers and ratings are finite normalized numbers. Unsigned counters sort as
+eight-byte big-endian blobs. `spellings` retains exceptional literals (including
+malformed and zero-padded counters) for exact theme reads and edit validation.
+The adapter supplies defaults. A positive play count, **not** a timestamp,
+qualifies a game for Recent. `007` counts even without `lastplayed` (sort as
+`0`), unlike `000` or malformed counts. Check eligibility before limiting.
 
 The row isn't a lossless XML document. Read the first direct child for each
 field, even if empty. The Rust listing uses the last matching record per kind.
@@ -432,9 +441,9 @@ cross-kind path duplicates fail the strict XSD. Keep parser and verification lim
 
 ## Refresh and publish
 
-This is the target protocol. V1 implements the gamelist journal and publication
-steps, but still observes inventory during browsing and resolves collections
-and playlists from files.
+The working catalog implements the gamelist journal and publication steps.
+It still observes inventory and relationships during file-based browsing;
+moving reconciliation out of the read path is a separate step.
 
 Use a per-system transition guard in the shared writer. `generation` tracks
 changes of accepted base or publication state; `revision` tracks local edits.
@@ -526,7 +535,7 @@ portable handoff or rebuild after closing. Private job state is separate.
 
 ### Artwork across delayed publication
 
-Commit `pending_art` with the game's fill group (system, path, revision),
+Commit `pending_art` with the game's fill group (entry ID and revision),
 normalized description hash excluding activity, and bounded provider path.
 While `fill_revision > published_through`, don't discard the receipt against
 old XML and don't install art that would disqualify its own fill. Flush before
@@ -539,7 +548,7 @@ overwrite. An invalidated description cancels it. This is private recovery
 state, not a new media format.
 
 The working catalog keeps only completed keys in a connection-local temporary
-table. Delete matching durable receipts by system, path and fill revision
+table. Delete matching durable receipts by entry ID and fill revision
 with the next fill or publication, at 64 completions or on checkpoint. A
 rollback preserves the batch. Losing the temporary table leaves the original
 receipts in place; rechecking the files is safe. No transaction spans an
@@ -550,8 +559,10 @@ image write.
 - [Custom collections][lists] remain `ES-DE/collections/custom-*.cfg`, one
   `%ROMPATH%/system/path` per new line. Preserve accepted absolute paths under
   the ROM root and missing nominations on edits.
+  Cache names and nominations on successful reads. A failed cache write
+  rolls back without hiding a readable list; the next read tries again.
   Membership is separate from display order; favorites and recents come
-  from game metadata. M3U is one launch target, not a custom collection.
+  from activity. M3U is one launch target, not a custom collection.
 - [Media][media] remain ordinary files in the default `downloaded_media`
   layout (ES-DE also allows a configured root), resolved by system,
   subdirectory, stem and media kind. Never turn a missing XML entry into
@@ -560,7 +571,7 @@ image write.
   System definitions, capabilities and theme XML
   are [separate contracts](xml-contracts.md), not game columns.
 - Run `mise run xml:check` with `ESDE` set to a checkout containing the pin.
-  This checks vocabulary, defaults, scope and v1 SQL storage, not synchronization.
+  This checks vocabulary, defaults, scope and v2 SQL storage, not synchronization.
   Before adoption, compare the actual reader and writer with `library:oracle`,
   and rebuild from published files. Test mixed and empty systems, orphaned
   entries, missing roots, edits between sessions, hidden ancestors, interrupted scans,

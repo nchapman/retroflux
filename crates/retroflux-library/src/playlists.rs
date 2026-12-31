@@ -4,7 +4,7 @@ use crate::{Game, is_compressed, supported, text};
 
 // Only match exact names from this physical directory's eligible entries.
 // Never resolve a path supplied by a playlist or open a referenced image.
-pub fn group(siblings: &mut Vec<Game>) {
+pub fn group(siblings: &mut Vec<Game>, mut member: impl FnMut(&Game, &str)) {
     let playlists = siblings.iter().filter(|g| supported(&g.path, &["m3u"]));
     let mut covered = HashSet::new();
     let mut discs = None;
@@ -25,7 +25,10 @@ pub fn group(siblings: &mut Vec<Game>) {
             continue;
         };
         if let Some(members) = members(&text, discs) {
-            covered.extend(members.into_iter().map(str::to_owned));
+            for name in members {
+                member(playlist, name);
+                covered.insert(name.to_owned());
+            }
         }
     }
     if !covered.is_empty() {

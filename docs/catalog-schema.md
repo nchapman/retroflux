@@ -6,42 +6,44 @@ Design the tables around facts Retroflux needs to maintain, not the shape of a
 A new field or view shouldn't require an XML extension. A new XML spelling
 shouldn't require a database migration.
 
-This is the **target**, not a deployed migration. The player still uses the
-[direct reader and writer](library.md). The opt-in [v1 schema](../schemas/es-de/catalog.sql)
-is an inventory, metadata projection and publication journal. The
-[viewport experiment](library-catalog.md#how-fast-is-a-sqlite-only-viewport)
-adds one disposable order table, not a production schema.
+The [v2 schema](../schemas/es-de/catalog.sql) ships in the **opt-in working
+catalog**. The player still uses the [direct reader and writer](library.md).
+SQLite-only browsing is the target, not the current player behavior.
 
-## Review of v1
+## What changed in v2
 
-- **Keep the identity and recovery rules.** `(system, path, kind)` distinguishes
-  a stale folder record from a game now at that path. The partial unique index
-  permits only one present kind. Presence, XML membership and a pending edit
-  are independent. The journal and artwork receipts survive different events;
-  an image can still be pending after its text edit has been published.
-- **Don't use `present` as a browse index.** The [scanner](../crates/retroflux-library/src/edits/working/inventory.rs)
-  records observations of visited directories, not a complete, eligible tree.
-  There's no parent lookup, record of scan coverage, playlist grouping or
-  custom membership. The [folder reader](../crates/retroflux-library/src/discovery.rs)
-  still walks directories. Neither `favorites` nor `recent` proves visibility.
-- **Decouple metadata from the XML vocabulary.** The [projection](../crates/retroflux-library/src/metadata/projection.rs)
-  generates SQL identifiers from the XML field list. It loads all populated
-  records for a system and rewrites all fields even for one counter. The wide
-  row isn't inherently unnormalized: one description belongs to one entry.
-  The problems are coupling, unrelated writes and converting text to answer
-  questions such as “has this game been played?”
-- **Tighten two persisted invariants.** `edits.before_value` allows NULL but
-  [replay](../crates/retroflux-library/src/edits/working/journal.rs) requires text,
-  even for a default. The [runtime-created `binding`](../crates/retroflux-library/src/edits/working.rs)
-  allows multiple rows and NULL roots; open reads one row. Both states pass
-  SQLite integrity and foreign key checks. Require a non-null prior value and
-  one binding with non-null identities (fixed primary key, check presence at
-  open). Verify these in the [schema fixtures](../tools/library-oracle/test_catalog.py)
-  and recovery tests. Do not guess missing values during upgrade.
+- **Inventory and identity.** The [v1 fixture](../crates/retroflux-library/src/edits/working/migration/v1.sql)
+  used long path keys throughout. V2 uses local entry IDs for joins but keeps
+  the portable identity and the one-present-kind constraint. A stale folder
+  record cannot supply metadata to a game now at that path.
+- **Typed, sparse data.** The [adapter](../crates/retroflux-library/src/metadata/projection.rs)
+  maps XML names to columns explicitly. Metadata and activity are optional
+  one-to-one rows, not another copy of every ROM. A play or favorite edit
+  doesn't rewrite a description. Publishing a newly created or removed XML
+  record can also change its stored name.
+- **Relationships.** The [scanner](../crates/retroflux-library/src/edits/working/inventory.rs)
+  records parent IDs, directory observations, flattening and playlist grouping.
+  [Custom lists](../crates/retroflux-library/src/edits/working/memberships.rs)
+  separate nominations from resolved, visible games. A missing ROM in a
+  collection doesn't establish presence or gamelist membership.
+- **Integrity.** V1 allowed NULL prior values that journal replay couldn't
+  read, and multiple or incomplete library bindings. V2 requires a prior
+  value even for a default, enforces a singleton binding with non-null roots
+  and verifies it on open. Artwork receipts can outlive their published edits.
+
+**Limits:** observations still come from successful file reads. Enumerating
+custom lists records names; reading one reconciles its nominations. A playlist
+edge describes grouping under the observed listing's filters. Directory rows
+are not a certificate that all descendants or all filters were scanned. The
+[folder reader](../crates/retroflux-library/src/discovery.rs) still walks
+directories. Don't use these rows alone as visibility or launch authority.
+The [viewport experiment](library-catalog.md#how-fast-is-a-sqlite-only-viewport)
+adds one disposable position-to-ID map, not a production browse index.
 
 ## What belongs together
 
-These are logical relations, not final DDL. Keep small one-to-one facts
+These are logical relations. V2 keeps the gamelist cursor on `systems` and
+accepted membership on `entries`. Keep small one-to-one facts
 together when they are read and written together. Split large, sparse or
 independently updated data.
 
@@ -88,8 +90,8 @@ as with collections. Don't use a generic field/value store for live metadata.
 - Use checked 0/1 flags and a finite, bounded display rating. Keep an absent
   override distinct from a computed fallback. Never persist a display title
   as an authored name just because the UI needed a label.
-- Preserve the full unsigned counter domain. For example, use eight-byte
-  big-endian keys for numeric order if needed; SQLite signed integers don't
+- Preserve the full unsigned counter domain. V2 uses fixed eight-byte
+  big-endian blobs for numeric order; SQLite signed integers don't
   cover `u64`. Parse and add with checked library arithmetic. `007` counts as
   played; malformed input doesn't authorize an increment from zero.
 - Keep local timestamps and release dates independent of host time zones.
@@ -154,7 +156,23 @@ defaults and untouched spellings. Reject ambiguous targets. A fresh export
 can reconstruct known fields, not unknown source markup. A current-row dump
 cannot replace [prepare, sync, acknowledge and suffix replay](library-catalog.md#refresh-and-publish).
 
-## Before changing the on-disk version
+## Upgrade a working database
+
+[Migration](../crates/retroflux-library/src/edits/working/migration.rs) runs
+once on opening v1 under the private lock. It checks ownership and pending
+references, translates the old text projection, remaps edits and artwork
+receipts, validates journal chains and commits the new schema and version
+together. No XML rewrite or ROM crawl is needed. Allow space for both sets
+of tables during migration. Parent and directory observations populate on
+subsequent scans.
+
+**If v1 has a prepared publication, finish recovery with the v1 writer
+first.** The upgrade refuses to guess whether a staged replacement reached
+disk. An invalid binding, invalid pending work or migration error leaves
+the old version in place. Keep the private state; don't delete it to bypass
+an error. Older writers don't understand v2.
+
+### Rules for future versions
 
 Migrate under exclusive ownership. Verify binding and recover prepared output
 with the version that wrote it. Preserve pending edits, receipts and revision
@@ -164,6 +182,6 @@ an unknown version as a disposable cache. Rebuild derived indexes separately.
 Test old → new → flush → fresh import against the direct reader. Compare
 identity, order, visibility, activity, membership and retained extensions, not
 row IDs. Include mixed kinds, missing ROMs, malformed values, concurrent edits
-during export and interrupted upgrades. Move the field-coverage tests to the
-adapter so they check round trips, not equality of SQL and XML column names.
+during export and interrupted upgrades. Keep [field-coverage tests](../crates/retroflux-library/src/metadata/projection/tests.rs)
+at the adapter so they check round trips, not equality of SQL and XML column names.
 See the [full adoption gate](library-catalog.md#related-files-and-acceptance-gate).

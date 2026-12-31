@@ -9,8 +9,8 @@ const CLEANUP_BATCH: i64 = 64;
 
 pub(super) fn clear_installed(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute_batch(
-        "DELETE FROM pending_art WHERE (system,path,fill_revision)
-        IN (SELECT system,path,fill_revision FROM temp.installed);
+        "DELETE FROM pending_art WHERE (entry_id,fill_revision)
+        IN (SELECT entry_id,fill_revision FROM temp.installed);
         DELETE FROM temp.installed;",
     )?;
     Ok(())
@@ -33,8 +33,9 @@ impl Store {
         let mut db = self.db()?;
         let tx = db.transaction()?;
         tx.prepare_cached(
-            "INSERT OR IGNORE INTO temp.installed
-            SELECT system,path,fill_revision FROM pending_art WHERE system=? AND path=?",
+            "INSERT OR REPLACE INTO temp.installed(entry_id,fill_revision)
+            SELECT entry_id,fill_revision FROM pending_art JOIN entries USING(entry_id)
+            WHERE system=? AND path=? AND kind='game'",
         )?
         .execute([system, path])?;
         if tx.query_row("SELECT count(*) FROM temp.installed", [], |r| {
@@ -99,20 +100,22 @@ impl Store {
             let name = key(path)?;
             let pending = tx
                 .prepare_cached(
-                    "SELECT remote,description_hash,fill_revision<=published_through
-                FROM pending_art JOIN systems USING(system) WHERE system=? AND path=?",
+                    "SELECT remote,description_hash,fill_revision<=published_through,entry_id
+                    FROM pending_art JOIN entries USING(entry_id) JOIN systems USING(system)
+                    WHERE system=? AND path=? AND kind='game'",
                 )?
                 .query_row(params![id, name], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, Vec<u8>>(1)?,
                         r.get::<_, bool>(2)?,
+                        r.get::<_, i64>(3)?,
                     ))
                 })
                 .optional()?;
             let mut need = MetadataNeed::Present;
             let current = projection::get(&tx, id, name, false)?;
-            if let Some((remote, hash, ready)) = pending {
+            if let Some((remote, hash, ready, entry_id)) = pending {
                 if !ready {
                     needs.push(need);
                     continue;
@@ -127,14 +130,18 @@ impl Store {
                     needs.push(MetadataNeed::Artwork(remote));
                     continue;
                 }
-                tx.execute(
-                    "DELETE FROM pending_art WHERE system=? AND path=?",
-                    params![id, name],
-                )?;
+                tx.execute("DELETE FROM pending_art WHERE entry_id=?", [entry_id])?;
             }
-            if available && probe.eligible() && !current.curated_for(path)
-                && !tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM edits WHERE system=? AND path=? AND operation='fill')")?
-                    .query_row(params![id,name],|r|r.get::<_,bool>(0))? {
+            if available
+                && probe.eligible()
+                && !current.curated_for(path)
+                && !tx
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM edits JOIN entries USING(system,entry_id)
+                        WHERE system=? AND path=? AND kind='game' AND operation='fill')",
+                    )?
+                    .query_row(params![id, name], |r| r.get::<_, bool>(0))?
+            {
                 need = MetadataNeed::Identify;
             }
             needs.push(need);
@@ -195,8 +202,11 @@ impl Store {
         for (game, edit, remote) in edits {
             let metadata = journal::append(&tx, id, revision, &edit, true)?;
             if let Some(remote) = remote {
-                tx.execute("INSERT INTO pending_art(system,path,fill_revision,description_hash,remote) VALUES(?,?,?,?,?)",
-                    params![id,key(edit.path)?,revision,metadata.description_hash().as_bytes(),remote])?;
+                let entry_id = journal::entry_id(&tx, id, key(edit.path)?, false)?;
+                tx.execute(
+                    "INSERT INTO pending_art(entry_id,fill_revision,description_hash,remote) VALUES(?,?,?,?)",
+                    params![entry_id, revision, metadata.description_hash().as_bytes(), remote],
+                )?;
             }
             saved.push(Game::with_metadata(
                 game.path.clone(),

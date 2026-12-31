@@ -201,6 +201,9 @@ impl Catalog {
             #[cfg(feature = "sqlite-catalog")]
             if let Some(scan) = &mut scan {
                 scan.listed(dir.strip_prefix(&system.root).unwrap());
+                if dir == system.root {
+                    scan.set_flatten(flatten);
+                }
             }
             for item in fs::read_dir(dir)? {
                 let item = item?;
@@ -232,17 +235,25 @@ impl Catalog {
                 }
                 if kind.is_file() {
                     siblings.push(Game::with_metadata(path, system.clone(), metadata));
-                } else if !disabled(&path) {
-                    if flatten {
-                        pending.push(path);
-                    } else {
-                        let mut child = Folder::with_metadata(path, system.clone(), metadata);
-                        child.linked_game = folder_link(&child, &list, &filter).map(Box::new);
-                        folders.push(child);
+                } else if disabled(&path) {
+                    #[cfg(feature = "sqlite-catalog")]
+                    if let Some(scan) = &mut scan {
+                        scan.exclude(relative);
                     }
+                } else if flatten {
+                    pending.push(path);
+                } else {
+                    let mut child = Folder::with_metadata(path, system.clone(), metadata);
+                    child.linked_game = folder_link(&child, &list, &filter).map(Box::new);
+                    folders.push(child);
                 }
             }
-            playlists::group(&mut siblings);
+            playlists::group(&mut siblings, |_playlist, _disc| {
+                #[cfg(feature = "sqlite-catalog")]
+                if let Some(scan) = &mut scan {
+                    scan.disc(_playlist.path.strip_prefix(&system.root).unwrap(), _disc);
+                }
+            });
             games.append(&mut siblings);
         }
         #[cfg(feature = "sqlite-catalog")]

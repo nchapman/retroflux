@@ -6,46 +6,43 @@ use rusqlite::{Connection, OpenFlags, params};
 const SCREEN: usize = 16;
 
 // The importer supplies actual browser order, including Unicode sort titles,
-// path ties, hidden ancestors and playlist grouping. Only store the order and
-// card title here; activity and rating come from the real working rows.
+// path ties, hidden ancestors and playlist grouping. The disposable order
+// stores only IDs. Fetch card data from the actual normalized tables.
 fn index(db: &mut Connection, games: &[Game]) -> rusqlite::Result<()> {
     db.execute_batch("PRAGMA synchronous=EXTRA; PRAGMA cache_size=-768;")?;
     let tx = db.transaction()?;
     tx.execute_batch(
         "CREATE TABLE all_games (
-             position INTEGER PRIMARY KEY, system TEXT NOT NULL, path TEXT NOT NULL,
-             title TEXT NOT NULL, UNIQUE(system,path)
+             position INTEGER PRIMARY KEY, entry_id INTEGER NOT NULL UNIQUE REFERENCES entries
          ) STRICT;",
     )?;
     {
-        let mut add = tx.prepare("INSERT INTO all_games VALUES(?,?,?,?)")?;
+        let mut add = tx.prepare(
+            "INSERT INTO all_games VALUES(?,(SELECT entry_id FROM entries
+            WHERE system=? AND path=? AND kind='game' AND present=1))",
+        )?;
         for (i, game) in games.iter().enumerate() {
             let path = game.path.strip_prefix(&game.system.root).unwrap();
-            add.execute(params![
-                i as i64,
-                game.system.id,
-                path.to_str().unwrap(),
-                game.name
-            ])?;
+            add.execute(params![i as i64, game.system.id, path.to_str().unwrap()])?;
         }
     }
     tx.commit()
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 struct Card {
     system: String,
     path: String,
     title: String,
     favorite: bool,
-    plays: String,
-    rating: String,
+    plays: u64,
+    rating: f32,
 }
 
-const RANGE: &str = "SELECT a.system,a.path,a.title,e.favorite IS 'true',
-        coalesce(e.playcount,'0'),coalesce(e.rating,'0')
-    FROM all_games a JOIN entries e
-    ON e.system=a.system AND e.path=a.path AND e.kind='game'
+const RANGE: &str = "SELECT e.system,e.path,m.title,t.favorite IS 1,
+        coalesce(t.plays,zeroblob(8)),coalesce(m.rating,0)
+    FROM all_games a JOIN entries e USING(entry_id)
+    LEFT JOIN metadata m USING(entry_id) LEFT JOIN activity t USING(entry_id)
     WHERE a.position>=? AND a.position<? ORDER BY a.position";
 
 struct Window {
@@ -95,12 +92,19 @@ impl Window {
             let mut query = db.prepare_cached(RANGE)?;
             let mut cards = query
                 .query_map(params![from as i64, to as i64], |row| {
+                    let path: String = row.get(1)?;
+                    let title = row.get::<_, Option<String>>(2)?.unwrap_or_else(|| {
+                        retroflux_library::content_stem(Path::new(&path))
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    });
                     Ok(Card {
                         system: row.get(0)?,
-                        path: row.get(1)?,
-                        title: row.get(2)?,
+                        path,
+                        title,
                         favorite: row.get(3)?,
-                        plays: row.get(4)?,
+                        plays: u64::from_be_bytes(row.get(4)?),
                         rating: row.get(5)?,
                     })
                 })?
@@ -123,7 +127,8 @@ impl Window {
 
 fn position(db: &Connection, card: &Card) -> rusqlite::Result<usize> {
     db.query_row(
-        "SELECT position FROM all_games WHERE system=? AND path=?",
+        "SELECT position FROM entries JOIN all_games USING(entry_id)
+         WHERE system=? AND path=? AND kind='game'",
         params![card.system, card.path],
         |r| Ok(r.get::<_, u32>(0)? as usize),
     )
@@ -146,8 +151,8 @@ fn verify(db: &Connection, oracle: &Catalog) -> io::Result<()> {
             assert_eq!(game.path, game.system.root.join(&card.path));
             assert_eq!(game.name, card.title);
             assert_eq!(game.is_favorite(), card.favorite);
-            assert_eq!(game.metadata.get("playcount"), Some(card.plays.as_str()));
-            assert_eq!(game.metadata.get("rating"), Some(card.rating.as_str()));
+            assert_eq!(game.play_count(), card.plays);
+            assert_eq!(game.metadata.rating(), card.rating);
         }
     }
     Ok(())
@@ -259,9 +264,10 @@ mod tests {
         db.execute_batch(
             "INSERT INTO systems(system) VALUES('gb');
             WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<9999)
-            INSERT INTO all_games SELECT i,'gb',i||'.gb','Duplicate' FROM seq;
-            INSERT INTO entries(system,path,kind) SELECT system,path,'game' FROM all_games;
-            UPDATE entries SET favorite='true' WHERE path='9999.gb';",
+            INSERT INTO entries(entry_id,system,path,kind) SELECT i+1,'gb',i||'.gb','game' FROM seq;
+            INSERT INTO all_games SELECT entry_id-1,entry_id FROM entries;
+            INSERT INTO metadata(entry_id,title) SELECT entry_id,'Duplicate' FROM entries;
+            INSERT INTO activity(entry_id,favorite) VALUES(10000,1);",
         )?;
         let mut view = Window::open(&db)?;
         assert_eq!(view.show(&db, 0)?.len(), SCREEN);

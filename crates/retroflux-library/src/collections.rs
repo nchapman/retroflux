@@ -109,6 +109,10 @@ impl Catalog {
                 }
             }
         }
+        #[cfg(feature = "sqlite-catalog")]
+        if let Some(store) = &self.working {
+            store.observe_collections(self, &lists)?;
+        }
         lists.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(lists)
     }
@@ -150,6 +154,11 @@ impl Catalog {
                     .map(Path::to_owned)
             })
             .collect::<Vec<_>>();
+        #[cfg(feature = "sqlite-catalog")]
+        if let Some(store) = &self.working {
+            // The actual file name, not a caller-supplied display label.
+            store.observe_members(self, collection_name(&list.path).unwrap(), &paths)?;
+        }
         let mut result = self.resolve_report(&paths, extensions, false)?;
         result
             .games

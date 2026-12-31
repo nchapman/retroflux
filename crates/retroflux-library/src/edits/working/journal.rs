@@ -75,6 +75,34 @@ fn apply(folder: bool, field: &str, op: &str, before: &str, value: &str) -> Resu
     Ok(value.to_owned())
 }
 
+pub(super) fn entry_id(db: &Connection, system: &str, path: &str, folder: bool) -> Result<i64> {
+    let kind = if folder { "folder" } else { "game" };
+    Ok(db
+        .prepare_cached("SELECT entry_id FROM entries WHERE system=? AND path=? AND kind=?")?
+        .query_row([system, path, kind], |row| row.get(0))?)
+}
+
+pub(super) fn is_activity(name: &str) -> bool {
+    matches!(name, "favorite" | "playcount" | "playtime" | "lastplayed")
+}
+
+pub(super) fn apply_fields(
+    db: &Connection,
+    system: &str,
+    path: &str,
+    folder: bool,
+    base: &Metadata,
+    fields: &[(&str, String)],
+) -> Result<Metadata> {
+    let updated = projection::with_fields(base, fields)?;
+    if fields.iter().all(|(name, _)| is_activity(name)) {
+        projection::put_activity(db, system, path, folder, &updated)?;
+    } else {
+        projection::put(db, system, path, folder, &updated)?;
+    }
+    Ok(updated)
+}
+
 pub(super) fn append(
     db: &Connection,
     system: &str,
@@ -93,7 +121,6 @@ pub(super) fn append(
     #[cfg(not(windows))]
     let path = checked_path(edit.path)?;
     let folder = edit.folder;
-    let kind = if folder { "folder" } else { "game" };
     let base = projection::get(db, system, path, folder)?;
     let op = if fill { "fill" } else { "set" };
     let mut operations = edit
@@ -117,18 +144,17 @@ pub(super) fn append(
         let before = base.get(name).ok_or("invalid journal field")?;
         fields.push((name, apply(folder, name, op, before, value)?));
     }
-    let updated = projection::with_fields(&base, &fields)?;
-    projection::put(db, system, path, folder, &updated)?;
+    let updated = apply_fields(db, system, path, folder, &base, &fields)?;
+    let entry_id = entry_id(db, system, path, folder)?;
     let mut insert = db.prepare_cached(
-        "INSERT INTO edits(system,revision,path,kind,field,operation,before_value,value)
-         VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO edits(system,revision,entry_id,field,operation,before_value,value)
+         VALUES (?,?,?,?,?,?,?)",
     )?;
     for (name, op, value) in operations {
         insert.execute(params![
             system,
             revision,
-            path,
-            kind,
+            entry_id,
             name,
             op,
             base.get(name),
@@ -153,18 +179,20 @@ pub(super) fn rebase(db: &Connection, system: &str) -> Result<()> {
 fn fold(db: &Connection, system: &str, through: i64, rebase: bool) -> Result<Vec<Patch>> {
     let mut read = db.prepare(
         "WITH pending AS MATERIALIZED (
-            SELECT path,kind,field,revision,operation,before_value,value FROM edits
+            SELECT path,kind,field,revision,operation,before_value,value,entry_id
+            FROM edits JOIN entries USING(system,entry_id)
             WHERE system=? AND revision<=?
          ) SELECT * FROM pending ORDER BY path,kind,field,revision",
     )?;
     let mut repair = db.prepare_cached(
         "UPDATE edits SET before_value=?,value=?
-         WHERE system=? AND revision=? AND path=? AND kind=? AND field=?",
+         WHERE system=? AND revision=? AND entry_id=? AND field=?",
     )?;
     let mut rows = read.query(params![system, through])?;
     let mut row = rows.next()?;
     let mut patches = Vec::new();
     while let Some(first) = row {
+        let entry_id: i64 = first.get(7)?;
         let path: String = first.get(0)?;
         checked_path(Path::new(&path))?;
         let kind: String = first.get(1)?;
@@ -178,7 +206,7 @@ fn fold(db: &Connection, system: &str, through: i64, rebase: bool) -> Result<Vec
             .transpose()?;
         let mut fields = Vec::new();
         while let Some(start) = row {
-            if start.get_ref(0)?.as_str()? != path || start.get_ref(1)?.as_str()? != kind {
+            if start.get::<_, i64>(7)? != entry_id {
                 break;
             }
             let field = projection::field_name(start.get_ref(2)?.as_str()?, folder)?;
@@ -190,10 +218,7 @@ fn fold(db: &Connection, system: &str, through: i64, rebase: bool) -> Result<Vec
             let mut original = initial.clone();
             let mut current = external.to_owned();
             while let Some(item) = row {
-                if item.get_ref(0)?.as_str()? != path
-                    || item.get_ref(1)?.as_str()? != kind
-                    || item.get_ref(2)?.as_str()? != field
-                {
+                if item.get::<_, i64>(7)? != entry_id || item.get_ref(2)?.as_str()? != field {
                     break;
                 }
                 let revision: i64 = item.get(3)?;
@@ -215,7 +240,7 @@ fn fold(db: &Connection, system: &str, through: i64, rebase: bool) -> Result<Vec
                     let next = apply(folder, field, op, &current, operand)?;
                     if current != before || operand != value {
                         let count = repair.execute(params![
-                            current, operand, system, revision, path, kind, field
+                            current, operand, system, revision, entry_id, field
                         ])?;
                         if count != 1 {
                             return Err("missing journal operation".into());
@@ -231,8 +256,7 @@ fn fold(db: &Connection, system: &str, through: i64, rebase: bool) -> Result<Vec
             fields.push((field, if rebase { current } else { original }));
         }
         if let Some(base) = fresh {
-            let updated = projection::with_fields(&base, &fields)?;
-            projection::put(db, system, &path, folder, &updated)?;
+            apply_fields(db, system, &path, folder, &base, &fields)?;
         } else {
             patches.push(Patch {
                 path: path.into(),
@@ -267,13 +291,16 @@ mod tests {
         }
     }
 
+    fn set_base(db: &Connection, fields: &[(&str, String)]) -> Result<()> {
+        let base = projection::with_fields(&Metadata::empty(false), fields)?;
+        projection::put(db, "gb", "A.gb", false, &base)?;
+        Ok(())
+    }
+
     #[test]
     fn prefix_is_independent_of_the_working_row() -> Result<()> {
         let db = database()?;
-        db.execute(
-            "INSERT INTO entries(system,path,kind,playcount) VALUES ('gb','A.gb','game','007')",
-            [],
-        )?;
+        set_base(&db, &[("playcount", "007".into())])?;
         append(&db, "gb", 1, &activity(LATE, "playcount", 1), false)?;
         append(&db, "gb", 2, &activity(EARLY, "playtime", 5), false)?;
         append(&db, "gb", 3, &activity(LATE, "playcount", 1), false)?;
@@ -302,9 +329,13 @@ mod tests {
         for revision in 1..=2 {
             append(&db, "gb", revision, &activity(EARLY, "playcount", 1), false)?;
         }
-        db.execute(
-            "UPDATE entries SET playcount='010',lastplayed=?,name='External'",
-            [LATE],
+        set_base(
+            &db,
+            &[
+                ("playcount", "010".into()),
+                ("lastplayed", LATE.into()),
+                ("name", "External".into()),
+            ],
         )?;
         rebase(&db, "gb")?;
         let game = projection::get(&db, "gb", "A.gb", false)?;
@@ -338,7 +369,7 @@ mod tests {
             };
             append(&db, "gb", revision, &edit, false)?;
         }
-        db.execute("UPDATE entries SET favorite='true'", [])?;
+        set_base(&db, &[("favorite", "true".into())])?;
         let tx = db.unchecked_transaction()?;
         assert!(rebase(&tx, "gb").is_err());
         tx.rollback()?;

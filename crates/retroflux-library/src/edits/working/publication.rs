@@ -5,6 +5,7 @@ use std::io::BufReader;
 
 #[derive(Default)]
 struct Snapshot {
+    unread: bool,
     generation: i64,
     revision: i64,
     published: i64,
@@ -132,11 +133,12 @@ fn snapshot(db: &Connection, id: &str) -> Result<Option<Snapshot>> {
     Ok(db
         .query_row(
             "SELECT generation,revision,published_through,xml_size,xml_mtime_ns,xml_hash,
-            prepared_through,prepared_hash FROM systems WHERE system=?",
+            prepared_through,prepared_hash,xml_state='unread' FROM systems WHERE system=?",
             [id],
             |r| {
                 let modified = r.get(4)?;
                 Ok(Snapshot {
+                    unread: r.get(8)?,
                     generation: r.get(0)?,
                     revision: r.get(1)?,
                     published: r.get(2)?,
@@ -192,7 +194,10 @@ impl Store {
         let old = snapshot(&*self.db()?, id)?;
         let (path, meta) = catalog.list_metadata(&Path::new("gamelists").join(id))?;
         let stamp = meta.as_ref().map(Stamp::read);
+        // A nomination can create a system before its first gamelist read.
+        // No stamp is not confirmed absence for an unread system.
         if let Some(prior) = &old
+            && !prior.unread
             && mode != Refresh::Force
             && prior.revision == prior.published
             && prior.stamp == stamp
@@ -249,7 +254,7 @@ impl Store {
             let mut edits = patch_edits(&patches);
             for edit in &mut edits {
                 if superseded.contains(edit.path) {
-                    edit.fields.retain(|(field, _)| is_activity(field));
+                    edit.fields.retain(|(field, _)| journal::is_activity(field));
                 }
             }
             edits.retain(|e| !e.fields.is_empty());
@@ -300,7 +305,7 @@ impl Store {
             retire(&tx, id, through)?;
         } else if through < prior.revision {
             let mut targets = tx.prepare(
-                "SELECT DISTINCT path,kind FROM edits JOIN entries USING(system,path,kind)
+                "SELECT DISTINCT path,kind FROM edits JOIN entries USING(system,entry_id)
                 WHERE system=? AND in_xml=1",
             )?;
             let mut rows = targets.query([id])?;
@@ -314,14 +319,12 @@ impl Store {
                 }
             }
             for path in superseded {
+                let entry_id = journal::entry_id(&tx, id, key(&path)?, false)?;
                 tx.execute(
-                    "DELETE FROM edits WHERE system=? AND path=? AND operation='fill'",
-                    params![id, key(&path)?],
+                    "DELETE FROM edits WHERE system=? AND entry_id=? AND operation='fill'",
+                    params![id, entry_id],
                 )?;
-                tx.execute(
-                    "DELETE FROM pending_art WHERE system=? AND path=?",
-                    params![id, key(&path)?],
-                )?;
+                tx.execute("DELETE FROM pending_art WHERE entry_id=?", [entry_id])?;
             }
         }
         projection::replace(&tx, id, &list)?;
@@ -466,22 +469,31 @@ impl Store {
         for edit in edits {
             let found = changes.get(edit.path, edit.folder);
             let path = key(edit.path)?;
-            projection::put(
-                &tx,
-                id,
-                path,
-                edit.folder,
-                found.unwrap_or(&Metadata::empty(edit.folder)),
-            )?;
-            require_one(tx.execute(
-                "UPDATE entries SET in_xml=? WHERE system=? AND path=? AND kind=?",
-                params![
-                    found.is_some(),
-                    id,
-                    path,
-                    if edit.folder { "folder" } else { "game" }
-                ],
-            )?)?;
+            let kind = if edit.folder { "folder" } else { "game" };
+            let (entry_id, in_xml): (i64, bool) = tx
+                .prepare_cached(
+                    "SELECT entry_id,in_xml FROM entries WHERE system=? AND path=? AND kind=?",
+                )?
+                .query_row([id, path, kind], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            // Adding or removing a record can also add or remove its default name.
+            let membership_changed = in_xml != found.is_some();
+            if membership_changed {
+                require_one(tx.execute(
+                    "UPDATE entries SET in_xml=? WHERE entry_id=?",
+                    params![found.is_some(), entry_id],
+                )?)?;
+            }
+            let empty = Metadata::empty(edit.folder);
+            let verified = found.unwrap_or(&empty);
+            let activity_only = edit
+                .fields
+                .iter()
+                .all(|(name, _)| journal::is_activity(name));
+            if activity_only && !membership_changed {
+                projection::put_activity(&tx, id, path, edit.folder, verified)?;
+            } else {
+                projection::put(&tx, id, path, edit.folder, verified)?;
+            }
         }
         replay(&tx, id)?;
         tx.commit()?;
@@ -494,14 +506,9 @@ fn replay(db: &Connection, id: &str) -> Result<()> {
     for patch in journal::reduce(db, id, i64::MAX)? {
         let path = key(&patch.path)?;
         let base = projection::get(db, id, path, patch.folder)?;
-        let updated = projection::with_fields(&base, &patch.fields)?;
-        projection::put(db, id, path, patch.folder, &updated)?;
+        journal::apply_fields(db, id, path, patch.folder, &base, &patch.fields)?;
     }
     Ok(())
-}
-
-fn is_activity(name: &str) -> bool {
-    matches!(name, "favorite" | "playcount" | "playtime" | "lastplayed")
 }
 
 fn patch_edits(patches: &[journal::Patch]) -> Vec<Edit<'_>> {

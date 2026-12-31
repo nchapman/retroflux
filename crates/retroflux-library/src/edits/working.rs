@@ -10,6 +10,8 @@ use std::sync::MutexGuard;
 mod acquisition;
 mod inventory;
 mod journal;
+mod memberships;
+mod migration;
 mod publication;
 #[cfg(test)]
 mod tests;
@@ -186,33 +188,16 @@ impl Store {
         if fresh && mode == "wal" {
             crate::acquisition_stats::trace_wal(&mut db)?;
         }
+        migration::open(&mut db, fresh, &roots)?;
         if fresh {
-            let tx = db.transaction()?;
-            tx.execute_batch(include_str!("../../../../schemas/es-de/catalog.sql"))?;
-            tx.execute_batch("CREATE TABLE binding(roms BLOB, data BLOB, state BLOB) STRICT; PRAGMA user_version=1;")?;
-            tx.execute(
-                "INSERT INTO binding VALUES(?,?,?)",
-                params![roots[0], roots[1], roots[2]],
-            )?;
-            tx.commit()?;
             lock.set_len(1)?;
             lock.sync_all()?;
             fs::File::open(&state)?.sync_all()?;
         }
-        if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? != 1
-            || !db.query_row(
-                "SELECT roms=? AND data=? AND state=? FROM binding",
-                params![roots[0], roots[1], roots[2]],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
-            return Err(invalid("working catalog version or library identity mismatch").into());
-        }
         // Only completion keys are ephemeral. A crash leaves the original
         // receipt intact and the ordinary media check finds the synced file.
         db.execute_batch(
-            "CREATE TEMP TABLE installed(system TEXT, path TEXT, fill_revision INTEGER,
-            PRIMARY KEY(system,path,fill_revision)) WITHOUT ROWID;",
+            "CREATE TEMP TABLE installed(entry_id INTEGER PRIMARY KEY, fill_revision INTEGER NOT NULL);",
         )?;
         Ok(Self {
             connection: Mutex::new(db),

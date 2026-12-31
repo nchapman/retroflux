@@ -225,7 +225,8 @@ fn rollback_journal_reopens_after_failed_transaction() -> Result<()> {
     let game = first(&catalog)?;
     catalog.set_favorite(&game, true)?;
     catalog.working.as_ref().unwrap().db()?.execute_batch(
-        "CREATE TEMP TRIGGER full_disk BEFORE INSERT ON edits WHEN new.kind='folder'
+        "CREATE TEMP TRIGGER full_disk BEFORE INSERT ON edits
+        WHEN (SELECT kind FROM entries WHERE entry_id=new.entry_id)='folder'
         BEGIN SELECT RAISE(ABORT,'write failed'); END",
     )?;
     assert!(catalog.record_play(&game, SystemTime::now()).is_err());
@@ -376,6 +377,39 @@ fn recovery_retries_when_a_new_activity_crosses_the_file_read() -> Result<()> {
     append_during(&catalog, &game, true)?;
     catalog.flush_working()?;
     assert_eq!(first(&catalog)?.play_count(), 2);
+    Ok(())
+}
+
+#[test]
+fn activity_and_publication_leave_authored_metadata_untouched() -> Result<()> {
+    let dir = fixture()?;
+    let home = dir.path();
+    fs::create_dir_all(home.join(LIST).parent().unwrap())?;
+    fs::write(
+        home.join(LIST),
+        "<gameList><folder><path>./sub</path><name>Folder</name></folder>
+        <game><path>./sub/A.gb</path><name>Curated</name><desc>Keep</desc></game></gameList>",
+    )?;
+    let catalog = open(home)?;
+    let game = first(&catalog)?;
+    catalog.checkpoint()?;
+    catalog.working.as_ref().unwrap().db()?.execute_batch(
+        "CREATE TEMP TRIGGER reject_insert BEFORE INSERT ON metadata
+        BEGIN SELECT RAISE(ABORT,'unexpected metadata insert'); END;
+        CREATE TEMP TRIGGER reject_update BEFORE UPDATE ON metadata
+        BEGIN SELECT RAISE(ABORT,'unexpected metadata update'); END;
+        CREATE TEMP TRIGGER reject_delete BEFORE DELETE ON metadata
+        BEGIN SELECT RAISE(ABORT,'unexpected metadata delete'); END;",
+    )?;
+    catalog.set_favorite(&game, true)?;
+    catalog.record_play(&game, SystemTime::now())?;
+    append_during(&catalog, &game, false)?;
+    catalog.flush_working()?;
+    let updated = first(&catalog)?;
+    assert_eq!(updated.name, "Curated");
+    assert!(updated.is_favorite());
+    assert_eq!(updated.play_count(), 2);
+    assert!(fs::read_to_string(home.join(LIST))?.contains("<desc>Keep</desc>"));
     Ok(())
 }
 
@@ -589,7 +623,7 @@ fn forced_refresh_can_supersede_an_unindexable_clean_snapshot() -> Result<()> {
     assert_eq!(first(&catalog)?.name, "Old");
     let store = catalog.working.as_ref().unwrap();
     store.db()?.execute_batch(
-        "CREATE TEMP TRIGGER reject_old BEFORE INSERT ON entries WHEN new.name='Old'
+        "CREATE TEMP TRIGGER reject_old BEFORE INSERT ON metadata WHEN new.title='Old'
         BEGIN SELECT RAISE(ABORT,'stale row'); END",
     )?;
     assert!(catalog.checkpoint().is_err());
