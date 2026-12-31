@@ -8,6 +8,11 @@ publish.workspace = true
 [dependencies]
 retroflux-library.workspace = true
 blake3.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Keep the ring-backed Rustls build for Android and cross-compiled handhelds.
+ureq = { version = "~3.5.2", default-features = false, features = ["rustls"] }
 image-webp.workspace = true
 png.workspace = true
 tempfile.workspace = true

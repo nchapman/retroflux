@@ -1,7 +1,7 @@
 //! One ordered writer per session. A game can start and finish before the
 //! browser polls even once; neither update may depend on the UI running.
 use super::*;
-use retroflux_library::Committed;
+use retroflux_library::{Committed, Enrichment};
 use std::collections::VecDeque;
 use std::io::Write;
 use std::time::Duration;
@@ -13,27 +13,35 @@ pub(super) fn failure(action: Action) -> Notice {
     }
 }
 
+pub(super) enum Edit {
+    Activity(Action),
+    Metadata(Box<Enrichment>),
+}
+
 pub(super) struct Completion {
     pub path: PathBuf,
-    pub action: Action,
-    pub result: io::Result<Committed>,
+    pub action: Option<Action>,
+    pub result: io::Result<Option<Committed>>,
 }
 
 pub(super) struct Saves {
-    send: Option<mpsc::Sender<(Game, Action)>>,
-    pending: VecDeque<(PathBuf, String, Action)>,
-    results: Receiver<io::Result<Committed>>,
+    send: Option<mpsc::Sender<(Game, Edit)>>,
+    pending: VecDeque<(PathBuf, String, Option<Action>)>,
+    results: Receiver<io::Result<Option<Committed>>>,
 }
 
 impl Saves {
     pub fn new(catalog: Catalog) -> io::Result<Self> {
-        let (send, jobs) = mpsc::channel::<(Game, Action)>();
+        let (send, jobs) = mpsc::channel::<(Game, Edit)>();
         let (done, results) = mpsc::channel();
         thread::Builder::new()
             .name("retroflux-library".into())
             .spawn(move || {
-                for (game, action) in jobs {
-                    let result = catalog.commit(&game, action);
+                for (game, edit) in jobs {
+                    let result = match edit {
+                        Edit::Activity(action) => catalog.commit(&game, action).map(Some),
+                        Edit::Metadata(data) => catalog.enrich(&game, &data),
+                    };
                     if done.send(result).is_err() {
                         break; // Host exceeded its shutdown deadline.
                     }
@@ -46,13 +54,18 @@ impl Saves {
         })
     }
 
-    pub fn push(&mut self, game: Game, action: Action) -> io::Result<()> {
+    pub fn push(&mut self, game: Game, edit: Edit) -> io::Result<()> {
+        let action = match &edit {
+            Edit::Activity(action) => Some(*action),
+            Edit::Metadata(_) => None,
+        };
         // Bound both requests and unpolled results. Reserve room to record
         // the next launch and return even during a burst of favorite edits.
         let limit = match action {
-            Action::Favorite(_) => 6,
-            Action::Started(_) => 7,
-            Action::Finished(..) => 8,
+            None => 5,
+            Some(Action::Favorite(_)) => 6,
+            Some(Action::Started(_)) => 7,
+            Some(Action::Finished(..)) => 8,
         };
         if self.pending.len() >= limit {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -61,7 +74,7 @@ impl Saves {
         self.send
             .as_ref()
             .unwrap()
-            .send((game, action))
+            .send((game, edit))
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
         self.pending.push_back(key);
         Ok(())
@@ -72,7 +85,7 @@ impl Saves {
             .iter()
             .rev()
             .find_map(|(path, _, action)| match action {
-                Action::Favorite(value) if path == game_path => Some(*value),
+                Some(Action::Favorite(value)) if path == game_path => Some(*value),
                 _ => None,
             })
     }
@@ -87,12 +100,17 @@ impl Saves {
             Location::Folder(folder) => self
                 .pending
                 .iter()
-                .any(|(_, id, _)| *id == folder.system.id),
-            _ => self.busy(),
+                .any(|(_, id, action)| action.is_some() && *id == folder.system.id),
+            _ => self.pending.iter().any(|(_, _, action)| action.is_some()),
         }
     }
 
-    pub fn result(&mut self) -> Option<Completion> {
+    pub fn result(&mut self, reading: bool) -> Option<Completion> {
+        // An automatic download doesn't change membership. Let the listing
+        // arrive first, then apply its committed snapshot to the new rows.
+        if reading && self.pending.front()?.2.is_none() {
+            return None;
+        }
         let result = match self.results.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return None,
@@ -115,7 +133,12 @@ fn shutdown_stops_waiting_when_a_write_is_stuck() {
         let (send, _jobs) = mpsc::channel();
         drop(Saves {
             send: Some(send),
-            pending: [(PathBuf::from("A.gb"), "gb".into(), Action::Favorite(true))].into(),
+            pending: [(
+                PathBuf::from("A.gb"),
+                "gb".into(),
+                Some(Action::Favorite(true)),
+            )]
+            .into(),
             results,
         });
         let _ = done.send(());

@@ -2,8 +2,8 @@
 //! Trust the configured data directory, not its contents. Path checks assume
 //! directories aren't concurrently replaced between inspection and use.
 
-use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::{fs, io};
 
 use crate::{Folder, Game, System};
 
@@ -201,6 +201,31 @@ fn has_media(root: PathBuf, extensions: &[&str]) -> bool {
         }
     }
     false
+}
+
+/// Probe all ES-DE image types (including custom) and videos, even if a
+/// candidate is corrupt or a dangling link. Manuals are not artwork.
+pub(super) fn has_artwork(data: &Path, id: &str, relative: &Path) -> io::Result<bool> {
+    use crate::edits::checked_directory;
+    let Some(root) = checked_directory(data, &Path::new("downloaded_media").join(id))? else {
+        return Ok(false);
+    };
+    for kind in VARIANTS.iter().map(|(_, dir)| *dir).chain(["custom"]) {
+        let Some(dir) =
+            checked_directory(&root, &Path::new(kind).join(relative.parent().unwrap()))?
+        else {
+            continue;
+        };
+        let stem = dir.join(crate::content_stem(relative).unwrap());
+        for extension in extensions(kind) {
+            match stem.with_added_extension(extension).symlink_metadata() {
+                Ok(_) => return Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

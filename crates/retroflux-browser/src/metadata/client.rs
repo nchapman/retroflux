@@ -1,0 +1,436 @@
+//! Synchronous Retroflux DB client owned by the metadata worker.
+use std::time::Duration;
+
+use chrono::NaiveDate;
+use retroflux_library::Enrichment;
+use serde::{Deserialize, de::IgnoredAny};
+use serde_json::json;
+use ureq::{Agent, Body, http::Response};
+
+use crate::artwork::raster;
+
+const ORIGIN: &str = "https://db.retroflux.io";
+const MAX_JSON: u64 = 1024 * 1024;
+
+pub(super) struct Client {
+    agent: Agent,
+    systems: Option<Systems>,
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        let agent = Agent::config_builder()
+            .https_only(true)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(10)))
+            .build()
+            .into();
+        Self {
+            agent,
+            systems: None,
+        }
+    }
+}
+
+impl Client {
+    pub(super) fn lookup(
+        &mut self,
+        system: &str,
+        stem: &str,
+        current: impl Fn() -> bool,
+    ) -> Result<Option<Enrichment>, ()> {
+        if stem.len() > 255 || stem.trim().is_empty() || stem.contains(['/', '\\', '\0']) {
+            return Ok(None);
+        }
+        if self.systems.is_none() {
+            if !current() {
+                return Ok(None);
+            }
+            let response = self.agent.get(format!("{ORIGIN}/v1/systems")).call();
+            self.systems =
+                Some(serde_json::from_slice(&read(response, MAX_JSON)?).map_err(|_| ())?);
+        }
+        let Some(id) = self.systems.as_ref().and_then(|s| s.resolve(system)) else {
+            return Ok(None);
+        };
+        if !current() {
+            return Ok(None);
+        }
+        let request = json!({"roms": [{"system": id, "name": stem}]});
+        let response = self
+            .agent
+            .post(format!("{ORIGIN}/v1/identify"))
+            .header("Content-Type", "application/json")
+            .send(request.to_string());
+        let answer: Answer = serde_json::from_slice(&read(response, MAX_JSON)?).map_err(|_| ())?;
+        let Some(game) = answer.exact(id) else {
+            return Ok(None);
+        };
+
+        // Saving even text alone would prevent a retry after an artwork outage.
+        let artwork = match game.artwork_path() {
+            None => None,
+            Some(path) => {
+                if !current() {
+                    return Ok(None);
+                }
+                let response = self.agent.get(format!("{ORIGIN}{path}")).call();
+                let bytes = read(response, raster::MAX_FILE)?;
+                if !bytes.starts_with(b"RIFF")
+                    || raster::decode(&bytes, raster::MAX_SIDE, |_, _| None).is_none()
+                {
+                    return Err(());
+                }
+                Some(bytes)
+            }
+        };
+        Ok(Some(game.enrichment(artwork)))
+    }
+}
+
+fn read(response: Result<Response<Body>, ureq::Error>, limit: u64) -> Result<Vec<u8>, ()> {
+    let mut response = response.map_err(|_| ())?;
+    if response.status() != 200 {
+        return Err(());
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|_| ())
+}
+
+#[derive(Deserialize)]
+struct Systems {
+    systems: Vec<System>,
+}
+
+#[derive(Deserialize)]
+struct System {
+    id: String,
+    aliases: Vec<String>,
+}
+
+impl Systems {
+    fn resolve(&self, name: &str) -> Option<&str> {
+        let mut matches = self
+            .systems
+            .iter()
+            .filter(|s| s.id == name || s.aliases.iter().any(|a| a == name));
+        let system = matches.next()?;
+        matches.next().is_none().then_some(&system.id)
+    }
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    results: Vec<Identification>,
+}
+
+#[derive(Deserialize)]
+struct Identification {
+    identified_by: Option<String>,
+    candidates: Vec<IgnoredAny>,
+    game: Option<Game>,
+}
+
+impl Answer {
+    fn exact(mut self, system: &str) -> Option<Game> {
+        let result = self.results.pop()?;
+        if !self.results.is_empty()
+            || result.identified_by.as_deref() != Some("name")
+            || !result.candidates.is_empty()
+        {
+            return None;
+        }
+        result
+            .game
+            .filter(|game| game.system == system && !game.title.trim().is_empty())
+    }
+}
+
+#[derive(Deserialize)]
+struct Game {
+    system: String,
+    title: String,
+    description: Option<Description>,
+    developer: Option<String>,
+    publisher: Option<String>,
+    genres: Vec<String>,
+    max_players: Option<i64>,
+    rating: Option<f32>,
+    release_date: Option<String>,
+    images: Vec<Image>,
+}
+
+#[derive(Deserialize)]
+struct Description {
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct Image {
+    kind: String,
+    files: Files,
+}
+
+#[derive(Deserialize)]
+struct Files {
+    small: Option<ImageFile>,
+}
+
+#[derive(Deserialize)]
+struct ImageFile {
+    url: String,
+}
+
+impl Game {
+    fn artwork_path(&self) -> Option<&str> {
+        ["mix", "screenshot", "title_screen", "box_front"]
+            .into_iter()
+            .find_map(|kind| {
+                self.images
+                    .iter()
+                    .filter(|image| image.kind == kind)
+                    .filter_map(|image| Some(image.files.small.as_ref()?.url.as_str()))
+                    .find(|path| safe_path(path))
+            })
+    }
+
+    fn enrichment(self, artwork: Option<Vec<u8>>) -> Enrichment {
+        let genre = self.genres.join(", ");
+        Enrichment {
+            name: self.title,
+            description: self.description.map(|d| d.text),
+            developer: self.developer,
+            publisher: self.publisher,
+            genre: (!genre.is_empty()).then_some(genre),
+            players: self.max_players.filter(|&n| n > 0).map(|n| n.to_string()),
+            rating: self.rating.filter(|n| (0.0..=1.0).contains(n)),
+            release_date: self.release_date.as_deref().and_then(release_date),
+            artwork,
+        }
+    }
+}
+
+fn safe_path(path: &str) -> bool {
+    let Some((prefix, file)) = path
+        .strip_prefix("/images/")
+        .and_then(|p| p.strip_suffix(".webp"))
+        .and_then(|p| p.split_once('/'))
+    else {
+        return false;
+    };
+    prefix.len() == 2
+        && prefix.bytes().all(|b| b.is_ascii_hexdigit())
+        && !file.is_empty()
+        && file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn release_date(date: &str) -> Option<String> {
+    let full = match date.len() {
+        4 => format!("{date}-01-01"),
+        7 => format!("{date}-01"),
+        10 => date.to_owned(),
+        _ => return None,
+    };
+    let date = NaiveDate::parse_from_str(&full, "%Y-%m-%d").ok()?;
+    (date.to_string() == full).then(|| date.format("%Y%m%dT000000").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use serde_json::Value;
+    use ureq::{SendBody, http::Request, middleware::MiddlewareNext};
+
+    use super::*;
+
+    fn identified() -> Value {
+        json!({"results": [{"identified_by":"name", "candidates":[], "game":{
+            "system":"snes", "title":"Example", "description":{"text":"A game."},
+            "developer":"Studio", "publisher":"Press", "genres":["Puzzle", "Action"],
+            "max_players":2, "rating":0.75, "release_date":"1994-03",
+            "images":[
+                {"kind":"box_front", "files":{"small":{"url":"/images/00/box.webp"}}},
+                {"kind":"mix", "files":{"large":{"url":"/images/01/large.webp"}}},
+                {"kind":"mix", "files":{"small":{"url":"/images/ab/mix.webp"}}}
+            ]
+        }}]})
+    }
+
+    // Intercept before the transport, with no sockets or resolver involved.
+    fn mock(status: u16, artwork: Vec<u8>) -> Client {
+        counted(status, artwork, Default::default())
+    }
+
+    fn counted(status: u16, artwork: Vec<u8>, calls: std::sync::Arc<AtomicUsize>) -> Client {
+        let agent = Agent::config_builder()
+            .middleware(move |req: Request<SendBody>, _: MiddlewareNext| {
+                let url = req.uri().to_string();
+                let body = match calls.fetch_add(1, Ordering::Relaxed) {
+                    0 => {
+                        assert_eq!(req.method(), "GET");
+                        assert_eq!(url, "https://db.retroflux.io/v1/systems");
+                        json!({"systems":[{"id":"snes", "aliases":["sfc"]}]}).to_string()
+                    }
+                    1 => {
+                        assert_eq!(req.method(), "POST");
+                        assert_eq!(url, "https://db.retroflux.io/v1/identify");
+                        assert_eq!(req.headers()["Content-Type"], "application/json");
+                        let data: Value =
+                            serde_json::from_reader(req.into_body().into_reader()).unwrap();
+                        assert_eq!(
+                            data,
+                            json!({"roms":[{"system":"snes", "name":"Example (World)"}]})
+                        );
+                        identified().to_string()
+                    }
+                    2 => {
+                        assert_eq!(req.method(), "GET");
+                        assert_eq!(url, "https://db.retroflux.io/images/ab/mix.webp");
+                        return Ok(Response::builder()
+                            .status(status)
+                            .body(Body::builder().data(artwork.clone()))
+                            .unwrap());
+                    }
+                    _ => panic!("unexpected request"),
+                };
+                Ok(Response::new(Body::builder().data(body)))
+            })
+            .build()
+            .into();
+        Client {
+            agent,
+            systems: None,
+        }
+    }
+
+    fn webp() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image_webp::WebPEncoder::new(&mut bytes)
+            .encode(&[1, 2, 3], 1, 1, image_webp::ColorType::Rgb8)
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn caches_systems_and_sends_only_canonical_id_and_stem() {
+        let bytes = webp();
+        let mut client = mock(200, bytes.clone());
+        for stem in ["folder/file", "folder\\file", "", &"x".repeat(256)] {
+            assert!(client.lookup("sfc", stem, || true).unwrap().is_none());
+        }
+        assert!(
+            client
+                .lookup("unknown", "Example", || true)
+                .unwrap()
+                .is_none()
+        );
+        let game = client
+            .lookup("sfc", "Example (World)", || true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(game.name, "Example");
+        assert_eq!(game.description.as_deref(), Some("A game."));
+        assert_eq!(game.developer.as_deref(), Some("Studio"));
+        assert_eq!(game.publisher.as_deref(), Some("Press"));
+        assert_eq!(game.genre.as_deref(), Some("Puzzle, Action"));
+        assert_eq!(game.players.as_deref(), Some("2"));
+        assert_eq!(game.rating, Some(0.75));
+        assert_eq!(game.release_date.as_deref(), Some("19940301T000000"));
+        assert_eq!(game.artwork, Some(bytes));
+    }
+
+    #[test]
+    fn leaving_during_a_response_prevents_the_next_request() {
+        for stop_after in 0..=2 {
+            let calls = std::sync::Arc::new(AtomicUsize::new(0));
+            let mut client = counted(200, webp(), calls.clone());
+            let result = client.lookup("sfc", "Example (World)", || {
+                calls.load(Ordering::Relaxed) < stop_after
+            });
+            assert_eq!(calls.load(Ordering::Relaxed), stop_after);
+            assert!(result.unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_non_name_results() {
+        for (key, value) in [
+            ("identified_by", json!("similar")),
+            ("identified_by", json!("shortened")),
+            ("identified_by", json!("sha1")),
+            ("identified_by", Value::Null),
+            ("candidates", json!([{"id":1}])),
+            ("game", Value::Null),
+        ] {
+            let mut answer = identified();
+            answer["results"][0][key] = value;
+            assert!(
+                serde_json::from_value::<Answer>(answer)
+                    .unwrap()
+                    .exact("snes")
+                    .is_none()
+            );
+        }
+        assert!(
+            serde_json::from_value::<Answer>(identified())
+                .unwrap()
+                .exact("nes")
+                .is_none()
+        );
+        let systems: Systems = serde_json::from_value(json!({"systems":[
+            {"id":"a", "aliases":["b"]}, {"id":"b", "aliases":[]}
+        ]}))
+        .unwrap();
+        assert_eq!(systems.resolve("b"), None);
+    }
+
+    #[test]
+    fn failed_artwork_does_not_commit_text_alone() {
+        assert_eq!(Client::default().agent.config().max_redirects(), 0);
+        for (status, bytes) in [(200, b"RIFFinvalid".to_vec()), (302, webp()), (503, webp())] {
+            let mut client = mock(status, bytes);
+            assert!(client.lookup("snes", "Example (World)", || true).is_err());
+        }
+        let response = Response::new(Body::builder().data("too many"));
+        assert!(read(Ok(response), 3).is_err());
+    }
+
+    #[test]
+    fn only_local_small_webp_paths_are_eligible() {
+        for path in [
+            "https://other.example/a.webp",
+            "//other.example/a.webp",
+            "/images/ab/../a.webp",
+            "/images/ab/a%2fb.webp",
+            "/images/ab/a\\b.webp",
+            "/images/ab/a?x.webp",
+            "/images/ab/a.png",
+        ] {
+            assert!(!safe_path(path));
+        }
+        let mut game = serde_json::from_value::<Answer>(identified())
+            .unwrap()
+            .exact("snes")
+            .unwrap();
+        game.images[2].files.small.as_mut().unwrap().url = "//other.example/a.webp".into();
+        assert_eq!(game.artwork_path(), Some("/images/00/box.webp"));
+    }
+
+    #[test]
+    fn dates_default_to_first_month_and_day_and_must_exist() {
+        assert_eq!(release_date("1994").as_deref(), Some("19940101T000000"));
+        assert_eq!(
+            release_date("2000-02-29").as_deref(),
+            Some("20000229T000000")
+        );
+        assert_eq!(release_date("1994-02-29"), None);
+        assert_eq!(release_date("1994-13"), None);
+    }
+}

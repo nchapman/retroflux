@@ -264,5 +264,85 @@ fn relative_key(raw: &str, system_root: &Path) -> Option<PathBuf> {
     (!key.as_os_str().is_empty()).then_some(key)
 }
 
+fn prevents_enrichment(field: &str, value: &str, folder: bool, stem: &str) -> bool {
+    match field {
+        "hidden" | "hidemetadata" | "nomultiscrape" => value == "true",
+        _ if folder || value.is_empty() => false,
+        "name" => value != stem,
+        "desc" | "rating" | "releasedate" | "developer" | "publisher" | "genre" | "players"
+        | "sortname" | "collectionsortname" => {
+            value != FIELDS[field_index(field, false).unwrap()].1
+        }
+        "image" | "thumbnail" | "marquee" | "video" => true,
+        _ => false,
+    }
+}
+
+impl Metadata {
+    // An already curated row doesn't need a second pass over a large XML file.
+    // A bare row is not evidence of absence: still check the current file.
+    pub(super) fn curated(&self, stem: &str) -> bool {
+        FIELDS.iter().enumerate().any(|(index, (field, _, _))| {
+            prevents_enrichment(field, self.value(index), false, stem)
+        })
+    }
+}
+
+/// Scan the current source, not a cached index. Check every matching record
+/// and field, including duplicates the display index would collapse. A path
+/// may come last, so only retain the decision for the current record.
+pub(super) fn can_enrich(
+    path: &Path,
+    meta: &fs::Metadata,
+    root: &Path,
+    relative: &Path,
+) -> io::Result<bool> {
+    use quick_xml::events::Event;
+    if meta.len() > MAX_BYTES {
+        return Err(stream::invalid("gamelist too large"));
+    }
+    let stem = crate::content_stem(relative)
+        .and_then(|s| s.to_str())
+        .unwrap();
+    let mut eligible = true;
+    let mut seen = false;
+    let mut target = false;
+    let mut paths = 0;
+    let mut excluded = false;
+    stream::walk(
+        BufReader::new(fs::File::open(path)?),
+        |folder, depth, event, _, value| {
+            let (Some(folder), Event::End(end)) = (folder, event) else {
+                return Ok(());
+            };
+            if depth == 3 {
+                let field = std::str::from_utf8(end).map_err(stream::invalid)?;
+                if field == "path" {
+                    paths += 1;
+                    if let Some(key) = relative_key(value, root) {
+                        target |= if folder {
+                            relative != key && relative.starts_with(key)
+                        } else {
+                            relative == key
+                        };
+                    }
+                } else {
+                    excluded |= prevents_enrichment(field, value, folder, stem);
+                }
+            } else if depth == 2 {
+                if target {
+                    eligible &= !excluded && paths == 1 && (folder || !seen);
+                    seen |= !folder;
+                }
+                target = false;
+                paths = 0;
+                excluded = false;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(eligible)
+}
+
 #[cfg(test)]
 mod tests;

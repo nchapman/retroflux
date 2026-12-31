@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::{fs, time::SystemTime};
 
 pub use compression::{content_extension, content_stem, is_compressed};
-pub use edits::{Change, Committed};
+pub use edits::{Change, Committed, Enrichment};
 pub use media::Media;
 use metadata::Gamelist;
 pub use metadata::Metadata;

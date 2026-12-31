@@ -345,6 +345,35 @@ fn svg_allows_local_shapes_but_rejects_recursive_expansion_and_filters() {
 }
 
 #[test]
+fn a_new_download_retries_cached_and_outstanding_media_misses() {
+    use retroflux_library::{Game, System};
+    let dir = tempfile::tempdir().unwrap();
+    let system = System::new(dir.path().join("roms/gb"), dir.path().join("ES-DE"));
+    let game = Game::new(system.root.join("A.gb"), Arc::new(system));
+    let mix = game.system.media.join("miximages/A.png");
+    for in_flight in [false, true] {
+        let mut assets = Assets::default();
+        let fetch = |a: &mut Assets| a.media(game.media("image").unwrap(), request(&mix).raster);
+        assets.begin_frame();
+        assert!(fetch(&mut assets).is_none());
+        if !in_flight {
+            assert!(!finish(&mut assets));
+        }
+        fs::create_dir_all(mix.parent().unwrap()).unwrap();
+        fs::write(&mix, png()).unwrap();
+        assets.retry_media();
+        assets.begin_frame();
+        fetch(&mut assets);
+        assert!(finish(&mut assets));
+        if fetch(&mut assets).is_none() {
+            assert!(finish(&mut assets));
+        }
+        assert!(fetch(&mut assets).is_some());
+        fs::remove_file(&mix).unwrap();
+    }
+}
+
+#[test]
 fn media_tries_next_kind_after_corrupt_image_but_never_renders_svg() {
     use retroflux_library::{Game, System};
     let dir = tempfile::tempdir().unwrap();

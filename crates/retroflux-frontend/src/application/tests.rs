@@ -382,6 +382,35 @@ fn library_app(base: &std::path::Path) -> Application<GameScreen<Recorder>> {
     app
 }
 
+#[test]
+fn interactive_hosts_schedule_metadata_only_for_an_active_library() {
+    for platform in [
+        Platform::Desktop,
+        Platform::Android,
+        Platform::TrimuiBrick,
+        Platform::Rg40xxV,
+        Platform::MiyooMini,
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let mut app = library_app(home.path());
+        app.platform = platform;
+        app.draw(&mut Surface::default(), (640, 480), || {})
+            .unwrap();
+        settle(&mut app);
+        assert!(!app.menu.loading());
+        app.enable_automatic_metadata();
+        // Arm the debounce without polling it to expiry or opening a socket.
+        app.request_metadata();
+        assert!(app.menu.loading());
+        app.set_menu_active(false);
+        app.request_metadata();
+        assert!(!app.menu.loading());
+        app.set_menu_active(true);
+        app.request_metadata();
+        assert!(app.menu.loading());
+    }
+}
+
 fn publish(video: &mut FramePublisher) -> Instant {
     use retroflux_core::{Geometry, PixelFormat, VideoFrame, VideoSink};
 

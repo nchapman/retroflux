@@ -12,9 +12,10 @@ mise run ui -- "$HOME/Retroflux"
 in-process code from its `Cores/` directory and known core IDs beside the
 executable, plus emulator choices from the library’s
 `retroflux.toml`. To disable playback and ignore both, use
-`mise run ui -- "$HOME/Retroflux" --browse-only`. Browsing alone does not
-write gamelists, but **favoriting or playing a game updates the shared
-library**. Without a root, the launcher runs its generated demo; on macOS it
+`mise run ui -- "$HOME/Retroflux" --browse-only`. **Browsing can update your
+shared library**, even with playback disabled: highlighting a game can
+[fetch missing data](#automatic-game-information). Favorites and play history
+also use the shared gamelist. Without a root, the launcher runs its generated demo; on macOS it
 opens the folder you chose in the app.
 
 ## Set up your Retroflux folder
@@ -175,6 +176,32 @@ already exists, Recently Played and Favorites are both available at startup,
 even if empty. Opening Recently Played resolves up to 50 visible games with
 a play count, newest first. Timestamps have second precision; ties use path
 order. Missing files are skipped without erasing their metadata.
+
+## Automatic game information
+
+Pause on a game for 300 ms and the launcher checks for local information in
+the background. **A custom title, descriptive metadata, artwork or a video
+is enough to skip the whole lookup**, wherever it came from. A filename as
+the title, a favorite or play history alone doesn't stop it. Retroflux also
+respects hidden entries, `hidemetadata` and `nomultiscrape` on games and
+parent folders.
+
+For an eligible game the launcher checks the supported systems and sends
+**the system ID and filename stem** (including any tags in the name) to
+[Retroflux DB](https://db.retroflux.io) over HTTPS. It doesn't send the
+directory path, game contents, hashes, saves or play history. This happens
+automatically in Clean and ES-DE themes, including in `--browse-only`.
+Browsing and playing still work offline. There is no library-wide scan for
+downloads, no setup step and no video download.
+
+Only an unambiguous name match for that system is saved. Retroflux rechecks
+the library before adding the title and available details to the system's
+`gamelist.xml`. It saves up to one small WebP in
+`ES-DE/downloaded_media/<system>/miximages/`, keeping subfolders and the
+original filename stem. It prefers a miximage, then a screenshot, title
+screen or front cover. You can move these files with the library.
+The preview updates in place; sorting and filtering use the new fields
+the next time the page is read.
 
 ## Artwork
 
@@ -491,6 +518,15 @@ Both `Game::media` and `Folder::media` create deferred lookups;
 `Media::resolve` does I/O.
 See the [window example](../crates/retroflux-window/examples/library_browser.rs)
 and [asynchronous browser](../crates/retroflux-browser/src/lib.rs).
+
+The catalog itself never uses the network. Embedders can call
+`Browser::request_metadata(visible)` as the selection or visibility changes
+to request the same lookup. The worker checks `Catalog::needs_metadata`
+before contacting the service, then submits validated data to the ordinary
+library writer through `Catalog::enrich`. An image and XML are two file
+replacements, not one transaction: an interrupted write can leave the image
+alone. The lookup follows Retroflux DB's v1 contract at `66dbeb8` and the
+[ES-DE field and media conventions at 6cfa6f8](https://gitlab.com/es-de/emulationstation-de/-/tree/6cfa6f8d830fe913e30112e9041d62bb185d4741/es-app/src).
 
 ## Contracts and verification
 

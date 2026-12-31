@@ -77,6 +77,7 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     let mut app = storage.application([])?;
     let resolver = retroflux_handheld::resolver(&storage, None)?;
     app.set_resolver(resolver.clone());
+    app.enable_automatic_metadata();
     let mut host = Session::new(app, size, None, |launch| {
         let sender = notify.clone();
         resolver.plan(launch)?.prefer_rgb565().start_with_audio(

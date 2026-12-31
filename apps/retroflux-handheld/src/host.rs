@@ -160,6 +160,7 @@ pub fn run(
     let mut app = storage.application(mapping.iter().flat_map(Mapping::extensions))?;
     let resolver = retroflux_handheld::resolver(&storage, mapping.as_ref())?;
     app.set_resolver(resolver.clone());
+    app.enable_automatic_metadata();
     let mut screens = Screens::open(device, fullscreen, &mut app)?;
     let events = sdl.event()?;
     let mut pump = sdl.event_pump()?;

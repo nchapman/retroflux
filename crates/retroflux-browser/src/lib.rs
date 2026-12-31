@@ -20,6 +20,7 @@ pub use arrange::Arrange;
 mod artwork;
 use artwork::Artwork;
 pub use artwork::{Image, raster};
+mod metadata;
 mod saves;
 use retroflux_library::Change as Action;
 use saves::Saves;
@@ -39,6 +40,8 @@ mod tests;
 pub enum Update {
     Listing,
     Artwork,
+    /// Descriptive fields and possibly media changed without moving rows.
+    Metadata,
 }
 
 /// A logical folder or a discovered game in the current listing.
@@ -219,7 +222,7 @@ impl Page {
         }
     }
 
-    fn refresh_game(&mut self, game: &Game, played: bool) {
+    fn refresh_game(&mut self, game: &Game, action: Option<Action>) {
         if let Location::Folder(folder) = &mut self.location
             && let Some(link) = folder.linked_game.as_deref_mut()
             && link.path == game.path
@@ -242,6 +245,12 @@ impl Page {
         let Entry::Game(previous) = &mut entries[row] else {
             unreachable!("only games and linked folders have play targets")
         };
+        // Automatic downloads must not move the cursor or its neighbours.
+        let Some(action) = action else {
+            previous.clone_from(game);
+            return;
+        };
+        let played = !matches!(action, Action::Favorite(_));
         // Recent has an implicit order even when a filter is active.
         let order = if played && self.location == Location::Recent && !self.arrange.is_sorted() {
             &Arrange::RecentlyPlayed
@@ -297,6 +306,7 @@ pub struct Browser {
     playing: Option<Game>,
     notice: Option<Notice>,
     artwork: Artwork,
+    metadata: metadata::Downloads,
     revision: u64,
 }
 
@@ -338,6 +348,7 @@ impl Browser {
             playing: None,
             notice: None,
             artwork: Artwork::default(),
+            metadata: Default::default(),
             revision: 0,
         }
     }
@@ -356,9 +367,11 @@ impl Browser {
             || self.history.as_ref().is_some_and(History::needs_poll)
     }
 
-    /// Whether page discovery or artwork needs more updates.
+    /// Whether discovery, artwork or a requested metadata lookup needs more updates.
     pub fn loading(&self) -> bool {
-        self.artwork.pending() || matches!(self.page.listing, Listing::Queued | Listing::Reading)
+        self.artwork.pending()
+            || self.metadata.pending()
+            || matches!(self.page.listing, Listing::Queued | Listing::Reading)
     }
 
     /// Start queued work and poll workers. Returns true when the view should
@@ -374,6 +387,31 @@ impl Browser {
         if self.artwork.update() {
             return Some(Update::Artwork);
         }
+        let reading = matches!(self.page.listing, Listing::Reading);
+        if let Some(done) = self.saves.as_mut().and_then(|s| s.result(reading)) {
+            let failed = done.result.is_err();
+            if let Ok(Some(saved)) = done.result {
+                self.saved(saved.game, done.action, saved.parent);
+                if done.action.is_none() {
+                    self.metadata.remember(&done.path);
+                    self.artwork.select(None);
+                    return Some(Update::Metadata);
+                }
+            }
+            if let Some(action) = done.action {
+                if self.page.location == Location::Favorites {
+                    self.settle_favorite(&done.path);
+                }
+                if failed {
+                    self.notice = Some(saves::failure(action));
+                }
+                return Some(Update::Listing);
+            }
+            if failed {
+                self.metadata.write_failed(&done.path);
+            }
+        }
+        self.poll_metadata();
         self.update_listing().then_some(Update::Listing)
     }
 
@@ -383,19 +421,6 @@ impl Browser {
                 history::File::Navigation => Notice::NavigationSave,
                 history::File::Zoom => Notice::ZoomSave,
             });
-            return true;
-        }
-        if let Some(done) = self.saves.as_mut().and_then(Saves::result) {
-            let failed = done.result.is_err();
-            if let Ok(saved) = done.result {
-                self.saved(saved.game, done.action, saved.parent);
-            }
-            if self.page.location == Location::Favorites {
-                self.settle_favorite(&done.path);
-            }
-            if failed {
-                self.notice = Some(saves::failure(done.action));
-            }
             return true;
         }
         // A blocked filesystem read cannot be canceled. Keep its receiver even
@@ -615,16 +640,18 @@ impl Browser {
     }
 
     fn save(&mut self, game: Game, action: Action) {
+        if !self.queue_edit(game, saves::Edit::Activity(action)) {
+            self.notice = Some(saves::failure(action));
+        }
+    }
+
+    fn queue_edit(&mut self, game: Game, edit: saves::Edit) -> bool {
         if self.saves.is_none() {
             self.saves = Saves::new(self.catalog.clone()).ok();
         }
-        if !self
-            .saves
+        self.saves
             .as_mut()
-            .is_some_and(|s| s.push(game, action).is_ok())
-        {
-            self.notice = Some(saves::failure(action));
-        }
+            .is_some_and(|s| s.push(game, edit).is_ok())
     }
 
     /// Loaded zoom percentage, or `None` before loading or without a valid setting.
@@ -689,13 +716,12 @@ impl Browser {
         }
     }
 
-    fn saved(&mut self, game: Game, action: Action, parent: Option<Folder>) {
+    fn saved(&mut self, game: Game, action: Option<Action>, parent: Option<Folder>) {
         self.revision = self.revision.wrapping_add(1);
-        let played = !matches!(action, Action::Favorite(_));
-        if played {
+        if matches!(action, Some(Action::Started(_) | Action::Finished(..))) {
             self.shortcut(Location::Recent);
         }
-        if game.is_favorite() {
+        if action.is_some() && game.is_favorite() {
             self.shortcut(Location::Favorites);
         }
         if let Some(details) = &mut self.details
@@ -711,13 +737,13 @@ impl Browser {
             if let Location::Folder(folder) = &page.location
                 && game.path.starts_with(&folder.path)
             {
-                page.refresh_game(&game, played);
+                page.refresh_game(&game, action);
             }
         }
         if let Some(folder) = &parent {
             self.page.refresh_folder(folder);
         }
-        self.page.refresh_game(&game, played);
+        self.page.refresh_game(&game, action);
     }
 
     // Keep the committed snapshot in its original slot while a later toggle

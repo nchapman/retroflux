@@ -368,6 +368,21 @@ impl Menu {
             .is_some_and(|b| b.game_selected() && b.details().is_none())
     }
 
+    pub(super) fn request_metadata(&mut self, visible: bool) {
+        if let Some(browser) = &mut self.browser {
+            browser.request_metadata(
+                visible
+                    && !self.suspended
+                    && self.error.is_none()
+                    && self.actions.is_none()
+                    && self.emulator.is_none()
+                    && self.organizer.is_none()
+                    && self.picker.is_none()
+                    && self.sizes.is_none(),
+            );
+        }
+    }
+
     fn artwork_visible(&self) -> bool {
         !self.suspended
             && self.theme.is_none()
@@ -389,6 +404,7 @@ impl Menu {
         }
         self.suspended = !active;
         if !active {
+            self.request_metadata(false);
             self.hide_artwork();
         }
         if let Some(theme) = &mut self.theme {
@@ -419,6 +435,11 @@ impl Menu {
         let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
         let battery = self.browser.is_some() && self.power.update(now);
         let update = self.browser.as_mut().and_then(Browser::poll);
+        if update == Some(retroflux_browser::Update::Metadata)
+            && let Some(theme) = &mut self.theme
+        {
+            theme.metadata_changed();
+        }
         (
             animation || battery || update.is_some(),
             update == Some(retroflux_browser::Update::Listing),
@@ -430,6 +451,7 @@ impl Menu {
             .deadline()
             .into_iter()
             .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
+            .chain(self.browser.as_ref().and_then(Browser::metadata_deadline))
             .min()
     }
 
@@ -585,6 +607,9 @@ impl Menu {
     /// Resolve `Confirm` and `Fresh` to the focused row action in the host before calling this.
     pub fn apply(&mut self, message: Message) -> Option<retroflux_library::Game> {
         let launch = self.dispatch(message);
+        if launch.is_some() {
+            self.request_metadata(false);
+        }
         if launch.is_some() || !self.artwork_visible() {
             self.hide_artwork();
         }

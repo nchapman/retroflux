@@ -8,6 +8,9 @@ use std::io::{BufWriter, Write};
 use std::time::Duration;
 use tempfile::NamedTempFile;
 
+mod enrichment;
+pub use enrichment::Enrichment;
+
 // Per-catalog test hooks let a child process stop at a precise file boundary
 // without races, timers, or replacing any of the filesystem operations.
 #[cfg(test)]
@@ -25,6 +28,11 @@ pub enum Change {
     Favorite(bool),
     Started(SystemTime),
     Finished(SystemTime, Duration),
+}
+
+enum Update<'a> {
+    Activity(Change),
+    Enrich(&'a Enrichment),
 }
 
 /// All snapshots affected by a successful change. Playing a nested game
@@ -94,20 +102,33 @@ impl Catalog {
 
     /// Commit a change and return both snapshots for consumers caching folder listings.
     pub fn commit(&self, game: &Game, change: Change) -> io::Result<Committed> {
+        Ok(self
+            .save(game, Update::Activity(change))?
+            .expect("only enrichment can skip an edit"))
+    }
+
+    fn save(&self, game: &Game, update: Update<'_>) -> io::Result<Option<Committed>> {
         let _writer = self.writer.lock().unwrap();
-        let system = &game.system;
         let relative = self.check_game(game)?;
-        let mut edits = change.edits(relative)?;
-        let dir = self.writable_directory(&system.id)?;
-        let path = dir.join("gamelist.xml");
-        let existing = match path.symlink_metadata() {
-            Ok(meta) if !meta.is_file() || meta.permissions().readonly() => {
-                return Err(io::ErrorKind::PermissionDenied.into());
+        let system = &game.system;
+        let list_dir = Path::new("gamelists").join(&system.id);
+        let (path, existing) = self.list_metadata(&list_dir)?;
+        let (mut edits, image) = match update {
+            Update::Activity(change) => (change.edits(relative)?, None),
+            Update::Enrich(data) => {
+                if !self.eligible(game, relative, &path, existing.as_ref())? {
+                    return Ok(None);
+                }
+                (vec![data.edit(relative)?], data.artwork.as_deref())
             }
-            Ok(meta) => Some(meta),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
         };
+        if existing
+            .as_ref()
+            .is_some_and(|m| m.permissions().readonly())
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let dir = self.writable_directory(&list_dir)?;
         let (temp, changes) = self.stage(&path, existing.as_ref(), &system.root, &mut edits)?;
         let updated = changes.get(relative, false).cloned().unwrap_or_default();
         let parent = edits.iter().find(|edit| edit.folder).map(|edit| {
@@ -120,24 +141,18 @@ impl Catalog {
                 metadata.clone(),
             )
         });
+        let artwork = image
+            .map(|bytes| self.stage_artwork(game, relative, bytes))
+            .transpose()?;
         #[cfg(test)]
         (self.on_save)(SavePoint::Verified(temp.path()));
-        let mut cache = self.cache.lock().unwrap();
-        if let Some(meta) = &existing {
-            let latest = path.symlink_metadata()?;
-            if !latest.is_file()
-                || latest.len() != meta.len()
-                || latest.modified().ok() != meta.modified().ok()
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "library changed while saving",
-                ));
-            }
-            temp.persist(path)?;
-        } else {
-            persist_new(temp, &path)?;
+        if matches!(update, Update::Enrich(_))
+            && media::has_artwork(&self.data, &system.id, relative)?
+        {
+            return Ok(None);
         }
+        let mut cache = self.cache.lock().unwrap();
+        let published_image = publish(temp, &path, existing.as_ref(), artwork)?;
         #[cfg(test)]
         (self.on_save)(SavePoint::Replaced);
         // Rename is the commit point. Even a size/mtime match can't prove
@@ -149,11 +164,14 @@ impl Catalog {
             *cache = None;
         }
         drop(cache);
+        if let Some(image) = published_image {
+            sync_directory(image.parent().unwrap());
+        }
         sync_directory(&dir);
-        Ok(Committed {
+        Ok(Some(Committed {
             game: Game::with_metadata(game.path.clone(), system.clone(), updated),
             parent,
-        })
+        }))
     }
 
     fn stage(
@@ -236,7 +254,20 @@ impl Catalog {
         Ok(relative)
     }
 
-    fn writable_directory(&self, id: &str) -> io::Result<PathBuf> {
+    fn list_metadata(&self, directory: &Path) -> io::Result<(PathBuf, Option<fs::Metadata>)> {
+        let path = self.data.join(directory).join("gamelist.xml");
+        if checked_directory(&self.data, directory)?.is_none() {
+            return Ok((path, None));
+        }
+        match path.symlink_metadata() {
+            Ok(meta) if !meta.is_file() => Err(io::ErrorKind::PermissionDenied.into()),
+            Ok(meta) => Ok((path, Some(meta))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((path, None)),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn writable_directory(&self, relative: &Path) -> io::Result<PathBuf> {
         let library = self.root.canonicalize()?;
         let mut dir = self.data.clone();
         let mut ancestor = dir.as_path();
@@ -260,7 +291,7 @@ impl Catalog {
                 }
             }
         }
-        for component in ["gamelists", id] {
+        for component in relative {
             dir.push(component);
             match fs::create_dir(&dir) {
                 Ok(()) => sync_directory(dir.parent().unwrap()),
@@ -273,6 +304,22 @@ impl Catalog {
         }
         Ok(dir)
     }
+}
+
+// Unlike a display lookup, a probe before an automatic download must not
+// treat an unreadable tree or a symlink as absent.
+pub(super) fn checked_directory(base: &Path, relative: &Path) -> io::Result<Option<PathBuf>> {
+    let mut dir = base.to_owned();
+    for part in relative {
+        dir.push(part);
+        match dir.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => return Err(io::ErrorKind::PermissionDenied.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Some(dir))
 }
 
 // The rename has already committed by the time we sync its directory. An
@@ -340,7 +387,55 @@ impl Change {
         Ok(edits)
     }
 }
-/// Create a list without replacing one that appeared meanwhile.
+
+fn publish(
+    temp: NamedTempFile,
+    path: &Path,
+    existing: Option<&fs::Metadata>,
+    artwork: Option<(NamedTempFile, PathBuf)>,
+) -> io::Result<Option<PathBuf>> {
+    if let Some(meta) = existing {
+        let latest = path.symlink_metadata()?;
+        if !latest.is_file()
+            || latest.len() != meta.len()
+            || latest.modified().ok() != meta.modified().ok()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "library changed while saving",
+            ));
+        }
+    }
+    // Publish the image exclusively before committing the XML. If the
+    // list rename fails, undo our image under the same single-writer rule.
+    let image = if let Some((file, destination)) = artwork {
+        persist_new(file, &destination)?;
+        Some(destination)
+    } else {
+        None
+    };
+    let result = if existing.is_some() {
+        temp.persist(path).map(|_| ()).map_err(|e| e.error)
+    } else {
+        persist_new(temp, path)
+    };
+    if result.is_err()
+        && let Some(image) = &image
+    {
+        // Keep the original publication error even if the volume is gone.
+        if let Err(error) = fs::remove_file(image) {
+            let _ = writeln!(
+                io::stderr(),
+                "Retroflux: could not roll back artwork: {error}"
+            );
+        } else {
+            sync_directory(image.parent().unwrap());
+        }
+    }
+    result.map(|()| image)
+}
+
+/// Create a file without replacing one that appeared meanwhile.
 fn persist_new(temp: NamedTempFile, path: &Path) -> io::Result<()> {
     let Err(failed) = temp.persist_noclobber(path) else {
         return Ok(());
@@ -348,7 +443,9 @@ fn persist_new(temp: NamedTempFile, path: &Path) -> io::Result<()> {
     // Shared storage on some Android versions has neither an exclusive rename
     // nor hard links: AOSP android14-release, MediaProvider FuseDaemon.cpp.
     // Checking first leaves the same small race as updating an existing list.
-    if cfg!(target_os = "android") && matches!(path.try_exists(), Ok(false)) {
+    if cfg!(target_os = "android")
+        && matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    {
         failed.file.persist(path)?;
         return Ok(());
     }

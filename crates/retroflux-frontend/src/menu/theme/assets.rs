@@ -112,10 +112,18 @@ pub(super) struct Assets {
     waiting: VecDeque<Request>,
     deferred: bool,
     active: VecDeque<(Request, bool)>,
+    before_download: usize,
     worker: Option<Worker>,
 }
 
 impl Assets {
+    pub fn retry_media(&mut self) {
+        self.cache
+            .retain(|e| e.asset.is_some() || !matches!(e.request.source, Source::Media(_)));
+        // An old probe can still report a miss after the file appeared.
+        self.before_download = self.active.len();
+    }
+
     pub fn begin_frame(&mut self) {
         self.overflow.retain(|e| e.last_frame == self.frame);
         self.waiting.clear();
@@ -232,6 +240,7 @@ impl Assets {
         } else {
             self.worker = None;
             self.active.clear();
+            self.before_download = 0;
             self.waiting.clear();
         }
     }
@@ -273,6 +282,7 @@ impl Assets {
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.worker = None;
                 self.active.clear();
+                self.before_download = 0;
                 self.waiting.clear();
                 return false;
             }
@@ -281,6 +291,12 @@ impl Assets {
             return false;
         };
         self.dispatch();
+        if self.before_download > 0 {
+            self.before_download -= 1;
+            if asset.is_none() && matches!(request.source, Source::Media(_)) {
+                return wanted;
+            }
+        }
         wanted && self.insert(request, asset)
     }
 

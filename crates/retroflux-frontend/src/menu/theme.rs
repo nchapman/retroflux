@@ -125,6 +125,10 @@ impl Runtime {
         Ok(())
     }
 
+    pub fn metadata_changed(&mut self) {
+        self.assets.retry_media();
+    }
+
     pub fn stop(&mut self) {
         self.hide();
         self.sounds.stop();

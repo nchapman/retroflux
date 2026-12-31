@@ -1,6 +1,7 @@
 use super::*;
 use std::time::Duration;
 
+mod enrichment;
 mod publication;
 
 fn first(catalog: &Catalog) -> Game {

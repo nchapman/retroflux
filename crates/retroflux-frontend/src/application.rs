@@ -106,6 +106,7 @@ impl UiScale {
 pub struct Application<B> {
     platform: Platform,
     menu: Menu,
+    automatic_metadata: bool,
     /// Present when the player, not the host, chooses the library.
     setup: Option<Setup>,
     ui: Ui,
@@ -128,6 +129,7 @@ impl<B: Backend> Application<B> {
         Self {
             platform,
             menu,
+            automatic_metadata: false,
             setup: None,
             ui: ui::new(),
             size: (0, 0),
@@ -327,10 +329,23 @@ impl<B: Backend> Application<B> {
         }
     }
 
+    /// Interactive hosts allow the visible library to fetch missing game
+    /// data. Headless tools and embedded previews stay local by default.
+    pub fn enable_automatic_metadata(&mut self) {
+        self.automatic_metadata = true;
+    }
+
+    fn request_metadata(&mut self) {
+        if self.automatic_metadata {
+            self.menu.request_metadata(!self.setup_visible());
+        }
+    }
+
     pub fn update(&mut self) -> bool {
         if self.playing() {
             return false;
         }
+        self.request_metadata();
         let (changed, structural) = self.menu.poll_updates();
         if structural {
             self.invalidate();
@@ -387,6 +402,7 @@ impl<B: Backend> Application<B> {
     fn layout(&mut self) {
         if self.repaint || self.frame.is_none() {
             self.repaint = false;
+            self.request_metadata();
             let zoom = self.ui_scale.zoom(self.size, self.menu.layout_percent());
             self.frame =
                 Viewport::new(self.size.0, self.size.1, 480.0, zoom).map(
