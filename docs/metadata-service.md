@@ -20,6 +20,11 @@ Run the scheduler off the frontend thread. One identification lane checks eligib
 
 ## Persistence and publication
 
+This describes the current direct writer. The [working catalog design](library-catalog.md)
+moves local commits and deferred ES-DE publication behind the same library
+boundary. A downloaded batch must not be reported as portable just because
+its SQL transaction committed.
+
 Store explicit job intent (scope, identity and paused state) atomically in library-specific private state under the host's local `.retroflux` directory, outside the ROM and ES-DE trees. Validate paths and bound input on recovery. Acknowledge durable controls only after persistence succeeds. On restart re-discover unfinished scopes rather than trusting an ordinal into a directory whose contents may have changed. Counters describe the current pass; already saved games count as present. Cancel removes demand, never user files. Neither an ephemeral viewport nor automatic scanning should create a durable explicit job.
 
 Malformed or truncated job intent blocks restoration and explicit job changes without overwriting the file. Independently authorized automatic work can continue. `Service::recovery_error` reports this separately from terminal `error`. The browser exposes both through `metadata_error`, drains completed changes and retries a failed service after 60 seconds with the same authorization. While a listing is queued or being read, its own polling cadence replaces metadata deadlines.

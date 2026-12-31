@@ -265,9 +265,10 @@ description = "Strictly validate XML: gamelist, es_systems, theme or capabilitie
 run = "python3 -B tools/library-oracle/test_schemas.py"
 
 [tasks."xml:check"]
-description = "Check the Retroflux ES-DE XML profiles (requires xmllint; optional ESDE and THEME checkouts)"
+description = "Check ES-DE XML profiles and catalog mapping (xmllint, Python SQLite 3.37+; optional ESDE and THEME checkouts)"
 run = [
     "python3 -B tools/library-oracle/test_schemas.py",
+    "python3 -B tools/library-oracle/test_catalog.py",
     "python3 -B tools/theme-oracle/test_schemas.py",
 ]
 

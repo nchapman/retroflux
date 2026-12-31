@@ -252,9 +252,15 @@ class SchemaTests(unittest.TestCase):
         # newly added or removed field even if our example XML never uses it.
         source = git("cat-file", "blob", f"{REVISION}:es-app/src/MetaData.cpp").decode()
         schema = ET.parse(SCHEMAS / "gamelist.xsd")
+        rust = (SCHEMAS.parents[1] / "crates/retroflux-library/src/metadata.rs").read_text()
+        declarations = re.findall(r'\("(\w+)", "([^"]*)", (Both|Game|Folder)\)', rust)
         for kind in ("game", "folder"):
             body = source.split(f"MetaDataDecl {kind}Decls[] {{", 1)[1].split("};", 1)[0]
             fields = re.findall(r'\{"(\w+)",\s+MD_', body)
+            defaults = dict(re.findall(r'\{"(\w+)",\s+MD_\w+,\s+"([^"]*)"', body))
+            self.assertEqual(list(defaults), fields)
+            self.assertEqual(defaults, {key: default for key, default, scope in declarations
+                                        if scope in ("Both", kind.title())})
             decl = schema.find(f"{{*}}complexType[@name='{kind}']")
             self.assertTrue(fields)
             self.assertEqual([e.get("name") for e in decl.findall("{*}all/{*}element")],

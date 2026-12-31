@@ -561,6 +561,10 @@ load custom system XML, execute scripts, expand arcade names, interpret
 directories as games or use alternative emulator labels for launching. It uses the same
 Unix registry across hosts rather than copying platform launch rules.
 
+The [working catalog design](library-catalog.md) keeps this layout and
+separates inventory from metadata. Its SQL schema is a design contract,
+not the current writer or the disposable storage benchmark below.
+
 For [strict XML validation](xml-contracts.md) and headless checks:
 
 ```sh

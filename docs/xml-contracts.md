@@ -14,6 +14,11 @@ field fails validation but doesn't break browsing.
 | [capabilities](../schemas/es-de/capabilities.xsd) | `es-core/src/ThemeData.cpp`, `THEMES-DEV.md` | Options, named variants, override targets and transition routes |
 | [theme](../schemas/es-de/theme.xsd) | `es-core/src/ThemeData.cpp`, `THEMES-DEV.md` | Views, conditional nesting, required attributes, component-specific properties and literal types |
 
+For the complete game, folder and document mapping, see the
+[working catalog design](library-catalog.md#xml-to-sql-contract). The
+[SQL schema](../schemas/es-de/catalog.sql) models the library, not XML
+syntax. It's not another portable format.
+
 ## Validate files
 
 Install Python 3 and `xmllint` (libxml2 utilities). From this checkout:
@@ -75,9 +80,13 @@ ESDE=/path/to/emulationstation-de THEME=/path/to/art-book-next-es-de mise run xm
 ```
 
 The first command uses offline positive and negative fixtures and checks
-for drift from the Rust theme vocabulary. The optional `ESDE` check reads
+for drift from the Rust theme vocabulary. It also exercises the proposed
+catalog in memory with Python's SQLite (3.37+ for STRICT tables), including
+every gamelist field by scope, mixed inventory and pending edits. The
+optional `ESDE` check reads
 pinned Git objects, not the working tree. It validates seven system lists,
-compares game and folder fields with `MetaData.cpp`, and checks the Rust
+compares the XML fields and Rust field defaults by scope with
+`MetaData.cpp`, and checks the Rust
 and XSD component names, 472 property names and types, property attributes
 and capability lists against `ThemeData.cpp`.
 `THEME` checks a trusted local theme's manifest and all XML files under

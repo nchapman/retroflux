@@ -57,6 +57,15 @@ contract with the same core in more than one host before stabilizing it.
 For example, [hardware video](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/sdk-video.md) separates producing a game
 image from transporting, testing and displaying it.
 
+## Keep libraries portable
+
+A ROM doesn't need a metadata record to exist. Use the ES-DE gamelists,
+media directories and custom collections people already maintain. Don't
+require a conversion, rewrite a library just to browse it or erase a
+user's work when a scan fails. Keep local commits distinct from changes
+that are safely visible to another frontend. The [working catalog design](library-catalog.md)
+describes how to do this with SQLite behind the shared library API.
+
 ## Our emulators and yours
 
 For each system we take on, aim for one Retroflux emulator we can recommend
