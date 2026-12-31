@@ -22,6 +22,10 @@ export function audioScene(): Scene {
   ];
   return { state: path.reduce(move, initial) };
 }
+export function gamesScene(): Scene {
+  const path: Action[] = [{ screen: "Library" }, "up", "select"];
+  return { state: path.reduce(move, initial) };
+}
 export type SceneAction = Action | "try" | "advance";
 
 function demo(state: State): State {

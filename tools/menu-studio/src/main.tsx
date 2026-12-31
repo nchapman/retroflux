@@ -24,6 +24,7 @@ import { Portal } from "./Portal";
 import {
   firstScene,
   audioScene,
+  gamesScene,
   step,
   transitions,
   type Scene,
@@ -48,12 +49,17 @@ const designs = [
   ["Friendly", "Soft shapes, bold type"],
 ];
 const ratios = { "4:3": 4 / 3, "16:9": 16 / 9, "1:1": 1 };
-const previewAudio =
-  new URLSearchParams(location.search).get("preview") === "audio";
+const preview = new URLSearchParams(location.search).get("preview");
+const opening =
+  preview === "games"
+    ? gamesScene()
+    : preview === "audio"
+      ? audioScene()
+      : firstScene;
 const defaults = {
   design: 0,
   transition: "Reveal" as Transition,
-  ratio: previewAudio ? ratios["16:9"] : ratios["4:3"],
+  ratio: opening !== firstScene ? ratios["16:9"] : ratios["4:3"],
 };
 const controls = [
   ["Navigate", "↑ ↓", "D-pad"],
@@ -126,7 +132,7 @@ function App() {
   const [{ state, pending, effect }, send] = useReducer(
     (scene: Scene, action: SceneAction) =>
       step(scene, action, prefs.transition),
-    previewAudio ? audioScene() : firstScene,
+    opening,
   );
   const [help, setHelp] = useState(false);
   const [toastOpen, setToastOpen] = useState(false);

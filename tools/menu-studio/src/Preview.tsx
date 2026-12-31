@@ -1,3 +1,4 @@
+import { GamePreview } from "./GamePreview";
 import { useInput } from "./useInput";
 import { LibraryActions, defaultView, titles } from "./LibraryActions";
 import { Toast, type ToastSample } from "./toasts";
@@ -185,6 +186,10 @@ export function Preview({
               <div className="choices" ref={list}>
                 {rows.map((row, i) => {
                   const { label } = row;
+                  const system =
+                    library && s.folder === systems.length
+                      ? systems[gameSystem(label)]
+                      : undefined;
                   const Icon = pause
                     ? icons[i]
                     : root
@@ -215,9 +220,10 @@ export function Preview({
                             <RotateCcw aria-hidden="true" /> Restart required
                           </span>
                         )}
-                        {s.folder === systems.length && library && (
-                          <span className="game-system">
-                            {systems[gameSystem(label)].name}
+                        {system && (
+                          <span className="game-system" title={system.name}>
+                            <span>{system.name}</span>
+                            <span>{system.shortName}</span>
                           </span>
                         )}
                       </button>
@@ -232,6 +238,7 @@ export function Preview({
                   );
                 })}
               </div>
+              {folder && current && <GamePreview game={current.label} />}
             </div>
             {!current && <div className="empty">No matches</div>}
             {slots && <Slots state={s} send={send} />}

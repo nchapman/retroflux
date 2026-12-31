@@ -18,6 +18,7 @@ import {
   SlidersHorizontal,
   Star,
 } from "lucide-react";
+import { lastPlayed, playTime, stats } from "./catalog.ts";
 import type { Input } from "./menu";
 import "./libraryActions.css";
 
@@ -39,39 +40,6 @@ export const defaultView: LibraryView = {
   query: "",
 };
 
-// Key by title, not position, so details stay consistent across filtered lists.
-function record(
-  genre: string,
-  rating: number,
-  plays: number,
-  minutes: number,
-  days: number,
-  completed = false,
-) {
-  return { genre, rating, plays, minutes, days, completed };
-}
-const catalog = new Map([
-  ["Summit Trail", record("Adventure", 4.7, 12, 228, 0)],
-  ["Star Circuit", record("Racing", 4.2, 26, 152, 3, true)],
-  ["Moon Garden", record("Puzzle", 4.9, 0, 0, 0)],
-  ["Harbor Lights", record("Adventure", 4.4, 8, 315, 1, true)],
-  ["Wind Valley", record("Platformer", 4.1, 0, 0, 0)],
-  ["Cloud Castle", record("Platformer", 4.6, 19, 204, 6)],
-  ["Tiny Peak", record("Platformer", 4.3, 9, 113, 4, true)],
-  ["Pocket Race", record("Racing", 4.5, 0, 0, 0)],
-  ["Mint Quest", record("RPG", 4.8, 5, 221, 1)],
-  ["Ember Coast", record("RPG", 4.6, 0, 0, 0)],
-  ["Night Rally", record("Racing", 4.2, 23, 143, 5)],
-  ["Paper Wings", record("Arcade", 4.8, 10, 182, 0, true)],
-  ["Skybound", record("Adventure", 4.8, 14, 402, 2, true)],
-  ["Ocean Circuit", record("Racing", 4.3, 0, 0, 0)],
-  ["Orbit Dash", record("Arcade", 4.1, 37, 98, 3)],
-  ["Lemon Loop", record("Puzzle", 4.7, 0, 0, 0)],
-  ["Wild Skies", record("Action", 4.5, 18, 136, 1, true)],
-]);
-function stats(game: string) {
-  return catalog.get(game) ?? record("Arcade", 4, 0, 0, 0);
-}
 export function titles(games: string[], view: LibraryView): string[] {
   const query = view.query.toUpperCase();
   const result = games.filter((game) => {
@@ -92,7 +60,7 @@ export function titles(games: string[], view: LibraryView): string[] {
       case "Play time":
         return data.minutes;
       case "Highest rated":
-        return data.rating;
+        return data.metadata?.rating ?? -Infinity;
       default:
         return 0;
     }
@@ -101,32 +69,24 @@ export function titles(games: string[], view: LibraryView): string[] {
 }
 
 function Details({ game }: { game: string }) {
-  const { genre, plays, rating, days, minutes, completed } = stats(game);
+  const { metadata, plays, days, minutes, completed } = stats(game);
   return (
     <div className="la-details">
-      <p>
-        <Star fill="currentColor" />
-        {rating.toFixed(1)} / 5 · {genre}
-      </p>
+      {metadata && (
+        <p>
+          <Star fill="currentColor" />
+          {metadata.rating.toFixed(1)} / 5 · {metadata.genre}
+        </p>
+      )}
       <dl>
         <dt>Status</dt>
         <dd>{completed ? "Completed" : plays ? "In progress" : "Unplayed"}</dd>
         <dt>Last played</dt>
-        <dd>
-          {!plays
-            ? "Never"
-            : days === 0
-              ? "Today"
-              : days === 1
-                ? "Yesterday"
-                : `${days} days ago`}
-        </dd>
+        <dd>{plays ? lastPlayed(days) : "Never"}</dd>
         <dt>Times played</dt>
         <dd>{plays}</dd>
         <dt>Play time</dt>
-        <dd>
-          {Math.floor(minutes / 60)}h {minutes % 60}m
-        </dd>
+        <dd>{playTime(minutes)}</dd>
       </dl>
     </div>
   );

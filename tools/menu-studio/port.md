@@ -150,6 +150,23 @@ Verify by resizing continuously through and beyond the presets, including
 narrow and ultrawide windows. Try long labels and both UI Size extremes. Check
 that focus stays visible and that help, controls and toasts don't overlap.
 
+### Game previews (Studio prototype)
+
+Open `/?preview=games` in Studio and move from Harbor Lights to Lemon Loop
+(no artwork) to Mint Quest. For examples without catalog metadata, try Moon
+Garden (artwork), Ocean Circuit (neither artwork nor play history) and Skybound
+(play history). The layout reserves space for the selected game
+beside the list, or above it when the two columns would be too narrow. Neither
+image availability nor text length should change the list bounds, hit targets
+or footer. Keep system browsing full width. The artwork sheet and descriptions
+are demo data, not a runtime media-loading strategy.
+
+[Art Book Next at d772d07](https://github.com/anthonycaccese/art-book-next-es-de/blob/d772d07109701d9bd7c9fda305bfef6601105ab8/theme.xml#L245-L400)
+separates game art, description, rating and metadata from the text list.
+[RetroArch Ozone at 69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/menu/drivers/ozone.c#L6262-L6302)
+uses a dedicated thumbnail bar. Clean keeps the preview in place even for a
+game without media. The native stock list still uses the full width.
+
 ## Performance across rendering pipelines
 
 Use the same layout, interactions and drawing primitives on wgpu, GLES 2 and

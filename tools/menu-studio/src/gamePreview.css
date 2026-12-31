@@ -1,0 +1,121 @@
+.game-preview,
+.game-system > :last-child {
+  display: none;
+}
+.clean .choice .game-system {
+  margin-left: 0;
+  font-weight: 430;
+  opacity: 0.68;
+}
+@container (min-aspect-ratio: 6/5) {
+  .clean .game-system > :first-child {
+    display: none;
+  }
+  .clean .game-system > :last-child {
+    display: inline;
+  }
+  .clean .detail .choice:has(.game-system) > button {
+    white-space: nowrap;
+  }
+}
+/* Only the viewport sets the split. Artwork and copy never size the list. */
+.clean .detail .list-space:has(.game-preview) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 39%;
+  grid-template-rows: minmax(0, 1fr);
+  column-gap: 3cqw;
+}
+.clean .game-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.86em;
+  min-width: 0;
+  font-size: min(1em, 3.22cqh);
+}
+.game-art {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 8 / 5;
+  flex: none;
+  overflow: hidden;
+  border-radius: 0.55em;
+  background: #ffffff0c;
+}
+.game-art > div {
+  position: absolute;
+  inset: 0;
+  background: url("/game-art.png") 0 0 / 400% 300% no-repeat;
+  image-rendering: pixelated;
+}
+.game-preview .game-art > svg {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 2.7em;
+  height: 2.7em;
+  color: #ffffffa6;
+}
+.game-copy {
+  flex: 1;
+  min-width: 0;
+}
+.game-heading,
+.game-heading span,
+.game-history {
+  display: flex;
+  align-items: center;
+  gap: 0.38em;
+}
+.game-heading {
+  justify-content: space-between;
+}
+.game-heading h2 {
+  font-weight: 630;
+  font-size: 1.33em;
+  line-height: 1.15;
+  letter-spacing: -0.035em;
+}
+.game-heading span {
+  font-size: 0.91em;
+  font-variant-numeric: tabular-nums;
+}
+.game-heading svg {
+  color: #ffd784;
+}
+.game-facts,
+.game-history {
+  font-size: 0.84em;
+  color: #b7c4cf;
+}
+.game-facts {
+  margin-top: 0.38em;
+  word-spacing: 0.1em;
+}
+.game-story {
+  margin-top: 0.85em;
+  min-height: 3lh;
+  font-size: 0.91em;
+  line-height: 1.36;
+  font-weight: 430;
+  color: #e1e6ec;
+}
+.game-history {
+  margin-top: 0.85em;
+}
+@container (aspect-ratio < 6/5) {
+  .clean .detail .list-space:has(.game-preview) {
+    grid-template-columns: 100%;
+    grid-template-rows: 25cqw minmax(0, 1fr);
+    row-gap: 2.5cqw;
+  }
+  .clean .game-preview {
+    grid-row: 1;
+    flex-direction: row;
+    gap: 2.5cqw;
+    font-size: min(1em, 2.68cqw);
+  }
+  .game-art {
+    width: 40cqw;
+  }
+}

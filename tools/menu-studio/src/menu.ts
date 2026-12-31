@@ -57,6 +57,7 @@ const byTitle = (a: Label, b: Label) => a.label.localeCompare(b.label);
 export const systems = [
   {
     name: "Nintendo SNES (Super Nintendo)",
+    shortName: "SNES",
     artBook: "#547c71",
     rows: actions(
       "Summit Trail",
@@ -69,21 +70,25 @@ export const systems = [
   },
   {
     name: "Nintendo Game Boy",
+    shortName: "Game Boy",
     artBook: "#9bc008",
     rows: actions("Tiny Peak", "Pocket Race", "Mint Quest"),
   },
   {
     name: "Nintendo Game Boy Advance",
+    shortName: "GBA",
     artBook: null,
     rows: actions("Ember Coast", "Night Rally", "Paper Wings"),
   },
   {
     name: "Sony PlayStation",
+    shortName: "PS1",
     artBook: null,
     rows: actions("Skybound", "Ocean Circuit"),
   },
   {
     name: "PICO-8 Fantasy Console",
+    shortName: "PICO-8",
     artBook: "#813e40",
     rows: actions("Orbit Dash", "Lemon Loop", "Wild Skies"),
   },

@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { menuRows, move, value } from "./menu.ts";
-import { audioScene, firstScene, step, type SceneAction } from "./scene.ts";
+import { stats } from "./catalog.ts";
+import {
+  audioScene,
+  gamesScene,
+  firstScene,
+  step,
+  type SceneAction,
+} from "./scene.ts";
 
 function run(...actions: SceneAction[]) {
   return actions.reduce(
@@ -24,6 +31,40 @@ test("Audio preview opens on the long help and keeps channel adjustments indepen
   );
   const parent = move(changed, "back");
   assert.equal(menuRows(parent)[parent.row].label, "Audio");
+});
+
+test("All Games includes titles without metadata, with and without artwork", () => {
+  const { state } = gamesScene();
+  const parent = move(state, "back");
+  assert.equal(menuRows(parent)[parent.row].label, "All Games");
+  const rows = menuRows(state);
+  const bare = rows.filter(({ label }) => !stats(label).metadata);
+  assert.deepEqual(
+    bare.map(({ label }) => [
+      label,
+      stats(label).tile !== undefined,
+      stats(label).plays > 0,
+    ]),
+    [
+      ["Moon Garden", true, false],
+      ["Ocean Circuit", false, false],
+      ["Skybound", false, true],
+    ],
+  );
+});
+
+test("Reordering the preview keeps the game and its metadata, even without art", () => {
+  const { state } = gamesScene();
+  const selected = move(state, {
+    focus: menuRows(state).findIndex((row) => row.label === "Lemon Loop"),
+  });
+  const filtered = move(selected, { games: ["Lemon Loop", "Harbor Lights"] });
+  const title = menuRows(filtered)[filtered.row].label;
+  assert.equal(title, "Lemon Loop");
+  assert.equal(stats(title).metadata?.genre, "Puzzle");
+  assert.equal(stats(title).tile, undefined);
+  const next = move(filtered, "down");
+  assert.notEqual(stats(menuRows(next)[next.row].label).tile, undefined);
 });
 
 test("Opening a system skips the launch effect; Try launch still demos a game", () => {
