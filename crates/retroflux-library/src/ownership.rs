@@ -9,6 +9,8 @@ use std::sync::{LazyLock, MutexGuard, Weak};
 #[derive(Debug, Default)]
 pub(super) struct Ownership {
     leased: AtomicBool,
+    #[cfg(feature = "sqlite-catalog")]
+    pub(super) working: AtomicBool,
     pub(super) writer: Mutex<()>,
     pub(super) generation: AtomicUsize,
 }
@@ -35,6 +37,10 @@ impl Catalog {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         // Reopening a session on an existing catalog is also a reload boundary.
+        #[cfg(feature = "sqlite-catalog")]
+        if self.working.is_some() {
+            return Ok(MetadataLease(owner.clone()));
+        }
         self.invalidate();
         Ok(MetadataLease(owner.clone()))
     }
@@ -61,10 +67,16 @@ impl Catalog {
     }
 
     pub(super) fn lock_writer(&self) -> io::Result<MutexGuard<'_, ()>> {
-        self.ownership()?
+        let owner = self.ownership()?;
+        let guard = owner
             .writer
             .lock()
-            .map_err(|_| io::Error::other("interrupted catalog edit"))
+            .map_err(|_| io::Error::other("interrupted catalog edit"))?;
+        #[cfg(feature = "sqlite-catalog")]
+        if self.working.is_none() && owner.working.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(guard)
     }
 }
 

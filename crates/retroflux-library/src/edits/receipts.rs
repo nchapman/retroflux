@@ -4,7 +4,7 @@
 use super::*;
 
 const DIRECTORY: &str = "pending-art";
-const MAX_RECEIPTS: usize = 1024;
+pub(super) const MAX_RECEIPTS: usize = 1024;
 const MAX_REMOTE: usize = 2048;
 
 pub(super) struct Receipt {
@@ -96,7 +96,7 @@ impl Receipt {
     }
 }
 
-fn valid(remote: &str) -> bool {
+pub(super) fn valid(remote: &str) -> bool {
     !remote.is_empty() && remote.len() <= MAX_REMOTE && !remote.contains(char::is_control)
 }
 

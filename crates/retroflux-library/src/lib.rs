@@ -181,6 +181,8 @@ pub struct Catalog {
     eligibility: Arc<Mutex<Option<metadata::Eligibility>>>,
     #[cfg(feature = "sqlite-bench")]
     sweep: Option<Arc<edits::sqlite_sweep::Store>>,
+    #[cfg(feature = "sqlite-catalog")]
+    working: Option<Arc<edits::working::Store>>,
     owner: Arc<OnceLock<Arc<ownership::Ownership>>>,
     #[cfg(test)]
     on_save: fn(edits::SavePoint<'_>),
@@ -215,10 +217,22 @@ impl Catalog {
             eligibility: Arc::default(),
             #[cfg(feature = "sqlite-bench")]
             sweep: None,
+            #[cfg(feature = "sqlite-catalog")]
+            working: None,
             owner: Arc::default(),
             #[cfg(test)]
             on_save: |_| {},
         }
+    }
+
+    /// Publish the currently pending prefix. A concurrent activity commit
+    /// may still need a later checkpoint. Direct XML writes are already portable.
+    pub fn checkpoint(&self) -> io::Result<()> {
+        #[cfg(feature = "sqlite-catalog")]
+        if let Some(store) = &self.working {
+            store.checkpoint(self)?;
+        }
+        Ok(())
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -227,6 +241,12 @@ impl Catalog {
 
     /// Cheap shortcut availability check; never parse all systems to build the root page.
     pub fn has_activity(&self) -> bool {
+        #[cfg(feature = "sqlite-catalog")]
+        if let Some(store) = &self.working
+            && store.pending().unwrap_or(true)
+        {
+            return true;
+        }
         directory(&self.data.join("gamelists")).unwrap_or(false)
     }
 
@@ -244,6 +264,10 @@ impl Catalog {
         #[cfg(feature = "sqlite-bench")]
         if let Some(store) = &self.sweep {
             return store.list().map(Arc::new);
+        }
+        #[cfg(feature = "sqlite-catalog")]
+        if let Some(store) = &self.working {
+            return store.list(self, system);
         }
         // Tag the entire read, so a parse crossing invalidate() cannot populate
         // the new generation with an old snapshot.

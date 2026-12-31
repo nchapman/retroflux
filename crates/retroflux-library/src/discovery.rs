@@ -21,12 +21,17 @@ impl<'a> Filter<'a> {
 
     pub(super) fn accepts(&self, path: &Path) -> bool {
         match self.definition {
-            Some(def) => {
-                content_extension(path).is_some_and(|s| def.supports(s))
+            Some(_) => {
+                self.registered(path)
                     && (self.extensions.contains(&"*") || supported(path, self.extensions))
             }
             None => supported(path, self.extensions),
         }
+    }
+
+    fn registered(&self, path: &Path) -> bool {
+        self.definition
+            .is_some_and(|def| content_extension(path).is_some_and(|s| def.supports(s)))
     }
 }
 
@@ -180,6 +185,12 @@ impl Catalog {
         if !relative.as_os_str().is_empty() && !accessible(system, relative, &list)? {
             return Err(io::ErrorKind::NotFound.into());
         }
+        #[cfg(feature = "sqlite-catalog")]
+        let mut scan = if let Some(store) = &self.working {
+            store.begin_scan(system, relative)?
+        } else {
+            None
+        };
         let flatten = folder.path == system.root && system.root.join("flatten.txt").is_file();
         let filter = Filter::new(system, extensions);
         let mut pending = vec![folder.path.clone()];
@@ -187,6 +198,10 @@ impl Catalog {
         let mut games = Vec::new();
         let mut siblings = Vec::new();
         while let Some(dir) = pending.pop() {
+            #[cfg(feature = "sqlite-catalog")]
+            if let Some(scan) = &mut scan {
+                scan.listed(dir.strip_prefix(&system.root).unwrap());
+            }
             for item in fs::read_dir(dir)? {
                 let item = item?;
                 if !visible(Path::new(&item.file_name())) {
@@ -194,10 +209,20 @@ impl Catalog {
                 }
                 let kind = item.file_type()?;
                 let path = item.path();
-                if !kind.is_dir() && !(kind.is_file() && filter.accepts(&path)) {
+                let game = kind.is_file() && filter.accepts(&path);
+                let relative = path.strip_prefix(&system.root).unwrap();
+                #[cfg(feature = "sqlite-catalog")]
+                if let Some(scan) = &mut scan {
+                    if kind.is_dir() {
+                        scan.folder(relative);
+                    } else if kind.is_file() {
+                        // A browser filter isn't a change to the system's inventory.
+                        scan.file(relative, game || filter.registered(&path));
+                    }
+                }
+                if !kind.is_dir() && !game {
                     continue;
                 }
-                let relative = path.strip_prefix(&system.root).unwrap();
                 let metadata = list
                     .get(relative, kind.is_dir())
                     .cloned()
@@ -219,6 +244,12 @@ impl Catalog {
             }
             playlists::group(&mut siblings);
             games.append(&mut siblings);
+        }
+        #[cfg(feature = "sqlite-catalog")]
+        if let Some(store) = &self.working
+            && let Some(scan) = scan
+        {
+            store.observe(self, system, scan)?;
         }
         sort_folders(&mut folders);
         sort_games(&mut games, false);

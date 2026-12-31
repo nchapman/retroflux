@@ -14,6 +14,8 @@ thread_local! {
 }
 mod eligibility;
 pub(super) use eligibility::Eligibility;
+#[cfg(feature = "sqlite-catalog")]
+pub(crate) mod projection;
 mod stream;
 mod write;
 pub(crate) use write::{Edit, rewrite};

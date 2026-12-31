@@ -121,6 +121,28 @@ fn finished(service: &Service, id: JobId) -> Progress {
     })
 }
 
+#[cfg(feature = "sqlite-catalog")]
+#[test]
+fn working_download_publishes_descriptions_before_installing_images() {
+    let mut f = Fixture::new(&["gb/A.gb", "gb/sub/B.gb"]);
+    let state = f.home.path().join("catalog");
+    fs::create_dir(&state).unwrap();
+    fs::create_dir(f.catalog.data_dir()).unwrap();
+    f.catalog =
+        Catalog::open_working(f.home.path().join("roms"), Default::default(), &state).unwrap();
+    let service = f.service(Mode::Jobs);
+    let progress = finished(&service, ack(service.download(Scope::System("gb".into()))));
+    assert_eq!(progress.downloaded, 2);
+    let data = f.catalog.data_dir();
+    assert!(
+        data.join("downloaded_media/gb/miximages/sub/B.webp")
+            .is_file()
+    );
+    let xml = fs::read_to_string(data.join("gamelists/gb/gamelist.xml")).unwrap();
+    assert!(xml.contains("<name>Title B</name>"));
+    assert!(!f.catalog.publication_pending().unwrap());
+}
+
 #[test]
 fn system_download_uses_the_same_pipeline_for_nested_games_and_skips_curated_and_other_systems() {
     let f = Fixture::new(&[

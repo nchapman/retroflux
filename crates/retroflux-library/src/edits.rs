@@ -13,6 +13,8 @@ mod enrichment;
 mod receipts;
 #[cfg(feature = "sqlite-bench")]
 pub(super) mod sqlite_sweep;
+#[cfg(feature = "sqlite-catalog")]
+pub(super) mod working;
 pub use batch::MetadataNeed;
 pub use enrichment::Enrichment;
 
@@ -23,6 +25,8 @@ pub(super) enum SavePoint<'a> {
     Inspecting(&'a Path),
     Written(&'a Path),
     Verified(&'a Path),
+    #[cfg(feature = "sqlite-catalog")]
+    Prepared,
     Replaced,
 }
 
@@ -123,6 +127,10 @@ impl Catalog {
     }
 
     fn save(&self, game: &Game, update: Update<'_>) -> io::Result<Option<Committed>> {
+        #[cfg(feature = "sqlite-catalog")]
+        if let Some(store) = &self.working {
+            return store.save(self, game, update);
+        }
         #[cfg(feature = "metadata-bench")]
         let start = std::time::Instant::now();
         let _writer = self.lock_writer()?;
@@ -155,7 +163,7 @@ impl Catalog {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         self.writable_directory(&list_dir)?;
-        let (temp, changes) = self.stage(&path, existing.as_ref(), &system.root, &mut edits)?;
+        let (temp, changes, _) = self.stage(&path, existing.as_ref(), &system.root, &mut edits)?;
         let updated = changes.get(relative, false).cloned().unwrap_or_default();
         let parent = edits.iter().find(|edit| edit.folder).map(|edit| {
             let metadata = changes
@@ -221,7 +229,7 @@ impl Catalog {
         existing: Option<&fs::Metadata>,
         root: &Path,
         edits: &mut [Edit<'_>],
-    ) -> io::Result<(NamedTempFile, Gamelist)> {
+    ) -> io::Result<(NamedTempFile, Gamelist, blake3::Hash)> {
         let source = existing
             .filter(|m| m.len() > 0)
             .map(|_| fs::File::open(path))
@@ -253,7 +261,7 @@ impl Catalog {
                 "staged gamelist changed",
             ));
         }
-        Ok((temp, changes))
+        Ok((temp, changes, readback.hash.finalize()))
     }
 
     fn check_game<'a>(&self, game: &'a Game) -> io::Result<&'a Path> {

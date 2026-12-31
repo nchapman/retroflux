@@ -76,6 +76,10 @@ impl Catalog {
         if game.metadata.curated_for(&game.path) {
             return Ok(false);
         }
+        #[cfg(feature = "sqlite-catalog")]
+        if let Some(store) = &self.working {
+            return Ok(store.needs(self, std::slice::from_ref(game))?[0] == MetadataNeed::Identify);
+        }
         let _writer = self.lock_writer()?;
         let relative = self.check_game(game)?;
         let (path, existing) = self.list_metadata(&Path::new("gamelists").join(&game.system.id))?;

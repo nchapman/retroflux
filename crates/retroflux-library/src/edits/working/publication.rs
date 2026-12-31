@@ -1,0 +1,384 @@
+//! The receipt is durable before rename and is retired only after directory
+//! sync. A process restart cannot prove that a missing output was never visible.
+use super::*;
+use std::io::BufReader;
+
+#[derive(Default)]
+struct Snapshot {
+    generation: i64,
+    revision: i64,
+    published: i64,
+    stamp: Option<Stamp>,
+    hash: Option<Vec<u8>>,
+    prepared: Option<(i64, Vec<u8>)>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    size: i64,
+    modified: Option<i64>,
+}
+
+impl Stamp {
+    fn read(meta: &fs::Metadata) -> Self {
+        Self {
+            size: meta.len() as i64,
+            modified: meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .and_then(|d| d.as_nanos().try_into().ok()),
+        }
+    }
+}
+
+fn snapshot(db: &Connection, id: &str) -> Result<Option<Snapshot>> {
+    Ok(db
+        .query_row(
+            "SELECT generation,revision,published_through,xml_size,xml_mtime_ns,xml_hash,
+            prepared_through,prepared_hash FROM systems WHERE system=?",
+            [id],
+            |r| {
+                let modified = r.get(4)?;
+                Ok(Snapshot {
+                    generation: r.get(0)?,
+                    revision: r.get(1)?,
+                    published: r.get(2)?,
+                    stamp: r
+                        .get::<_, Option<i64>>(3)?
+                        .map(|size| Stamp { size, modified }),
+                    hash: r.get(5)?,
+                    prepared: r.get::<_, Option<i64>>(6)?.zip(r.get(7)?),
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn sync(path: &Path) -> io::Result<()> {
+    // Also cover links created by a failed earlier attempt.
+    for dir in path.ancestors().skip(1).take(3) {
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn retire(db: &Connection, id: &str, through: i64) -> Result<()> {
+    db.execute(
+        "DELETE FROM edits WHERE system=? AND revision<=?",
+        params![id, through],
+    )?;
+    Ok(())
+}
+
+impl Store {
+    // Caller holds the file gate, not the connection. A generation/revision
+    // check discards the import if a listing or activity crossed this read.
+    pub(super) fn refresh(&self, catalog: &Catalog, system: &System, force: bool) -> Result<()> {
+        // A local transaction can cross even the recovery read after an
+        // acknowledgement error. Retry once, without starving other work.
+        match self.refresh_once(catalog, system, force) {
+            Err(e)
+                if e.downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock) =>
+            {
+                self.refresh_once(catalog, system, force)
+            }
+            result => result,
+        }
+    }
+
+    fn refresh_once(&self, catalog: &Catalog, system: &System, force: bool) -> Result<()> {
+        let id = system.id.as_str();
+        let old = snapshot(&*self.db()?, id)?;
+        let (path, meta) = catalog.list_metadata(&Path::new("gamelists").join(id))?;
+        let stamp = meta.as_ref().map(Stamp::read);
+        if let Some(prior) = &old
+            && !force
+            && prior.revision == prior.published
+            && prior.stamp == stamp
+            && stamp.as_ref().is_none_or(|s| s.modified.is_some())
+        {
+            return Ok(());
+        }
+        *catalog.eligibility.lock().unwrap() = None;
+        let prior = old.unwrap_or_default();
+        let (list, label, screen, hash) = if meta.is_some() {
+            let mut input = Checked::new(fs::File::open(&path)?);
+            let (list, label, screen) =
+                projection::parse(BufReader::new(&mut input), &system.root)?;
+            (
+                list,
+                label,
+                screen,
+                Some(input.hash.finalize().as_bytes().to_vec()),
+            )
+        } else {
+            (Gamelist::default(), None, None, None)
+        };
+        #[cfg(test)]
+        (catalog.on_save)(SavePoint::Inspecting(&path));
+        let mut through = prior.published;
+        let mut superseded = std::collections::HashSet::new();
+        if let Some((n, expected)) = &prior.prepared {
+            if hash.as_ref() != Some(expected) {
+                return Err(invalid(
+                    "prepared XML is not at destination; manual reconciliation required",
+                )
+                .into());
+            }
+            fs::File::open(&path)?.sync_all()?;
+            sync(&path)?;
+            through = *n;
+        } else if prior.revision > prior.published {
+            let patches = journal::reduce(&*self.db()?, id, prior.revision)?;
+            superseded = self.superseded(catalog, system, &path, meta.as_ref(), &patches)?;
+            if hash == prior.hash && superseded.is_empty() {
+                // XML is unchanged, and no new media disqualified a fill.
+                return Ok(());
+            }
+            // Reuse the sparse writer's exact ambiguity and mixed-markup
+            // checks before accepting a changed base with pending changes.
+            let mut edits = patch_edits(&patches);
+            for edit in &mut edits {
+                if superseded.contains(edit.path) {
+                    edit.fields.retain(|(field, _)| is_activity(field));
+                }
+            }
+            edits.retain(|e| !e.fields.is_empty());
+            if !edits.is_empty() {
+                metadata::rewrite(
+                    meta.as_ref().map(|_| fs::File::open(&path)).transpose()?,
+                    &mut io::sink(),
+                    &system.root,
+                    &mut edits,
+                )?;
+            }
+        }
+        self.check(catalog)?;
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        tx.execute("INSERT OR IGNORE INTO systems(system) VALUES(?)", [id])?;
+        require_one(tx.execute(
+            "UPDATE systems SET generation=generation+1,xml_state=?,xml_size=?,xml_mtime_ns=?,xml_hash=?,
+             alternative_emulator_label=?,launch_on_other_screen=?,published_through=?,prepared_through=NULL,prepared_hash=NULL
+             WHERE system=? AND generation=? AND revision=? AND prepared_through IS ?",
+            params![if hash.is_some() {"present"} else {"missing"},stamp.as_ref().map(|s|s.size),
+                stamp.as_ref().and_then(|s|s.modified),hash,label,screen,through,id,prior.generation,prior.revision,
+                prior.prepared.as_ref().map(|p|p.0)])?)?;
+        if prior.prepared.is_some() {
+            retire(&tx, id, through)?;
+        } else if through < prior.revision {
+            let mut targets = tx.prepare(
+                "SELECT DISTINCT path,kind FROM edits JOIN entries USING(system,path,kind)
+                WHERE system=? AND in_xml=1",
+            )?;
+            let mut rows = targets.query([id])?;
+            while let Some(row) = rows.next()? {
+                let path = Path::new(row.get_ref(0)?.as_str()?);
+                if list
+                    .get(path, row.get_ref(1)?.as_str()? == "folder")
+                    .is_none()
+                {
+                    return Err(invalid("pending XML target was deleted").into());
+                }
+            }
+            for path in superseded {
+                tx.execute(
+                    "DELETE FROM edits WHERE system=? AND path=? AND operation='fill'",
+                    params![id, key(&path)?],
+                )?;
+                tx.execute(
+                    "DELETE FROM pending_art WHERE system=? AND path=?",
+                    params![id, key(&path)?],
+                )?;
+            }
+        }
+        projection::replace(&tx, id, &list)?;
+        if prior.prepared.is_some() || hash == prior.hash {
+            // The suffix was authored on top of precisely this prefix.
+            replay(&tx, id)?;
+        } else if through < prior.revision {
+            journal::rebase(&tx, id)?;
+        }
+        tx.commit()?;
+        self.changed(id);
+        Ok(())
+    }
+
+    pub(super) fn flush(&self, catalog: &Catalog) -> Result<()> {
+        self.check(catalog)?;
+        let dirty = {
+            let db = self.db()?;
+            let mut query = db.prepare(
+                "SELECT system FROM systems WHERE revision>published_through ORDER BY system",
+            )?;
+            query
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if dirty.is_empty() {
+            return Ok(());
+        }
+        let mut roots = HashMap::new();
+        for item in fs::read_dir(&catalog.root)? {
+            let item = item?;
+            if item.file_type()?.is_dir() && item.file_name().to_str().is_some() {
+                let system = System::new(item.path(), catalog.data.clone());
+                roots.insert(system.id.clone(), system);
+            }
+        }
+        for id in dirty {
+            let system = roots
+                .get(&id)
+                .ok_or_else(|| invalid("dirty system is offline"))?;
+            let gate = self.ensure(catalog, system)?;
+            let _guard = gate
+                .files
+                .lock()
+                .map_err(|_| invalid("interrupted publication"))?;
+            self.publish_prefix(catalog, system)?;
+        }
+        Ok(())
+    }
+
+    fn publish_prefix(&self, catalog: &Catalog, system: &System) -> Result<()> {
+        let id = system.id.as_str();
+        let (prior, patches) = {
+            let db = self.db()?;
+            let prior = snapshot(&db, id)?.ok_or_else(|| invalid("unknown system"))?;
+            if prior.prepared.is_some() {
+                drop(db);
+                return self.refresh(catalog, system, true);
+            }
+            let patches = journal::reduce(&db, id, prior.revision)?;
+            (prior, patches)
+        };
+        let n = prior.revision;
+        if n == prior.published {
+            return Ok(());
+        }
+        let dir = Path::new("gamelists").join(id);
+        let (path, existing) = catalog.list_metadata(&dir)?;
+        if existing
+            .as_ref()
+            .is_some_and(|m| m.permissions().readonly())
+        {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        }
+        if patches.is_empty()
+            || (existing.is_none()
+                && patches.iter().all(|p| {
+                    p.fields
+                        .iter()
+                        .all(|(f, v)| *f == "favorite" && v == "false")
+                }))
+        {
+            let mut db = self.db()?;
+            let tx = db.transaction()?;
+            require_one(tx.execute(
+                "UPDATE systems SET generation=generation+1,published_through=?
+                WHERE system=? AND generation=? AND prepared_through IS NULL",
+                params![n, id, prior.generation],
+            )?)?;
+            retire(&tx, id, n)?;
+            tx.commit()?;
+            return Ok(());
+        }
+        catalog.writable_directory(&dir)?;
+        let mut edits = patch_edits(&patches);
+        let (temp, changes, hash) =
+            catalog.stage(&path, existing.as_ref(), &system.root, &mut edits)?;
+        #[cfg(test)]
+        (catalog.on_save)(SavePoint::Verified(temp.path()));
+        self.check(catalog)?;
+        let replace = prior.hash.as_deref() != Some(hash.as_bytes());
+        let mut generation = prior.generation;
+        if replace {
+            require_one(self.db()?.execute(
+                "UPDATE systems SET generation=generation+1,prepared_through=?,prepared_hash=?
+                    WHERE system=? AND generation=? AND prepared_through IS NULL AND revision>=?",
+                params![n, hash.as_bytes(), id, generation, n],
+            )?)?;
+            generation += 1;
+            *catalog.eligibility.lock().unwrap() = None;
+            #[cfg(test)]
+            (catalog.on_save)(SavePoint::Prepared);
+            temp.persist(&path).map_err(|e| e.error)?;
+            #[cfg(test)]
+            (catalog.on_save)(SavePoint::Replaced);
+            sync(&path)?;
+        }
+        let stamp = Stamp::read(&path.symlink_metadata()?);
+        self.check(catalog)?;
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        require_one(tx.execute(
+            "UPDATE systems SET generation=generation+1,published_through=?,prepared_through=NULL,
+            prepared_hash=NULL,xml_state='present',xml_size=?,xml_mtime_ns=?,xml_hash=?
+            WHERE system=? AND generation=? AND prepared_through IS ? AND prepared_hash IS ?",
+            params![
+                n,
+                stamp.size,
+                stamp.modified,
+                hash.as_bytes(),
+                id,
+                generation,
+                replace.then_some(n),
+                replace.then_some(hash.as_bytes())
+            ],
+        )?)?;
+        retire(&tx, id, n)?;
+        // Verification kept only edited records. All others are unchanged.
+        for edit in edits {
+            let found = changes.get(edit.path, edit.folder);
+            let path = key(edit.path)?;
+            projection::put(
+                &tx,
+                id,
+                path,
+                edit.folder,
+                found.unwrap_or(&Metadata::empty(edit.folder)),
+            )?;
+            require_one(tx.execute(
+                "UPDATE entries SET in_xml=? WHERE system=? AND path=? AND kind=?",
+                params![
+                    found.is_some(),
+                    id,
+                    path,
+                    if edit.folder { "folder" } else { "game" }
+                ],
+            )?)?;
+        }
+        replay(&tx, id)?;
+        tx.commit()?;
+        self.changed(id);
+        Ok(())
+    }
+}
+
+fn replay(db: &Connection, id: &str) -> Result<()> {
+    for patch in journal::reduce(db, id, i64::MAX)? {
+        let path = key(&patch.path)?;
+        let base = projection::get(db, id, path, patch.folder)?;
+        let updated = projection::with_fields(&base, &patch.fields)?;
+        projection::put(db, id, path, patch.folder, &updated)?;
+    }
+    Ok(())
+}
+
+fn is_activity(name: &str) -> bool {
+    matches!(name, "favorite" | "playcount" | "playtime" | "lastplayed")
+}
+
+fn patch_edits(patches: &[journal::Patch]) -> Vec<Edit<'_>> {
+    patches
+        .iter()
+        .map(|patch| Edit {
+            path: &patch.path,
+            folder: patch.folder,
+            fields: patch.fields.clone(),
+            increment: None,
+        })
+        .collect()
+}

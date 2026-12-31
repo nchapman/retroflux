@@ -37,6 +37,10 @@ impl Catalog {
         let Some(first) = games.first() else {
             return Ok(Vec::new());
         };
+        #[cfg(feature = "sqlite-catalog")]
+        if let Some(store) = &self.working {
+            return store.needs(self, games);
+        }
         let _writer = self.lock_writer()?;
         #[cfg(feature = "sqlite-bench")]
         if let Some(store) = &self.sweep {
@@ -143,6 +147,10 @@ impl Catalog {
         let Some((first, _, _)) = updates.first() else {
             return Ok(Vec::new());
         };
+        #[cfg(feature = "sqlite-catalog")]
+        if let Some(store) = &self.working {
+            return store.publish(self, updates);
+        }
         let _writer = self.lock_writer()?;
         #[cfg(feature = "sqlite-bench")]
         if let Some(store) = &self.sweep {
@@ -181,7 +189,7 @@ impl Catalog {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         self.writable_directory(&Path::new("gamelists").join(&system.id))?;
-        let (temp, changes) = self.stage(&batch.path, existing, &system.root, &mut edits)?;
+        let (temp, changes, _) = self.stage(&batch.path, existing, &system.root, &mut edits)?;
         let mut committed = Vec::with_capacity(selected.len());
         let mut pending = Vec::new();
         for ((game, receipt, remote), edit) in selected.into_iter().zip(&edits) {
@@ -217,6 +225,10 @@ impl Catalog {
     ) -> io::Result<bool> {
         if bytes.is_empty() {
             return Err(io::ErrorKind::InvalidInput.into());
+        }
+        #[cfg(feature = "sqlite-catalog")]
+        if let Some(store) = &self.working {
+            return store.artwork(self, game, remote, bytes);
         }
         let _writer = self.lock_writer()?;
         #[cfg(feature = "sqlite-bench")]

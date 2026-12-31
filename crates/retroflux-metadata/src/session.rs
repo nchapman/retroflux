@@ -103,6 +103,7 @@ struct Session<'a> {
     jobs: Jobs<'a>,
     queue: Queue,
     prepared: bool,
+    unflushed: usize,
     text: Lane<Request>,
     images: Vec<Lane<(PathBuf, String)>>,
     offline: Option<Instant>,
@@ -163,15 +164,27 @@ pub(super) fn run(
         jobs: Jobs::new(&config.catalog, &extensions, &directory),
         queue: Queue::default(),
         prepared: false,
+        unflushed: 0,
         text: Lane { send, busy: false },
         images,
         offline: None,
     };
+    // Reconcile interrupted text publications before resuming their images.
+    config.catalog.checkpoint()?;
     session.jobs.enable(config.mode, &mut session.queue)?;
-    session.drive(receive)
+    session.drive(receive)?;
+    session.checkpoint()
 }
 
 impl Session<'_> {
+    fn checkpoint(&mut self) -> io::Result<()> {
+        if self.unflushed != 0 {
+            self.config.catalog.checkpoint()?;
+            self.unflushed = 0;
+        }
+        Ok(())
+    }
+
     fn drive(&mut self, receive: Receiver<Event>) -> io::Result<()> {
         let mut events = VecDeque::from([Event::Wake]);
         loop {
@@ -226,6 +239,7 @@ impl Session<'_> {
                 }
                 Event::Identified(paths, result) => self.identified(paths, result),
                 Event::Fetched(slot, path, remote, result) => {
+                    self.checkpoint()?;
                     self.fetched(slot, path, remote, result)
                 }
                 Event::Wake => (),
@@ -238,6 +252,11 @@ impl Session<'_> {
             let mut again = active && self.dispatch_images()?;
             if active && self.offline.is_none() {
                 again |= self.dispatch_text(now)? || self.jobs.feed(&mut self.queue);
+            }
+            // Bound dirty acquisition work even on a continuous text-only
+            // sweep. Never wait on the network to drain a final batch.
+            if !again || self.unflushed >= 4 * super::queue::BATCH {
+                self.checkpoint()?;
             }
             #[cfg(feature = "metadata-bench")]
             super::PEAK_QUEUED
@@ -408,6 +427,7 @@ impl Session<'_> {
                 return;
             }
         };
+        self.unflushed += saved.len();
         for (game, _, remote) in updates {
             let path = &game.path;
             let Some(committed) = saved.iter().find(|g| &g.path == path) else {

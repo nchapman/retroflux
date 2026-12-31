@@ -7,10 +7,56 @@ use an external scraper between sessions and return to ES-DE after a successful
 flush. As with [today's writer](library.md#saving-library-changes), close
 Retroflux before editing the library elsewhere.
 
-Today the library reads and patches XML directly. The [storage sweep](library.md#contracts-and-verification)
-is a flat, disposable experiment, not an importer. The executable
-[catalog schema](../schemas/es-de/catalog.sql) specifies the proposed inventory,
-gamelist projection and pending writes. It doesn't switch on SQLite in the player.
+The player still reads and patches XML directly. The opt-in **working catalog**
+now uses the [catalog schema](../schemas/es-de/catalog.sql) for real inventory,
+gamelist projection and pending writes. It is separate from the earlier flat
+[storage sweep](library.md#contracts-and-verification).
+
+## Try it on a disposable library
+
+Run `mise run library:catalog -- 1000` for two synthetic systems, one without
+XML, one partially curated. It verifies edits with an independent XML reader
+after closing the database, then reopens, changes one system externally and
+reattaches a missing game. `mise run library:check` includes the feature tests.
+
+With the `sqlite-catalog` feature, call `Catalog::open_working` on a worker
+with existing, disjoint ROM, ES-DE and dedicated private state directories.
+Use **clones of that catalog** for browsing, activity and metadata. The ordinary
+constructor still selects XML. The working backend currently requires Unix,
+stable device/inode identities and durable directory sync. It uses bundled
+SQLite with WAL and EXTRA synchronization. A private lock guards the database;
+it cannot exclude other applications editing the portable files.
+
+- A successful edit means a **local** commit. `publication_pending()` reports
+  outstanding XML. `checkpoint()` exports a prefix; concurrent activity may
+  append a suffix. Stop producers, call `flush_working()`, check its result,
+  then drop all clones before handoff. Drop alone does **not** promise a flush.
+  Keep the state on any error. An ambiguous prepared file needs manual
+  reconciliation; there is no automatic discard or force-overwrite.
+- Use the batch metadata API for artwork. The one-shot `enrich` API accepts
+  text only in this backend. The coordinator checkpoints on startup, before
+  handling fetched images, at idle, at a bounded text batch count and on
+  orderly exit. The caller still owns final handoff, including activity.
+- This is **not enabled in either menu**. The remaining adoption gate below
+  includes host shutdown and storage-loss fencing, timed activity checkpoints,
+  realistic bulk acquisition, receipt cleanup batching and power-loss tests.
+  The prototype loads one system's metadata at a time for existing collection
+  and search logic. It doesn't yet accelerate these reads with SQL indexes.
+
+Single release runs, warm OS cache, milliseconds. Each row includes both
+systems; refresh measures just the changed system. XML edits include publication.
+The Brick used its stock synchronous FAT microSD, including private state.
+
+| Machine / visible games | Writer | First listing | 10 edits | Flush + close | Warm reopen | Refresh |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Brick / 2,000 | XML | 67 | 553 | <1 | 62 | 44 |
+| Brick / 2,000 | Working | 936 | 330 | 443 | 107 | 307 |
+| Desktop / 20,000 | XML | 35 | 208 | <1 | 35 | 23 |
+| Desktop / 20,000 | Working | 105 | 4 | 46 | 48 | 52 |
+
+Local edits were faster, but on the Brick this short burst cost **more**
+through portable handoff. These are not cold-cache startup, first-page or
+tail-latency measurements. Don't switch the player based on local commit time.
 
 ## Ownership lasts for the application session
 
@@ -110,7 +156,7 @@ runtime reads. Don't reject a whole library for an unknown field.
   and writes the false exception. Preserve it on all platforms. Don't conflate
   absence with explicit false, or this setting with per-game `screen`.
   Both system settings are read/preserve only in this design. Today's Rust
-  display parser skips them; projecting them requires reading the envelope too.
+  display parser skips them; the working importer reads the envelope too.
 
 ### Field coverage
 

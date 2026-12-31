@@ -20,7 +20,7 @@ Run the scheduler off the frontend thread. One identification lane checks eligib
 
 ## Persistence and publication
 
-This describes the current direct writer. The [working catalog design](library-catalog.md)
+This describes the current direct writer. The [opt-in working catalog](library-catalog.md)
 moves local commits and deferred ES-DE publication behind the same library
 boundary. A downloaded batch must not be reported as portable just because
 its SQL transaction committed.

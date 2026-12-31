@@ -95,9 +95,20 @@ struct Text {
     value: String,
     complete: bool,
     explicit: bool,
+    #[cfg(feature = "sqlite-catalog")]
+    shallow: bool,
 }
 
 impl Text {
+    fn depth(&self) -> usize {
+        // System settings can be one level above ordinary metadata fields.
+        #[cfg(feature = "sqlite-catalog")]
+        if self.shallow {
+            return 2;
+        }
+        3
+    }
+
     fn boundary(&mut self) {
         if self.complete {
             return;
@@ -113,7 +124,7 @@ impl Text {
         if depth == 0 && !value.trim().is_empty() {
             return Err(invalid("unexpected gamelist text"));
         }
-        if depth == 3 && !self.complete {
+        if depth == self.depth() && !self.complete {
             if self.value.len() + value.len() > MAX_TOKEN as usize {
                 return Err(invalid("gamelist field exceeds 1 MiB"));
             }
@@ -167,6 +178,13 @@ impl Parser {
         if self.depth > MAX_DEPTH {
             return Err(invalid("gamelist nested too deeply"));
         }
+        #[cfg(feature = "sqlite-catalog")]
+        if self.depth == 2 {
+            self.text.shallow = matches!(
+                (self.in_list, name),
+                (false, b"label") | (true, b"launchOnOtherScreen")
+            );
+        }
         match self.depth {
             1 if name == b"gameList" && !self.seen_list => {
                 self.seen_list = true;
@@ -183,12 +201,12 @@ impl Parser {
                 }
                 self.folder = Some(name == b"folder");
             }
-            3 => {
+            depth if depth == self.text.depth() => {
                 self.text.value.clear();
                 self.text.complete = false;
                 self.text.explicit = false;
             }
-            4 => self.text.boundary(),
+            depth if depth == self.text.depth() + 1 => self.text.boundary(),
             _ => (),
         }
         Ok(())
@@ -206,8 +224,14 @@ impl Parser {
 
 impl Gamelist {
     pub(super) fn parse(input: impl BufRead, system_root: &Path) -> io::Result<Self> {
+        Self::from_records(records(input, system_root, |_, _| true))
+    }
+
+    pub(super) fn from_records(
+        records: impl Iterator<Item = io::Result<(PathBuf, Metadata)>>,
+    ) -> io::Result<Self> {
         let mut list = Self::default();
-        for item in records(input, system_root, |_, _| true) {
+        for item in records {
             let (path, metadata) = item?;
             let entries = if metadata.folder {
                 &mut list.folders
@@ -227,8 +251,20 @@ pub(super) fn records(
     system_root: &Path,
     include: impl Fn(&Path, bool) -> bool,
 ) -> impl Iterator<Item = io::Result<(PathBuf, Metadata)>> {
+    records_with(input, system_root, include, |_, _, _| {})
+}
+
+pub(super) fn records_with(
+    input: impl BufRead,
+    system_root: &Path,
+    include: impl Fn(&Path, bool) -> bool,
+    mut envelope: impl FnMut(usize, &Event<'_>, &str),
+) -> impl Iterator<Item = io::Result<(PathBuf, Metadata)>> {
     let mut record = Record::default();
     stream(input, move |folder, depth, event, _, value| {
+        if folder.is_none() {
+            envelope(depth, event, value);
+        }
         if let (Some(folder), Event::End(end)) = (folder, event) {
             match depth {
                 3 => record.field(
@@ -287,7 +323,7 @@ fn stream<T>(
                 validate_start(start)?;
                 state.start(start.name().as_ref())?;
             }
-            Event::End(_) if depth == 3 => state.text.boundary(),
+            Event::End(_) if depth == state.text.depth() => state.text.boundary(),
             Event::End(_) => (),
             Event::Text(_) if raw.contains("]]>") => return Err(invalid("invalid XML text")),
             Event::Text(ref text) => state
@@ -301,7 +337,7 @@ fn stream<T>(
                     None => resolve_xml_entity(raw).ok_or_else(|| invalid("unknown XML entity"))?,
                 };
                 state.text.append(depth, value)?;
-                if depth == 3 {
+                if depth == state.text.depth() {
                     state.text.explicit = true;
                 }
             }
@@ -310,7 +346,7 @@ fn stream<T>(
                 state
                     .text
                     .append(depth, &text.xml10_content().map_err(invalid)?)?;
-                if depth == 3 {
+                if depth == state.text.depth() {
                     state.text.complete = true;
                 }
             }

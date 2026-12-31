@@ -78,6 +78,8 @@ enum Stamp {
     #[cfg(unix)]
     File(u64, u64, u64, i64, i64, i64, i64),
     Content(blake3::Hash),
+    #[cfg(feature = "sqlite-catalog")]
+    Session,
 }
 
 impl Stamp {
@@ -213,6 +215,39 @@ impl crate::Catalog {
 }
 
 impl Eligibility {
+    // The working catalog owns XML exclusively. Its file gate protects this
+    // scan; import and publication explicitly discard the previous decisions.
+    #[cfg(feature = "sqlite-catalog")]
+    pub(crate) fn working(
+        catalog: &crate::Catalog,
+        root: &Path,
+        source: Option<&Path>,
+        paths: &[&Path],
+    ) -> io::Result<Vec<Probe>> {
+        let Some(path) = source else {
+            return Ok(vec![Probe::default(); paths.len()]);
+        };
+        let mut cache = catalog.eligibility.lock().unwrap();
+        if let Some(index) = cache
+            .as_ref()
+            .filter(|index| index.root == root && index.stamp == Stamp::Session)
+        {
+            return Ok(index.probes(paths));
+        }
+        *cache = None;
+        let mut index = Self {
+            root: root.into(),
+            generation: 0,
+            stamp: Stamp::Session,
+            games: HashMap::new(),
+            blocked_folders: HashSet::new(),
+        };
+        index.load(&mut fs::File::open(path)?)?;
+        let probes = index.probes(paths);
+        *cache = Some(index);
+        Ok(probes)
+    }
+
     fn probes(&self, games: &[&Path]) -> Vec<Probe> {
         games
             .iter()
