@@ -390,8 +390,12 @@ impl Resolver {
         let system = &game.system.id;
         let extension = extension(game);
         let builtin = bundled_core(system, &extension);
-        // Keep the old ID selectable only for the same PICO-8 PNGs.
-        let legacy = (builtin == Some("retroflux_p8")).then_some("retroflux_pico");
+        // Keep the old IDs selectable only for the same games.
+        let legacy = match builtin {
+            Some("retroflux_p8") => Some("retroflux_pico"),
+            Some("retroflux_md") => Some("retroflux_genesis"),
+            _ => None,
+        };
         // Our own emulators first, then ES-DE's order.
         let automatic = builtin
             .into_iter()

@@ -45,16 +45,16 @@ const CORES: &[(&str, &[&str], &[&str])] = &[
         &["sfc", "smc", "swc", "fig", "bs", "st", "zip", "7z"],
     ),
     (
-        "retroflux_genesis",
+        "retroflux_md",
         &["genesis", "megadrive", "megadrivejp"],
         &["md", "gen", "bin", "zip", "7z"],
     ),
     (
-        "retroflux_genesis",
+        "retroflux_md",
         &["mastersystem", "mark3"],
         &["sms", "zip", "7z"],
     ),
-    ("retroflux_genesis", &["gamegear"], &["gg", "zip", "7z"]),
+    ("retroflux_md", &["gamegear"], &["gg", "zip", "7z"]),
     (
         "retroflux_psx",
         &["psx"],
@@ -85,7 +85,7 @@ fn third_party() -> impl Iterator<Item = &'static str> {
 
 /// Only known IDs can run from the application directory.
 pub fn is_bundled_id(id: &str) -> bool {
-    id == "retroflux_pico"
+    matches!(id, "retroflux_pico" | "retroflux_genesis")
         || CORES.iter().any(|&(known, _, _)| known == id)
         || third_party().any(|known| known == id)
 }
@@ -153,7 +153,7 @@ mod tests {
             bundled_core("psx", "M3U").is_some(),
             cfg!(any(target_os = "macos", target_os = "linux"))
         );
-        assert_eq!(bundled_core("megadrive", "bin"), Some("retroflux_genesis"));
+        assert_eq!(bundled_core("megadrive", "bin"), Some("retroflux_md"));
         assert_eq!(bundled_core("psx", "zip"), None);
         assert_eq!(bundled_core("psx", "7z"), None);
         assert_eq!(bundled_core("gb", "7Z"), Some("retroflux_gb"));

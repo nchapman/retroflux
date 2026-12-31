@@ -36,7 +36,7 @@ def required(root, product):
     if product == "retroflux-ng":
         return ("LICENSE-FBNeo", "LICENSE-Genesis-Plus-GX.txt", "NOTICE-Genesis-source.md",
                 "NOTICE-Retroflux", "src/m68k/NOTICE", *PROVENANCE[product])
-    if product == "retroflux-genesis":
+    if product in ("retroflux-md", "retroflux-genesis"):
         return "LICENSE-Genesis-Plus-GX.txt", "NOTICE-Genesis-Plus-GX.md"
     if product == "retroflux-psx":
         return "COPYING", "NOTICE-Beetle"
@@ -78,7 +78,7 @@ def collect(root, product):
             path = root / f"src/mvs/{module}.rs"
             credits.append(header(path, "Copyright (C)", "\n\n"))
         (dest / "NOTICE-YM2610").write_text("".join(credits), encoding="utf-8")
-    elif product == "retroflux-genesis":
+    elif product in ("retroflux-md", "retroflux-genesis"):
         license_file = root / "LICENSE-Genesis-Plus-GX.txt"
         shutil.copyfile(license_file, root / "LICENSE")
         shutil.copyfile(root / "src/m68k/NOTICE", dest / "NOTICE-Musashi")

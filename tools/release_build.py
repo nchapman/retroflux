@@ -22,7 +22,8 @@ from package_core import NUMBER, SAVESTATE_FEATURES, regular
 FRONTEND = "retroflux"
 DC = "retroflux-dc"
 NG = "retroflux-ng"
-GENESIS = "retroflux-genesis"
+GENESIS = "retroflux-genesis"  # Original release tags
+MD = "retroflux-md"
 ARMV7 = "armv7-unknown-linux-gnueabihf"
 PICO = "retroflux-pico"  # Original release tags
 P8 = "retroflux-p8"
@@ -32,6 +33,7 @@ LICENSES = {
     DC: "GPL-2.0-only",
     NG: "FBNeo and Genesis Plus GX (non-commercial; see notices)",
     GENESIS: "Genesis Plus GX (non-commercial; see LICENSE-Genesis-Plus-GX.txt)",
+    MD: "Genesis Plus GX (non-commercial; see LICENSE-Genesis-Plus-GX.txt)",
     PICO: "MIT",
     P8: "MIT",
     PSX: "GPL-2.0-or-later",
@@ -112,7 +114,7 @@ def inspect_core(path, product, rom):
 
 def probe(core, product, src, work, env):
     rom = ""
-    if product not in (FRONTEND, GENESIS, PSX, DC, NG):
+    if product not in (FRONTEND, MD, GENESIS, PSX, DC, NG):
         port = product.removeprefix("retroflux-")
         rom = work / ("conformance.p8.png" if product in (P8, PICO) else desktop.probe_name(port))
         if port == "gba":
@@ -137,10 +139,10 @@ def render_info(meta, product, version, target, abi):
             or (not legacy and meta["license"] != LICENSES[product])):
         raise ValueError("unexpected core identity, version or license")
     # Pre-CD Genesis tags take cartridge bytes and have no firmware entries.
-    sega_cd = product == GENESIS and "chd" in extensions.split("|")
+    sega_cd = product in (MD, GENESIS) and "chd" in extensions.split("|")
     if (not re.fullmatch(r"[a-z0-9]+(?:\|[a-z0-9]+)*", extensions)
             or fullpath != (product in (PSX, DC) or sega_cd) or meta["savestate"] is not True
-            or meta["supports_no_game"] is not (product in (GENESIS, "retroflux-gba", DC, NG))):
+            or meta["supports_no_game"] is not (product in (MD, GENESIS, "retroflux-gba", DC, NG))):
         raise ValueError("unexpected core capabilities")
     features = meta.get("savestate_features", "basic")
     if features not in SAVESTATE_FEATURES:
@@ -275,7 +277,7 @@ def install(product, version, target, core):
             text += ("Leave the non-merged game ZIP intact. Provide your own neogeo.zip BIOS next to "
                      "the game or in the system directory. The built-in self-test needs neither.\n"
                      + release_notices.NG_TERMS + "\n")
-        if product == GENESIS:
+        if product in (MD, GENESIS):
             text += ("Non-commercial only. No sale or commercial use. Redistribute with complete "
                      "corresponding source including components, subject to the system exception. "
                      "Retain the notices and see LICENSE-Genesis-Plus-GX.txt for full conditions.\n")

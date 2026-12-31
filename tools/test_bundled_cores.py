@@ -89,6 +89,16 @@ class FetchTests(unittest.TestCase):
             bundle.NIGHTLY['android-arm64'] + '/example_libretro_android.so.zip',
         })
 
+    def test_md_keeps_the_published_genesis_names_only_for_v0_3_0(self):
+        release = 'https://github.com/nchapman/retroflux-md/releases/download/'
+        for version, repo, name in [('v0.3.0', 'retroflux-genesis', 'retroflux_genesis'),
+                                    ('v0.4.0', 'retroflux-md', 'retroflux_md')]:
+            asset = bundle.Asset('macos-arm64', 'retroflux_md', version)
+            self.assertEqual(asset.name, name + '_libretro.dylib')
+            with patch.object(bundle, 'OWN', ('retroflux_md',)):
+                url = asset.url
+            self.assertEqual(url, f'{release}{version}/{repo}-{version[1:]}-macos-arm64.zip')
+
     def test_bad_release_or_nightly_rollover_preserves_lock(self):
         bundle.LOCK.write_text('previous')
         for url, value, message in [

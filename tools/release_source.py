@@ -19,7 +19,8 @@ from package_core import ANDROID_RUSTFLAGS
 
 # Releasing a standalone core does not authorize it as a frontend dependency.
 GIT_PRODUCTS = ("retroflux", "retroflux-nes", "retroflux-snes", "retroflux-gb", "retroflux-gba",
-                "retroflux-psx", "retroflux-genesis", "retroflux-p8", "retroflux-pico")
+                "retroflux-psx", "retroflux-md", "retroflux-genesis", "retroflux-p8",
+                "retroflux-pico")
 PRODUCTS = (*GIT_PRODUCTS, "retroflux-dc", "retroflux-ng")
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 GIT = re.compile(r"git\+https://github\.com/nchapman/(retroflux(?:-[a-z][a-z0-9]*)?)\.git\?rev=([a-f0-9]{40})#\2")

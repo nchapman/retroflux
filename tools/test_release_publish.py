@@ -121,13 +121,13 @@ class ReleaseTests(unittest.TestCase):
 
     def test_preserve_release_notes_and_highlight_noncommercial_terms_once(self):
         body = 'Preview\n\nSource release only. [Build instructions](url).'
-        notes = release_notes('retroflux-genesis', body)
+        notes = release_notes('retroflux-md', body)
         self.assertNotIn('Source release only', notes)
         self.assertIn('Preview', notes)
         self.assertIn('[Build instructions](url)', notes)
         self.assertIn('Non-commercial use only', notes)
         self.assertIn('Linux ARM 32-bit (linux-armv7)', notes)
-        self.assertEqual(notes.strip(), release_notes('retroflux-genesis', notes))
+        self.assertEqual(notes.strip(), release_notes('retroflux-md', notes))
 
 
 if __name__ == '__main__':

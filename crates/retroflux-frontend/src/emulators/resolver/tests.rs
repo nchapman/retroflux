@@ -21,6 +21,47 @@ fn p8_prefers_the_new_core_but_keeps_installed_pico_selections() {
 }
 
 #[test]
+fn md_prefers_the_new_core_but_keeps_installed_genesis_selections() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let legacy = install(root, "retroflux_genesis");
+    let games = [
+        game("megadrive", "Game.md"),
+        game("mastersystem", "Game.sms"),
+        game("gamegear", "Game.gg"),
+    ];
+    let host = resolver(root).unwrap();
+    for game in &games {
+        assert_eq!(host.resolve(game).unwrap().path(), legacy);
+    }
+    let md = install(root, "retroflux_md");
+    for game in &games {
+        assert_eq!(host.resolve(game).unwrap().path(), md);
+        assert_eq!(
+            host.choices(game).unwrap(),
+            ["retroflux_md", "retroflux_genesis"]
+        );
+        host.choose(game, true, Some("retroflux_genesis")).unwrap();
+        assert_eq!(host.resolve(game).unwrap().path(), legacy);
+    }
+    // Neither name plays Sega CD automatically.
+    assert!(host.resolve(&game("segacd", "Disc.chd")).is_err());
+}
+
+#[test]
+fn an_app_with_the_previous_md_release_still_plays_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let package = root.join("package");
+    fs::create_dir(&package).unwrap();
+    let legacy = package.join("libretroflux_genesis_libretro.so");
+    fs::write(&legacy, []).unwrap();
+    let app = Resolver::package(&package, &root);
+    let played = app.resolve(&game("megadrive", "Game.md")).unwrap();
+    assert_eq!(played.path, legacy);
+}
+
+#[test]
 fn menu_selections_are_scoped_persistent_and_cannot_authorize_new_libraries() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -384,9 +425,9 @@ fn published_cores_take_priority_only_for_matching_cartridges() {
         ("nes", "Game.zip", "retroflux_nes", "nestopia"),
         ("snes", "Game.zip", "retroflux_snes", "snes9x"),
         ("snes", "Other.7Z", "retroflux_snes", "snes9x"),
-        ("megadrive", "Game.MD", "retroflux_genesis", "picodrive"),
-        ("mastersystem", "Game.sms", "retroflux_genesis", "picodrive"),
-        ("gamegear", "Game.gg", "retroflux_genesis", "picodrive"),
+        ("megadrive", "Game.MD", "retroflux_md", "picodrive"),
+        ("mastersystem", "Game.sms", "retroflux_md", "picodrive"),
+        ("gamegear", "Game.gg", "retroflux_md", "picodrive"),
     ] {
         install(dir.path(), alternative);
         let path = install(dir.path(), id);
@@ -413,7 +454,7 @@ fn bundled_cores_match_raw_content_only_for_supported_systems_and_formats() {
         ("gba", "Game.gba", "retroflux_gba"),
         ("famicom", "Game.nes", "retroflux_nes"),
         ("sfc", "Game.sfc", "retroflux_snes"),
-        ("genesis", "Game.md", "retroflux_genesis"),
+        ("genesis", "Game.md", "retroflux_md"),
         ("psx", "Disc.CHD", "retroflux_psx"),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         ("psx", "Disc.cue", "retroflux_psx"),
@@ -460,9 +501,9 @@ fn apps_play_other_systems_with_the_emulators_they_ship() {
         assert_eq!(app.resolve(&game(system, name)).unwrap().path, path);
     }
     // Shipping it for Sega CD doesn't replace ours.
-    let genesis = install("retroflux_genesis");
+    let md = install("retroflux_md");
     let path = |name| app.resolve(&game("megadrive", name)).unwrap().path;
-    assert_eq!(path("Game.md"), genesis);
+    assert_eq!(path("Game.md"), md);
     // A file that isn't in the list never runs, even from the package.
     install("snes9x");
     assert!(app.resolve(&game("snes", "Game.sfc")).is_err());

@@ -392,14 +392,14 @@ class ReleaseTests(unittest.TestCase):
                 release.render_info(tomllib.loads(PSX.replace(old, new)), release.PSX, VERSION,
                                     "windows-x86_64", [release.PSX, VERSION, "chd|bin", True])
 
-    def test_genesis_cd_export_lists_all_optional_firmware_and_keeps_old_tags_rebuildable(self):
+    def test_md_cd_export_lists_all_optional_firmware_and_keeps_old_tags_rebuildable(self):
         names = ("bios_CD_U.bin", "bios_CD_J.bin", "bios_CD_E.bin", "ggenie.bin",
                  "areplay_32k.bin", "areplay_64k.bin", "sk.bin", "sk2chip.bin")
-        meta = dict(id="retroflux_genesis", expected_name=release.GENESIS, display_name="Genesis",
-                    systemname="Genesis", license=release.LICENSES[release.GENESIS],
+        meta = dict(id="retroflux_md", expected_name=release.MD, display_name="Genesis",
+                    systemname="Genesis", license=release.LICENSES[release.MD],
                     supports_no_game=True, savestate=True)
-        args = release.GENESIS, "0.3.0", "android-arm64"
-        abi = [release.GENESIS, "0.3.0", "md|chd|cue|m3u", True]
+        args = release.MD, VERSION, "android-arm64"
+        abi = [release.MD, VERSION, "md|chd|cue|m3u", True]
         files = [dict(name=n, description=f"ROM {i}", required=False) for i, n in enumerate(names)]
         info = tomllib.loads(release.render_info(meta | dict(firmware=files), *args, abi).decode())
         self.assertEqual(info["needs_fullpath"], "true")
@@ -411,18 +411,19 @@ class ReleaseTests(unittest.TestCase):
         for bad in ([], files[:-1], files[:-1] + [files[0]], files[:-1] + [files[-1] | dict(required=True)]):
             with self.assertRaises(ValueError):
                 release.render_info(meta | dict(firmware=bad), *args, abi)
-        prior = release.render_info(meta, release.GENESIS, "0.2.1", "macos-arm64",
-                                    [release.GENESIS, "0.2.1", "md|gg|sms", False])
+        prior = release.render_info(
+            meta | dict(id="retroflux_genesis", expected_name=release.GENESIS), release.GENESIS, "0.2.1", "macos-arm64",
+            [release.GENESIS, "0.2.1", "md|gg|sms", False])
         self.assertEqual(tomllib.loads(prior.decode())["firmware_count"], 0)
 
-    def test_genesis_requires_license_and_discloses_redistribution_terms(self):
+    def test_md_requires_license_and_discloses_redistribution_terms(self):
         self.write("LICENSE-Genesis-Plus-GX.txt", "license")
         with self.assertRaises(FileNotFoundError):
-            release.notices(self.src, release.GENESIS)
+            release.notices(self.src, release.MD)
         self.write("NOTICE-Genesis-Plus-GX.md", "notice")
-        files = release.notices(self.src, release.GENESIS)
+        files = release.notices(self.src, release.MD)
         self.assertIn("LICENSE-Genesis-Plus-GX.txt", files)
-        doc = release.install(release.GENESIS, VERSION, "windows-x86_64", "retroflux_genesis_libretro.dll")
+        doc = release.install(release.MD, VERSION, "windows-x86_64", "retroflux_md_libretro.dll")
         self.assertIn(b"No sale or commercial use", doc)
         self.assertIn(b"complete corresponding source", doc)
 

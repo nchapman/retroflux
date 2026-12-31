@@ -16,7 +16,7 @@ from package_core import NUMBER, TARGETS, digest, regular, sums
 def verify(folder, product, tag, revision):
     if (not re.fullmatch(rf"v{NUMBER}\.{NUMBER}\.{NUMBER}", tag)
             or not re.fullmatch(r"[0-9a-f]{40}", revision)
-            or not re.fullmatch(r"retroflux(?:-(?:gb|gba|nes|snes|genesis|psx|p8|pico|dc|ng))?", product)):
+            or not re.fullmatch(r"retroflux(?:-(?:gb|gba|nes|snes|md|genesis|psx|p8|pico|dc|ng))?", product)):
         raise ValueError("invalid release identity")
     stem = f"{product}-{tag[1:]}"
     source = f"{stem}-source-vendored.tar.gz"
@@ -72,7 +72,7 @@ def release_notes(product, body):
                     "Android ARM64 packages are libraries, not APKs. Both ARM builds receive static checks only.")
     if product == "retroflux-ng":
         instructions += "\n\n" + release_notices.NG_TERMS
-    if product == "retroflux-genesis":
+    if product in ("retroflux-md", "retroflux-genesis"):
         instructions += ("\n\n**Non-commercial use only.** No sale or commercial use. Redistribute with "
                          "complete corresponding source and notices. See `LICENSE-Genesis-Plus-GX.txt`.")
     return (body + "\n\n<!-- retroflux-packages -->\n### Downloads\n\n" + instructions +

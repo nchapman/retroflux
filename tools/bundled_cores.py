@@ -19,11 +19,15 @@ import zipfile
 LOCK = Path('tools/bundled-cores.lock')
 CACHE = Path('.retroflux/bundled-cores')
 THIRD_PARTY = Path('crates/retroflux-frontend/src/emulators/third_party.txt')
-OWN = tuple('retroflux_' + name for name in 'gb gba genesis nes p8 psx snes'.split())
+OWN = tuple('retroflux_' + name for name in 'gb gba md nes p8 psx snes'.split())
 SUFFIX = {'android-arm64': '_libretro_android.so', 'macos-arm64': '_libretro.dylib'}
 NIGHTLY = {
     'android-arm64': 'https://buildbot.libretro.com/nightly/android/latest/arm64-v8a',
     'macos-arm64': 'https://buildbot.libretro.com/nightly/apple/osx/arm64/latest',
+}
+RENAMED = {
+    ('retroflux_p8', 'v0.1.1'): 'retroflux_pico',
+    ('retroflux_md', 'v0.3.0'): 'retroflux_genesis',
 }
 HEADER = '# target core version zip_sha256 library_sha256'
 
@@ -85,8 +89,8 @@ def release_url(core, version):
 
 
 def asset_id(core, version):
-    # v0.1.1 predates the repo rename; keep the published filename on disk.
-    return 'retroflux_pico' if (core, version) == ('retroflux_p8', 'v0.1.1') else core
+    # These tags predate the repo renames; keep the published filename on disk.
+    return RENAMED.get((core, version), core)
 
 
 @dataclass(frozen=True)

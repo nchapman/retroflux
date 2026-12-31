@@ -264,7 +264,7 @@ is required for automatic selection of these cores in the current launcher:
 | NES / Famicom | [retroflux_nes](https://github.com/nchapman/retroflux-nes/releases/tag/v0.3.0) |
 | SNES / Super Famicom | [retroflux_snes](https://github.com/nchapman/retroflux-snes/releases/tag/v0.3.0) |
 | PlayStation | [retroflux_psx](https://github.com/nchapman/retroflux-psx/releases/tag/v0.3.0) (requires a compatible US `scph5501.bin` in `BIOS/`) |
-| Genesis / Master System / Game Gear | [retroflux_genesis](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.3.0) (noncommercial; automatic selection excludes Sega CD) |
+| Genesis / Master System / Game Gear | [retroflux_md](https://github.com/nchapman/retroflux-md/releases/tag/v0.3.0) (noncommercial; falls back to the older `retroflux_genesis` ID, which v0.3.0 uses; automatic selection excludes Sega CD) |
 | PICO-8 cartridge PNGs | [retroflux_p8](https://github.com/nchapman/retroflux-p8/releases/tag/v0.2.0) (falls back to the older `retroflux_pico` ID) |
 
 Explicit mappings below take precedence. Otherwise, for matching cartridges
