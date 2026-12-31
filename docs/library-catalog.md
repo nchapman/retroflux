@@ -164,20 +164,6 @@ Refuse unsafe edits, including mixed markup that would be lost. Preserve stale
 opposite-kind records alongside the new kind as the runtime does, even though
 cross-kind path duplicates fail the strict XSD. Keep parser and verification limits.
 
-## File freshness
-
-Hash only files the library writes, not every file the OS lets us modify.
-Use full BLAKE3 for gamelists we may patch, including the original bytes
-before our first edit. Apply the same rule when adding collection writes.
-For newly acquired artwork, hash during publication, not on every open.
-The pending artwork description hash checks metadata, not image bytes.
-
-For files we only reference (ROMs, CHDs, M3U playlists, existing media),
-compare modification time and size on discovery. Don't open them for full
-or sampled hashes, even on coarse-timestamp cards. A same-size replacement
-with the same timestamp can escape detection; an explicit rescan must bypass
-cached observations and refresh derived data without hashing the library.
-
 ## Refresh and publish
 
 Use a per-system transition guard in the shared writer. `generation` tracks
@@ -200,14 +186,13 @@ read count 5 as a new base and add the play that just took it from 4 to 5.
 Exclusive access rules out competing applications, not stale work from our
 own threads.
 
-1. **Refresh on open.** Prioritize the selected system and visible
-   folders. Enumerate changed directories, not just XML paths. A top-level
-   timestamp cannot cover a nested change. Stage complete per-directory results
-   before marking absences. Follow the [file freshness policy](#file-freshness);
-   verify gamelist hashes on coarse or suspect volumes even if stamps match.
-   Report bytes read separately from parsing. Apply changed
-   XML, including removals and settings, without clearing discovery or marking
-   imported fields dirty. Reconcile outstanding edits here, not on each save.
+1. **Refresh as needed.** Discover ROMs from directory listings. Only mark
+   absences after a complete listing. Resolve media, collections and playlists
+   on demand. Don't maintain a separate file index or scan files for hashes.
+   Use gamelist size and modification time to reuse unchanged metadata; an
+   explicit refresh bypasses that shortcut for edits that preserve both.
+   Reconcile pending edits before trusting the affected system. Compute XML
+   recovery hashes while already reading or writing the document.
 2. **Commit locally.** One serialized writer per library. In one transaction
    advance the system revision, update affected working rows and append matching
    `edits`. Record the previous logical value, not the display fallback. Use
@@ -289,15 +274,14 @@ state, not a new media format.
 - [Custom collections][lists] remain `ES-DE/collections/custom-*.cfg`, one
   `%ROMPATH%/system/path` per new line. Preserve accepted absolute paths under
   the ROM root and missing nominations on edits.
-  Index membership separately from display order; favorites and recents come
+  Membership is separate from display order; favorites and recents come
   from game metadata. M3U is one launch target, not a custom collection.
 - [Media][media] remain ordinary files in the default `downloaded_media`
   layout (ES-DE also allows a configured root), resolved by system,
   subdirectory, stem and media kind. Never turn a missing XML entry into
   permission to overwrite an image. Invalidate hits and misses on replacement.
-  Keep receipt recovery, eligibility, no-clobber and bounded batching. Media,
-  playlist and collection indexes are rebuildable; this DDL doesn't implement
-  them or change their formats. System definitions, capabilities and theme XML
+  Keep receipt recovery, eligibility, no-clobber and bounded batching.
+  System definitions, capabilities and theme XML
   are [separate contracts](xml-contracts.md), not game columns.
 - Run `mise run xml:check` with `ESDE` set to a checkout containing the pin.
   This checks vocabulary, defaults, scope and SQL storage, not synchronization.
