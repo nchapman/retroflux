@@ -150,7 +150,7 @@ Verify by resizing continuously through and beyond the presets, including
 narrow and ultrawide windows. Try long labels and both UI Size extremes. Check
 that focus stays visible and that help, controls and toasts don't overlap.
 
-### Game previews (Studio prototype)
+### Game previews
 
 Open `/?preview=games` in Studio and move from Harbor Lights to Lemon Loop
 (no artwork) to Mint Quest. For examples without catalog metadata, try Moon
@@ -165,7 +165,8 @@ are demo data, not a runtime media-loading strategy.
 separates game art, description, rating and metadata from the text list.
 [RetroArch Ozone at 69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/menu/drivers/ozone.c#L6262-L6302)
 uses a dedicated thumbnail bar. Clean keeps the preview in place even for a
-game without media. The native stock list still uses the full width.
+game without media. The [native stock list](../../docs/library.md#artwork)
+uses the same placeholder and fits each image at its original aspect ratio.
 
 ## Performance across rendering pipelines
 

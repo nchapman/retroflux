@@ -307,6 +307,21 @@ impl<M> Canvas<'_, M> {
             .map_or(0., |run| run.line_w)
     }
 
+    /// Top-align a wrapped paragraph within its reserved line budget.
+    pub(crate) fn paragraph(&mut self, mut bounds: Rect, value: &str, style: TextStyle<'_>) {
+        let Some(clip) = self.clip.intersect(self.frame.viewport.pixels(bounds)) else {
+            return;
+        };
+        let buffer = self.ui.canvas_text(value, style, Some(bounds.width));
+        bounds.height = buffer
+            .layout_runs()
+            .take(style.lines)
+            .map(|run| run.line_height)
+            .sum();
+        self.frame
+            .label(&buffer, bounds, clip, style.color, style.lines);
+    }
+
     /// Vertically center the laid-out lines and clip to the original box.
     pub fn text(&mut self, bounds: Rect, value: &str, style: TextStyle<'_>) {
         let Some(clip) = self.clip.intersect(self.frame.viewport.pixels(bounds)) else {

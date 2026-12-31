@@ -12,7 +12,7 @@ fn draw(
     browser: &Browser,
 ) -> Frame<Message> {
     let mut screen = Screen::new(ui, viewport, Style::Library);
-    view.draw(&mut screen, browser, false, Header::default());
+    view.draw(&mut screen, browser, false, Header::default(), None);
     screen.finish()
 }
 
@@ -638,7 +638,51 @@ fn empty_collection_can_be_refreshed_and_paged_in_title_order() {
 }
 
 #[test]
-fn clean_rows_stay_full_width_and_scrolling_does_not_request_artwork() {
+fn long_multibyte_metadata_is_bounded_before_preview_layout() {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("roms/gb");
+    let lists = temp.path().join("ES-DE/gamelists/gb");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&lists).unwrap();
+    fs::write(root.join("Mint.gb"), []).unwrap();
+    let genre = "森".repeat(20_000);
+    fs::write(
+        lists.join("gamelist.xml"),
+        format!(
+            "<gameList><game><path>./Mint.gb</path><releasedate>19920101T000000</releasedate>\
+             <genre>{genre}</genre><players>1-2</players><desc>{genre}</desc></game></gameList>"
+        ),
+    )
+    .unwrap();
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    let Listing::Ready(systems) = browser.listing() else {
+        panic!()
+    };
+    let system = systems
+        .iter()
+        .position(|e| matches!(e, Entry::Folder(Location::Folder(_))))
+        .unwrap();
+    browser.open(system, false);
+    wait_for_page(&mut browser);
+    let Listing::Ready(entries) = browser.listing() else {
+        panic!()
+    };
+    let Entry::Game(game) = &entries[0] else {
+        panic!()
+    };
+    let description = game.metadata.description().unwrap();
+    assert_eq!(description, genre);
+    assert_eq!(preview::bounded(description), "森".repeat(341));
+    let facts = preview::game_facts(&game.metadata);
+    assert!(facts.starts_with("1992 · 森"));
+    assert!(facts.ends_with(" · 1–2 players"));
+    assert!(facts.len() < 2048);
+}
+
+#[test]
+fn clean_artwork_is_a_visual_update_that_preserves_row_targets() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("roms/gb");
     let covers = temp.path().join("ES-DE/downloaded_media/gb/covers");
@@ -656,26 +700,45 @@ fn clean_rows_stay_full_width_and_scrolling_does_not_request_artwork() {
     let mut browser = start(temp.path());
     wait_for_page(&mut browser);
     enter_system(&mut browser);
-    let mut view = BrowserView::default();
+    let mut menu = Menu {
+        browser: Some(browser),
+        ..Menu::default()
+    };
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
-    let before = draw(&mut ui, viewport, &mut view, &browser);
+    let before = menu.layout(&mut ui, viewport);
     let (_, y) = target(&before, Message::Browse(0));
-    assert_eq!(before.hit_test(550.0, y), Some(&Message::Browse(0)));
-    assert!(!browser.loading(), "layout scheduled an artwork read");
-
-    // Even a cover already available from the browser must not resize the list.
-    browser.artwork(true);
-    wait_for_page(&mut browser);
-    let after = draw(&mut ui, viewport, &mut view, &browser);
-    assert_eq!(after.hit_test(550.0, y), Some(&Message::Browse(0)));
-    assert_eq!(after.hit_test(50.0, y), before.confirm());
-    assert_eq!(after.confirm(), before.confirm());
-
-    assert!(view.navigate(&mut browser, Movement::List(Navigation::Down), false));
-    let next = draw(&mut ui, viewport, &mut view, &browser);
+    assert_eq!(before.hit_test(550., y), None);
+    let press = before.press(50., y).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let (redraw, structural) = menu.poll_updates();
+        assert!(!structural, "artwork must not cancel a pending tap");
+        if redraw {
+            break;
+        }
+        assert!(menu.loading() && std::time::Instant::now() < deadline);
+        thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let after = menu.layout(&mut ui, viewport);
+    assert_eq!(press.release(&after, 50., y), Some(Message::Browse(0)));
+    assert_eq!(after.hit_test(550., y), None);
+    let mut renderer = retroflux_ui::SoftwareRenderer::default();
+    let artwork = |pixels: Vec<u8>| {
+        let start = (150 * 640 + 500) * 4;
+        <[u8; 4]>::try_from(&pixels[start..start + 4]).unwrap()
+    };
+    let blue = artwork(renderer.draw_overlay(&mut ui, &after).unwrap());
+    assert_eq!(blue, [17, 110, 168, 255]);
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    let next = menu.layout(&mut ui, viewport);
     assert_eq!(next.confirm(), Some(&Message::Browse(1)));
-    assert!(!browser.loading(), "scrolling scheduled an artwork read");
+    assert_eq!(next.hit_test(50., y), before.confirm());
+    assert_eq!(next.hit_test(550., y), None);
+    assert_ne!(
+        artwork(renderer.draw_overlay(&mut ui, &next).unwrap()),
+        blue
+    );
 }
 
 #[test]

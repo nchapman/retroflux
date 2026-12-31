@@ -178,13 +178,17 @@ order. Missing files are skipped without erasing their metadata.
 
 ## Artwork
 
-The stock Clean game list keeps rows full width and doesn't load artwork
-as you scroll. To show artwork, use an [installed theme](emulationstation-themes.md#using-a-theme).
+Clean shows the selected game beside the list, or above it on narrow screens.
+The preview includes available gamelist details and play history. A placeholder
+keeps the rows and touch targets in place while artwork loads or if it's missing.
+The system and collection directories still use the full width.
 
 Mirror the ROM's subdirectories under the media type. Match the **original
 filename stem**, not a display name or a filename including its game extension.
-The theme property `imageType=image` tries miximages, screenshots, title screens
-and covers in that order. Themed folder art uses the complete physical folder
+Clean and the [theme](emulationstation-themes.md#using-a-theme) property
+`imageType=image` try miximages, screenshots, title screens and covers in
+that order. Clean waits for selection to settle before reading files and
+fits the image without cropping. It skips images over 2048 pixels on either side. Themed folder art uses the complete physical folder
 name: `Series.v2` looks up `Series.v2.png`. As in ES-DE, use lowercase media
 extensions on case-sensitive filesystems: `.png`, `.jpg` or `.webp` for images.
 The theme engine skips corrupt or oversized candidates. Use files no larger
@@ -193,7 +197,7 @@ than 8 MiB and images no larger than 4,194,304 pixels.
 ## Favorites
 
 Highlight a game and open **Actions** (Y) → **Favorite** or **Unfavorite**.
-Favorites follows the systems. Stars reflect each game's own favorite flag.
+Favorites follows the systems. A heart marks favorite games outside that list.
 As in ES-DE, games with `nogamecount=true` don't appear in automatic
 collections. Opening a shortcut reads the relevant games on demand; startup
 doesn't parse every system to count them.

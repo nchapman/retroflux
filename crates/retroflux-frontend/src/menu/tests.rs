@@ -22,25 +22,19 @@ fn library(base: &std::path::Path, play: bool) -> Menu {
 }
 
 #[test]
-fn clean_ticks_are_visual_only_and_stop_on_the_destination_frame() {
+fn clean_selection_is_instant_for_taps_and_repeats() {
     let mut menu = Menu::default();
     let mut ui = crate::ui::new();
-    let view = Viewport::new(640, 480, 480., 1.).unwrap();
-    let start = Instant::now() - Duration::from_secs(1);
     menu.apply(Message::Open(0));
-    menu.stock_layout(&mut ui, view, true, start);
-    assert_eq!(menu.deadline(), None);
-    menu.games[0].navigate_animated(Navigation::Down, true, start);
-    for (rate, ns) in [(120_000, 8_333_334), (60_000, 16_666_667)] {
-        menu.cadence = crate::cadence::Cadence::from_millihertz(Some(rate));
-        let frame = menu.stock_layout(&mut ui, view, true, start);
-        assert_eq!(frame.confirm(), Some(&Message::Demo(1)));
-        assert_eq!(menu.deadline(), Some(start + Duration::from_nanos(ns)));
-        assert_eq!(menu.poll_updates(), (true, false));
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(0)));
+    for (direction, repeat, index) in [(Navigation::Down, false, 1), (Navigation::Up, true, 0)] {
+        assert!(menu.navigate(Movement::List(direction), repeat));
+        assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(index)));
+        assert_eq!(menu.deadline(), None);
         assert_eq!(menu.poll_updates(), (false, false));
     }
-    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(1)));
-    assert_eq!(menu.deadline(), None);
+    assert!(!menu.navigate(Movement::List(Navigation::Up), true));
+    assert!(menu.navigate(Movement::List(Navigation::Up), false));
 }
 
 #[test]
@@ -140,6 +134,37 @@ fn clean_opens_a_system_list_and_returns_to_the_selected_system() {
     settle(&mut menu);
     assert!(!menu.playable());
     assert_eq!(focused(&mut ui, &mut menu), Some(open));
+}
+
+#[test]
+fn hidden_clean_previews_stop_requesting_artwork_until_visible_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("roms/gb");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("Mint.gb"), []).unwrap();
+    let mut menu = library(temp.path(), true);
+    let mut ui = crate::ui::new();
+    settle(&mut menu);
+    menu.apply(Message::Browse(0));
+    settle(&mut menu);
+    let loading = |menu: &Menu| menu.browser.as_ref().unwrap().loading();
+
+    focused(&mut ui, &mut menu);
+    assert!(loading(&menu));
+    menu.apply(Message::Settings);
+    focused(&mut ui, &mut menu);
+    assert!(!loading(&menu));
+    menu.apply(Message::Back);
+    focused(&mut ui, &mut menu);
+    assert!(loading(&menu));
+    menu.set_active(false);
+    focused(&mut ui, &mut menu);
+    assert!(!loading(&menu));
+    assert!(menu.set_active(true));
+    focused(&mut ui, &mut menu);
+    assert!(loading(&menu));
+    assert!(menu.apply(Message::Browse(0)).is_some());
+    assert!(!loading(&menu));
 }
 
 #[test]

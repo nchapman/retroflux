@@ -34,6 +34,13 @@ use history::History;
 #[cfg(test)]
 mod tests;
 
+/// Whether a refresh can change row identity or only the selected game's image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Update {
+    Listing,
+    Artwork,
+}
+
 /// A logical folder or a discovered game in the current listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
@@ -358,14 +365,24 @@ impl Browser {
     /// refresh, not when all work is done. Poll periodically even after `false`
     /// while [`Self::loading`] or [`Self::polling_history`] is true.
     pub fn update(&mut self) -> bool {
+        self.poll().is_some()
+    }
+
+    /// Like [`Self::update`], distinguishing visual-only changes so an image
+    /// arriving between pointer down and up doesn't cancel the press.
+    pub fn poll(&mut self) -> Option<Update> {
+        if self.artwork.update() {
+            return Some(Update::Artwork);
+        }
+        self.update_listing().then_some(Update::Listing)
+    }
+
+    fn update_listing(&mut self) -> bool {
         if let Some(file) = self.history.as_ref().and_then(History::take_failure) {
             self.notice = Some(match file {
                 history::File::Navigation => Notice::NavigationSave,
                 history::File::Zoom => Notice::ZoomSave,
             });
-            return true;
-        }
-        if self.artwork.update() {
             return true;
         }
         if let Some(done) = self.saves.as_mut().and_then(Saves::result) {
@@ -529,6 +546,7 @@ impl Browser {
     /// the root also reloads preferences and restores the saved position.
     pub fn reload(&mut self) {
         self.catalog.invalidate();
+        self.artwork.select(None);
         self.revision = self.revision.wrapping_add(1);
         if let Some(key) = self.page.location.cursor_key() {
             self.cursors.retain(|(k, _)| *k != key);

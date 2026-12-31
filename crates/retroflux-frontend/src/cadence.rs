@@ -27,14 +27,6 @@ impl Cadence {
         self.0
     }
 
-    pub(crate) fn animation(
-        self,
-        active: Option<std::ops::Range<Instant>>,
-        now: Instant,
-    ) -> Option<Instant> {
-        active.map(|range| self.next(range.start, now).min(range.end))
-    }
-
     /// First tick after `now`. Anchor to the start, not the previous wake:
     /// millisecond timers and missed frames must not slow down the animation.
     pub(crate) fn next(self, start: Instant, now: Instant) -> Instant {

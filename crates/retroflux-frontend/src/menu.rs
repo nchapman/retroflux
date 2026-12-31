@@ -131,7 +131,11 @@ impl Movement {
             Self::Left | Self::PreviousGroup => Navigation::PageUp,
             Self::Right | Self::NextGroup => Navigation::PageDown,
         };
-        state.navigate_animated(direction, !repeat, std::time::Instant::now())
+        if repeat {
+            state.navigate(direction)
+        } else {
+            state.navigate_wrapping(direction)
+        }
     }
 }
 
@@ -155,10 +159,10 @@ fn swipe_list(cursor: &mut ListState, count: usize, forward: bool) -> bool {
 #[derive(Default)]
 pub struct Menu {
     pub(super) cadence: crate::cadence::Cadence,
-    next_motion: Option<std::time::Instant>,
     browser: Option<Browser>,
     browser_view: BrowserView,
     theme: Option<theme::Runtime>,
+    suspended: bool,
     themes: appearance::Themes,
     storage: Option<appearance::Storage>,
     picker: Option<appearance::Picker>,
@@ -277,11 +281,11 @@ impl Menu {
     /// Opt into a trusted, immutable ES-DE directory. On manifest failure
     /// leave the previous theme (or the stock menu) intact.
     pub fn set_theme(&mut self, path: &Path, settings: ThemeSettings) -> crate::AppResult<()> {
-        self.theme = Some(theme::Runtime::new(
-            &path.canonicalize()?,
-            settings,
-            self.storage.as_ref(),
-        )?);
+        let mut theme =
+            theme::Runtime::new(&path.canonicalize()?, settings, self.storage.as_ref())?;
+        theme.suspended = self.suspended;
+        self.theme = Some(theme);
+        self.hide_artwork();
         self.picker = None;
         Ok(())
     }
@@ -364,16 +368,34 @@ impl Menu {
             .is_some_and(|b| b.game_selected() && b.details().is_none())
     }
 
+    fn artwork_visible(&self) -> bool {
+        !self.suspended
+            && self.theme.is_none()
+            && self.error.is_none()
+            && self.picker.is_none()
+            && self.sizes.is_none()
+            && !self.starting()
+    }
+
+    fn hide_artwork(&mut self) {
+        if let Some(browser) = &mut self.browser {
+            browser.artwork(false);
+        }
+    }
+
     pub(super) fn set_active(&mut self, active: bool) -> bool {
-        let Some(theme) = &mut self.theme else {
-            return false;
-        };
-        if theme.suspended != active {
+        if self.suspended != active {
             return false;
         }
-        theme.suspended = !active;
+        self.suspended = !active;
         if !active {
-            theme.stop();
+            self.hide_artwork();
+        }
+        if let Some(theme) = &mut self.theme {
+            theme.suspended = self.suspended;
+            if !active {
+                theme.stop();
+            }
         }
         true
     }
@@ -394,18 +416,19 @@ impl Menu {
     // a tap. Structural browser changes can reuse indices for different rows.
     pub(super) fn poll_updates(&mut self) -> (bool, bool) {
         let now = std::time::Instant::now();
-        let motion = self.next_motion.take_if(|due| *due <= now).is_some();
         let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
         let battery = self.browser.is_some() && self.power.update(now);
-        let listing = self.browser.as_mut().is_some_and(Browser::update);
-        (motion || animation || battery || listing, listing)
+        let update = self.browser.as_mut().and_then(Browser::poll);
+        (
+            animation || battery || update.is_some(),
+            update == Some(retroflux_browser::Update::Listing),
+        )
     }
 
     pub fn deadline(&self) -> Option<std::time::Instant> {
         self.power
             .deadline()
             .into_iter()
-            .chain(self.next_motion)
             .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
             .min()
     }
@@ -562,6 +585,9 @@ impl Menu {
     /// Resolve `Confirm` and `Fresh` to the focused row action in the host before calling this.
     pub fn apply(&mut self, message: Message) -> Option<retroflux_library::Game> {
         let launch = self.dispatch(message);
+        if launch.is_some() || !self.artwork_visible() {
+            self.hide_artwork();
+        }
         if let Some(theme) = &mut self.theme {
             if launch.is_some() {
                 theme.stop();
@@ -877,7 +903,6 @@ impl Menu {
 
     /// Lay out a browser frame, including the optional absolute theme layer.
     pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
-        self.next_motion = None;
         if self.picker.is_none()
             && let Some(mut theme) = self.theme.take()
         {
@@ -887,7 +912,9 @@ impl Menu {
                 return frame;
             }
         }
-        self.stock_layout(ui, viewport, true, std::time::Instant::now())
+        let visible = self.artwork_visible();
+        let image = self.browser.as_mut().and_then(|b| b.artwork(visible));
+        self.stock_layout(ui, viewport, true, image)
     }
 
     fn stock_layout(
@@ -895,7 +922,7 @@ impl Menu {
         ui: &mut Ui,
         viewport: Viewport,
         hints: bool,
-        now: std::time::Instant,
+        image: Option<retroflux_browser::Image>,
     ) -> Frame<Message> {
         let style = if self.sizes.is_some() || self.picker.is_some() {
             Style::Settings
@@ -903,7 +930,6 @@ impl Menu {
             Style::Library
         };
         let mut screen = Screen::with_accent(ui, viewport, style, self.accent());
-        screen.animate_at(now);
         let percent = self.percent();
         let clock = chrono::Local::now().format("%H:%M").to_string();
         let header = crate::ui::status(self.power.battery, &clock);
@@ -955,7 +981,7 @@ impl Menu {
             );
         } else if let Some(browser) = &self.browser {
             self.browser_view
-                .draw(&mut screen, browser, self.play, header);
+                .draw(&mut screen, browser, self.play, header, image);
             if let Some(panel) = &mut self.emulator {
                 panel.draw(&mut screen);
             } else if let Some(organizer) = &mut self.organizer {
@@ -975,7 +1001,6 @@ impl Menu {
         } else {
             self.draw_demo(&mut screen, header);
         }
-        self.next_motion = self.cadence.animation(screen.animation(), now);
         screen.finish()
     }
 }

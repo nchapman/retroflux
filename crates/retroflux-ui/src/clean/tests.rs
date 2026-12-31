@@ -53,6 +53,61 @@ fn side_preview_preserves_aspect_and_keeps_the_list_interactive() {
 }
 
 #[test]
+fn game_preview_keeps_row_targets_fixed_with_portrait_art_or_no_media() {
+    let mut ui = ui();
+    for (w, h, stacked) in [
+        (320, 240, false),
+        (1280, 720, false),
+        (720, 720, true),
+        (360, 780, true),
+    ] {
+        let view = Viewport::new(w, h, 480., 1.25).unwrap();
+        let mut previous = None;
+        for image in [None, Some((1, 2, [255; 8].into()))] {
+            let mut screen = Screen::new(&mut ui, view, Style::Library);
+            screen.header(Header {
+                title: "All Games",
+                ..Default::default()
+            });
+            screen.footer("Filtered", []);
+            let body = screen.body();
+            screen.game_preview(GamePreview {
+                title: "Mint Quest",
+                image,
+                ..Default::default()
+            });
+            let list = screen.body();
+            if stacked {
+                assert_eq!(list.width, body.width);
+                assert!(list.y > body.y);
+            } else {
+                assert_eq!(list.y, body.y);
+                assert!(list.width < body.width);
+            }
+            screen.list(&mut ListState::default(), 100, |i| Row::new("Game", i));
+            let frame = screen.finish();
+            let rows: Vec<_> = frame.targets.iter().map(|t| t.bounds).collect();
+            assert!(!rows.is_empty());
+            if let Some(before) = previous.replace(rows.clone()) {
+                assert_eq!(before, rows);
+                let art = frame
+                    .paint
+                    .iter()
+                    .find_map(|p| match p {
+                        crate::Primitive::Image { bounds, image, .. } if image.width == 1 => {
+                            Some(*bounds)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!((art.height - 2. * art.width).abs() <= 2.);
+                assert!(art.intersect(view.pixels(list)).is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn empty_slot_caption_fills_the_preview_without_reserving_a_second_target() {
     let mut ui = ui();
     let view = Viewport::new(640, 480, 480., 1.).unwrap();
@@ -279,18 +334,18 @@ fn tabs_space_intrinsic_labels_and_keep_shoulders_at_the_edges() {
     let frame = screen.finish();
     // The same 4:3 container as Studio. Labels have equal gaps, not equal cells.
     for (x, index) in [
-        (46., 4),
-        (135., 0),
-        (226., 1),
+        (36., 4),
+        (128., 0),
+        (222., 1),
         (313., 2),
-        (402., 3),
-        (500., 4),
-        (594., 1),
+        (407., 3),
+        (508., 4),
+        (604., 1),
     ] {
-        assert_eq!(frame.hit_test(x, 114.), Some(&index));
+        assert_eq!(frame.hit_test(x, 68.), Some(&index));
     }
     let snes = frame.targets.iter().find(|t| t.action == 0).unwrap().bounds;
-    assert!((snes.x + snes.width * 0.5 - 135.).abs() < 2.);
+    assert!((snes.x + snes.width * 0.5 - 128.).abs() < 2.);
 }
 
 #[cfg(feature = "software")]
@@ -308,7 +363,7 @@ fn header_battery_uses_discrete_lucide_bars() {
         let mut pixels = vec![0; 640 * 480];
         let frame = screen.finish();
         renderer.draw(&mut ui, &frame, &mut pixels, 640).unwrap();
-        let row = &pixels[37 * 640 + 583..37 * 640 + 604];
+        let row = &pixels[31 * 640 + 594..31 * 640 + 615];
         // Two sides of the outline and the terminal, plus separated bars.
         assert_eq!(
             row.split(|p| p >> 11 < 16)

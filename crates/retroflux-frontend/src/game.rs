@@ -93,12 +93,6 @@ impl<C: Control> GameScreen<C> {
             .deadline()
             .into_iter()
             .chain(self.portal.deadline())
-            .chain(
-                self.menu
-                    .as_ref()
-                    .and_then(|menu| menu.next_motion)
-                    .filter(|_| !self.portal.busy()),
-            )
             .min()
     }
 
@@ -266,7 +260,6 @@ impl<C: Control> GameScreen<C> {
     ) -> AppResult<Draw> {
         let label = self.overlay.label(now);
         if let Some(menu) = &mut self.menu {
-            menu.cadence = self.cadence;
             let retry = menu.draw(presenter, size, label, &mut self.frames, before_present)?;
             return Ok(Draw {
                 retry,

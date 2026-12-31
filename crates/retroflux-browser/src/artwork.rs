@@ -22,7 +22,8 @@ pub(super) struct Artwork {
 
 impl Artwork {
     pub fn select(&mut self, game: Option<&Game>) {
-        if self.game.as_ref() == game {
+        // Display names, favorites and play history don't affect a media lookup.
+        if self.game.as_ref().map(|g| (&g.path, &g.system)) == game.map(|g| (&g.path, &g.system)) {
             return;
         }
         self.image = None;
@@ -31,7 +32,9 @@ impl Artwork {
     }
 
     pub fn pending(&self) -> bool {
-        self.due.is_some() || self.loading
+        // A hidden preview need not wake the host for an abandoned read.
+        // Drain it on the next update before submitting another request.
+        self.game.is_some() && (self.due.is_some() || self.loading)
     }
 
     pub fn image(&self) -> Option<Image> {
@@ -168,7 +171,10 @@ mod tests {
         }
         assert_eq!(art.image(), Some((1, 1, Arc::from([1, 2, 3, 255]))));
         fs::remove_file(path).unwrap();
-        art.select(Some(&game));
+        // Updating gamelist fields must not flash the placeholder or reread the file.
+        let mut edited = game.clone();
+        edited.name = "A new display name".into();
+        art.select(Some(&edited));
         assert!(!art.pending());
         assert!(!art.update());
         assert!(art.image().is_some());
@@ -239,6 +245,11 @@ mod tests {
         art.select(Some(&b));
         assert!(!art.update_at(art.due.unwrap()));
         assert_eq!(rx.try_recv().unwrap(), b);
+        art.select(None);
+        assert!(
+            !art.pending(),
+            "hidden previews must not poll a blocked read"
+        );
         art.select(Some(&a));
         assert!(!art.update_at(art.due.unwrap()));
         assert!(rx.try_recv().is_err());

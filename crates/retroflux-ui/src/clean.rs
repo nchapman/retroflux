@@ -7,6 +7,7 @@
 
 mod background;
 mod chrome;
+mod game;
 mod icons;
 mod motion;
 mod overlays;
@@ -19,6 +20,7 @@ mod rows;
 mod tests;
 
 pub use chrome::{Header, Hint};
+pub use game::GamePreview;
 pub use icons::Icon;
 pub use panels::PanelRow;
 pub use rows::{Row, Trailing};
@@ -29,6 +31,7 @@ pub const MINT: Color = Color::rgb(105, 238, 209);
 const INK: Color = Color::rgb(23, 22, 40);
 const MUTED: Color = Color::rgb(232, 232, 250);
 const WHITE: Color = Color::WHITE;
+const TITLE_INSET: f32 = 0.038;
 
 /// Construct once, not on each draw. System fonts still provide fallback glyphs.
 pub fn ui() -> Ui {
@@ -53,6 +56,8 @@ pub struct Screen<'a, M> {
     accent: Color,
     viewport: Rect,
     content: Rect,
+    title_gap: f32,
+    tabbed: bool,
     edge: f32,
     em: f32,
     pixel: f32,
@@ -72,7 +77,7 @@ fn label(size: f32, weight: u16, color: Color) -> TextStyle<'static> {
         size,
         weight,
         color,
-        tracking: -0.025,
+        tracking: -0.02,
         line_spacing: 1.15,
         ..Default::default()
     }
@@ -88,8 +93,8 @@ impl<'a, M> Screen<'a, M> {
         // Studio container units, independent of pixel density. Apply the
         // user's text zoom once; margins stay anchored to the viewport.
         let unit = (w * 0.0111).min(w * 0.0065 + h * 0.0047).min(h * 0.014);
-        let em = unit * 2.55 * viewport.zoom.clamp(0.75, 1.25);
-        let edge = (0.056 * w).max(0.5 * w - 0.85 * h);
+        let em = unit * 2.3 * viewport.zoom.clamp(0.75, 1.25);
+        let edge = (0.04 * w).max(0.5 * w - 0.85 * h);
         let mut canvas = ui.canvas(viewport);
         let full = rect(0., 0., w, h);
         if style != Style::Overlay {
@@ -102,7 +107,14 @@ impl<'a, M> Screen<'a, M> {
             accent,
             viewport: full,
             edge,
-            content: rect(edge, h * 0.056, w - 2. * edge, h * 0.898),
+            content: rect(
+                edge,
+                h * TITLE_INSET,
+                w - 2. * edge,
+                h * (1. - TITLE_INSET - 0.033),
+            ),
+            title_gap: 0.,
+            tabbed: false,
             em,
             pixel: 1. / viewport.scale(),
         }

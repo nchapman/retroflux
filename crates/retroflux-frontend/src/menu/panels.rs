@@ -52,7 +52,6 @@ pub(super) fn details(screen: &mut Screen<'_, Message>, game: &Game, play: bool)
                 .map(str::to_owned),
         );
         let plays = game.play_count();
-        let minutes = game.play_time().as_secs() / 60;
         let status = if metadata.flag("completed") {
             "Completed"
         } else if plays > 0 {
@@ -60,23 +59,12 @@ pub(super) fn details(screen: &mut Screen<'_, Message>, game: &Game, play: bool)
         } else {
             "Unplayed"
         };
-        let last = game.last_played().map_or_else(
-            || "Never".to_owned(),
-            |date| {
-                let days = (chrono::Local::now().date_naive() - date.date()).num_days();
-                match days {
-                    0 => "Today".to_owned(),
-                    1 => "Yesterday".to_owned(),
-                    2..=30 => format!("{days} days ago"),
-                    _ => date.date().to_string(),
-                }
-            },
-        );
+        let last = browser_view::last_played(game).unwrap_or_else(|| "Never".to_owned());
         fields.extend([
             ("Status", status.to_owned()),
             ("Last played", last),
             ("Times played", plays.to_string()),
-            ("Play time", format!("{}h {}m", minutes / 60, minutes % 60)),
+            ("Play time", browser_view::play_time(game)),
         ]);
         if let Some(description) = metadata.description() {
             note.push_str(description);

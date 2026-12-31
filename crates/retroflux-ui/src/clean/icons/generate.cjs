@@ -13,6 +13,7 @@ const cartridge = controls.match(/function Cartridge\(\)[^]*?(<svg[^]*?<\/svg>)/
   .replace('strokeLinecap', 'stroke-linecap').replace('strokeLinejoin', 'stroke-linejoin');
 
 const names = {
+  HeartFilled: 'Heart',
   Load: 'FolderOpen', Settings: 'Settings2', Gear: 'Settings', Reset: 'RotateCcw', Quit: 'LogOut',
   Controller: 'Gamepad2', Back: 'ChevronLeft', Chevron: 'ChevronRight', Volume: 'Volume2',
   Display: 'Monitor', Sliders: 'SlidersHorizontal', Disc: 'Disc3', Grid: 'LayoutGrid',
@@ -21,7 +22,10 @@ const source = readFileSync(`${__dirname}/../icons.rs`, 'utf8');
 const variants = source.match(/icons!\s*\{([^}]+)\}/)[1].match(/\w+/g);
 for (const name of variants) {
   const input = name === 'Cartridge' ? cartridge : renderToStaticMarkup(
-    createElement(lucide[names[name] ?? name], { strokeWidth: name === 'Check' ? 2.5 : 1.9 }),
+    createElement(lucide[names[name] ?? name], {
+      strokeWidth: name === 'Check' ? 2.5 : 1.9,
+      fill: name === 'HeartFilled' || name === 'Star' ? 'currentColor' : 'none',
+    }),
   );
   writeFileSync(`${__dirname}/${name}.svg`, input + '\n');
 }

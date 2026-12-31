@@ -57,6 +57,7 @@ impl Menu {
             return;
         };
         let stock = self.theme.is_none();
+        let index = self.demo_index(system);
         if stock {
             screen.footer(
                 "",
@@ -67,6 +68,11 @@ impl Menu {
                     Hint::new("A", "Details", Message::Confirm),
                 ],
             );
+            screen.game_preview(retroflux_ui::clean::GamePreview {
+                title: &demo_name(index),
+                history: "Not yet played",
+                ..Default::default()
+            });
         } else {
             screen.footer("", super::controls("Favorite"));
         }
@@ -78,13 +84,11 @@ impl Menu {
             };
             CleanRow::new(demo_name(i), action)
                 .icon(Icon::Cartridge)
-                .trailing(if self.favorites.contains(&(system, i)) {
-                    Trailing::Value("★".into())
-                } else {
-                    Trailing::Chevron
+                .trailing(Trailing::Game {
+                    system: "".into(),
+                    favorite: self.favorites.contains(&(system, i)),
                 })
         });
-        let index = self.demo_index(system);
         if let Some(game) = &self.demo_details {
             panels::details(screen, game, false);
         } else if let Some(cursor) = &mut self.actions {

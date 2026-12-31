@@ -707,7 +707,7 @@ fn pause_shares_the_library_battery_and_wakes_for_power_reads_only_while_open() 
     let header = |app: &mut Application<GameScreen<Recorder>>, surface: &mut Surface| {
         app.draw(surface, (640, 480), || {}).unwrap();
         // The battery sits at the far right, after the clock.
-        let row = &surface.capture.as_ref().unwrap()[37 * 640 + 583..37 * 640 + 604];
+        let row = &surface.capture.as_ref().unwrap()[31 * 640 + 594..31 * 640 + 615];
         // Compare bright stroke centers, not partially covered edge pixels
         // whose brightness depends on the library or pause backdrop.
         row.iter().map(|p| p >> 11 > 22).collect::<Vec<_>>()
@@ -728,6 +728,20 @@ fn pause_shares_the_library_battery_and_wakes_for_power_reads_only_while_open() 
     assert!(app.deadline().is_some());
     app.input(Event::Back);
     assert!(app.deadline().is_none());
+}
+
+#[test]
+fn clean_selection_is_instant_while_paused() {
+    let (mut app, _video) = running_game();
+    let mut surface = Surface::default();
+    app.input(Event::Back);
+    app.draw(&mut surface, (640, 480), || {}).unwrap();
+    assert!(app.game().unwrap().menu_open());
+    for (key, repeat) in [(Key::Down, false), (Key::Up, true)] {
+        app.game().unwrap().key(key, repeat);
+        app.draw(&mut surface, (640, 480), || {}).unwrap();
+        assert_eq!(app.deadline(), None);
+    }
 }
 
 #[test]

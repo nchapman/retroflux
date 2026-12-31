@@ -343,7 +343,7 @@ impl Runtime {
                 .layers
                 .iter()
                 .any(|e| e.kind == "helpsystem" && e.string("scope") != Some("view"));
-            menu.stock_layout(ui, viewport, !help, now)
+            menu.stock_layout(ui, viewport, !help, None)
         } else {
             // An off-screen or empty primary must not strand the user.
             if content.confirm().is_none() {

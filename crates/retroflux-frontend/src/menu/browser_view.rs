@@ -2,6 +2,10 @@
 use super::{Message, Movement};
 use retroflux_browser::{Arrange, Browser, Entry, Listing, Location, Notice};
 use retroflux_ui::ListState;
+use std::borrow::Cow;
+
+mod preview;
+pub(super) use preview::{last_played, play_time};
 use retroflux_ui::clean::{Header, Hint, Icon, Row as CleanRow, Screen, Trailing};
 
 pub(super) fn entry_name(entry: &Entry) -> &str {
@@ -146,6 +150,7 @@ impl BrowserView {
         browser: &Browser,
         play: bool,
         header: Header<'_>,
+        image: Option<retroflux_browser::Image>,
     ) {
         screen.header(Header {
             title: location_name(browser.location()),
@@ -195,8 +200,12 @@ impl BrowserView {
                 });
             }
             Listing::Ready(entries) => {
+                if !matches!(browser.location(), Location::Root | Location::Collections) {
+                    preview::draw(screen, &entries[browser.index()], image);
+                }
+                let compact = !screen.stacked_preview();
                 screen.list(self.cursor(browser), entries.len(), |i| {
-                    entry_row(browser, &entries[i], i)
+                    entry_row(browser, &entries[i], i, compact)
                 });
             }
         }
@@ -219,7 +228,24 @@ fn action_label(browser: &Browser, play: bool) -> Option<&'static str> {
     }
 }
 
-fn entry_row<'a>(browser: &Browser, entry: &'a Entry, index: usize) -> CleanRow<'a, Message> {
+fn system_label(system: &retroflux_library::System, compact: bool) -> Cow<'_, str> {
+    if !compact || system.id == system.name {
+        return system.name.as_str().into();
+    }
+    match system.id.as_str() {
+        "gb" => "Game Boy".into(),
+        "psx" => "PS1".into(),
+        "pico8" => "PICO-8".into(),
+        id => id.to_ascii_uppercase().into(),
+    }
+}
+
+fn entry_row<'a>(
+    browser: &Browser,
+    entry: &'a Entry,
+    index: usize,
+    compact: bool,
+) -> CleanRow<'a, Message> {
     let (icon, trailing) = match entry {
         Entry::Game(game) => {
             let collection = matches!(
@@ -227,13 +253,12 @@ fn entry_row<'a>(browser: &Browser, entry: &'a Entry, index: usize) -> CleanRow<
                 Location::AllGames | Location::Recent | Location::Favorites | Location::Playlist(_)
             );
             let favorite = !matches!(browser.location(), Location::Favorites) && game.is_favorite();
-            let trailing = match (collection, favorite) {
-                (true, true) => Trailing::Value(format!("{}  ★", game.system.name).into()),
-                (true, false) => Trailing::Value(game.system.name.as_str().into()),
-                (false, true) => Trailing::Value("★".into()),
-                (false, false) => Trailing::Chevron,
+            let system = if collection {
+                system_label(&game.system, compact)
+            } else {
+                "".into()
             };
-            (Icon::Cartridge, trailing)
+            (Icon::Cartridge, Trailing::Game { system, favorite })
         }
         Entry::Folder(Location::Folder(_)) if browser.depth() == 0 => {
             (Icon::Controller, Trailing::Chevron)
@@ -241,9 +266,13 @@ fn entry_row<'a>(browser: &Browser, entry: &'a Entry, index: usize) -> CleanRow<
         Entry::Folder(Location::Folder(folder)) if folder.linked_game.is_some() => {
             (Icon::Folder, Trailing::Value("Play link".into()))
         }
-        Entry::Folder(Location::Folder(folder)) if folder.metadata.is_favorite() => {
-            (Icon::Folder, Trailing::Value("★".into()))
-        }
+        Entry::Folder(Location::Folder(folder)) if folder.metadata.is_favorite() => (
+            Icon::Folder,
+            Trailing::Game {
+                system: "".into(),
+                favorite: true,
+            },
+        ),
         Entry::Folder(Location::Recent) => (Icon::Clock, Trailing::Chevron),
         Entry::Folder(Location::Favorites) => (Icon::Heart, Trailing::Chevron),
         Entry::Folder(Location::AllGames | Location::Collections) => {
@@ -251,7 +280,7 @@ fn entry_row<'a>(browser: &Browser, entry: &'a Entry, index: usize) -> CleanRow<
         }
         Entry::Folder(_) => (Icon::Folder, Trailing::Chevron),
     };
-    CleanRow::new(entry_name(entry), Message::Browse(index))
+    CleanRow::new(preview::bounded(entry_name(entry)), Message::Browse(index))
         .icon(icon)
         .trailing(trailing)
 }

@@ -8,6 +8,11 @@ pub enum Trailing<'a> {
     #[default]
     None,
     Chevron,
+    /// A lighter inline system name, with a separate favorite and focus indicator.
+    Game {
+        system: Cow<'a, str>,
+        favorite: bool,
+    },
     Value(Cow<'a, str>),
     /// A named button or a two-button chord, in display order.
     Binding(&'a str, Option<&'a str>),
@@ -93,26 +98,18 @@ impl<M> Screen<'_, M> {
         let pause = self.style == Style::Pause;
         let h = self.viewport.height;
         let (height, gap) = if pause {
-            (
-                (self.em * 2.52).min(h * 0.086),
-                (self.em * 0.34).min(h * 0.0112),
-            )
+            ((self.em * 2.44).min(h * 0.083), self.em * 0.26)
         } else {
-            (self.em * 2.35, self.em * 0.2)
-        };
-        let space = if pause {
-            area.height
-        } else {
-            area.height - self.em * 0.25 - h * 0.02
+            (self.em * 2.16, self.em * 0.18)
         };
         let pitch = height + gap;
-        state.fit(count, ((space + gap) / pitch).floor() as usize);
+        state.fit(count, ((area.height + gap) / pitch).floor() as usize);
         let range = state.visible();
         let width = self.list_width();
         let top = if pause {
             area.y + ((area.height + gap - range.len() as f32 * pitch) * 0.5).max(0.)
         } else {
-            area.y + self.em * 0.25
+            area.y
         };
         let track = pitch * range.len() as f32 - gap;
         let rows = self.rows(
@@ -121,7 +118,7 @@ impl<M> Screen<'_, M> {
             rect(area.x, top, width, track),
             height,
             pitch,
-            self.em * 0.58,
+            self.em * 0.44,
         );
         for i in rows.indices.clone() {
             let bounds = rect(
@@ -198,7 +195,7 @@ impl<M> Screen<'_, M> {
         // never the text metrics, visible controls or their hit areas.
         let em = self.em;
         let center = bounds.y + bounds.height * 0.5;
-        let inset = if picker { 0.72 * em } else { em };
+        let inset = if picker { 0.72 * em } else { 0.86 * em };
         let mut start = bounds.x + inset;
         let end = bounds.x + bounds.width
             - if row.steps.is_some() {
@@ -209,17 +206,22 @@ impl<M> Screen<'_, M> {
         let leading = row.icon.map(|icon| {
             let size = em * 1.15;
             let bounds = rect(start, center - size * 0.5, size, size);
-            start += 2. * em;
+            start += size + 0.7 * em;
             (icon, bounds)
         });
         let (control, mut value) = match &row.trailing {
-            Trailing::Chevron if selected || self.style == Style::Settings => {
-                (Control::Icon(Icon::Chevron, end - em * 0.86), 1.45 * em)
+            Trailing::Game { .. } | Trailing::Chevron => {
+                let chevron = if selected || self.style == Style::Settings {
+                    Control::Icon(Icon::Chevron, end - em)
+                } else {
+                    Control::None
+                };
+                (chevron, 1.45 * em)
             }
             Trailing::Check => (Control::Icon(Icon::Check, end - em), 1.45 * em),
             Trailing::Switch(on) => (Control::Switch(*on), 2.8 * em),
             Trailing::Value(value) if !value.is_empty() => {
-                let mut font = label(em * 0.9, if selected { 650 } else { 530 }, WHITE);
+                let mut font = label(em * 0.94, 520, WHITE);
                 font.align = TextAlign::Right;
                 let width =
                     (self.canvas.text_width(value, font) + self.pixel).min((end - start) * 0.5);
@@ -267,28 +269,55 @@ impl<M> Screen<'_, M> {
         } else {
             bounds.y - em * 0.08
         };
-        let area = rect(start, y, end - start - value, bounds.height);
-        let weight = if picker {
-            530
-        } else if selected {
-            680
-        } else {
-            560
+        let mut area = rect(start, y, end - start - value, bounds.height);
+        let weight = if picker { 530 } else { 520 };
+        let favorite = matches!(row.trailing, Trailing::Game { favorite: true, .. });
+        if favorite {
+            area.width = (area.width - 1.65 * em).max(0.);
+        }
+        let system = match &row.trailing {
+            Trailing::Game { system, .. } if !system.is_empty() => {
+                let font = label(em * 0.82, 430, WHITE);
+                let gap = 0.7 * em;
+                let title =
+                    self.canvas.text_width(&row.label, label(em, weight, WHITE)) + self.pixel;
+                // Never shorten either label when both fit. On a crowded row,
+                // protect the game name while keeping the system identifiable.
+                let room = (area.width - gap).max(0.);
+                let width = (self.canvas.text_width(system, font) + self.pixel)
+                    .min((room - title).max(room * 0.4));
+                area.width = title.min(room - width);
+                let tag = rect(start + area.width + gap, y, width, bounds.height);
+                Some((tag, system, font))
+            }
+            _ => None,
         };
 
         rows.foreground(self, bounds, selected, |screen, ink| {
             if ink && rows.band.is_none() {
                 screen
                     .canvas
-                    .fill(bounds, screen.accent, em * if picker { 0.48 } else { 0.58 });
+                    .fill(bounds, screen.accent, em * if picker { 0.48 } else { 0.44 });
             } else if !ink && !picker && screen.style != Style::Pause {
                 screen
                     .canvas
-                    .fill(bounds, Color([255, 255, 255, 12]), em * 0.58);
+                    .fill(bounds, Color([255, 255, 255, 14]), em * 0.44);
             }
             let color = if ink { INK } else { WHITE };
             if let Some((icon, bounds)) = leading {
                 icon.draw(&mut screen.canvas, bounds, color);
+            }
+            if favorite {
+                Icon::HeartFilled.draw(
+                    &mut screen.canvas,
+                    rect(end - em * 2.64, center - em * 0.45, em * 0.9, em * 0.9),
+                    color,
+                );
+            }
+            if let Some((tag, system, mut font)) = system {
+                font.color = color;
+                font.color.0[3] = 174;
+                screen.canvas.text(tag, system, font);
             }
             match control {
                 Control::None => {}

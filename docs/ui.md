@@ -20,9 +20,9 @@ Reveal are the defaults. Reveal opens the game over the library; Iris,
 Shutter and Fade pass through black. Instant skips the animation. These
 choices don't affect pause/resume or transitions inside a library theme.
 
-Clean moves focus immediately and eases the highlight and scrolling over
-95 ms. Page jumps and long wraps snap into place. Active menu animations,
-including theme motion and game transitions, use the current display rate
+Clean moves focus, the highlight and the visible rows together immediately.
+[Game previews](library.md#artwork) update without moving the list.
+Theme motion and game transitions use the current display rate
 reported by the desktop, Android or SDL2 host. Unknown rates and SDL 1.2
 (Miyoo Mini) use 60 Hz. This sets a redraw target, not a guaranteed frame
 rate or a request to change display modes. A settled menu requests no
@@ -129,7 +129,8 @@ quitting does **not** automatically save menu settings.
 [Clean](../crates/retroflux-ui/src/clean.rs) is the shared presentation layer.
 It accepts application messages, not emulator settings or game objects. Keep
 the UI and list state between frames. Reserve the header, optional tabs and
-footer first, then draw the body. Add a picker or confirmation last to replace
+footer first. On a game page, call `Screen::game_preview` before `Screen::list`
+even when the selected entry has no artwork. Add a picker or confirmation last to replace
 the lower layer's input targets. A toast does not steal input. Use `Style::Overlay` for a transparent
 gameplay HUD. The frontend reuses the toast display list until its message
 or viewport changes and composites it over the current publication.
