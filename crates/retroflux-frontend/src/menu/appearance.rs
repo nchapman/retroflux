@@ -706,6 +706,19 @@ impl Picker {
 }
 
 impl Menu {
+    /// Seed App Settings once; the player can still change it during the session.
+    #[cfg(feature = "playback")]
+    pub(crate) fn configure_game_transition(&mut self, value: &str) {
+        if let Some(index) = Transition::ALL
+            .iter()
+            .position(|effect| effect.name().eq_ignore_ascii_case(value))
+        {
+            self.preferences.set(AppSetting::GameTransition, index);
+        } else {
+            eprintln!("Ignoring unknown RETROFLUX_GAME_TRANSITION={value:?}");
+        }
+    }
+
     pub(super) fn open_settings(&mut self) {
         self.picker = Some(Picker::new(
             self.theme.as_ref().map(|t| &t.options),

@@ -46,6 +46,14 @@ Retroflux doesn't move or delete your files. Recognized loose games trigger a
 startup reminder; press **Back** to continue. Only games in system folders
 appear in the library.
 
+## Game transitions
+
+A card launcher can set `RETROFLUX_GAME_TRANSITION` to seed **App Settings →
+Display → Game Transition** for the session. Use `reveal` (default), `iris`,
+`shutter`, `fade` or `instant` (no launch or quit animation). Unknown values
+are ignored. The player can still change the setting. This also applies to
+local cards and Pulse probes; it doesn't select a renderer or change theme motion.
+
 ## Choose a renderer
 
 The SDL2 executable uses the OS graphics drivers. It doesn't ship a Vulkan
