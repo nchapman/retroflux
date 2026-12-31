@@ -659,6 +659,12 @@ have tested author, native and generated ABI paths. None of the nine ports
 uses them. Keep those documented integrations without promoting them to
 required session methods or claiming frontend controls.
 
+The nine ports and starter now pin SDK and Lab `c86a574`. All nine
+port checks passed, including the corrected PSX drive IRQ snapshot and
+malformed Genesis media regressions. The published starter built and
+passed conformance. The eight CPU matrix entries agree on that pin;
+no private acceptance, physical controllers or new gameplay were used.
+
 **Separate Neo Geo lead.** MVS reset executes a hidden interval like FBNeo
 `88e7f4a` (`retro_reset` → `ForceFrameStep`). Its backup mirror synchronizes
 only around ordinary frames. Test restoring a changed card immediately
@@ -675,6 +681,34 @@ Count the NES workspace's separate `tools/export-host` as a host: it
 brings in the loader (`libretro`) and `archive`, neither of which ships in
 the NES core. Host-only packages below are outside this pass. The last
 column lists open verification work, not completed tests or known failures.
+
+### SDK and player boundary
+
+Before separating repositories, assign code by purpose. The SDK should
+let authors build, debug and verify cores without the player. Retroflux
+should own playing games: devices, pacing, save policy, presentation and
+application behavior. A test importing one type isn't a reason to move
+a whole playback package.
+
+- Trace [test-host](../crates/retroflux-test-host/src/lib.rs)'s recorders,
+  scripted input, AV history and unpaced stepping into Pulse and the GB
+  and NES parity tests. Move the device-free operations to existing SDK
+  owners where possible, not copies of the audio, input, video and runtime
+  crates. Keep one implementation when the player needs the same operation.
+- [Comparison](../crates/retroflux-compare/src/capture.rs) needs software
+  pixels and rotation, not a presenter. Preserve the exact normalization
+  shared with playback and check it against recorded comparisons.
+- Keep one libretro loader for Lab and the player. Separate reference-core
+  execution and offscreen verification from presentation. Check optional
+  paths too: [Lab](../apps/retroflux-lab/Cargo.toml) enables GLES, and the
+  [loader](../crates/retroflux-libretro/Cargo.toml) currently reaches video
+  through GLES and both video and GPU transport through its GPU feature.
+  Disabling those paths isn't a clean separation.
+
+Prove the boundary in the SDK checkout: build and test the SDK, Lab,
+starter and ports without player packages, then run the frontend against
+that same SDK. Check fixtures, release tooling and bundled Pulse as well as
+Cargo dependencies. Keep live consumers on published pins during the move.
 
 ### Contracts and playback
 
