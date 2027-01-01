@@ -19,7 +19,7 @@ import {
 import { Dialog } from "radix-ui";
 import { Button } from "./ui/button";
 import { Slider } from "./ui/slider";
-import { menuScale, accent, colors, screens } from "./menu.ts";
+import { menuScale, accent, colors, screens, systemGrid } from "./menu.ts";
 import { Portal } from "./Portal";
 import {
   firstScene,
@@ -51,20 +51,23 @@ const designs = [
 const ratios = { "4:3": 4 / 3, "16:9": 16 / 9, "1:1": 1 };
 const preview = new URLSearchParams(location.search).get("preview");
 const opening =
-  preview === "games"
-    ? gamesScene()
-    : preview === "audio"
-      ? audioScene()
-      : firstScene;
+  preview === "library"
+    ? step(firstScene, { screen: "Library" }, "Instant")
+    : preview === "games"
+      ? gamesScene()
+      : preview === "audio"
+        ? audioScene()
+        : firstScene;
 const defaults = {
   design: 0,
   transition: "Reveal" as Transition,
-  ratio: opening !== firstScene ? ratios["16:9"] : ratios["4:3"],
+  ratio:
+    preview === "games" || preview === "audio" ? ratios["16:9"] : ratios["4:3"],
 };
 const controls = [
-  ["Navigate", "↑ ↓", "D-pad"],
+  ["Navigate", "↑ ↓ ← →", "D-pad"],
   ["Adjust value", "← →", "D-pad"],
-  ["Switch category", "Q / E", "L / R"],
+  ["Switch category / page", "Q / E", "L / R"],
   ["Select", "Enter", "A"],
   ["Back", "Esc", "B"],
   ["Reset / clear / start fresh", "X", "X"],
@@ -129,9 +132,10 @@ function Help({ onChange }: { onChange: (open: boolean) => void }) {
 }
 function App() {
   const [prefs, set] = useState(defaults);
+  const layout = systemGrid(prefs.ratio);
   const [{ state, pending, effect }, send] = useReducer(
     (scene: Scene, action: SceneAction) =>
-      step(scene, action, prefs.transition),
+      step(scene, action, prefs.transition, layout),
     opening,
   );
   const [help, setHelp] = useState(false);
@@ -139,6 +143,7 @@ function App() {
   const [sample, setSample] = useState<ToastSample | null>(null);
   const [expanded, expand] = useState(false);
   const { design, ratio } = prefs;
+  const grid = state.screen === "Library" && state.folder === undefined;
   const scale = menuScale(state);
   const color = accent(state);
   const update = (changes: Partial<typeof prefs>) =>
@@ -231,6 +236,7 @@ function App() {
             <div className={"display " + designs[design][0].toLowerCase()}>
               <Portal effect={effect} pending={!!pending} send={send}>
                 <Preview
+                  layout={layout}
                   state={state}
                   send={send}
                   disabled={help || toastOpen}
@@ -244,18 +250,25 @@ function App() {
             <span>
               <kbd>
                 <ArrowUpDown />
-              </kbd>{" "}
+              </kbd>
+              {grid && (
+                <kbd>
+                  <ArrowLeftRight />
+                </kbd>
+              )}
               Navigate
             </span>
-            <span>
-              <kbd>
-                <ArrowLeftRight />
-              </kbd>{" "}
-              Adjust
-            </span>
+            {!grid && (
+              <span>
+                <kbd>
+                  <ArrowLeftRight />
+                </kbd>{" "}
+                Adjust
+              </span>
+            )}
             <span>
               <kbd>Q</kbd>
-              <kbd>E</kbd> Tabs
+              <kbd>E</kbd> {grid ? "Pages" : "Tabs"}
             </span>
             <span>
               <kbd>Enter</kbd> Select

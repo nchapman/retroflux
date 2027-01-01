@@ -1,4 +1,11 @@
-import { initial, menuRows, move, type Action, type State } from "./menu.ts";
+import {
+  initial,
+  menuRows,
+  move,
+  type Action,
+  type SystemGridLayout,
+  type State,
+} from "./menu.ts";
 
 export const transitions = [
   "Iris",
@@ -20,11 +27,15 @@ export function audioScene(): Scene {
     "down",
     "down",
   ];
-  return { state: path.reduce(move, initial) };
+  return {
+    state: path.reduce<State>((state, action) => move(state, action), initial),
+  };
 }
 export function gamesScene(): Scene {
-  const path: Action[] = [{ screen: "Library" }, "up", "select"];
-  return { state: path.reduce(move, initial) };
+  const path: Action[] = [{ screen: "Library" }, "left", "select"];
+  return {
+    state: path.reduce<State>((state, action) => move(state, action), initial),
+  };
 }
 export type SceneAction = Action | "try" | "advance";
 
@@ -42,6 +53,7 @@ export function step(
   scene: Scene,
   action: SceneAction,
   transition: Transition,
+  layout?: SystemGridLayout,
 ): Scene {
   const { state, pending, effect } = scene;
   if (action === "advance") {
@@ -49,7 +61,7 @@ export function step(
     return pending ? { state: pending, effect } : { state };
   }
   if (effect) return scene;
-  const next = action === "try" ? demo(state) : move(state, action);
+  const next = action === "try" ? demo(state) : move(state, action, layout);
   const launch = state.screen === "Library" && next.playing;
   const quit = state.dialog === "Quit Game" && action === "select";
   if (action === "try" || launch || quit) {

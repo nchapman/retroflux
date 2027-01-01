@@ -58,6 +58,7 @@ export const systems = [
   {
     name: "Nintendo SNES (Super Nintendo)",
     shortName: "SNES",
+    icon: "controllercons/snes",
     artBook: "#547c71",
     rows: actions(
       "Summit Trail",
@@ -71,24 +72,70 @@ export const systems = [
   {
     name: "Nintendo Game Boy",
     shortName: "Game Boy",
+    icon: "game-boy",
     artBook: "#9bc008",
     rows: actions("Tiny Peak", "Pocket Race", "Mint Quest"),
   },
   {
     name: "Nintendo Game Boy Advance",
     shortName: "GBA",
+    icon: "game-boy-advance",
     artBook: null,
     rows: actions("Ember Coast", "Night Rally", "Paper Wings"),
   },
   {
+    name: "Nintendo GameCube",
+    shortName: "GameCube",
+    icon: "controllercons/gamecube",
+    artBook: null,
+    rows: actions("Coral Reef", "Turnip Cup"),
+  },
+  {
+    name: "Nintendo N64",
+    shortName: "N64",
+    icon: "controllercons/n64",
+    artBook: null,
+    rows: actions("Snow Rush", "Jet Bay"),
+  },
+  {
+    name: "Nintendo NES",
+    shortName: "NES",
+    icon: "controllercons/nes",
+    artBook: null,
+    rows: actions("Copper Knight", "Pixel Patrol", "Space Orchard"),
+  },
+  {
+    name: "Sega Dreamcast",
+    shortName: "Dreamcast",
+    icon: "controllercons/dreamcast",
+    artBook: null,
+    rows: actions("Solar Drift"),
+  },
+  {
+    name: "Sega Genesis",
+    shortName: "Genesis",
+    icon: "controllercons/mega-drive",
+    artBook: null,
+    rows: actions("Crater Run", "Volt Runner"),
+  },
+  {
+    name: "Sega Saturn",
+    shortName: "Saturn",
+    icon: "controllercons/sega-saturn",
+    artBook: null,
+    rows: actions("Prism Arena"),
+  },
+  {
     name: "Sony PlayStation",
     shortName: "PS1",
+    icon: "controllercons/ps1",
     artBook: null,
     rows: actions("Skybound", "Ocean Circuit"),
   },
   {
     name: "PICO-8 Fantasy Console",
     shortName: "PICO-8",
+    icon: "pico-8",
     artBook: "#813e40",
     rows: actions("Orbit Dash", "Lemon Loop", "Wild Skies"),
   },
@@ -99,6 +146,8 @@ export const folders = [
   ...systems,
   {
     name: "All Games",
+    shortName: "All Games",
+    icon: null,
     rows: systems.flatMap((system) => system.rows).sort(byTitle),
   },
 ];
@@ -592,7 +641,29 @@ function back(s: State): State {
       };
   }
 }
-export function move(state: State, action: Action): State {
+export function systemGrid(ratio: number) {
+  if (ratio < 0.85) return { columns: 2, rows: 3 };
+  return { columns: ratio >= 1.55 ? 4 : 3, rows: 2 };
+}
+
+export type SystemGridLayout = ReturnType<typeof systemGrid>;
+
+export function systemPage(row: number, layout: SystemGridLayout) {
+  const size = layout.rows * layout.columns;
+  const page = Math.floor(row / size);
+  return {
+    size,
+    page,
+    start: page * size,
+    count: Math.ceil(folders.length / size),
+  };
+}
+
+export function move(
+  state: State,
+  action: Action,
+  layout = systemGrid(4 / 3),
+): State {
   const s = { ...state, notice: undefined } as State;
   if (action === "dismiss") return s;
   if (typeof action === "object") {
@@ -658,6 +729,23 @@ export function move(state: State, action: Action): State {
   }
   if (action === "start" && s.screen === "Library")
     return open(s, "App settings");
+  if (s.screen === "Library" && s.folder === undefined) {
+    const { columns } = layout;
+    if (action === "left" || action === "right")
+      return { ...s, row: wrap(s.row + delta, rows.length) };
+    if (action === "up" || action === "down")
+      return { ...s, row: wrap(s.row + delta * columns, rows.length) };
+    if (action === "prev" || action === "next") {
+      const { page, size, count } = systemPage(s.row, layout);
+      const start = wrap(page + delta, count) * size;
+      // Keep the column even when the last page has just one row.
+      const target = start + (s.row % size);
+      return {
+        ...s,
+        row: target < rows.length ? target : start + (s.row % columns),
+      };
+    }
+  }
   if (action === "prev" || action === "next") {
     const count = pages[s.screen].length;
     return count === 1 ? s : move(s, { tab: wrap(s.tab + delta, count) });

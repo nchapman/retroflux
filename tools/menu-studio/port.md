@@ -150,6 +150,18 @@ Verify by resizing continuously through and beyond the presets, including
 narrow and ultrawide windows. Try long labels and both UI Size extremes. Check
 that focus stays visible and that help, controls and toasts don't overlap.
 
+### Systems grid (Studio only)
+
+Open `/?preview=library`. Use the D-pad or arrow keys to move between
+systems and L/R or Q/E to change pages. Select a tile to open its game list.
+Back returns to that tile. Try resizing with a system on the second page
+selected: the grid reflows around the same selection.
+
+The [grid](src/SystemGrid.tsx) uses [Controllercons 2.1](https://controllercons.github.io/)
+by Kieran McClung ([SIL OFL 1.1](public/controllercons/LICENSE.txt)).
+Game Boy, Game Boy Advance and PICO-8 use original Studio silhouettes.
+The native library still uses a list.
+
 ### Game previews
 
 Open `/?preview=games` in Studio and move from Harbor Lights to Lemon Loop

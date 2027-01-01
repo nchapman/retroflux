@@ -1,7 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  folders,
+  gameSystem,
   menuRows,
+  systemGrid,
+  systemPage,
   menuScale,
   accent,
   initial,
@@ -9,10 +13,11 @@ import {
   value,
   surfaceSeed,
   type Action,
+  type State,
 } from "./menu.ts";
 
 function run(...actions: Action[]) {
-  return actions.reduce(move, initial);
+  return actions.reduce<State>((state, action) => move(state, action), initial);
 }
 
 test("Stock follows the accent while Modern uses its scheme's primary color", () => {
@@ -54,15 +59,52 @@ test("Reassigning a button swaps conflicts only for that player", () => {
   assert.equal(value(move(controls, { row: 0, delta: 1 }), 1), 1);
   assert.equal(value(move(controls, "clear"), 1), 0);
 });
-test("Library opens systems vertically and remembers each game cursor", () => {
+test("Library navigation follows the grid and wraps between pages", () => {
+  const root = run({ screen: "Library" });
+  for (const [ratio, columns, size] of [
+    [0.6, 2, 6],
+    [4 / 3, 3, 6],
+    [16 / 9, 4, 8],
+  ]) {
+    const layout = systemGrid(ratio);
+    const navigate = (...keys: Action[]) =>
+      keys.reduce<State>((state, key) => move(state, key, layout), root);
+    assert.equal(navigate("right", "down").row, columns + 1);
+    assert.equal(navigate("left").row, folders.length - 1);
+    assert.equal(navigate("up").row, folders.length - columns);
+    assert.equal(navigate("left", "right").row, 0);
+    const lastPage = navigate("next");
+    assert.equal(lastPage.row, size);
+    assert.equal(systemPage(lastPage.row, layout).page, 1);
+    assert.equal(navigate("next", "prev").row, 0);
+    assert.equal(navigate("prev", "next").row, 0);
+  }
+});
+
+test("Paging to the short widescreen page preserves the column", () => {
+  const layout = systemGrid(16 / 9);
+  const root = run({ screen: "Library" });
+  const lower = move(move(root, "down", layout), "right", layout);
+  const next = move(lower, "next", layout);
+  assert.equal(next.row, 9);
+  assert.equal(move(move(next, "select"), "back").row, next.row);
+});
+
+test("Library opens systems alphabetically and remembers each game cursor", () => {
   const root = run({ screen: "Library" });
   assert.deepEqual(
     menuRows(root).map((row) => row.label),
     [
       "Nintendo Game Boy",
       "Nintendo Game Boy Advance",
+      "Nintendo GameCube",
+      "Nintendo N64",
+      "Nintendo NES",
       "Nintendo SNES (Super Nintendo)",
       "PICO-8 Fantasy Console",
+      "Sega Dreamcast",
+      "Sega Genesis",
+      "Sega Saturn",
       "Sony PlayStation",
       "All Games",
     ],
@@ -79,7 +121,7 @@ test("Library opens systems vertically and remembers each game cursor", () => {
     assert.equal(next.tab, 0);
     assert.ok(!next.actions && !next.playing);
   }
-  const games = move(move(root, "down"), "select");
+  const games = move(move(root, "right"), "select");
   assert.equal(menuRows(games)[0].label, "Ember Coast");
   const selected = move(games, "down");
   assert.equal(move(move(selected, "start"), "back").row, 1);
@@ -91,16 +133,19 @@ test("Library opens systems vertically and remembers each game cursor", () => {
   assert.equal(move(move(other, "back"), { row: 1 }).row, 1);
 });
 test("All Games launches with the right system and returns to the same list", () => {
-  const all = run({ screen: "Library" }, "up", "select");
+  const all = run({ screen: "Library" }, "left", "select");
   const index = menuRows(all).findIndex((row) => row.label === "Skybound");
   const game = move(all, { row: index });
   assert.ok(game.playing);
-  assert.equal(game.system, 4);
+  assert.equal(folders[game.system].name, "Sony PlayStation");
   const inputs: Action[] = ["back", "up", "select", "select"];
-  const quit = inputs.reduce(move, game);
+  const quit = inputs.reduce<State>(
+    (state, action) => move(state, action),
+    game,
+  );
   assert.equal(quit.folder, all.folder);
   assert.equal(quit.row, index);
-  assert.equal(move(quit, "back").row, 5);
+  assert.equal(move(quit, "back").row, folders.length - 1);
   const emulator = move(move(game, { screen: "Game settings" }), "next");
   assert.ok(menuRows(emulator).some((row) => row.label === "Disc"));
 });
@@ -158,7 +203,7 @@ test("UI Size is a bounded percentage choice with the same picker as other setti
 test("Disc navigation previews a choice and inserts only on confirmation", () => {
   const game = run(
     { screen: "Library" },
-    { row: 4 },
+    { row: gameSystem("Skybound") },
     "down",
     "select",
     "back",
@@ -182,7 +227,7 @@ test("Art Book uses the browsing system, not the highlighted game", () => {
   assert.equal(surfaceSeed(settings), "#9bc008");
   assert.equal(surfaceSeed(move(library, "down")), surfaceSeed(settings));
   assert.equal(move(settings, "back").folder, library.folder);
-  assert.equal(surfaceSeed(move(move(library, "back"), "down")), "#303034");
+  assert.equal(surfaceSeed(move(move(library, "back"), "right")), "#303034");
   const launched = move(library, "select");
   assert.equal(
     surfaceSeed(move(launched, { screen: "Game settings" })),
@@ -194,7 +239,7 @@ test("studio screen shortcuts carry the preview palette without launching a game
     { screen: "App settings" },
     "right",
     { screen: "Library" },
-    { row: 3 },
+    { row: gameSystem("Orbit Dash") },
   );
   const game = move(library, { screen: "Game settings" });
   assert.equal(surfaceSeed(game), "#813e40");
@@ -216,7 +261,7 @@ test("pause settings return to the invoking row", () => {
 test("cancel leaves the game selected; confirming quit opens its system", () => {
   const state = run(
     { screen: "Library" },
-    "down",
+    "right",
     "select",
     "down",
     "select",
