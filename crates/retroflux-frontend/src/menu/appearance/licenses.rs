@@ -103,7 +103,6 @@ fn upstream(id: &str) -> &'static str {
         "a5200",
         "dolphin",
         "fbneo",
-        "flycast",
         "genesis_plus_gx",
         "handy",
         "mame2003_plus",

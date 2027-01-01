@@ -55,6 +55,8 @@ const CORES: &[(&str, &[&str], &[&str])] = &[
         &["sms", "zip", "7z"],
     ),
     ("retroflux_md", &["gamegear"], &["gg", "zip", "7z"]),
+    // DC v0.1.0 (664e681e), src/frontend.rs:258.
+    ("retroflux_dc", &["dreamcast"], &["chd"]),
     (
         "retroflux_psx",
         &["psx"],
@@ -160,6 +162,9 @@ mod tests {
     #[test]
     fn standalone_fixtures_do_not_guess_ambiguous_formats() {
         assert_eq!(fixture_system("games", "zip"), None);
+        assert_eq!(fixture_system("games", "chd"), None);
+        assert_eq!(fixture_system("dreamcast", "chd"), Some("dreamcast"));
+        assert_eq!(fixture_system("psx", "chd"), Some("psx"));
         assert_eq!(fixture_system("PSX", "bin"), Some("psx"));
         assert_eq!(fixture_system("games", "gbc"), Some("gbc"));
         assert_eq!(fixture_system("games", "smc"), Some("snes"));

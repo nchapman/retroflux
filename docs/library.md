@@ -351,6 +351,7 @@ is required for automatic selection of these cores in the current launcher:
 | Game Boy Advance | [retroflux_gba](https://github.com/nchapman/retroflux-gba/releases/tag/v0.3.0) |
 | NES / Famicom | [retroflux_nes](https://github.com/nchapman/retroflux-nes/releases/tag/v0.3.0) |
 | SNES / Super Famicom | [retroflux_snes](https://github.com/nchapman/retroflux-snes/releases/tag/v0.3.0) |
+| Dreamcast | [retroflux_dc](https://github.com/nchapman/retroflux-dc/releases/tag/v0.1.0) (technical preview; standalone CHD only) |
 | PlayStation | [retroflux_psx](https://github.com/nchapman/retroflux-psx/releases/tag/v0.3.0) (requires a compatible US `scph5501.bin` in `BIOS/`) |
 | Genesis / Master System / Game Gear | [retroflux_md](https://github.com/nchapman/retroflux-md/releases/tag/v0.3.0) (noncommercial; falls back to the older `retroflux_genesis` ID, which v0.3.0 uses; automatic selection excludes Sega CD) |
 | PICO-8 cartridge PNGs | [retroflux_p8](https://github.com/nchapman/retroflux-p8/releases/tag/v0.2.0) (falls back to the older `retroflux_pico` ID) |
@@ -423,9 +424,11 @@ A missing explicit choice fails without fallback. Unknown systems require a
 mapping. XML commands, shortcuts and alternative emulator labels cannot
 select native code or start external processes.
 
-On Linux with [surfaceless EGL and desktop OpenGL Core](compatibility.md#flycast-on-linux),
-`dreamcast/` uses `Cores/flycast_libretro.so`. Leave the CHD
-intact. Flycast's default shared memory card for player one lives under
+Flycast remains an optional Dreamcast core. On Linux with
+[surfaceless EGL and desktop OpenGL Core](compatibility.md#flycast-on-linux),
+install `Cores/flycast_libretro.so` in your library. If both cores are in
+that folder, Retroflux DC comes first for CHDs. Flycast's default shared
+memory card for player one lives under
 `BIOS/dc/`, not beside the game.
 
 For multi-disc games, launch an existing `.m3u` supported by your core.

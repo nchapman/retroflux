@@ -416,7 +416,7 @@ fn missing_cores_report_candidate_names_including_pulse() {
 }
 
 #[test]
-fn published_cores_take_priority_only_for_matching_cartridges() {
+fn published_cores_take_priority_only_for_matching_formats() {
     let dir = tempfile::tempdir().unwrap();
     let resolver = resolver(dir.path()).unwrap();
     for (system, name, id, alternative) in [
@@ -428,6 +428,7 @@ fn published_cores_take_priority_only_for_matching_cartridges() {
         ("megadrive", "Game.MD", "retroflux_md", "picodrive"),
         ("mastersystem", "Game.sms", "retroflux_md", "picodrive"),
         ("gamegear", "Game.gg", "retroflux_md", "picodrive"),
+        ("dreamcast", "Game.CHD", "retroflux_dc", "flycast"),
     ] {
         install(dir.path(), alternative);
         let path = install(dir.path(), id);
@@ -437,6 +438,7 @@ fn published_cores_take_priority_only_for_matching_cartridges() {
         ("nes", "Disk.fds", "nestopia"),
         ("snes", "Other.bml", "snes9x"),
         ("segacd", "Disc.cue", "picodrive"),
+        ("dreamcast", "Set.m3u", "flycast"),
     ] {
         let path = install(dir.path(), id);
         assert_eq!(resolver.resolve(&game(system, name)).unwrap().path, path);
@@ -499,8 +501,7 @@ fn curated_card_formats_resolve_with_only_the_shipped_cores() {
         ("3do", "Game.chd", "opera"),
         ("atari2600", "Game.a26.zst", "stella"),
         ("atarilynx", "Game.lyx.zst", "handy"),
-        ("dreamcast", "Game.chd", "flycast"),
-        ("dreamcast", "Game.m3u", "flycast"),
+        ("dreamcast", "Game.chd", "retroflux_dc"),
         ("fbneo", "Game.zip", "fbneo"),
         ("gamegear", "Game.gg.zst", "retroflux_md"),
         ("gb", "Game.gb.zst", "retroflux_gb"),
@@ -537,6 +538,11 @@ fn curated_card_formats_resolve_with_only_the_shipped_cores() {
                 "{system}/{file}"
             );
         }
+    }
+
+    // DC v0.1.0 opens standalone CHDs, not the card's five playlists.
+    for resolver in [&package, &bundle] {
+        assert!(resolver.resolve(&game("dreamcast", "Set.m3u")).is_err());
     }
 
     // Android needs the software Beetle core for multi-disc PlayStation.

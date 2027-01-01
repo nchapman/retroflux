@@ -60,10 +60,12 @@
   "cores": {
     "retroflux_dc": {
       "name": "Sega Dreamcast (retroflux-dc)",
+      "title": "Retroflux DC",
+      "authors": "Retroflux contributors, based on Flycast by flyinghead and contributors",
       "license": "GPL-2.0-only",
       "repository": "https://github.com/nchapman/retroflux-dc",
       "provider": "github",
-      "default": false,
+      "default": true,
       "tag": "v0.1.0",
       "targets": ["android-arm64", "linux-armv7", "linux-x86_64", "macos-arm64", "windows-x86_64"]
     },
@@ -857,7 +859,7 @@
       "license": "GPL-2.0-or-later",
       "repository": "https://github.com/flyinghead/flycast",
       "provider": "buildbot",
-      "default": true,
+      "default": false,
       "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
     },
     "flycast_gles2": {

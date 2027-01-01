@@ -33,11 +33,13 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(defaults['retroflux_pulse']['downloads'], {})
         self.assertEqual(defaults['fbneo']['license'], 'Non-commercial')
         self.assertNotIn('sameboy', defaults)
-        self.assertNotIn('retroflux_dc', defaults)
+        self.assertNotIn('retroflux_ng', defaults)
+        self.assertNotIn('flycast', defaults)
+        self.assertIn('retroflux_dc', defaults)
         android = dict(self.catalog.listing('android-arm64', defaults=True))
         self.assertEqual(set(android), set(self.catalog.defaults()))
         self.assertEqual(list(android['retroflux_md']['downloads']), ['android-arm64'])
-        self.assertIn('retroflux_dc', dict(self.catalog.listing('android-arm64')))
+        self.assertIn('flycast', dict(self.catalog.listing('android-arm64')))
 
     def test_rejects_duplicate_keys_before_selecting_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:

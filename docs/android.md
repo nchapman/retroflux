@@ -137,23 +137,28 @@ additional cores:
 | --- | --- | --- |
 | Nintendo 64 | ParaLLEl N64 | `.z64.zst` |
 | Nintendo DS | melonDS DS | `.nds.zst` |
-| Dreamcast | Flycast | CHD, M3U |
+| Dreamcast | Retroflux DC (technical preview) | CHD only |
 | PSP | PPSSPP | CHD |
 | Saturn | Beetle Saturn | CHD, M3U |
 | 3DO | Opera | CHD |
 | GameCube | Dolphin | RVZ, M3U |
 | PlayStation 2 | ParaLLEl PS2 (`pcsx2`) | CHD |
 
-The bundle also includes **Beetle PSX** for PlayStation M3U playlists on
-Android. Retroflux PSX still comes first for individual CHDs. Keep the
-playlist and its discs together. Leave the arcade ZIPs intact under
+**Multi-disc games:** [Retroflux PSX v0.3.0](https://github.com/nchapman/retroflux-psx/blob/fb4edc2d09ec0704cb22eaa5b7e0b29720a122aa/src/lib.rs#L422-L425)
+opens M3U playlists on macOS and Linux. Android uses **Beetle PSX** for
+playlists and Retroflux PSX for individual CHDs. Keep the playlist and its
+discs together. [Retroflux DC v0.1.0](https://github.com/nchapman/retroflux-dc/blob/664e681efe19de7c12a6b08b2f0b98d8b4c4f6b6/src/frontend.rs#L258)
+opens standalone CHDs, not the five Dreamcast playlists on the cards.
+
+Leave the arcade ZIPs intact under
 `fbneo/` so they use FinalBurn Neo rather than the generic arcade default.
 
 **Bundled doesn't mean playable on every device.** The Android loader
-doesn't provide libretro hardware contexts. [Flycast](../crates/retroflux-frontend/licenses/flycast.txt)
-and [Dolphin](../crates/retroflux-frontend/licenses/dolphin.txt) require one;
-Dreamcast and GameCube playback are therefore blocked on Android. ParaLLEl
-N64 defaults to Angrylion when the loader only supports software. Rendering
+doesn't provide the libretro hardware context that
+[Dolphin](../crates/retroflux-frontend/licenses/dolphin.txt) needs for GameCube.
+[Retroflux DC can open its own GPU device](https://github.com/nchapman/retroflux-dc/blob/664e681efe19de7c12a6b08b2f0b98d8b4c4f6b6/src/frontend.rs#L143-L152)
+and return pixels. It still requires a compatible Vulkan driver on Android.
+ParaLLEl N64 defaults to Angrylion for software-only loaders. Rendering
 speed and controls, including DS touch input, still need device testing.
 
 Supply firmware and core data separately in [`BIOS/`](library.md#launch-games).

@@ -31,7 +31,8 @@ for the Retroflux command line.
 | [DC](https://github.com/nchapman/retroflux-dc/blob/v0.1.0/README.md) | Dreamcast (technical preview) | [v0.1.0](https://github.com/nchapman/retroflux-dc/releases/tag/v0.1.0) | GPL-2.0-only. Standalone CHD and compatible graphics driver required for games. |
 | [NG](https://github.com/nchapman/retroflux-ng/blob/v0.1.0/README.md) | Neo Geo MVS (technical preview) | [v0.1.0](https://github.com/nchapman/retroflux-ng/releases/tag/v0.1.0) | [FBNeo](https://github.com/nchapman/retroflux-ng/blob/v0.1.0/LICENSE-FBNeo) and Genesis Plus GX terms. Noncommercial only. Supply a non-merged game ZIP and `neogeo.zip`. |
 
-DC and NG are separate downloads, not part of the Android or macOS app pins.
+Both Android and macOS include DC for standalone Dreamcast CHDs.
+NG remains a separate download.
 Back up saves before upgrading. PSX v0.3.0 can't load v0.2.1 snapshots;
 keep your memory cards. For older NES and MD states, check the linked
 core instructions for audio settings before loading a game.
