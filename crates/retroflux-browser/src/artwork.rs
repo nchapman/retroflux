@@ -8,6 +8,10 @@ use std::thread;
 use super::Game;
 
 const MAX_SIDE: u32 = 2048;
+// In addition to the three live slots (3 MiB worst case). Bound tiny
+// thumbnails by count too, so lookup and invalidation stay cheap.
+const RECENT_BYTES: usize = 4 * 1024 * 1024;
+const RECENT_LIMIT: usize = 16;
 
 /// Cover width, height (at most 512 each), and tightly packed RGBA8 pixels.
 pub type Image = (u32, u32, Arc<[u8]>);
@@ -22,9 +26,10 @@ struct Slot {
 
 #[derive(Default)]
 pub(super) struct Artwork {
-    // Selected row first, then at most two neighbours. No queue of old
-    // selections, and at most three resident 512x512 thumbnails (3 MiB).
+    // Only live slots can dispatch work. The recent list holds hits only,
+    // most recently selected first, never a pending request or a miss.
     slots: Vec<Slot>,
+    recent: Vec<Slot>,
     active: Option<Arc<Media>>,
     worker: Option<Worker>,
 }
@@ -32,6 +37,30 @@ pub(super) struct Artwork {
 impl Artwork {
     pub fn clear(&mut self) {
         self.slots.clear();
+        self.recent.clear();
+    }
+
+    // A jump outside the indexed window can temporarily have no row at all.
+    // Stop displaying and scheduling, but keep reusable pixels across the fill.
+    pub fn unselect(&mut self) {
+        let old = std::mem::take(&mut self.slots);
+        self.remember(old);
+    }
+
+    fn remember(&mut self, old: Vec<Slot>) {
+        if old.is_empty() {
+            return;
+        }
+        self.recent.splice(..0, old);
+        let mut bytes = 0;
+        self.recent.retain(|slot| {
+            let Poll::Ready(Some((_, _, pixels))) = &slot.image else {
+                return false;
+            };
+            bytes += pixels.len();
+            bytes <= RECENT_BYTES
+        });
+        self.recent.truncate(RECENT_LIMIT);
     }
 
     pub fn select(&mut self, game: &Game, neighbours: [Option<&Game>; 2]) {
@@ -42,7 +71,7 @@ impl Artwork {
         if self
             .slots
             .first()
-            .is_some_and(|slot| *slot.media == selected)
+            .is_some_and(|slot| *slot.media == selected && slot.path == game.path)
         {
             return;
         }
@@ -50,6 +79,17 @@ impl Artwork {
         // Pick up a completed prefetch even if input beat the next poll.
         self.receive();
         let mut old = std::mem::take(&mut self.slots);
+        // On an adjacent move, spend the next decode ahead of the cursor.
+        // The previous row can be reused from recent if we turn around.
+        let mut neighbours = neighbours;
+        if neighbours.iter().all(Option::is_some)
+            && let Some(previous) = old.first()
+            && let Some(behind) = neighbours
+                .iter_mut()
+                .find(|n| n.is_some_and(|g| g.path == previous.path))
+        {
+            *behind = None;
+        }
         let nearby = neighbours
             .into_iter()
             .flatten()
@@ -58,20 +98,27 @@ impl Artwork {
             if self.slots.iter().any(|s| *s.media == media) {
                 continue;
             }
-            let slot = match old.iter().position(|s| *s.media == media) {
-                Some(i) => old.swap_remove(i),
-                None => Slot {
+            let take = |slots: &mut Vec<Slot>| {
+                slots
+                    .iter()
+                    .position(|s| *s.media == media && s.path == *path)
+                    .map(|i| slots.remove(i))
+            };
+            let slot = take(&mut old)
+                .or_else(|| take(&mut self.recent))
+                .unwrap_or_else(|| Slot {
                     path: path.clone(),
                     media: Arc::new(media),
                     image: Poll::Pending,
-                },
-            };
+                });
             self.slots.push(slot);
         }
+        self.remember(old);
         self.dispatch();
     }
 
     pub fn invalidate(&mut self, path: &Path) {
+        self.recent.retain(|s| s.path != path);
         for slot in self.slots.iter_mut().filter(|s| s.path == path) {
             // A pre-publication miss may still be in flight.
             slot.media = Arc::new((*slot.media).clone());
@@ -261,6 +308,97 @@ mod tests {
         assert!(art.image().is_some());
         art.clear();
         assert!(art.image().is_none());
+        assert!(!art.pending());
+    }
+
+    #[test]
+    fn retains_recent_covers_across_jumps_but_invalidates_downloads_and_clears_on_hide() {
+        let root = tempfile::tempdir().unwrap();
+        let a = game(root.path(), "a.gb");
+        let b = game(root.path(), "b.gb");
+        let dir = a.system.media.join("covers");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.png"), png(png::ColorType::Rgb, 1, &[1, 2, 3])).unwrap();
+        let mut art = Artwork::default();
+        art.select(&a, [None, None]);
+        let timeout = Instant::now() + Duration::from_secs(5);
+        while !art.update() {
+            assert!(Instant::now() < timeout);
+            thread::yield_now();
+        }
+        let original = art.image().unwrap();
+        art.select(&b, [None, None]);
+        assert!(art.image().is_none());
+        art.select(&a, [None, None]);
+        assert!(Arc::ptr_eq(
+            &art.image().expect("cached cover").2,
+            &original.2
+        ));
+        art.select(&b, [None, None]);
+        art.invalidate(&a.path);
+        art.select(&a, [None, None]);
+        assert!(art.selected_pending());
+        while !art.update() {
+            assert!(Instant::now() < timeout);
+            thread::yield_now();
+        }
+        art.clear();
+        art.select(&a, [None, None]);
+        assert!(art.selected_pending());
+    }
+
+    #[test]
+    fn recent_covers_evict_oldest_at_both_limits() {
+        let root = tempfile::tempdir().unwrap();
+        for side in [1, 512] {
+            let (requests, rx) = mpsc::sync_channel(1);
+            let (tx, results) = mpsc::sync_channel(1);
+            let mut art = Artwork {
+                worker: Some(Worker { requests, results }),
+                ..Default::default()
+            };
+            let bytes = (side * side * 4) as usize;
+            let limit = RECENT_LIMIT.min(RECENT_BYTES / bytes);
+            let games: Vec<_> = (0..=limit)
+                .map(|i| game(root.path(), &format!("{i}.gb")))
+                .collect();
+            for game in &games {
+                art.select(game, [None, None]);
+                rx.try_recv().unwrap();
+                tx.send(Some((side, side, vec![0; bytes].into()))).unwrap();
+                assert!(art.update());
+            }
+            art.unselect();
+            assert!(art.image().is_none() && !art.pending());
+            art.select(&games[1], [None, None]);
+            assert!(art.image().is_some());
+            art.select(&games[0], [None, None]);
+            assert!(art.selected_pending());
+        }
+    }
+
+    #[test]
+    fn reversing_while_loading_prefetches_ahead_not_the_abandoned_row() {
+        let (requests, rx) = mpsc::sync_channel(1);
+        let (tx, results) = mpsc::sync_channel(1);
+        let mut art = Artwork {
+            worker: Some(Worker { requests, results }),
+            ..Default::default()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let [a, b, c, d] = ["a.gb", "b.gb", "c.gb", "d.gb"].map(|name| game(root.path(), name));
+        art.select(&d, [None, Some(&c)]);
+        rx.try_recv().unwrap();
+        art.select(&c, [Some(&d), Some(&b)]);
+        art.select(&b, [Some(&c), Some(&a)]);
+        tx.send(None).unwrap();
+        art.update();
+        assert_eq!(*rx.try_recv().unwrap(), b.media("image").unwrap());
+        tx.send(None).unwrap();
+        art.update();
+        assert_eq!(*rx.try_recv().unwrap(), a.media("image").unwrap());
+        tx.send(None).unwrap();
+        art.update();
         assert!(!art.pending());
     }
 

@@ -205,7 +205,8 @@ impl Probe {
             }
             if label == "burst" {
                 println!(
-                    "last burst input to settled: {:?}",
+                    "last burst input to selected: {:?}, to settled: {:?}",
+                    stats.selected.last().unwrap(),
                     stats.settled.last().unwrap()
                 );
             }
@@ -316,6 +317,11 @@ fn real_decodes_are_required_for_both_layouts_and_placeholders_do_not_count() ->
             probe.enter()?;
             let mut stats = Stats::default();
             probe.step(Some(Navigation::Last), None, &mut stats)?;
+            assert_eq!(
+                stats.first_art,
+                stats.selected.first().copied(),
+                "focused tile should appear first"
+            );
             let loads = std::mem::take(&mut *LOADS.lock().unwrap());
             let expected = if grid { 12 } else { 2 };
             assert_eq!(loads.count, expected);

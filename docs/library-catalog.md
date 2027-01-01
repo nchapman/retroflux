@@ -183,6 +183,8 @@ row in the grid), reverse 16 times, alternate ends 20 times, then advance
 move always drains. Burst percentiles cover only completed samples; check
 the completion counts and tail too.
 
+#### Baseline before focused scheduling (20584cb)
+
 Desktop release run, milliseconds. Each set had 2,000 distinct files:
 91.24 MB WebP or 224.04 MB mixed. The first two columns time entry from the
 root. The last three are p95 over the 100 forward steps, not the burst.
@@ -218,12 +220,58 @@ but p95 reached 732 ms on WebP and 488 ms on mixed. Clean jump p95 was
 | Clean, mixed | 5 | 2 | 129.90 |
 | Grid, mixed | 4 | 2 | 658.28 |
 
-These counts include the final input. The grid requests media in paint
-order, with the selected tile last. On a fresh page its cover arrived
+These counts include the final input. The baseline requested media in
+paint order, with the selected tile last. On a fresh page its cover arrived
 alongside the last tile, hundreds of milliseconds after the first image.
-Prioritizing the focused request without changing paint order is worth
-measuring before increasing the cache. These are single runs, not evidence
-that one codec is faster than another.
+These are single runs, not evidence that one codec is faster than another.
+
+#### Focused scheduling
+
+The shared theme worker now takes new requests after layout so the selected
+game's media can go first, even when the waiting queue fills. Like RetroArch
+4e43908 (`ozone_update_covers`, `gfx_thumbnail_cancel_pending_requests`),
+cancel stale work rather than just ignoring its results. Here the queue
+holds weak references: a change of view drops ownership of obsolete work
+before decoding, without interrupting a decoder or blocking the menu.
+Clean retains its one outstanding request and adds a bounded recent-cover
+cache. Adjacent steps prefer prefetching ahead over reloading the row left
+behind.
+
+On desktop the first focused grid tile took 23.54 ms (WebP) and 21.48 ms
+(mixed), down from 84.39 and 61.61 ms. The full grid still took 78.19 and
+65.75 ms to settle. All four runs showed the focused cover for all 60 burst
+inputs and stayed under 1 ms p95 to the selected cover on forward steps.
+
+Brick SD rerun, milliseconds to the selected cover through software draw.
+The final column includes all remaining work, not just the focused cover.
+
+| Brick | First selected | Forward p95 | Jump p95 | Last burst selected | Last burst settled |
+|---|---:|---:|---:|---:|---:|
+| Clean, WebP | 105.62 | 27.67 | 81.07 | 84.57 | 120.39 |
+| Grid, WebP | 99.79 | 16.58 | 70.04 | 103.22 | 730.82 |
+| Clean, mixed | 92.01 | 22.90 | 62.28 | 66.43 | 97.40 |
+| Grid, mixed | 85.18 | 18.08 | 44.22 | 69.13 | 493.12 |
+
+Grid peak RSS was 87.7 MiB (WebP) and 89.4 MiB (mixed). Each grid burst
+showed 4 of 60 selections and fully settled twice, including the final
+input. The change helps most when stopping or jumping to uncached covers.
+It does not keep up with every intermediate input or guarantee faster
+ordinary scrolling: grid forward p95 increased by 1.96 and 0.57 ms in
+these runs while the median changed by less than 0.1 ms.
+
+Clean decoded four covers with no repeats across 20 jumps, down from 40
+with 36 repeats on both fixtures. Median time to the focused cover dropped
+from 90.66 to 24.51 ms for WebP and from 66.86 to 28.00 ms for mixed.
+Reversing 16 steps took 12 rather than 16 decodes. Clean displayed 3 and
+4 selections during the two bursts, including the last.
+
+The memory tradeoff is real: whole-process peak RSS for Clean rose from
+62.8 to 74.4 MiB (WebP) and 75.8 to 89.7 MiB (mixed). The 4 MiB budget
+bounds only the extra retained pixels, not total allocations. Halving it
+to 2 MiB lowered Brick peaks to 67.0 and 80.8 MiB but brought back all
+36 repeated decodes on both desktop and Brick. An indexed jump can park
+both the selection and its neighbor at each end while waiting for the new
+window.
 
 ### Use the virtual All Games worker
 

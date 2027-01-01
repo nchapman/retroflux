@@ -947,6 +947,8 @@ impl Browser {
                     _ => None,
                 }),
             );
+        } else if visible {
+            self.artwork.unselect();
         } else {
             self.artwork.clear();
         }

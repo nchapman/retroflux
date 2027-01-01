@@ -3,7 +3,7 @@ mod effects;
 pub(super) use effects::Raster;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Weak, mpsc};
 use std::thread;
 
 use resvg::{tiny_skia, usvg};
@@ -110,9 +110,10 @@ pub(super) struct Assets {
     frame: u64,
     bytes: usize,
     waiting: VecDeque<Request>,
+    focus: Option<PathBuf>,
     deferred: bool,
     // Keep a slot for invalidated requests until their ordered replies arrive.
-    active: VecDeque<Option<(Request, bool)>>,
+    active: VecDeque<Option<(Arc<Request>, bool)>>,
     worker: Option<Worker>,
 }
 
@@ -129,6 +130,7 @@ impl Assets {
             false
         });
         self.overflow.retain(|entry| !changed(&entry.request));
+        self.waiting.retain(|request| !changed(request));
         for slot in &mut self.active {
             if slot.as_ref().is_some_and(|(request, _)| changed(request)) {
                 *slot = None;
@@ -139,11 +141,28 @@ impl Assets {
     pub fn begin_frame(&mut self) {
         self.overflow.retain(|e| e.last_frame == self.frame);
         self.waiting.clear();
+        self.focus = None;
         self.deferred = false;
         for (_, wanted) in self.active.iter_mut().flatten() {
             *wanted = false;
         }
         self.frame += 1;
+    }
+
+    pub fn focus(&mut self, path: &Path) {
+        self.focus = Some(path.to_owned());
+    }
+
+    // Like RetroArch 4e43908 gfx_thumbnail_cancel_pending_requests, discard
+    // obsolete work before decoding. Keep ordered reply slots, not ownership
+    // of the requests. The worker can finish a decode it already started.
+    pub fn end_frame(&mut self) {
+        for slot in &mut self.active {
+            if matches!(slot, Some((_, false))) {
+                *slot = None;
+            }
+        }
+        self.dispatch();
     }
 
     pub fn get(
@@ -198,22 +217,32 @@ impl Assets {
             .active
             .iter_mut()
             .flatten()
-            .find(|(r, _)| *r == request)
+            .find(|(r, _)| **r == request)
         {
             *wanted = true;
-        } else if self.waiting.contains(&request) {
-            return None;
-        } else if self.waiting.len() == MAX_WAITING {
-            self.deferred = true;
-        } else {
-            self.waiting.push_back(request);
-            self.dispatch();
+        } else if !self.waiting.contains(&request) {
+            // Grids and carousels paint the selected card last. Reserve its
+            // place even on a very large grid, preserving imageType order.
+            let focused = |r: &Request| matches!(&r.source, Source::Media(path, _) if Some(path) == self.focus.as_ref());
+            let position = if focused(&request) {
+                self.waiting.iter().take_while(|r| focused(r)).count()
+            } else {
+                self.waiting.len()
+            };
+            if self.waiting.len() == MAX_WAITING {
+                self.deferred = true;
+                if position == MAX_WAITING {
+                    return None;
+                }
+                self.waiting.pop_back();
+            }
+            self.waiting.insert(position, request);
         }
         None
     }
 
     pub fn pending(&self) -> bool {
-        !self.active.is_empty() || self.retry_index().is_some()
+        !self.active.is_empty() || !self.waiting.is_empty() || self.retry_index().is_some()
     }
 
     // Only after layout do we know which residents can be evicted, regardless
@@ -239,25 +268,24 @@ impl Assets {
     // A small pipeline amortizes host wakeups. The rest of the backlog is
     // replaced at each layout instead of blocking the next selection.
     fn dispatch(&mut self) {
-        if self.active.len() >= PIPELINE {
-            return;
-        }
-        let Some(request) = self.waiting.pop_front() else {
-            return;
-        };
-        if self.worker.is_none() {
-            self.worker = Worker::start();
-        }
-        if self
-            .worker
-            .as_ref()
-            .is_some_and(|w| w.requests.try_send(request.clone()).is_ok())
+        while self.active.len() < PIPELINE
+            && let Some(request) = self.waiting.pop_front()
         {
-            self.active.push_back(Some((request, true)));
-        } else {
-            self.worker = None;
-            self.active.clear();
-            self.waiting.clear();
+            let request = Arc::new(request);
+            if self.worker.is_none() {
+                self.worker = Worker::start();
+            }
+            if self
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.requests.try_send(Arc::downgrade(&request)).is_ok())
+            {
+                self.active.push_back(Some((request, true)));
+            } else {
+                self.worker = None;
+                self.active.clear();
+                self.waiting.clear();
+            }
         }
     }
 
@@ -304,7 +332,9 @@ impl Assets {
         };
         let slot = self.active.pop_front().flatten();
         self.dispatch();
-        slot.is_some_and(|(request, wanted)| wanted && self.insert(request, asset))
+        slot.is_some_and(|(request, wanted)| {
+            wanted && self.insert(Arc::unwrap_or_clone(request), asset)
+        })
     }
 
     fn insert(&mut self, request: Request, asset: Option<Asset>) -> bool {
@@ -346,19 +376,20 @@ impl Assets {
 const PIPELINE: usize = 4;
 
 struct Worker {
-    requests: mpsc::SyncSender<Request>,
+    requests: mpsc::SyncSender<Weak<Request>>,
     results: mpsc::Receiver<Option<Asset>>,
 }
 
 impl Worker {
     fn start() -> Option<Self> {
-        let (requests, rx) = mpsc::sync_channel::<Request>(PIPELINE);
+        let (requests, rx) = mpsc::sync_channel::<Weak<Request>>(PIPELINE);
         let (tx, results) = mpsc::sync_channel(PIPELINE);
         thread::Builder::new()
             .name("retroflux-images".into())
             .spawn(move || {
                 while let Ok(request) = rx.recv() {
-                    if tx.send(request.load()).is_err() {
+                    let asset = request.upgrade().and_then(|request| request.load());
+                    if tx.send(asset).is_err() {
                         break;
                     }
                 }

@@ -226,6 +226,7 @@ impl Runtime {
         self.playback.videos = !self.suspended && self.options.enabled("Video Previews");
         self.playback.animated = !self.suspended && self.options.enabled("Animations");
         let frame = self.paint(menu, ui, viewport, Instant::now());
+        self.assets.end_frame();
         self.playback.finish();
         if self.suspended || frame.is_none() {
             self.hide();
@@ -303,6 +304,9 @@ impl Runtime {
             play,
             actions,
         };
+        if let Some((path, _, _)) = page.source(index) {
+            self.assets.focus(path);
+        }
         let mut p = Painter {
             canvas: ui.canvas(viewport),
             visible_rows: &mut menu.visible_rows,

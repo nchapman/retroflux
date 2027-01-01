@@ -215,10 +215,18 @@ use the new fields the next time the page is read.
 
 Clean shows the selected game beside the list, or above it on narrow screens.
 The preview includes available gamelist details and play history. Clean starts
-loading local artwork immediately, then reads the adjacent games' images in
-the background. It reserves the space without moving rows or touch targets
-and shows a placeholder only if it finds no usable local image.
-The system and collection directories still use the full width.
+loading local artwork immediately. After the selection is resolved it can
+read both neighbors, or just the one ahead on a step through the list.
+It keeps up to 16 recent covers (4 MiB of pixels) beyond the live selection
+and neighbors. Hiding the preview or reloading clears this cache. The
+preview reserves space without moving rows or touch targets and shows a
+placeholder only if it finds no usable local image. The system and collection
+directories still use the full width.
+
+Themed menus queue the focused game's media ahead of other new requests
+without changing which tile is drawn on top. The worker skips queued reads
+that a new layout no longer needs. A decode already underway can finish;
+its result cannot replace the new selection.
 
 Mirror the ROM's subdirectories under the media type. Match the **original
 filename stem**, not a display name or a filename including its game extension.

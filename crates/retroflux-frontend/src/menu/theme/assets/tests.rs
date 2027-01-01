@@ -30,6 +30,7 @@ fn png() -> Vec<u8> {
 }
 
 fn finish(assets: &mut Assets) -> bool {
+    assets.end_frame();
     let timeout = Instant::now() + Duration::from_secs(5);
     let mut redraw = false;
     while assets.pending() {
@@ -200,6 +201,7 @@ fn frame_replaces_backlog_and_hits_share_storage_even_after_removal() {
         assets.get(&path, [width, 0], u32::MAX, false);
     }
     assert_eq!(assets.waiting.len(), MAX_WAITING);
+    assets.end_frame();
     assets.begin_frame();
     for _ in 0..3 {
         assert!(assets.get(&path, [0, 0], u32::MAX, false).is_none());
@@ -217,6 +219,51 @@ fn frame_replaces_backlog_and_hits_share_storage_even_after_removal() {
     assert!(!finish(&mut assets));
     assert!(assets.get(&path, [0, 0], 0, false).is_none());
     assert!(!assets.pending());
+}
+
+#[test]
+fn a_full_queue_admits_focused_media_and_skips_stale_decodes() {
+    use retroflux_library::{Game, System};
+    let dir = tempfile::tempdir().unwrap();
+    let system = System::new(dir.path().join("roms/gb"), dir.path().join("ES-DE"));
+    let game = Game::new(system.root.join("selected.gb"), Arc::new(system));
+    let (requests, rx) = mpsc::sync_channel(PIPELINE);
+    let (tx, results) = mpsc::sync_channel(PIPELINE);
+    let mut assets = Assets {
+        worker: Some(Worker { requests, results }),
+        ..Default::default()
+    };
+    assets.begin_frame();
+    assets.focus(&game.path);
+    for n in 0..MAX_WAITING {
+        assets.lookup(request(&dir.path().join(n.to_string())));
+    }
+    let focused = |kind| Request {
+        source: Source::Media(game.path.clone(), game.media(kind).unwrap()),
+        raster: request(&game.path).raster,
+    };
+    assets.lookup(focused("image"));
+    assets.lookup(focused("marquee"));
+    assets.end_frame();
+    let first = rx.try_recv().unwrap();
+    let second = rx.try_recv().unwrap();
+    assert!(*first.upgrade().unwrap() == focused("image"));
+    assert!(*second.upgrade().unwrap() == focused("marquee"));
+    assets.begin_frame();
+    assets.lookup(focused("marquee"));
+    assets.end_frame();
+    assert!(
+        first.upgrade().is_none(),
+        "skip unseen work before reading files"
+    );
+    assert!(second.upgrade().is_some(), "reuse work still on screen");
+    for _ in 0..PIPELINE {
+        tx.send(None).unwrap();
+    }
+    assert!(!assets.update());
+    assert!(!assets.pending());
+    assert_eq!(assets.cache.len(), 1);
+    assert!(assets.cache[0].request == focused("marquee"));
 }
 
 #[test]
@@ -246,9 +293,10 @@ fn animated_layout_retries_overflow_only_when_space_opens() {
         for n in 0..count {
             assert!(assets.lookup(key(n)).is_some());
         }
+        assets.end_frame();
         assert!(!assets.update());
         if let Ok(work) = rx.try_recv() {
-            assert!(work == key(count));
+            assert!(*work.upgrade().unwrap() == key(count));
             decodes += 1;
             tx.send(Some(image.clone())).unwrap();
             assert!(!assets.update());
@@ -267,7 +315,7 @@ fn animated_layout_retries_overflow_only_when_space_opens() {
     }
     assert!(assets.pending());
     assert!(!assets.update());
-    assert!(rx.try_recv().unwrap() == key(count));
+    assert!(*rx.try_recv().unwrap().upgrade().unwrap() == key(count));
     tx.send(Some(image)).unwrap();
     assert!(assets.update());
     assert!(assets.lookup(key(count)).is_some());
@@ -362,7 +410,9 @@ fn a_new_download_retries_cached_and_outstanding_media_misses() {
         };
         assets.begin_frame();
         assert!(fetch(&mut assets).is_none());
-        if !in_flight {
+        if in_flight {
+            assets.end_frame();
+        } else {
             assert!(!finish(&mut assets));
         }
         fs::create_dir_all(mix.parent().unwrap()).unwrap();
