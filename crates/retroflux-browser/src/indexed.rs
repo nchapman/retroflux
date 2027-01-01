@@ -1,8 +1,10 @@
 //! Default All Games is a leaf. Keep one worker per browser (not per visit),
-//! and only the visible rows and a small navigation halo on the UI side.
+//! and only the visible rows and a small navigation halo on the UI side
+//! unless a failed reconciliation requires an ordinary partial listing.
 use super::*;
 use retroflux_library::{AllGamesView, System};
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 use virtual_list::Worker;
 
 #[cfg(all(test, unix))]
@@ -28,11 +30,70 @@ enum Target {
 
 struct Batch {
     focus: Option<usize>,
-    window: Window,
+    listing: Listing,
+    partial: bool,
+}
+
+// Surveys can be the first consumer, or race the first visit. Serialize only
+// opening/maintenance on their workers, never polling or ordinary movement.
+#[derive(Clone, Default)]
+pub(super) struct ManagedIndex(Arc<Mutex<bool>>);
+
+impl ManagedIndex {
+    pub(super) fn open(
+        &self,
+        catalog: &Catalog,
+        extensions: &[&str],
+    ) -> io::Result<Option<AllGamesView>> {
+        let mut reconciled = self.0.lock().map_err(|_| io::ErrorKind::Other)?;
+        if *reconciled {
+            match catalog.all_games_view(extensions, HALO) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                result => return result.map(Some),
+            }
+        }
+        // A persisted order alone says nothing about changes between sessions.
+        *reconciled = false;
+        match catalog.index_all_games(extensions) {
+            Ok(_) => *reconciled = true,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Err(error),
+            // The index is all-or-nothing. Ordinary reads can skip bad systems
+            // without switching away from the working catalog.
+            Err(_) => return Ok(None),
+        }
+        match catalog.all_games_view(extensions, HALO) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Err(io::ErrorKind::WouldBlock.into())
+            }
+            result => result.map(Some),
+        }
+    }
+}
+
+fn fallback(catalog: &Catalog, extensions: &[&str], anchor: &Anchor) -> io::Result<Batch> {
+    let report = catalog.all_games_report(extensions)?;
+    let focus = report.games.iter().position(|game| match anchor {
+        Anchor::First => true,
+        Anchor::Identity(system, path) => {
+            game.system.id == *system
+                && game.path.strip_prefix(&game.system.root).ok() == Some(path.as_path())
+        }
+        Anchor::History(key) => {
+            history::game_key(game.path.strip_prefix(catalog.root()).unwrap_or(&game.path)) == *key
+        }
+    });
+    let page = PageRead::games(report);
+    Ok(Batch {
+        focus: Some(focus.unwrap_or(0)),
+        listing: Listing::Ready(page.entries),
+        partial: page.partial,
+    })
 }
 
 pub(super) struct Indexed {
     worker: Worker<Target, Batch>,
+    pub(super) managed: Option<ManagedIndex>,
+    retries: usize,
     pending: Option<Target>,
     last: Anchor,
     visible: Vec<usize>,
@@ -79,11 +140,35 @@ fn read(view: &mut AllGamesView, target: Target) -> io::Result<Batch> {
             remaining = &remaining[1..];
         }
     }
-    Ok(Batch { focus, window })
+    Ok(Batch {
+        focus,
+        listing: Listing::Window(window),
+        partial: false,
+    })
 }
 
 impl Indexed {
+    fn new(worker: Worker<Target, Batch>, managed: Option<ManagedIndex>) -> Self {
+        Self {
+            worker,
+            managed,
+            retries: 0,
+            pending: None,
+            last: Anchor::First,
+            visible: Vec::new(),
+        }
+    }
+
+    pub(super) fn shutdown(self, deadline: std::time::Instant) -> io::Result<()> {
+        self.worker.stop_until(deadline)
+    }
+
     fn submit(&mut self, target: Target) {
+        self.retries = 0;
+        self.send(target);
+    }
+
+    fn send(&mut self, target: Target) {
         let reopen = matches!(target, Target::Open(_));
         self.worker.submit(target.clone(), reopen);
         self.pending = Some(target);
@@ -100,13 +185,28 @@ impl Browser {
         }
         let worker = Worker::new(catalog.clone(), extensions, HALO, read)?;
         let mut browser = Self::with_catalog(catalog, local_base, extensions);
-        browser.indexed = Some(Indexed {
-            worker,
-            pending: None,
-            last: Anchor::First,
-            visible: Vec::new(),
-        });
+        browser.indexed = Some(Indexed::new(worker, None));
         Ok(browser)
+    }
+
+    pub(super) fn enable_managed_index(&mut self) -> io::Result<()> {
+        let catalog = self.catalog.clone();
+        let extensions = self.extensions.clone();
+        let managed = ManagedIndex::default();
+        let index = managed.clone();
+        let mut view = None;
+        let worker = Worker::spawn(move |target, _| {
+            if let Target::Open(anchor) = &target {
+                let extensions: Vec<_> = extensions.iter().map(String::as_str).collect();
+                view = index.open(&catalog, &extensions)?;
+                if view.is_none() {
+                    return fallback(&catalog, &extensions, anchor);
+                }
+            }
+            read(view.as_mut().ok_or(io::ErrorKind::WouldBlock)?, target)
+        })?;
+        self.indexed = Some(Indexed::new(worker, Some(managed)));
+        Ok(())
     }
 
     fn indexed_page(&self) -> bool {
@@ -245,8 +345,11 @@ impl Browser {
         let target = state.pending.take()?;
         let batch = match reply {
             Ok(batch) => batch,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                state.submit(Target::Open(state.last.clone()));
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock && state.retries < 2 => {
+                // A stale offset needs a fresh identity lookup. A concurrent
+                // edit can also invalidate that reconciliation before publish.
+                state.retries += 1;
+                state.send(Target::Open(state.last.clone()));
                 return None;
             }
             Err(error) => {
@@ -262,7 +365,7 @@ impl Browser {
             // must never silently retarget another game.
             if !initial
                 && let Target::Open(Anchor::Identity(system, path)) = &target
-                && !matches!(batch.window.rows.get(&index), Some(Entry::Game(g))
+                && !matches!(batch.listing.get(index), Some(Entry::Game(g))
                     if g.system.id == *system && g.path == g.system.root.join(path))
             {
                 self.details = None;
@@ -271,7 +374,10 @@ impl Browser {
             }
             self.restoring = false;
             self.page.index = index;
-            self.page.listing = Listing::Window(batch.window);
+            self.page.listing = batch.listing;
+            if batch.partial {
+                self.notice = Some(Notice::PartialRead);
+            }
             self.anchor();
             if !initial {
                 self.remember();
@@ -281,13 +387,16 @@ impl Browser {
         let Listing::Window(window) = &mut self.page.listing else {
             return None;
         };
-        if batch.window.revision != window.revision {
+        let Listing::Window(fill) = batch.listing else {
+            unreachable!()
+        };
+        if fill.revision != window.revision {
             state.submit(Target::Open(state.last.clone()));
             return None;
         }
         debug_assert!(matches!(target, Target::Fill(_)));
         let unresolved = !window.rows.contains_key(&self.page.index);
-        window.rows.extend(batch.window.rows);
+        window.rows.extend(fill.rows);
         let keep = halo(self.page.index, window.total, HALO);
         window
             .rows

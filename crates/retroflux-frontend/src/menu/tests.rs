@@ -21,6 +21,35 @@ fn library(base: &std::path::Path, play: bool) -> Menu {
     )
 }
 
+#[cfg(all(feature = "sqlite-catalog", unix))]
+#[test]
+fn default_menu_switch_drains_activity_and_retires_queued_surveys() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("roms/gb");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("Mint.gb"), []).unwrap();
+    let mut menu = library(home.path(), true);
+    assert!(!home.path().join(".retroflux").exists());
+    settle(&mut menu);
+    menu.apply(Message::Browse(1));
+    settle(&mut menu);
+    let browser = menu.browser.as_mut().unwrap();
+    assert!(matches!(
+        browser.listing(),
+        retroflux_browser::Listing::Window(_)
+    ));
+    let stale = browser.survey().unwrap();
+    browser.toggle_favorite();
+    menu.reopen("Library".into(), || library(home.path(), true));
+    settle(&mut menu);
+    let browser = menu.browser.as_ref().unwrap();
+    assert_eq!(browser.favorite_selected(), Some(true));
+    assert!(stale.run(&[], true).is_err());
+    menu.shutdown().unwrap();
+    let xml = fs::read_to_string(home.path().join("ES-DE/gamelists/gb/gamelist.xml")).unwrap();
+    assert!(xml.contains("<favorite>true</favorite>"));
+}
+
 #[test]
 fn clean_selection_is_instant_for_taps_and_repeats() {
     let mut menu = Menu::default();
@@ -94,9 +123,19 @@ fn cursor_save_settles_before_idle_and_suspension_flushes_it() {
     assert!(!menu.loading());
     assert!(menu.set_active(false));
     settle(&mut menu);
-    let mut reopened = library(temp.path(), true);
-    settle(&mut reopened);
-    assert_eq!(reopened.browser.unwrap().index(), 1);
+    // Read the on-disk cursor before shutdown can force a second flush.
+    // Don't start a second writer for the same catalog.
+    let mut reopened = Browser::new(
+        temp.path().join("roms"),
+        temp.path().into(),
+        EXTENSIONS,
+        Default::default(),
+    );
+    while reopened.loading() {
+        reopened.update();
+        thread::yield_now();
+    }
+    assert_eq!(reopened.index(), 1);
 }
 
 #[test]
@@ -107,7 +146,9 @@ fn ui_size_is_scoped_to_the_storage_directory_for_the_same_library() {
     let open = |storage: &std::path::Path| {
         let library = Library {
             root: roms.path().to_owned(),
-            options: Default::default(),
+            options: retroflux_library::ListingOptions {
+                data_dir: Some(other.path().join("ES-DE")),
+            },
         };
         let mut menu = Menu::with_storage(library, storage.to_owned(), false, EXTENSIONS);
         settle(&mut menu);
@@ -116,7 +157,7 @@ fn ui_size_is_scoped_to_the_storage_directory_for_the_same_library() {
     let mut menu = open(private.path());
     menu.apply(Message::Zoom(115));
     settle(&mut menu);
-    drop(menu);
+    menu.shutdown().unwrap();
     assert_eq!(open(private.path()).percent(), 115);
     assert_eq!(open(other.path()).percent(), 100);
 }
@@ -148,7 +189,7 @@ fn clean_opens_a_system_list_and_returns_to_the_selected_system() {
     settle(&mut menu);
     assert!(!menu.playable() && !menu.can_go_back());
     assert_eq!(focused(&mut ui, &mut menu), Some(open));
-    drop(menu);
+    menu.shutdown().unwrap();
 
     let mut menu = library(temp.path(), true);
     settle(&mut menu);

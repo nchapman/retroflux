@@ -6,9 +6,9 @@ Design the tables around facts Retroflux needs to maintain, not the shape of a
 A new field or view shouldn't require an XML extension. A new XML spelling
 shouldn't require a database migration.
 
-The **opt-in working catalog** uses the [v2 relations](../schemas/es-de/catalog.sql)
-plus the [v3 browse index](../schemas/es-de/browse.sql). The player still
-uses the [direct reader and writer](library.md).
+The [working catalog](library-catalog.md) uses the [v2 relations](../schemas/es-de/catalog.sql)
+plus the [v3 browse index](../schemas/es-de/browse.sql). It's the default
+for the [Unix player](library.md#saving-library-changes).
 
 ## What changed in v3
 

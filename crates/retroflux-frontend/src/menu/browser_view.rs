@@ -52,6 +52,8 @@ fn notice_label(notice: Notice) -> &'static str {
         Notice::FavoritesSave => "Could not save favorites",
         Notice::HistoryUnavailable => "History and UI size won't save",
         Notice::PartialRead => "Some gamelists could not be read",
+        Notice::Publication => "Could not export library changes",
+        Notice::ReadOnly => "Library storage unavailable — browsing only",
     }
 }
 

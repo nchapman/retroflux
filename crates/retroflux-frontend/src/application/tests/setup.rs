@@ -141,6 +141,7 @@ fn every_host_reaches_the_same_library_and_remembers_it() {
         let saves = app.resolver().unwrap().resolve(&game).unwrap();
         assert_eq!(saves.saves(), folder.join("Saves"));
         // The next launch opens it directly, without another question.
+        app.shutdown(Ok(())).unwrap();
         host.access = true;
         let mut app = host.start();
         assert_eq!(first_game(&mut app).game.path, game.path);

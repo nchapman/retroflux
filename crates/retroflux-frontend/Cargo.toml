@@ -7,7 +7,7 @@ publish.workspace = true
 
 [features]
 artwork-bench = ["sqlite-catalog", "retroflux-browser/artwork-bench"]
-default = ["gpu"]
+default = ["gpu", "sqlite-catalog"]
 sqlite-catalog = ["retroflux-browser/sqlite-catalog"]
 playback = ["dep:retroflux-audio", "dep:retroflux-libretro", "dep:retroflux-player"]
 device-audio = ["playback", "theme-sounds"]

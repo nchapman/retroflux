@@ -87,7 +87,8 @@ SQLite, import, reconciliation and portable export. `retroflux-browser` owns
 selection and requests revisioned windows on workers. Clean and themed layouts
 supply the visible range, not separate queries or visibility rules. Hosts
 supply trusted roots and lifecycle facts. The [working catalog](library-catalog.md)
-is opt-in; the player hasn't switched to windowed queries yet.
+is the Unix player default. All Games uses windowed queries in its default
+order; other pages still materialize listings on workers.
 
 `retroflux_core::Session` describes an **already initialized** machine. Its
 only operation is `step(&mut Host)`. Loading, reset and teardown are adapter

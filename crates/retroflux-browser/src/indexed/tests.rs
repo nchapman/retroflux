@@ -191,3 +191,110 @@ fn scrolling_keeps_only_a_small_neighbourhood_and_moves_supersede_refresh() {
     settle(&mut browser);
     assert_eq!(browser.index(), 150);
 }
+
+fn managed(home: &tempfile::TempDir, catalog: &Catalog) -> Browser {
+    let mut browser = Browser::with_catalog(catalog.clone(), home.path().into(), &["gb", "nes"]);
+    browser.enable_managed_index().unwrap();
+    settle(&mut browser);
+    browser
+}
+
+fn survey_games(browser: &Browser) -> usize {
+    let survey = browser.survey().unwrap();
+    thread::spawn(move || survey.run(&[], true).unwrap().counts.unwrap().games)
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn managed_first_visit_reconciles_once_then_reuses_until_invalidated() {
+    let (home, catalog) = setup();
+    let extensions = &["gb", "nes"];
+    catalog.index_all_games(extensions).unwrap();
+    let root = catalog.root().to_owned();
+    drop(catalog);
+    let catalog =
+        Catalog::open_working(root, Default::default(), &home.path().join("state")).unwrap();
+    fs::write(catalog.root().join("gb/0.gb"), []).unwrap();
+    let mut browser = managed(&home, &catalog);
+    assert_eq!(catalog.all_games_view(extensions, 16).unwrap().len(), 180);
+    all(&mut browser);
+    assert!(matches!(browser.listing(), Listing::Window(_)));
+    assert_eq!(browser.listing().count(), Some(181));
+    fs::write(catalog.root().join("gb/1.gb"), []).unwrap();
+    assert!(browser.select(120));
+    settle(&mut browser);
+    browser.back();
+    all(&mut browser);
+    assert_eq!(browser.index(), 120);
+    assert_eq!(survey_games(&browser), 181);
+    catalog
+        .metadata_games(extensions, Some("gb"))
+        .next()
+        .unwrap()
+        .unwrap();
+    catalog.checkpoint().unwrap();
+    assert!(catalog.all_games_view(extensions, 16).is_err());
+    browser.request_rows(&[0]);
+    settle(&mut browser);
+    assert_eq!(browser.listing().count(), Some(182));
+    assert_eq!(browser.index(), 121);
+    browser
+        .indexed
+        .take()
+        .unwrap()
+        .shutdown(Instant::now() + Duration::from_secs(2))
+        .unwrap();
+}
+
+#[test]
+fn managed_root_survey_can_reconcile_before_open() {
+    let (home, catalog) = setup();
+    let root = catalog.root().to_owned();
+    drop(catalog);
+    let mut browser = Browser::managed(
+        root.clone(),
+        home.path().into(),
+        &["gb", "nes"],
+        Default::default(),
+    );
+    settle(&mut browser);
+    assert!(browser.manages_catalog());
+    let last = browser.listing().count().unwrap() - 1;
+    browser.select(last);
+    assert!(browser.catalog.all_games_view(&["gb", "nes"], 16).is_err());
+    assert_eq!(survey_games(&browser), 180);
+    fs::write(root.join("gb/0.gb"), []).unwrap();
+    all(&mut browser);
+    assert_eq!(browser.listing().count(), Some(180));
+    browser.reload();
+    settle(&mut browser);
+    assert_eq!(browser.listing().count(), Some(181));
+    browser.shutdown().unwrap();
+}
+
+#[test]
+fn managed_partial_read_preserves_other_systems_and_recovers() {
+    let (home, catalog) = setup();
+    fs::create_dir(catalog.root().join("nes")).unwrap();
+    fs::write(catalog.root().join("nes/Broken.nes"), []).unwrap();
+    let xml = home.path().join("ES-DE/gamelists/nes/gamelist.xml");
+    fs::create_dir_all(xml.parent().unwrap()).unwrap();
+    fs::write(&xml, "<bad>").unwrap();
+    let mut browser = managed(&home, &catalog);
+    all(&mut browser);
+    assert_eq!(browser.notice(), Some(Notice::PartialRead));
+    assert_eq!(browser.listing().count(), Some(180));
+    assert_eq!(survey_games(&browser), 180);
+    browser.select(95);
+    browser.back();
+    all(&mut browser);
+    assert_eq!(browser.index(), 95);
+    assert_eq!(fs::read_to_string(&xml).unwrap(), "<bad>");
+    fs::write(&xml, "<gameList/>").unwrap();
+    catalog.invalidate();
+    browser.reload();
+    settle(&mut browser);
+    assert!(matches!(browser.listing(), Listing::Window(_)));
+    assert_eq!(browser.listing().count(), Some(181));
+}

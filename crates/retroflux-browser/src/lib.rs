@@ -40,6 +40,7 @@ use history::History;
 
 #[cfg(feature = "sqlite-catalog")]
 mod indexed;
+mod session;
 #[cfg(feature = "sqlite-catalog")]
 pub mod virtual_list;
 
@@ -342,6 +343,10 @@ pub enum Notice {
     HistoryUnavailable,
     /// One or more systems had unreadable gamelists on a virtual page.
     PartialRead,
+    /// Local changes could not yet be exported to the portable library.
+    Publication,
+    /// Private storage is unavailable. This session can browse but not edit.
+    ReadOnly,
 }
 
 /// A library navigation session with asynchronous discovery and best-effort persistence.
@@ -351,6 +356,9 @@ pub struct Browser {
     page: Page,
     details: Option<Game>,
     pending: Option<Receiver<ReadResult>>,
+    closing: Option<session::Closing>,
+    #[cfg(feature = "sqlite-catalog")]
+    managed: Option<session::Managed>,
     #[cfg(feature = "sqlite-catalog")]
     indexed: Option<indexed::Indexed>,
     base: PathBuf,
@@ -405,6 +413,9 @@ impl Browser {
             indexed: None,
             details: None,
             pending: None,
+            closing: None,
+            #[cfg(feature = "sqlite-catalog")]
+            managed: None,
             base: local_base,
             extensions: extensions.iter().map(|s| (*s).to_owned()).collect(),
             history: None,
@@ -472,6 +483,9 @@ impl Browser {
     /// [`Update::Metadata`] includes off-screen cache invalidations; check
     /// [`Self::metadata_changes`] against the current layout before repainting.
     pub fn poll(&mut self) -> Option<Update> {
+        if self.opening_catalog() {
+            return self.poll_session().then_some(Update::Listing);
+        }
         if self.artwork.update() {
             return Some(Update::Artwork);
         }
@@ -570,11 +584,9 @@ impl Browser {
             let extensions = self.extensions.clone();
             let worker = thread::Builder::new().spawn(move || {
                 let extensions: Vec<_> = extensions.iter().map(String::as_str).collect();
-                let _ = tx.send(
-                    request
-                        .read(&root, &base, &extensions, &catalog)
-                        .map(|read| read.arranged(&arrange)),
-                );
+                let result = request.read(&root, &base, &extensions, &catalog);
+                drop(catalog);
+                let _ = tx.send(result.map(|read| read.arranged(&arrange)));
             });
             if let Err(error) = worker {
                 self.failed(error.kind());
@@ -687,9 +699,10 @@ impl Browser {
     /// Queue a fresh read of the current page, resetting its index. Reloading
     /// the root also reloads preferences and restores the saved position.
     pub fn reload(&mut self) {
-        // Index maintenance is an explicit owner operation. Invalidating a
-        // shared working session here would fence its own published order.
-        if !self.catalog.defers_publication() {
+        // An explicit indexed embedder owns maintenance. Managed sessions
+        // reconcile on demand, never as part of the input handler.
+        self.retry_session();
+        if !self.catalog.defers_publication() || self.manages_catalog() {
             self.catalog.invalidate();
         }
         self.artwork.clear();
@@ -761,8 +774,12 @@ impl Browser {
     }
 
     fn save(&mut self, game: Game, action: Action) {
+        if !self.writable() {
+            self.notice = Some(saves::failure(action));
+            return;
+        }
         if self.saves.is_none() {
-            self.saves = Saves::new(self.catalog.clone()).ok();
+            self.saves = Saves::new(self.catalog.clone(), self.manages_catalog()).ok();
         }
         if !self
             .saves
@@ -945,7 +962,13 @@ impl Browser {
 
     /// Latest storage warning, if any. Navigation can dismiss it.
     pub fn notice(&self) -> Option<Notice> {
-        self.notice
+        self.notice.or_else(|| {
+            if self.saves.as_ref().is_some_and(Saves::publication_failed) {
+                Some(Notice::Publication)
+            } else {
+                self.session_notice()
+            }
+        })
     }
 
     /// Get the library system label for a discovered game.

@@ -24,6 +24,10 @@ pub(super) struct Downloads {
 }
 
 impl Downloads {
+    pub(super) fn begin_shutdown(self) -> Option<Receiver<io::Result<()>>> {
+        self.service.map(Service::begin_shutdown)
+    }
+
     pub(super) fn pending(&self) -> bool {
         self.service
             .as_ref()
@@ -151,6 +155,9 @@ impl Browser {
     }
 
     fn schedule_metadata(&mut self, visible: bool, window: Window<'_>) {
+        if visible && !self.writable() {
+            return;
+        }
         let downloads = &mut self.metadata;
         if !visible {
             if let Some(service) = &mut downloads.service {

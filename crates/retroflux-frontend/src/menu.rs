@@ -293,14 +293,13 @@ impl Menu {
         play: bool,
         extensions: &[&str],
     ) -> Self {
+        #[cfg(all(feature = "sqlite-catalog", unix))]
+        let open = Browser::managed;
+        #[cfg(not(all(feature = "sqlite-catalog", unix)))]
+        let open = Browser::new;
         Self {
             storage: Some(appearance::Storage::new(&library, &storage)),
-            browser: Some(Browser::new(
-                library.root,
-                storage,
-                extensions,
-                library.options,
-            )),
+            browser: Some(open(library.root, storage, extensions, library.options)),
             play,
             ..Self::default()
         }
@@ -317,12 +316,11 @@ impl Menu {
     }
 
     /// Replace this menu's library, keeping what doesn't belong to a library.
-    /// Stop its workers before building the next one: both may write the same
-    /// history when a folder is chosen again.
+    /// Drain the old session off-thread before the new browser starts work.
     pub(crate) fn reopen(&mut self, folder: String, open: impl FnOnce() -> Self) {
         let old = std::mem::take(self);
         let (cadence, preferences, power) = (old.cadence, old.preferences, old.power);
-        drop(old.browser);
+        let previous = old.browser;
         *self = Self {
             cadence,
             metadata_scope: old.metadata_scope,
@@ -331,7 +329,16 @@ impl Menu {
             folder: Some(folder),
             ..open()
         };
+        if let (Some(browser), Some(previous)) = (&mut self.browser, previous) {
+            browser.follow(previous);
+        }
         self.set_active(!old.suspended);
+    }
+
+    /// Stop the library after the event loop has ended. No host-specific
+    /// writer is needed, including for a local-only or browse-only session.
+    pub fn shutdown(&mut self) -> std::io::Result<()> {
+        self.browser.take().map_or(Ok(()), Browser::shutdown)
     }
 
     /// Read the host battery off the UI thread for library and pause headers.

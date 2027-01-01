@@ -131,28 +131,38 @@ impl<Q: Send + 'static, R: Send + 'static> Worker<Q, R> {
         read: fn(&mut AllGamesView, Q) -> io::Result<R>,
     ) -> io::Result<Self> {
         let extensions: Vec<String> = extensions.iter().map(|s| s.to_string()).collect();
+        let mut view = None;
+        Self::spawn(move |request, reopen| {
+            if reopen {
+                view = None;
+            }
+            let current = match view {
+                Some(ref mut current) => current,
+                None => {
+                    let extensions: Vec<_> = extensions.iter().map(String::as_str).collect();
+                    view.insert(catalog.all_games_view(&extensions, screen)?)
+                }
+            };
+            read(current, request)
+        })
+    }
+
+    pub(super) fn spawn(
+        mut run: impl FnMut(Q, bool) -> io::Result<R> + Send + 'static,
+    ) -> io::Result<Self> {
         let (requests, jobs) = mpsc::sync_channel::<Job<Q>>(1);
         let (results_tx, results) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("retroflux-all-games".into())
             .spawn(move || {
-                let extensions: Vec<_> = extensions.iter().map(String::as_str).collect();
-                let mut view = None;
                 while let Ok(job) = jobs.recv() {
-                    if job.reopen {
-                        view = None;
-                    }
-                    let current = match view {
-                        Some(ref mut current) => Ok(current),
-                        None => catalog
-                            .all_games_view(&extensions, screen)
-                            .map(|opened| view.insert(opened)),
-                    };
-                    let result = current.and_then(|current| read(current, job.request));
+                    let result = run(job.request, job.reopen);
                     if results_tx.send(result).is_err() {
                         break;
                     }
                 }
+                drop(run);
+                drop(results_tx);
             })?;
         Ok(Self {
             requests,
@@ -200,6 +210,24 @@ impl<Q: Send + 'static, R: Send + 'static> Worker<Q, R> {
         };
         self.active = false;
         Some(result)
+    }
+
+    pub(super) fn stop_until(self, deadline: std::time::Instant) -> io::Result<()> {
+        drop(self.requests);
+        // Disconnection follows release of the catalog, even if the last
+        // result hadn't been polled yet.
+        loop {
+            match self
+                .results
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            {
+                Ok(_) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "index shutdown"));
+                }
+            }
+        }
     }
 
     pub(super) fn shutdown(self) -> thread::Result<()> {

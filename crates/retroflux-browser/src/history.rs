@@ -244,6 +244,19 @@ impl History {
         self.writes.lock().unwrap().failure.take()
     }
 
+    pub fn shutdown_until(mut self, deadline: Instant) -> io::Result<()> {
+        self.flush_navigation();
+        self.wake.take();
+        self.finished
+            .recv_timeout(
+                Duration::from_millis(250).min(deadline.saturating_duration_since(Instant::now())),
+            )
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut.into(),
+                mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe.into(),
+            })
+    }
+
     fn notify(&self) {
         let _ = self.wake.as_ref().unwrap().try_send(());
     }
@@ -251,7 +264,13 @@ impl History {
 
 impl Drop for History {
     fn drop(&mut self) {
+        if self.wake.is_none() {
+            return;
+        }
         self.flush_navigation();
+        if !self.needs_poll() {
+            return;
+        }
         self.wake.take();
         // History is best effort. Don't let slow storage hold shutdown hostage.
         let _ = self.finished.recv_timeout(Duration::from_millis(250));
@@ -270,6 +289,33 @@ fn cursor_waits_for_idle_after_the_last_move_but_zoom_does_not() {
     assert!(writes.take_ready(at(899)).is_none());
     assert!(matches!(writes.take_ready(at(900)), Some((File::Navigation, text)) if text == "last"));
     assert!(writes.take_ready(at(901)).is_none());
+}
+
+#[test]
+fn explicit_shutdown_bounds_the_wait_for_history_storage() {
+    let (block, wait) = mpsc::channel::<()>();
+    let (done, completed) = mpsc::channel();
+    thread::spawn(move || {
+        let (wake, _rx) = mpsc::sync_channel(1);
+        let history = History {
+            root: PathBuf::new(),
+            restore: VecDeque::new(),
+            cursor: None,
+            zoom: None,
+            writes: Arc::default(),
+            wake: Some(wake),
+            finished: wait,
+        };
+        let _ = done.send(
+            history
+                .shutdown_until(Instant::now() + Duration::from_secs(2))
+                .unwrap_err()
+                .kind(),
+        );
+    });
+    let result = completed.recv_timeout(Duration::from_secs(1));
+    drop(block);
+    assert_eq!(result.unwrap(), io::ErrorKind::TimedOut);
 }
 
 #[test]
@@ -311,6 +357,61 @@ impl LocalDir {
         }
         let id = blake3::hash(library.as_os_str().as_encoded_bytes());
         Ok(Self { dir, id })
+    }
+
+    #[cfg(feature = "sqlite-catalog")]
+    pub(super) fn catalog_dir(&self, root: &Path, data: &Path) -> io::Result<Option<PathBuf>> {
+        let root = root.canonicalize()?;
+        if root.starts_with(&self.dir) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let create = |path: &Path| -> io::Result<()> {
+            match fs::create_dir(path) {
+                Ok(()) =>
+                {
+                    #[cfg(unix)]
+                    if let Some(parent) = path.parent() {
+                        fs::File::open(parent)?.sync_all()?;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e),
+            }
+            if !path.symlink_metadata()?.is_dir() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        };
+        if !data.try_exists()? {
+            let parent = data.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            let parent = parent.canonicalize()?;
+            if parent.starts_with(&root) || parent.starts_with(&self.dir) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            if create(&parent.join(data.file_name().ok_or(io::ErrorKind::InvalidInput)?)).is_err() {
+                return Ok(None);
+            }
+        }
+        let data = data.canonicalize()?;
+        if data.starts_with(&self.dir) || self.dir.starts_with(&data) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut key = blake3::Hasher::new();
+        key.update(self.id.as_bytes());
+        key.update(data.as_os_str().as_encoded_bytes());
+        let state = self.dir.join(format!("catalog-{}", key.finalize()));
+        if !state.try_exists()? && (create(&self.dir).is_err() || create(&state).is_err()) {
+            return Ok(None);
+        }
+        if !state.symlink_metadata()?.is_dir() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(Some(state))
     }
 
     pub fn path(&self, prefix: &str) -> PathBuf {

@@ -7,10 +7,10 @@ use an external scraper between sessions and return to ES-DE after a successful
 flush. As with [today's writer](library.md#saving-library-changes), close
 Retroflux before editing the library elsewhere.
 
-The player still reads and patches XML directly. The opt-in **working catalog**
+The Unix player defaults to a private **working catalog**. It
 uses the [v2 relations](../schemas/es-de/catalog.sql) for inventory,
 gamelist projection and pending writes. Version 3 adds a persistent
-[All Games index](../schemas/es-de/browse.sql) and an opt-in browser worker. It is separate from the earlier flat
+[All Games index](../schemas/es-de/browse.sql) and a browser worker. It is separate from the earlier flat
 [storage sweep](library.md#contracts-and-verification).
 
 See the [database design](catalog-schema.md) for how v2 separates activity,
@@ -28,7 +28,7 @@ The physical files still matter at import, launch, media read and export.
 The [virtual All Games reader](#use-the-virtual-all-games-worker) implements
 this boundary. [Clean](../crates/retroflux-frontend/src/menu/browser_view.rs)
 and [themed views](../crates/retroflux-frontend/src/menu/theme/data.rs) now
-share an [opt-in indexed browser](#browse-the-index-in-either-menu). Other
+share an [indexed browser](#browse-the-index-in-either-menu). Other
 pages, including temporary sorts and searches, still wait for a full
 `Vec<Entry>`. The design goals for the remaining work:
 
@@ -81,15 +81,27 @@ it cannot exclude other applications editing the portable files.
   for another batch. Neither artwork dispatch nor text-only completion
   precedes acknowledgement. The caller still owns final handoff, including
   activity.
-- Shipped hosts **do not opt in**. The remaining adoption gate below
-  includes host shutdown and storage-loss fencing, timed activity checkpoints,
-  more device workloads and power-loss tests.
-  The prototype loads one system's metadata at a time for existing collection
-  and search logic. It doesn't yet accelerate these reads with SQL indexes.
+- [Managed sessions](../crates/retroflux-browser/src/session.rs) start on
+  the first poll. The opener checks the physical directory identities and
+  recovers pending changes before root discovery. Activity commits start a
+  500 ms publication batch independent of metadata. Library switches drain
+  the previous session on a worker. Normal application shutdown drains even
+  unpolled edits and flushes with a two-second handoff budget. A timeout
+  is a failure, not permission to move the card. A lock, recovery or binding
+  error stops opening; don't delete the database to clear it. Remounts
+  changing device or inode numbers can require manual recovery. Power-loss
+  and cross-remount durability have not been verified on every device.
 
 ### Browse the index in either menu
 
-Enable `sqlite-catalog` in `retroflux-frontend`. Use the same
+The shared `Menu::catalog` path uses `Browser::managed` by default on Unix.
+All Games reconciles on its first visit or theme survey, not on every
+scroll or at startup. If a complete index can't be built, the worker can
+still assemble a partial report from readable systems. Searches, alternate
+orders and other pages still load full lists. Close via `Application::shutdown`
+or, for a standalone menu, `Menu::shutdown` off the UI thread.
+
+For **caller-owned** sessions use the same
 [policy](../crates/retroflux-frontend/src/environment/catalog.rs) for index
 maintenance and [menu construction](../crates/retroflux-frontend/src/menu.rs):
 
@@ -98,7 +110,6 @@ maintenance and [menu construction](../crates/retroflux-frontend/src/menu.rs):
 2. Pass `Menu::indexed(catalog.clone(), storage, &policy)?` to the ordinary
    layout, navigation and polling loop. Keep the owner for publication.
    Clean, grid, text list and wrapped carousel use the same logical offsets.
-   The feature alone doesn't change `Menu::catalog` or any host.
 3. Maintain the index explicitly. Retry reopens the published view, not the
    ROM tree. A missing or incompatible index fails closed. Use the shutdown
    and flush protocol above; this API does not own the host lifecycle.
@@ -127,8 +138,22 @@ delivery and local history, excludes index construction and rasterization):
 cargo run --locked --release -p retroflux-frontend --no-default-features --features sqlite-catalog --example theme_bench -- --indexed --clean
 ```
 
-Replace `--clean` with a trusted theme directory to exercise its primary.
-On the Brick's synchronous SD mount, one release run at 640×480 gave:
+Replace `--indexed` with `--managed` to include startup and the first
+All Games reconciliation in separate timings. Replace `--clean` with a
+trusted theme directory to exercise its primary.
+
+On a fresh 2,000-game library on the Brick's synchronous FAT SD card,
+`--managed` at 640×480 measured the following (milliseconds, no artwork).
+Root includes private database creation. First All Games includes discovery,
+index construction and the first viewport. The two columns on the right
+measure 100 inputs each, not rendering or display latency.
+
+| Menu | Root | First All Games | Scroll median / p95 | Jump median / p95 |
+|---|---:|---:|---:|---:|
+| Clean | 317 | 924 | 0.79 / 3.17 | 4.32 / 5.47 |
+| Four-column grid | 344 | 804 | 2.24 / 3.78 | 3.66 / 4.93 |
+
+For comparison, an earlier **prebuilt** index run on that mount gave:
 
 | Menu | First settled layout | Scroll median / p95 | Jump median / p95 |
 |---|---:|---:|---:|
@@ -408,8 +433,8 @@ fresh GB to the GBA folder took 261 ms on the Brick and 33 ms on desktop.
 In a separate reopen after changing GB again, an immediate favorite edit
 took 207 and 35 ms respectively (direct XML: 71 and 29 ms). After indexing,
 ten working edits plus flush and close took 274 + 373 ms on the Brick versus
-473 ms for direct XML including publication. Don't switch the player on the
-strength of first-page or local commit time alone.
+473 ms for direct XML including publication. First-page and local commit
+timings alone don't capture the cost of publication.
 
 **V2 on the Brick.** A repeat with 1,000 games per system on the same
 synchronous card measured these times from open (ms):
@@ -769,9 +794,8 @@ conflict. Never resolve by replacing the entire document.
 This extends the dirty-until-rename rule in [RetroArch's playlist writer][ra]
 with a durable receipt. Test filesystem and SQLite durability on each storage
 backend; exclude unsupported ones from durable publication. Neither reacquiring
-a lease nor two hashes prove exclusive access across a crash. If the existing
-two-second shutdown budget expires, report outstanding work, preserve the
-journal and resume recovery next session. Only a completed flush authorizes a
+a lease nor two hashes prove exclusive access across a crash. If shutdown fails,
+report outstanding work, preserve the journal and resume recovery next session. Only a completed flush authorizes a
 portable handoff or rebuild after closing. Private job state is separate.
 
 ### Artwork across delayed publication
@@ -813,7 +837,7 @@ image write.
   are [separate contracts](xml-contracts.md), not game columns.
 - Run `mise run xml:check` with `ESDE` set to a checkout containing the pin.
   This checks vocabulary, defaults, scope and v2 SQL storage, not synchronization.
-  Before adoption, compare the actual reader and writer with `library:oracle`,
+  Compare the actual reader and writer with `library:oracle`,
   and rebuild from published files. Test mixed and empty systems, orphaned
   entries, missing roots, edits between sessions, hidden ancestors, interrupted scans,
   full disks, failures of each sync and SQL acknowledgement, stale refresh,
@@ -822,8 +846,8 @@ image write.
   during publication. Assert no lost or doubled activity. Exercise both menus,
   local-only use, shutdown and reopen. Verify that ordinary resume doesn't
   rescan unchanged storage and that old workers cannot write after a root switch.
-- On desktop and the stock Brick SD card, compare the complete path to today's
-  buffered writer. Include cold and warm discovery, first usable page, single
+- On desktop and the stock Brick SD card, compare the complete path to the
+  buffered XML writer. Include cold and warm discovery, first usable page, single
   system refresh, foreground save tail latency during bulk work, search, realistic
   artwork, peak memory and disk use, bytes read/written, transactions, checkpoints
   and **time to portable flush and close**, not just time to local commit.

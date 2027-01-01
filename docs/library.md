@@ -256,6 +256,14 @@ doesn't parse every system to count them.
 
 ## Saving library changes
 
+On Unix (including Android and the handhelds), the launcher saves edits to
+a private SQLite database in `.retroflux/catalog-…` under the preferences
+directory. **Quit normally before moving the card or opening ES-DE.** Keep
+that directory if publication fails: it can contain changes not yet in XML.
+The next open checks the library binding and attempts recovery. If private
+storage can't be created, browsing stays available without edits or automatic
+downloads. Windows and builds without `sqlite-catalog` use direct XML.
+
 The launcher queues updates to `ES-DE/gamelists/<system>/gamelist.xml`,
 including changes made from virtual pages. On a fresh library, only games
 and folders with data to save need entries. Unfavoriting an otherwise
@@ -269,14 +277,13 @@ preserves unrelated records, extension fields and comments. It refuses
 ambiguous edits, including two registered system directories like `gb/` and
 `GB/` that would write to the same gamelist.
 
-- **Read from disk.** Play counts and elapsed seconds are added to the values
-  in the file being edited, not a cached listing.
+- **Apply deltas.** Play counts and elapsed seconds advance from committed
+  values, not a cached listing. The local commit can precede XML by a batch.
 - **Replace once.** Retroflux verifies and syncs a temporary file in the
   same directory before replacing the original. It checks both the edited
   fields and a checksum of all bytes read back, including unrelated games.
-  The checksum is not stored in the library. The rename commits the change.
-  On Unix, Retroflux also tries to sync the directory. A failure
-  there is logged as a power-loss risk, not a reason to repeat a play.
+  The checksum is not stored in the library. The rename publishes the change.
+  A failed directory sync isn't a reason to repeat a play.
 - **Refresh from the commit.** The browser updates the game and its affected
   parent folder in retained pages. It waits for pending favorite toggles to
   settle before removing a row. Failed writes leave the last committed data
@@ -284,8 +291,8 @@ ambiguous edits, including two registered system directories like `gb/` and
 
 Affected pages wait for pending changes; unrelated systems can still load.
 A full queue reports a save failure rather than blocking input. Shutdown
-waits up to two seconds for pending edits. A forced exit or stalled device
-may lose changes that haven't committed yet.
+allows two seconds to drain accepted edits and publish outstanding batches.
+A timeout means handoff failed. A forced exit may lose uncommitted changes.
 
 ## Collections
 
@@ -576,10 +583,10 @@ load custom system XML, execute scripts, expand arcade names, interpret
 directories as games or use alternative emulator labels for launching. It uses the same
 Unix registry across hosts rather than copying platform launch rules.
 
-The [opt-in working catalog](library-catalog.md) keeps this layout and
+The [working catalog](library-catalog.md) keeps this layout and
 separates inventory from metadata. The [database design](catalog-schema.md)
 describes the [SQLite-only All Games worker](library-catalog.md#use-the-virtual-all-games-worker).
-Both menus can [opt into indexed navigation](library-catalog.md#browse-the-index-in-either-menu).
+Both menus share [indexed navigation](library-catalog.md#browse-the-index-in-either-menu).
 The private database is not part of the portable library. Try `mise run library:catalog -- 1000` for
 a disposable import, edit, flush and reopen comparison. For a full offline
 download through publication and close, compare

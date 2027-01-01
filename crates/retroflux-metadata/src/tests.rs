@@ -121,6 +121,76 @@ fn finished(service: &Service, id: JobId) -> Progress {
     })
 }
 
+#[test]
+fn stalled_coordinator_reports_timeout_without_claiming_handoff() {
+    struct Blocked(mpsc::SyncSender<()>);
+    impl Clone for Blocked {
+        fn clone(&self) -> Self {
+            let _ = self.0.send(());
+            Self(self.0.clone())
+        }
+    }
+    impl Provider for Blocked {
+        fn identify(&mut self, _: &str, _: &[&str]) -> io::Result<Vec<Option<Match>>> {
+            unreachable!()
+        }
+        fn artwork(&self, _: &str) -> io::Result<Vec<u8>> {
+            unreachable!()
+        }
+    }
+    let f = Fixture::new(&["gb/A.gb"]);
+    let (block, wait) = mpsc::sync_channel(0);
+    let service = Service::with_provider(
+        f.catalog.clone(),
+        f.catalog.root().into(),
+        f.home.path().into(),
+        Arc::default(),
+        Mode::Scoped,
+        Blocked(block),
+        Duration::ZERO,
+        Duration::ZERO,
+    )
+    .unwrap();
+    wait.recv_timeout(Duration::from_secs(2)).unwrap();
+    let (done, finished) = mpsc::channel();
+    thread::spawn(move || done.send(service.shutdown()).ok());
+    let result = finished.recv_timeout(Duration::from_secs(3));
+    assert!(f.catalog.metadata_lease().is_err());
+    drop(wait);
+    assert_eq!(result.unwrap().unwrap_err().kind(), io::ErrorKind::TimedOut);
+}
+
+#[test]
+fn shutdown_reports_coordinator_failure_and_releases_the_lease() {
+    let f = Fixture::new(&["gb/A.gb"]);
+    fs::write(f.home.path().join(".retroflux"), []).unwrap();
+    let service = f.service(Mode::Scoped);
+    let kind = wait_for(|| service.error());
+    assert_eq!(service.shutdown().unwrap_err().kind(), kind);
+    let _lease = f.catalog.metadata_lease().unwrap();
+}
+
+#[cfg(all(unix, feature = "sqlite-catalog"))]
+#[test]
+fn shutdown_publishes_pending_edits_and_allows_immediate_reopen() {
+    let mut f = Fixture::new(&["gb/A.gb"]);
+    let state = f.home.path().join("catalog");
+    fs::create_dir(&state).unwrap();
+    fs::create_dir(f.catalog.data_dir()).unwrap();
+    let open = || Catalog::open_working(f.home.path().join("roms"), Default::default(), &state);
+    f.catalog = open().unwrap();
+    let service = f.service(Mode::Scoped);
+    // Queue an edit only after the startup checkpoint, with no downloads to flush it.
+    wait_for(|| service.shared.lock().unwrap().initialized.then_some(()));
+    f.catalog.set_favorite(&f.games()[0], true).unwrap();
+    assert!(f.catalog.publication_pending().unwrap());
+    service.shutdown().unwrap();
+    assert!(!f.catalog.publication_pending().unwrap());
+    drop(f.catalog);
+    f.catalog = open().unwrap();
+    assert!(f.games()[0].is_favorite());
+}
+
 #[cfg(feature = "sqlite-catalog")]
 #[test]
 fn working_download_publishes_descriptions_before_installing_images() {

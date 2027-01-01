@@ -20,9 +20,8 @@ Run the scheduler off the frontend thread. One identification lane checks eligib
 
 ## Persistence and publication
 
-This describes the current direct writer. The [opt-in working catalog](library-catalog.md)
-moves local commits and deferred ES-DE publication behind the same library
-boundary. A downloaded batch must not be reported as portable just because
+The direct writer and the Unix player's [working catalog](library-catalog.md)
+share a library boundary. The latter publishes local changes to ES-DE in batches. A downloaded batch must not be reported as portable just because
 its SQL transaction committed.
 
 Store explicit job intent (scope, identity and paused state) atomically in library-specific private state under the host's local `.retroflux` directory, outside the ROM and ES-DE trees. Validate paths and bound input on recovery. Acknowledge durable controls only after persistence succeeds. On restart re-discover unfinished scopes rather than trusting an ordinal into a directory whose contents may have changed. Counters describe the current pass; already saved games count as present. Cancel removes demand, never user files. Neither an ephemeral viewport nor automatic scanning should create a durable explicit job.

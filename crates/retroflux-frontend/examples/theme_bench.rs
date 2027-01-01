@@ -75,6 +75,7 @@ fn motion(
 // completion, active writes and artwork, not the cursor idle timer or index build.
 #[cfg(feature = "sqlite-catalog")]
 fn indexed(
+    managed: bool,
     theme: Option<&Path>,
     settings: ThemeSettings,
     viewport: Viewport,
@@ -91,15 +92,25 @@ fn indexed(
     for i in 0..2000 {
         fs::write(root.join(format!("gb/Game {i:04}.gb")), [])?;
     }
-    let catalog = Catalog::open_working(root, Default::default(), &state)?;
     let policy = Policy::new(Mode::BrowseOnly, []);
-    catalog.index_all_games(policy.extensions())?;
-    let mut menu = Menu::indexed(catalog.clone(), home.path().into(), &policy)?;
+    let mut menu = if managed {
+        let library = retroflux_frontend::Library {
+            root,
+            options: Default::default(),
+        };
+        Menu::catalog(library, home.path().into(), &policy)
+    } else {
+        let catalog = Catalog::open_working(root, Default::default(), &state)?;
+        catalog.index_all_games(policy.extensions())?;
+        Menu::indexed(catalog, home.path().into(), &policy)?
+    };
     if let Some(path) = theme {
         menu.set_theme(path, settings)?;
     }
     let mut ui = retroflux_frontend::ui::new();
+    let start = Instant::now();
     settle(&mut menu, &mut ui, viewport);
+    println!("Root, first settled frame: {:?}", start.elapsed());
     let start = Instant::now();
     menu.apply(Message::Browse(1));
     let frame = settle(&mut menu, &mut ui, viewport);
@@ -135,8 +146,7 @@ fn indexed(
             times[50], times[95]
         );
     }
-    drop(menu);
-    catalog.flush_working()?;
+    menu.shutdown()?;
     Ok(())
 }
 
@@ -145,7 +155,9 @@ fn main() -> retroflux_frontend::AppResult<()> {
     #[cfg(feature = "sqlite-catalog")]
     let mut args = args.by_ref().peekable();
     #[cfg(feature = "sqlite-catalog")]
-    let use_index = args.next_if(|s| s == "--indexed").is_some();
+    let managed = args.next_if(|s| s == "--managed").is_some();
+    #[cfg(feature = "sqlite-catalog")]
+    let use_index = managed || args.next_if(|s| s == "--indexed").is_some();
     let dir = args
         .next()
         .ok_or("usage: theme_bench (THEME_DIR [VARIANT] | --clean) [WIDTH HEIGHT]")?;
@@ -166,7 +178,7 @@ fn main() -> retroflux_frontend::AppResult<()> {
     let viewport = Viewport::new(w, h, 480., 1.).ok_or("invalid viewport")?;
     #[cfg(feature = "sqlite-catalog")]
     if use_index {
-        return indexed((!stock).then_some(path), settings, viewport);
+        return indexed(managed, (!stock).then_some(path), settings, viewport);
     }
     let aspect = w as f32 / h as f32;
     let mut menu = Menu::new(None, false);

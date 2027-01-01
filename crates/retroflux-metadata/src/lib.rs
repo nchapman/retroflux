@@ -135,8 +135,7 @@ struct Mailbox {
 }
 
 pub struct Service {
-    #[cfg(feature = "metadata-bench")]
-    coordinator: Option<std::thread::JoinHandle<()>>,
+    coordinator: Option<mpsc::Receiver<io::Result<()>>>,
     shared: Arc<Mutex<Mailbox>>,
     send: mpsc::SyncSender<Event>,
     paths: Vec<PathBuf>,
@@ -184,7 +183,8 @@ impl Service {
         let (send, receive) = mpsc::sync_channel(32);
         let mailbox = shared.clone();
         let sender = send.clone();
-        let _coordinator = std::thread::Builder::new()
+        let (finished, coordinator) = mpsc::channel();
+        std::thread::Builder::new()
             .name("metadata-service".into())
             .spawn(move || {
                 let result = session::run(
@@ -202,17 +202,17 @@ impl Service {
                     receive,
                     provider,
                 );
-                if let Err(error) = result {
+                if let Err(error) = &result {
                     let mut state = shared.lock().unwrap();
                     state.error = Some(error.kind());
                     state.closed = true;
                     state.pending = false;
                     state.deadline = None;
                 }
+                let _ = finished.send(result);
             })?;
         Ok(Self {
-            #[cfg(feature = "metadata-bench")]
-            coordinator: Some(_coordinator),
+            coordinator: Some(coordinator),
             shared: mailbox,
             send: sender,
             paths: vec![],
@@ -221,19 +221,41 @@ impl Service {
         })
     }
 
-    /// Offline sweep only: include final publication and release the catalog
-    /// clone before timing database close. Normal UI drop never blocks.
+    /// Stop dispatch and wait for final publication and release of the coordinator's
+    /// catalog clone. Call off the UI thread. In-flight HTTP requests stay detached.
+    /// Ordinary drop signals the same stop without waiting.
+    /// A timeout leaves the lease with the coordinator until it actually exits.
+    pub fn shutdown(self) -> io::Result<()> {
+        self.begin_shutdown()
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => {
+                    io::Error::new(io::ErrorKind::TimedOut, "metadata shutdown timed out")
+                }
+                mpsc::RecvTimeoutError::Disconnected => {
+                    io::Error::other("metadata worker panicked")
+                }
+            })?
+    }
+
+    /// Request shutdown without blocking. The receiver reports final publication
+    /// after the coordinator has released its catalog and lease.
+    pub fn begin_shutdown(mut self) -> mpsc::Receiver<io::Result<()>> {
+        self.stop();
+        self.coordinator.take().unwrap()
+    }
+
+    fn stop(&self) {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        self.wake();
+    }
+
     #[cfg(feature = "metadata-bench")]
     #[doc(hidden)]
-    pub fn finish_sweep(mut self) -> io::Result<()> {
-        self.shared.lock().unwrap().closed = true;
-        self.wake();
-        self.coordinator
-            .take()
-            .unwrap()
-            .join()
-            .map_err(|_| io::Error::other("metadata worker panicked"))?;
-        self.error().map_or(Ok(()), |e| Err(e.into()))
+    pub fn finish_sweep(self) -> io::Result<()> {
+        self.begin_shutdown()
+            .recv()
+            .map_err(|_| io::Error::other("metadata worker panicked"))?
     }
 
     /// Replace current demand, in priority order. Unchanged frames don't defer work.
@@ -350,7 +372,8 @@ impl Service {
 
 impl Drop for Service {
     fn drop(&mut self) {
-        self.shared.lock().unwrap().closed = true;
-        self.wake();
+        if self.coordinator.is_some() {
+            self.stop();
+        }
     }
 }

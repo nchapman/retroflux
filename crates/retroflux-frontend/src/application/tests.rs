@@ -278,8 +278,10 @@ fn a_player_can_decline_or_accept_another_games_saves() {
         root: dir.path().join("ROMs"),
         options: Default::default(),
     };
-    let mut app =
-        Application::<GameScreen<Recorder>>::new(Platform::Android, Menu::new(Some(library), true));
+    let mut app = Application::<GameScreen<Recorder>>::new(
+        Platform::Android,
+        Menu::with_storage(library, dir.path().into(), true, &["gb"]),
+    );
     let mut surface = Surface::default();
     app.draw(&mut surface, (640, 480), || {}).unwrap();
     settle(&mut app);
@@ -537,7 +539,7 @@ fn environment_base_composes_with_persisted_ui_size() {
     let mut app = library_app(temp.path());
     app.input(Event::Zoom(5));
     settle(&mut app);
-    drop(app);
+    app.shutdown(Ok(())).unwrap();
 
     let mut app = library_app(temp.path());
     app.configure_ui_base(None);
@@ -545,7 +547,7 @@ fn environment_base_composes_with_persisted_ui_size() {
     app.draw(&mut surface, (1024, 768), || {}).unwrap();
     assert_eq!(app.menu.percent(), 105);
     assert!((surface.viewport.unwrap().scale() - 1.6 * 1.155).abs() < 0.001);
-    drop(app);
+    app.shutdown(Ok(())).unwrap();
     assert_eq!(library_app(temp.path()).menu.percent(), 105);
 }
 

@@ -209,9 +209,14 @@ impl<B: Backend> Application<B> {
     /// Call after disconnecting pending host requests, even on an event-loop error.
     /// Keep the first error primary without silently losing a save failure.
     pub fn shutdown(&mut self, result: AppResult<()>) -> AppResult<()> {
-        match (result, self.close()) {
+        let result: AppResult<()> = match (result, self.close()) {
             (Err(host), Err(game)) => Err(format!("{host}; closing game: {game}").into()),
             (Ok(()), Err(game)) => Err(game.into()),
+            (result, Ok(())) => result,
+        };
+        match (result, self.menu.shutdown()) {
+            (Err(host), Err(error)) => Err(format!("{host}; closing library: {error}").into()),
+            (Ok(()), Err(error)) => Err(format!("Closing library: {error}").into()),
             (result, Ok(())) => result,
         }
     }
