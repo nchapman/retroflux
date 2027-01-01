@@ -54,21 +54,8 @@ const byTitle = (a: Label, b: Label) => a.label.localeCompare(b.label);
 // Studio fixtures: largest non-neutral cluster covering at least 5% of
 // the 64×36 system artwork sample (Art Book Next d772d07, Screenshots).
 // GBA has no such cluster. Never take the hue from a game's cover.
+// Keep the grid grouped by maker even when a product name starts with "Super".
 export const systems = [
-  {
-    name: "Nintendo SNES (Super Nintendo)",
-    shortName: "SNES",
-    icon: "controllercons/snes",
-    artBook: "#547c71",
-    rows: actions(
-      "Summit Trail",
-      "Star Circuit",
-      "Moon Garden",
-      "Harbor Lights",
-      "Wind Valley",
-      "Cloud Castle",
-    ),
-  },
   {
     name: "Nintendo Game Boy",
     shortName: "Game Boy",
@@ -91,18 +78,39 @@ export const systems = [
     rows: actions("Coral Reef", "Turnip Cup"),
   },
   {
-    name: "Nintendo N64",
+    name: "Nintendo 64",
     shortName: "N64",
     icon: "controllercons/n64",
     artBook: null,
     rows: actions("Snow Rush", "Jet Bay"),
   },
   {
-    name: "Nintendo NES",
+    name: "Nintendo Entertainment System",
     shortName: "NES",
     icon: "controllercons/nes",
     artBook: null,
     rows: actions("Copper Knight", "Pixel Patrol", "Space Orchard"),
+  },
+  {
+    name: "Super Nintendo Entertainment System",
+    shortName: "SNES",
+    icon: "controllercons/snes",
+    artBook: "#547c71",
+    rows: actions(
+      "Summit Trail",
+      "Star Circuit",
+      "Moon Garden",
+      "Harbor Lights",
+      "Wind Valley",
+      "Cloud Castle",
+    ),
+  },
+  {
+    name: "PICO-8 Fantasy Console",
+    shortName: "PICO-8",
+    icon: "pico-8",
+    artBook: "#813e40",
+    rows: actions("Orbit Dash", "Lemon Loop", "Wild Skies"),
   },
   {
     name: "Sega Dreamcast",
@@ -132,16 +140,7 @@ export const systems = [
     artBook: null,
     rows: actions("Skybound", "Ocean Circuit"),
   },
-  {
-    name: "PICO-8 Fantasy Console",
-    shortName: "PICO-8",
-    icon: "pico-8",
-    artBook: "#813e40",
-    rows: actions("Orbit Dash", "Lemon Loop", "Wild Skies"),
-  },
-]
-  .map((system) => ({ ...system, rows: system.rows.sort(byTitle) }))
-  .sort((a, b) => a.name.localeCompare(b.name));
+].map((system) => ({ ...system, rows: system.rows.sort(byTitle) }));
 export const folders = [
   ...systems,
   {

@@ -90,7 +90,7 @@ test("Paging to the short widescreen page preserves the column", () => {
   assert.equal(move(move(next, "select"), "back").row, next.row);
 });
 
-test("Library opens systems alphabetically and remembers each game cursor", () => {
+test("Library keeps systems grouped by maker and remembers each game cursor", () => {
   const root = run({ screen: "Library" });
   assert.deepEqual(
     menuRows(root).map((row) => row.label),
@@ -98,9 +98,9 @@ test("Library opens systems alphabetically and remembers each game cursor", () =
       "Nintendo Game Boy",
       "Nintendo Game Boy Advance",
       "Nintendo GameCube",
-      "Nintendo N64",
-      "Nintendo NES",
-      "Nintendo SNES (Super Nintendo)",
+      "Nintendo 64",
+      "Nintendo Entertainment System",
+      "Super Nintendo Entertainment System",
       "PICO-8 Fantasy Console",
       "Sega Dreamcast",
       "Sega Genesis",
