@@ -5,6 +5,7 @@ mod emulator;
 mod organize;
 mod panels;
 mod signals;
+pub(crate) use signals::{Action, Damage, Surface};
 mod theme;
 pub use retroflux_theme::Settings as ThemeSettings;
 use retroflux_ui::{Frame, Ui, Viewport};
@@ -197,18 +198,14 @@ type HostWake = std::sync::Arc<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 pub struct Menu {
     wake: Option<HostWake>,
-    pub(super) metadata_scope: MetadataScope,
-    pub(super) visible_rows: Vec<usize>,
-    signals: signals::Signals,
-    rows_version: u64,
-    obscured: bool,
+    visible_rows: Vec<usize>,
+    presentation: signals::Presentation,
     #[cfg(test)]
     pub(super) last_metadata: Option<(MetadataScope, bool, Vec<usize>)>,
     pub(super) cadence: crate::cadence::Cadence,
     browser: Option<Browser>,
     browser_view: BrowserView,
     theme: Option<theme::Runtime>,
-    suspended: bool,
     themes: appearance::Themes,
     storage: Option<appearance::Storage>,
     picker: Option<appearance::Picker>,
@@ -350,7 +347,6 @@ impl Menu {
         let previous = old.browser;
         *self = Self {
             cadence,
-            metadata_scope: old.metadata_scope,
             preferences,
             power,
             folder: Some(folder),
@@ -362,7 +358,8 @@ impl Menu {
         if let Some(wake) = old.wake {
             self.set_waker(wake);
         }
-        self.set_active(!old.suspended);
+        self.presentation.lifecycle = old.presentation.lifecycle;
+        self.transition_view(Action::Theme);
     }
 
     /// Stop the library after the event loop has ended. No host-specific
@@ -381,13 +378,12 @@ impl Menu {
     pub fn set_theme(&mut self, path: &Path, settings: ThemeSettings) -> crate::AppResult<()> {
         let mut theme =
             theme::Runtime::new(&path.canonicalize()?, settings, self.storage.as_ref())?;
-        theme.suspended = self.suspended || self.obscured;
         if let Some(wake) = &self.wake {
             theme.set_waker(wake.clone());
         }
         self.theme = Some(theme);
         self.picker = None;
-        self.publish_focus();
+        self.transition_view(Action::Theme);
         Ok(())
     }
 
@@ -479,12 +475,6 @@ impl Menu {
             .is_some_and(|b| b.game_selected() && b.details().is_none())
     }
 
-    pub(super) fn present(&mut self, visible: bool) {
-        self.obscured = !visible;
-        self.publish_focus();
-        self.publish_viewport();
-    }
-
     fn validate_actions(&mut self) {
         if let Some(actions) = &self.actions
             && actions.target.as_deref() != self.browser.as_ref().and_then(action_target)
@@ -495,25 +485,8 @@ impl Menu {
         }
     }
 
-    fn artwork_visible(&self) -> bool {
-        !self.suspended
-            && !self.obscured
-            && self.theme.is_none()
-            && matches!(self.overlay(), Overlay::None | Overlay::Actions)
-            && !self.starting()
-    }
-
     pub(super) fn set_active(&mut self, active: bool) -> bool {
-        if self.suspended != active {
-            return false;
-        }
-        self.suspended = !active;
-        if !active && let Some(browser) = &self.browser {
-            browser.flush_navigation();
-        }
-        self.publish_focus();
-        self.publish_viewport();
-        true
+        self.transition_view(Action::Activity(active)) != Damage::None
     }
 
     /// Wake the owner for background completions. Call update after every
@@ -543,47 +516,23 @@ impl Menu {
     }
 
     pub fn update(&mut self) -> bool {
-        self.poll_updates().0
+        self.poll_updates() != Damage::None
     }
 
-    // Visual-only updates (including every preview frame) must not cancel
-    // a tap. Structural browser changes can reuse indices for different rows.
-    pub(super) fn poll_updates(&mut self) -> (bool, bool) {
-        let now = std::time::Instant::now();
-        let battery = self.browser.is_some() && self.power.update(now);
-        let update = self.browser.as_mut().and_then(Browser::poll);
-        let repaint = match update {
-            Some(Update::Listing | Update::Rows) => {
-                self.rows_version = self.rows_version.wrapping_add(1);
-                if update == Some(Update::Listing) {
-                    self.validate_actions();
-                }
-                true
-            }
-            Some(Update::Metadata) => {
-                let browser = self.browser.as_ref().unwrap();
-                let paths = browser.metadata_changes();
-                if let Some(theme) = &mut self.theme {
-                    theme.metadata_changed(paths);
-                }
-                if !self.suspended && metadata_visible(browser, &self.visible_rows, paths) {
-                    self.rows_version = self.rows_version.wrapping_add(1);
-                    true
-                } else {
-                    false
-                }
-            }
-            Some(Update::Artwork) => self.artwork_visible(),
-            Some(Update::Notice) => true,
-            None => false,
-        };
-        // An artwork notification can invalidate the visible theme variant,
-        // even if its own row is offscreen. Drain that change in this turn.
+    pub(super) fn poll_updates(&mut self) -> Damage {
+        let battery = self.browser.is_some() && self.power.update(std::time::Instant::now());
+        let browser = self.browser.as_mut().and_then(Browser::poll);
+        // Evict offscreen misses too: a download can change the active variant.
+        if browser == Some(Update::Metadata)
+            && let Some(theme) = &mut self.theme
+        {
+            theme.metadata_changed(self.browser.as_ref().unwrap().metadata_changes());
+        }
         let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
-        (
-            animation || battery || repaint,
-            update == Some(Update::Listing),
-        )
+        self.transition_view(Action::Poll {
+            browser,
+            visual: animation || battery,
+        })
     }
 
     pub fn deadline(&self) -> Option<std::time::Instant> {
@@ -636,6 +585,9 @@ impl Menu {
 
     pub fn navigate(&mut self, movement: Movement, repeat: bool) -> bool {
         let moved = self.move_cursor(movement, repeat);
+        if moved {
+            self.transition_view(Action::Input);
+        }
         if moved && let Some(theme) = &mut self.theme {
             let root = self.picker.is_none()
                 && self.sizes.is_none()
@@ -650,6 +602,14 @@ impl Menu {
 
     // A swipe never changes tabs, applies a picker value or reaches behind an overlay.
     pub(super) fn swipe(&mut self, forward: bool) -> bool {
+        let moved = self.swipe_cursor(forward);
+        if moved {
+            self.transition_view(Action::Input);
+        }
+        moved
+    }
+
+    fn swipe_cursor(&mut self, forward: bool) -> bool {
         if self.error.is_some() || self.showing_details() {
             return false;
         }
@@ -737,11 +697,13 @@ impl Menu {
 
     pub(crate) fn shader_error(&mut self, message: String) {
         self.error = Some(("Could not load shader", message));
+        self.transition_view(Action::Input);
     }
 
     pub fn failed(&mut self, message: String) {
         retroflux_core::log!("Launch failed: {message}");
         self.error = Some(("Could not play game", message));
+        self.transition_view(Action::Input);
     }
 
     /// Two games share a name, and so their saves. Ask before mixing them.
@@ -754,12 +716,11 @@ impl Menu {
     /// Resolve `Confirm` and `Fresh` to the focused row action in the host before calling this.
     pub fn apply(&mut self, message: Message) -> Option<retroflux_library::Game> {
         let launch = self.dispatch(message);
-        self.visible_rows.clear();
-        if launch.is_some() {
-            self.obscured = true;
-        }
-        self.publish_focus();
-        self.publish_viewport();
+        self.transition_view(if launch.is_some() {
+            Action::Surface(Surface::Game)
+        } else {
+            Action::Input
+        });
         if launch.is_none()
             && let Some(theme) = &mut self.theme
         {
@@ -1083,21 +1044,20 @@ impl Menu {
 
     /// Lay out a browser frame, including the optional absolute theme layer.
     pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
-        self.layout_for(ui, viewport, true)
+        // A standalone embedder can hand us an already populated browser.
+        // Resolve focus before painting its first placeholder.
+        if self.damage() == Damage::Targets
+            || self.presentation.lifecycle.surface != Surface::Library
+        {
+            self.transition_view(Action::Surface(Surface::Library));
+        }
+        self.layout_current(ui, viewport)
     }
 
-    // A launch transition can borrow a library frame without making the
-    // library active again.
-    pub(super) fn layout_for(
-        &mut self,
-        ui: &mut Ui,
-        viewport: Viewport,
-        visible: bool,
-    ) -> Frame<Message> {
-        self.obscured = !visible;
-        self.publish_focus();
+    // A launch transition can borrow a frame without reactivating the library.
+    pub(super) fn layout_current(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
         let frame = self.layout_frame(ui, viewport);
-        self.publish_viewport();
+        self.transition_view(Action::LaidOut);
         frame
     }
 

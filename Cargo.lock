@@ -2908,6 +2908,7 @@ dependencies = [
  "png",
  "retroflux-library",
  "retroflux-metadata",
+ "rxrust",
  "tempfile",
  "tokio",
 ]

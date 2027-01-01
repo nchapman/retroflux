@@ -148,11 +148,12 @@ A poll-only embedder can continue using the same browser without installing a
 callback or running its own executor.
 
 Clean and themed menus share a [per-library rxRust graph](../crates/retroflux-frontend/src/menu/signals.rs).
-Before paint, focus and visibility drive cover selection and theme playback.
-After layout, the actual visible rows drive window fills and authorized
-metadata work. Each subscription compares its own key: an animation frame
-doesn't restart work, but a new row at the same offset does. Launch, setup
-and suspension withdraw hidden demand even when no frame is drawn.
+Input, activity, surface changes, worker replies and layout all enter the same
+presentation state. A move publishes focus immediately without the old rows.
+Layout then commits the actual viewport. Each subscription compares its own
+key: an animation frame doesn't restart work, but a new row at the same offset
+does. Launch, setup and suspension withdraw hidden demand even if the host
+borrows a library frame for a transition.
 
 Only the menu owner publishes. The [rxRust subjects](https://github.com/rxRust/rxRust/blob/0079e2ce711a90b4f3f8fe9389fd268c574d3afe/src/subject/subject_core.rs)
 lend the menu synchronously to subscribers; no observer retains it or
@@ -160,6 +161,20 @@ publishes recursively. Replacing the menu drops the graph. Workers return
 completions through the host wake path, not through a second event loop.
 Window fills and media repaint without replacing hit targets. Order changes
 invalidate them, and Actions closes if its physical target no longer matches.
+
+- [Covers](../crates/retroflux-browser/src/artwork.rs) follow selection and
+  travel direction. A decode may finish after replacement; only the slot
+  that requested it can accept its result.
+- [Metadata](../crates/retroflux-browser/src/metadata.rs) ranks authorized
+  physical games, not row numbers. The service measures its single scroll
+  delay from submission. Replacing foreground interest doesn't cancel jobs.
+- [Theme assets](../crates/retroflux-frontend/src/menu/theme/assets.rs) and
+  [preview tracks](../crates/retroflux-frontend/src/menu/theme/media.rs)
+  follow the visible scene. Hidden scenes release demand, not cached pixels.
+- [History](../crates/retroflux-browser/src/history.rs) filters repeated
+  navigation and zoom values before starting independent 500 ms quiet
+  periods. Suspension and shutdown flush both through the same writer.
+  This policy does not apply to durable game activity.
 
 ### Presentation
 

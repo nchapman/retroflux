@@ -25,7 +25,10 @@ fn fixture(xml: &str) -> tempfile::TempDir {
 fn slow_worker_backs_off_without_delaying_motion_or_the_next_request() {
     let dir = fixture("");
     let mut runtime = Runtime::new(dir.path(), Settings::default(), None).unwrap();
-    runtime.scenes.pending = true;
+    runtime.scenes.in_flight = true;
+    runtime
+        .scenes
+        .get(&Page::Demo(None, &Default::default()).key(0));
     let mut elapsed = Duration::ZERO;
     let mut wakes = 0;
     while elapsed < Duration::from_secs(1) {
@@ -37,7 +40,7 @@ fn slow_worker_backs_off_without_delaying_motion_or_the_next_request() {
     let tick = Instant::now() + Duration::from_millis(8);
     runtime.deadline = Some(tick);
     assert_eq!(runtime.deadline(), Some(tick));
-    runtime.scenes.pending = false;
+    runtime.scenes.in_flight = false;
     runtime.update();
     assert_eq!(runtime.worker_poll.delay(), Duration::from_millis(5));
 }
@@ -105,7 +108,7 @@ fn failed_image_decodes_wake_and_drain_without_a_timer_or_redraw() {
             false,
         );
     }
-    runtime.assets.end_frame();
+    runtime.assets.publish_demand();
     assert!(runtime.pending());
     while runtime.pending() {
         assert_eq!(runtime.deadline(), None);

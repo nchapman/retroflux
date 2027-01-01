@@ -385,6 +385,30 @@ fn library_app(base: &std::path::Path) -> Application<GameScreen<Recorder>> {
 }
 
 #[test]
+fn failed_launch_releases_the_library_without_waiting_for_a_host_poll() {
+    let home = tempfile::tempdir().unwrap();
+    let mut app = library_app(home.path());
+    app.enable_library_metadata();
+    app.update();
+    press_play(&mut app, Button::A);
+    assert_eq!(
+        app.menu.last_metadata.take(),
+        Some((MetadataScope::Library, false, vec![]))
+    );
+    app.start(Err("offline".into()));
+    assert_eq!(
+        app.menu.last_metadata.take(),
+        None,
+        "the error still covers the library"
+    );
+    app.input(Event::Back);
+    assert_eq!(
+        app.menu.last_metadata.take(),
+        Some((MetadataScope::Library, true, vec![]))
+    );
+}
+
+#[test]
 fn interactive_hosts_schedule_metadata_only_for_an_active_library() {
     for platform in [
         Platform::Desktop,

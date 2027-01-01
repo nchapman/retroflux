@@ -21,7 +21,6 @@ pub struct Config {
     pub root: PathBuf,
     pub extensions: Arc<[String]>,
     pub mode: Mode,
-    pub settle: Duration,
     pub retry: Duration,
 }
 
@@ -204,9 +203,8 @@ impl Session<'_> {
             if upgrade {
                 self.jobs.enable(Mode::Library, &mut self.queue)?;
             }
-            if let Some(games) = viewport {
-                self.queue
-                    .viewport(games, Instant::now() + self.config.settle);
+            if let Some((games, due)) = viewport {
+                self.queue.viewport(games, due);
             }
             // At most one result per busy worker. A buffered result still
             // owns its lane, so this doesn't grow the image memory budget.
@@ -380,8 +378,8 @@ impl Session<'_> {
                 return Ok(true);
             }
             let now = Instant::now();
-            if let Some(games) = state.viewport.take() {
-                self.queue.viewport(games, now + self.config.settle);
+            if let Some((games, due)) = state.viewport.take() {
+                self.queue.viewport(games, due);
             }
             self.queue.recheck(&mut eligible, now);
             if eligible.is_empty() {
@@ -487,8 +485,8 @@ impl Session<'_> {
         }
         let now = Instant::now();
         let changed = state.viewport.is_some();
-        if let Some(games) = state.viewport.take() {
-            self.queue.viewport(games, now + self.config.settle);
+        if let Some((games, due)) = state.viewport.take() {
+            self.queue.viewport(games, due);
         }
         let paths = self.queue.ready(true, now);
         for (lane, path) in self.images.iter_mut().filter(|l| !l.busy).zip(paths) {

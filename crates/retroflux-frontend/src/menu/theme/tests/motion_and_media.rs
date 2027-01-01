@@ -100,7 +100,6 @@ fn a_marquee_started_between_video_fade_ticks_shares_the_presentation_budget() {
         let start = theme.deadline.unwrap() + period / 2;
         let mut now = start;
         for _ in 0..6 {
-            theme.playback.begin();
             theme.paint(&mut menu, &mut ui, viewport(), now).unwrap();
             theme.playback.finish();
             assert!(theme.playback.fade_end.is_some());
@@ -167,4 +166,76 @@ fn selected_game_plays_its_local_mp4_alongside_lottie_and_stops_when_hidden() {
     menu.navigate(Movement::List(Navigation::Down), false);
     assert_eq!(draw(&mut menu), [shape, 0]);
     assert!(menu.theme.as_ref().unwrap().deadline().is_none());
+}
+
+#[test]
+fn hiding_retires_image_demand_without_waiting_for_worker_replies() {
+    let dir = fixture("");
+    let mut theme = Runtime::new(dir.path(), Settings::default(), None).unwrap();
+    theme.assets.begin_frame();
+    for i in 0..10 {
+        theme.assets.get(
+            &dir.path().join(format!("{i}.png")),
+            [8, 8],
+            u32::MAX,
+            false,
+        );
+    }
+    theme.assets.publish_demand();
+    assert!(theme.pending());
+    theme.hide();
+    assert!(!theme.pending());
+    assert_eq!(theme.deadline(), None);
+}
+
+#[test]
+fn suspended_layout_borrows_only_cached_scenes_and_never_polls_a_compile() {
+    let dir = fixture(r#"<view name="system"><textlist name="list"/></view>"#);
+    let mut menu = Menu::default();
+    let mut theme = Runtime::new(dir.path(), Settings::default(), None).unwrap();
+    let mut ui = crate::ui::new();
+    theme.suspended = true;
+    assert!(theme.layout(&mut menu, &mut ui, viewport()).is_none());
+    assert!(!theme.scenes.in_flight);
+    theme.suspended = false;
+    theme.layout(&mut menu, &mut ui, viewport());
+    assert!(theme.pending());
+    // Explicitly hiding the menu is different from a stock placeholder
+    // awaiting its first scene. The worker can finish either way.
+    theme.hide();
+    assert!(!theme.pending());
+    assert_eq!(theme.deadline(), None);
+    theme.layout(&mut menu, &mut ui, viewport());
+    assert!(theme.pending());
+    theme.suspended = true;
+    theme.stop();
+    assert!(!theme.pending());
+    assert_eq!(theme.deadline(), None);
+    theme.suspended = false;
+    theme.layout(&mut menu, &mut ui, viewport());
+    assert!(theme.pending());
+}
+
+#[test]
+fn invisible_layers_request_neither_images_nor_preview_timers() {
+    let dir = fixture(
+        r#"<view name="system"><textlist name="list"/>
+        <image name="transparent"><opacity>0</opacity><path>./transparent.png</path></image>
+        <image name="outside"><pos>1.5 0</pos><size>0.1 0.1</size><path>./outside.png</path></image>
+        <video name="outside"><pos>1.5 0</pos><size>0.1 0.1</size><path>./clip.mp4</path>
+        <imageType>cover</imageType><defaultImage>./still.png</defaultImage><delay>5</delay></video>
+        </view>"#,
+    );
+    let mut menu = Menu::default();
+    let mut theme = Runtime::new(dir.path(), Settings::default(), None).unwrap();
+    let mut ui = crate::ui::new();
+    theme.layout(&mut menu, &mut ui, viewport());
+    let limit = Instant::now() + Duration::from_secs(5);
+    while !theme.update() {
+        assert!(Instant::now() < limit);
+        std::thread::yield_now();
+    }
+    assert!(theme.layout(&mut menu, &mut ui, viewport()).is_some());
+    assert!(!theme.assets.pending());
+    assert_eq!(theme.deadline(), None);
 }

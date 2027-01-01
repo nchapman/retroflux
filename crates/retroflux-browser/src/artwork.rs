@@ -1,7 +1,9 @@
 use retroflux_library::Media;
 pub use retroflux_metadata::raster;
+use rxrust::prelude::{Observable, ObservableFactory, Observer, Shared, SharedSubject};
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::task::Poll;
 use std::thread;
 
@@ -16,42 +18,232 @@ const RECENT_LIMIT: usize = 16;
 /// Cover width, height (at most 512 each), and tightly packed RGBA8 pixels.
 pub type Image = (u32, u32, Arc<[u8]>);
 
-// Like RetroArch 69a4f0e gfx/gfx_thumbnail.c, a pending request is not a
-// missing thumbnail. Local reads start immediately, independent of DB lookups.
-struct Slot {
+// Like RetroArch 4e43908 gfx/gfx_thumbnail.c, distinguish pending from
+// missing and retire obsolete demand without waiting for a decode to finish.
+#[derive(Clone, PartialEq)]
+struct Cover {
     path: PathBuf,
-    media: Arc<Media>,
-    image: Poll<Option<Image>>,
+    media: Media,
 }
 
+impl Cover {
+    fn for_game(game: &Game) -> Option<Arc<Self>> {
+        Some(Arc::new(Self {
+            media: game.media("image")?,
+            path: game.path.clone(),
+        }))
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Selection {
+    selected: Arc<Cover>,
+    neighbours: [Option<Arc<Cover>>; 2],
+}
+
+#[derive(Clone)]
+enum Input {
+    Select(Selection),
+    Gap,
+    Hidden,
+    Invalidate(PathBuf),
+}
+
+enum Demand {
+    Replace(Vec<Arc<Cover>>),
+    Clear,
+    Refresh(PathBuf),
+}
+
+// Only real movement changes the look-ahead direction. A row fill can
+// replace the neighbours without moving focus, and downloads never move it.
 #[derive(Default)]
+struct Focus {
+    current: Option<Selection>,
+    behind: Option<Arc<Cover>>,
+}
+
+impl Focus {
+    fn demand(&mut self, input: Input) -> Option<Demand> {
+        let selection = match input {
+            Input::Invalidate(path) => return Some(Demand::Refresh(path)),
+            Input::Gap | Input::Hidden => {
+                *self = Self::default();
+                // An indexed window gap keeps decoded pixels; hiding releases them.
+                return Some(if matches!(input, Input::Gap) {
+                    Demand::Replace(Vec::new())
+                } else {
+                    Demand::Clear
+                });
+            }
+            Input::Select(selection) => selection,
+        };
+        if self.current.as_ref() == Some(&selection) {
+            return None;
+        }
+        if let Some(old) = self.current.replace(selection.clone())
+            && old.selected != selection.selected
+        {
+            self.behind = Some(old.selected);
+        }
+        let mut wanted = Vec::with_capacity(3);
+        wanted.push(selection.selected);
+        // In a two-game list both offsets wrap to the same neighbour.
+        let two_choices = matches!(&selection.neighbours, [Some(a), Some(b)] if a != b);
+        for cover in selection.neighbours.into_iter().flatten() {
+            if two_choices && Some(&cover) == self.behind.as_ref() {
+                continue;
+            }
+            if !wanted.iter().any(|c| c.media == cover.media) {
+                wanted.push(cover);
+            }
+        }
+        Some(Demand::Replace(wanted))
+    }
+}
+
 pub(super) struct Artwork {
-    // Only live slots can dispatch work. The recent list holds hits only,
-    // most recently selected first, never a pending request or a miss.
-    slots: Vec<Slot>,
-    recent: Vec<Slot>,
-    active: Option<Arc<Media>>,
-    worker: Option<Worker>,
-    wake: super::Wake,
+    input: SharedSubject<'static, Input, Infallible>,
+    loader: Arc<Mutex<Loader>>,
+}
+
+impl Default for Artwork {
+    fn default() -> Self {
+        Self::new(super::Wake::default())
+    }
 }
 
 impl Artwork {
     pub fn new(wake: super::Wake) -> Self {
-        Self {
+        let input = Shared::subject();
+        let loader = Arc::new(Mutex::new(Loader {
             wake,
-            ..Self::default()
-        }
+            ..Loader::default()
+        }));
+        let sink = loader.clone();
+        // The subject owns the synchronous subscription. Only the browser
+        // accesses the sink; the worker returns pixels through its channel,
+        // never by locking this state or emitting back into the subject.
+        input
+            .clone()
+            .scan_map(Focus::default(), Focus::demand)
+            .filter_map(std::convert::identity)
+            .subscribe(move |demand| sink.lock().unwrap().apply(demand));
+        Self { input, loader }
     }
 
     pub fn clear(&mut self) {
-        self.slots.clear();
-        self.recent.clear();
+        self.input.next(Input::Hidden);
     }
 
-    // A jump outside the indexed window can temporarily have no row at all.
-    // Stop displaying and scheduling, but keep reusable pixels across the fill.
     pub fn unselect(&mut self) {
-        let old = std::mem::take(&mut self.slots);
+        self.input.next(Input::Gap);
+    }
+
+    pub fn select(&mut self, game: &Game, neighbours: [Option<&Game>; 2]) {
+        let Some(selected) = Cover::for_game(game) else {
+            self.clear();
+            return;
+        };
+        self.input.next(Input::Select(Selection {
+            selected,
+            neighbours: neighbours.map(|g| g.and_then(Cover::for_game)),
+        }));
+    }
+
+    pub fn invalidate(&mut self, path: &Path) {
+        self.input.next(Input::Invalidate(path.to_owned()));
+    }
+
+    fn loader(&self) -> std::sync::MutexGuard<'_, Loader> {
+        self.loader.lock().unwrap()
+    }
+
+    pub fn pending(&self) -> bool {
+        self.loader().slots.iter().any(|s| s.image.is_pending())
+    }
+
+    pub fn selected_pending(&self) -> bool {
+        self.loader().selected_pending()
+    }
+
+    pub fn image(&self) -> Option<Image> {
+        match &self.loader().slots.first()?.image {
+            Poll::Ready(image) => image.clone(),
+            Poll::Pending => None,
+        }
+    }
+
+    pub fn update(&mut self) -> bool {
+        let mut loader = self.loader();
+        let pending = loader.selected_pending();
+        loader.receive();
+        loader.dispatch();
+        pending && !loader.selected_pending()
+    }
+}
+
+struct Slot {
+    cover: Arc<Cover>,
+    image: Poll<Option<Image>>,
+}
+
+#[derive(Default)]
+struct Loader {
+    slots: Vec<Slot>,
+    recent: Vec<Slot>,
+    active: Option<Arc<Cover>>,
+    worker: Option<Worker>,
+    wake: super::Wake,
+}
+
+impl Loader {
+    fn selected_pending(&self) -> bool {
+        self.slots.first().is_some_and(|s| s.image.is_pending())
+    }
+
+    fn apply(&mut self, demand: Demand) {
+        match demand {
+            Demand::Clear => {
+                self.slots.clear();
+                self.recent.clear();
+            }
+            Demand::Refresh(path) => {
+                self.recent.retain(|s| s.cover.path != path);
+                for slot in self.slots.iter_mut().filter(|s| s.cover.path == path) {
+                    // A pre-publication miss may still be in flight.
+                    slot.cover = Arc::new((*slot.cover).clone());
+                    slot.image = Poll::Pending;
+                }
+            }
+            Demand::Replace(wanted) => self.replace(wanted),
+        }
+        self.dispatch();
+    }
+
+    fn replace(&mut self, wanted: Vec<Arc<Cover>>) {
+        // Pick up completed prefetches even if input beat the next poll.
+        if !wanted.is_empty() {
+            self.receive();
+        }
+        let mut old = std::mem::take(&mut self.slots);
+        self.slots = wanted
+            .into_iter()
+            .map(|cover| {
+                let take = |slots: &mut Vec<Slot>| {
+                    slots
+                        .iter()
+                        .position(|s| s.cover == cover)
+                        .map(|i| slots.remove(i))
+                };
+                take(&mut old)
+                    .or_else(|| take(&mut self.recent))
+                    .unwrap_or(Slot {
+                        cover,
+                        image: Poll::Pending,
+                    })
+            })
+            .collect();
         self.remember(old);
     }
 
@@ -71,92 +263,8 @@ impl Artwork {
         self.recent.truncate(RECENT_LIMIT);
     }
 
-    pub fn select(&mut self, game: &Game, neighbours: [Option<&Game>; 2]) {
-        let Some(selected) = game.media("image") else {
-            self.clear();
-            return;
-        };
-        if self
-            .slots
-            .first()
-            .is_some_and(|slot| *slot.media == selected && slot.path == game.path)
-        {
-            return;
-        }
-
-        // Pick up a completed prefetch even if input beat the next poll.
-        self.receive();
-        let mut old = std::mem::take(&mut self.slots);
-        // On an adjacent move, spend the next decode ahead of the cursor.
-        // The previous row can be reused from recent if we turn around.
-        let mut neighbours = neighbours;
-        if neighbours.iter().all(Option::is_some)
-            && let Some(previous) = old.first()
-            && let Some(behind) = neighbours
-                .iter_mut()
-                .find(|n| n.is_some_and(|g| g.path == previous.path))
-        {
-            *behind = None;
-        }
-        let nearby = neighbours
-            .into_iter()
-            .flatten()
-            .filter_map(|g| Some((&g.path, g.media("image")?)));
-        for (path, media) in std::iter::once((&game.path, selected)).chain(nearby) {
-            if self.slots.iter().any(|s| *s.media == media) {
-                continue;
-            }
-            let take = |slots: &mut Vec<Slot>| {
-                slots
-                    .iter()
-                    .position(|s| *s.media == media && s.path == *path)
-                    .map(|i| slots.remove(i))
-            };
-            let slot = take(&mut old)
-                .or_else(|| take(&mut self.recent))
-                .unwrap_or_else(|| Slot {
-                    path: path.clone(),
-                    media: Arc::new(media),
-                    image: Poll::Pending,
-                });
-            self.slots.push(slot);
-        }
-        self.remember(old);
-        self.dispatch();
-    }
-
-    pub fn invalidate(&mut self, path: &Path) {
-        self.recent.retain(|s| s.path != path);
-        for slot in self.slots.iter_mut().filter(|s| s.path == path) {
-            // A pre-publication miss may still be in flight.
-            slot.media = Arc::new((*slot.media).clone());
-            slot.image = Poll::Pending;
-        }
-        self.dispatch();
-    }
-
-    pub fn pending(&self) -> bool {
-        self.slots.iter().any(|s| s.image.is_pending())
-    }
-
-    pub fn selected_pending(&self) -> bool {
-        self.slots.first().is_some_and(|s| s.image.is_pending())
-    }
-
-    pub fn image(&self) -> Option<Image> {
-        match &self.slots.first()?.image {
-            Poll::Ready(image) => image.clone(),
-            Poll::Pending => None,
-        }
-    }
-
-    pub fn update(&mut self) -> bool {
-        let pending = self.selected_pending();
-        self.receive();
-        self.dispatch();
-        pending && !self.selected_pending()
-    }
-
+    // Equality reuses a live slot, but a completion belongs to the exact
+    // generation dispatched, not a later selection of the same ROM.
     fn receive(&mut self) {
         let Some(active) = &self.active else { return };
         let result = match self.worker.as_ref().unwrap().results.try_recv() {
@@ -170,7 +278,7 @@ impl Artwork {
         if let Some(slot) = self
             .slots
             .iter_mut()
-            .find(|s| Arc::ptr_eq(&s.media, active))
+            .find(|s| Arc::ptr_eq(&s.cover, active))
         {
             slot.image = Poll::Ready(result);
         }
@@ -190,9 +298,9 @@ impl Artwork {
         if self
             .worker
             .as_ref()
-            .is_some_and(|w| w.requests.try_send(slot.media.clone()).is_ok())
+            .is_some_and(|w| w.requests.try_send(slot.cover.clone()).is_ok())
         {
-            self.active = Some(slot.media.clone());
+            self.active = Some(slot.cover.clone());
         } else {
             self.worker = None;
             for slot in &mut self.slots {
@@ -205,20 +313,20 @@ impl Artwork {
 }
 
 struct Worker {
-    requests: mpsc::SyncSender<Arc<Media>>,
+    requests: mpsc::SyncSender<Arc<Cover>>,
     results: mpsc::Receiver<Option<Image>>,
 }
 
 impl Worker {
     fn start(wake: super::Wake) -> Option<Self> {
-        let (requests, rx) = mpsc::sync_channel::<Arc<Media>>(1);
+        let (requests, rx) = mpsc::sync_channel::<Arc<Cover>>(1);
         let (tx, results) = mpsc::sync_channel(1);
         // Dropping the channels lets the worker exit without joining on I/O.
         thread::Builder::new()
             .name("retroflux-artwork".into())
             .spawn(move || {
-                while let Ok(media) = rx.recv() {
-                    let image = media.find_map(|path| {
+                while let Ok(cover) = rx.recv() {
+                    let image = cover.media.find_map(|path| {
                         let image = decode(&raster::read(path)?)?;
                         #[cfg(feature = "artwork-bench")]
                         if let Some(report) = super::ARTWORK_DECODED.get() {
@@ -267,6 +375,20 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::time::{Duration, Instant};
+
+    fn controlled() -> (
+        Artwork,
+        mpsc::Receiver<Arc<Cover>>,
+        mpsc::SyncSender<Option<Image>>,
+    ) {
+        fn assert_send<T: Send>() {}
+        assert_send::<Artwork>();
+        let (requests, rx) = mpsc::sync_channel(1);
+        let (tx, results) = mpsc::sync_channel(1);
+        let art = Artwork::default();
+        art.loader().worker = Some(Worker { requests, results });
+        (art, rx, tx)
+    }
 
     fn load(game: &Game) -> Option<Image> {
         game.media("image")?
@@ -360,12 +482,7 @@ mod tests {
     fn recent_covers_evict_oldest_at_both_limits() {
         let root = tempfile::tempdir().unwrap();
         for side in [1, 512] {
-            let (requests, rx) = mpsc::sync_channel(1);
-            let (tx, results) = mpsc::sync_channel(1);
-            let mut art = Artwork {
-                worker: Some(Worker { requests, results }),
-                ..Default::default()
-            };
+            let (mut art, rx, tx) = controlled();
             let bytes = (side * side * 4) as usize;
             let limit = RECENT_LIMIT.min(RECENT_BYTES / bytes);
             let games: Vec<_> = (0..=limit)
@@ -387,13 +504,79 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_two_row_list_still_has_one_speculative_neighbour() {
+        let (mut art, rx, tx) = controlled();
+        let root = tempfile::tempdir().unwrap();
+        let [a, b] = ["a.gb", "b.gb"].map(|name| game(root.path(), name));
+        art.select(&a, [Some(&b), Some(&b)]);
+        assert_eq!(rx.try_recv().unwrap().path, a.path);
+        art.select(&b, [Some(&a), Some(&a)]);
+        tx.send(None).unwrap();
+        assert!(!art.update());
+        assert_eq!(rx.try_recv().unwrap().path, b.path);
+        tx.send(None).unwrap();
+        assert!(art.update());
+        art.select(&a, [Some(&b), Some(&b)]);
+        assert!(!art.pending(), "the first miss should still be live");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn rapid_reversal_and_repeated_publication_retire_previous_generations() {
+        let (mut art, rx, tx) = controlled();
+        let root = tempfile::tempdir().unwrap();
+        let [a, b, c, d] = ["a.gb", "b.gb", "c.gb", "d.gb"].map(|name| game(root.path(), name));
+        art.select(&b, [Some(&c), Some(&a)]);
+        assert_eq!(rx.try_recv().unwrap().path, b.path);
+        art.select(&c, [Some(&d), Some(&b)]);
+        art.select(&b, [Some(&c), Some(&a)]);
+        assert!(rx.try_recv().is_err());
+        let stale = (1, 1, Arc::from([1; 4]));
+        tx.send(Some(stale.clone())).unwrap();
+        assert!(!art.update());
+        assert!(art.image().is_none());
+        assert_eq!(rx.try_recv().unwrap().path, b.path);
+        for result in [None, Some(stale)] {
+            art.invalidate(&b.path);
+            tx.send(result).unwrap();
+            assert!(!art.update());
+            assert!(art.image().is_none() && art.selected_pending());
+            assert_eq!(rx.try_recv().unwrap().path, b.path);
+        }
+        let fresh = (1, 1, Arc::from([2; 4]));
+        tx.send(Some(fresh.clone())).unwrap();
+        assert!(art.update());
+        assert_eq!(art.image(), Some(fresh));
+        assert_eq!(rx.try_recv().unwrap().path, a.path);
+        art.clear();
+        tx.send(None).unwrap();
+        assert!(!art.update());
+        assert!(!art.pending() && art.image().is_none());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn replaced_neighbours_displace_in_flight_work_without_retrying_a_selected_miss() {
+        let (mut art, rx, tx) = controlled();
+        let root = tempfile::tempdir().unwrap();
+        let [a, b, c] = ["a.gb", "b.gb", "c.gb"].map(|name| game(root.path(), name));
+        art.select(&a, [Some(&b), None]);
+        assert_eq!(rx.try_recv().unwrap().media, a.media("image").unwrap());
+        tx.send(None).unwrap();
+        assert!(art.update());
+        assert_eq!(rx.try_recv().unwrap().media, b.media("image").unwrap());
+        art.select(&a, [Some(&c), None]);
+        assert!(!art.selected_pending());
+        tx.send(Some((1, 1, Arc::from([1; 4])))).unwrap();
+        assert!(!art.update());
+        assert_eq!(rx.try_recv().unwrap().media, c.media("image").unwrap());
+        art.select(&b, [None, None]);
+        assert!(art.selected_pending());
+    }
+
+    #[test]
     fn reversing_while_loading_prefetches_ahead_not_the_abandoned_row() {
-        let (requests, rx) = mpsc::sync_channel(1);
-        let (tx, results) = mpsc::sync_channel(1);
-        let mut art = Artwork {
-            worker: Some(Worker { requests, results }),
-            ..Default::default()
-        };
+        let (mut art, rx, tx) = controlled();
         let root = tempfile::tempdir().unwrap();
         let [a, b, c, d] = ["a.gb", "b.gb", "c.gb", "d.gb"].map(|name| game(root.path(), name));
         art.select(&d, [None, Some(&c)]);
@@ -402,10 +585,10 @@ mod tests {
         art.select(&b, [Some(&c), Some(&a)]);
         tx.send(None).unwrap();
         art.update();
-        assert_eq!(*rx.try_recv().unwrap(), b.media("image").unwrap());
+        assert_eq!(rx.try_recv().unwrap().media, b.media("image").unwrap());
         tx.send(None).unwrap();
         art.update();
-        assert_eq!(*rx.try_recv().unwrap(), a.media("image").unwrap());
+        assert_eq!(rx.try_recv().unwrap().media, a.media("image").unwrap());
         tx.send(None).unwrap();
         art.update();
         assert!(!art.pending());
@@ -475,18 +658,13 @@ mod tests {
 
     #[test]
     fn starts_immediately_prioritizes_the_latest_selection_and_redraws_on_miss() {
-        let (requests, rx) = mpsc::sync_channel(1);
-        let (tx, results) = mpsc::sync_channel(1);
-        let mut art = Artwork {
-            worker: Some(Worker { requests, results }),
-            ..Artwork::default()
-        };
+        let (mut art, rx, tx) = controlled();
         let root = tempfile::tempdir().unwrap();
         let a = game(root.path(), "a.gb");
         let b = game(root.path(), "b.gb");
         let c = game(root.path(), "c.gb");
         art.select(&a, [Some(&b), None]);
-        assert_eq!(*rx.try_recv().unwrap(), a.media("image").unwrap());
+        assert_eq!(rx.try_recv().unwrap().media, a.media("image").unwrap());
         art.clear();
         assert!(!art.pending(), "don't poll hidden previews");
         art.select(&b, [None, None]);
@@ -495,11 +673,11 @@ mod tests {
         tx.send(Some((1, 1, Arc::from([0; 4])))).unwrap();
         assert!(!art.update());
         assert!(art.image().is_none() && art.selected_pending());
-        assert_eq!(*rx.try_recv().unwrap(), c.media("image").unwrap());
+        assert_eq!(rx.try_recv().unwrap().media, c.media("image").unwrap());
         tx.send(None).unwrap();
         assert!(art.update(), "show the fallback only now");
         assert!(!art.selected_pending());
-        assert_eq!(*rx.try_recv().unwrap(), b.media("image").unwrap());
+        assert_eq!(rx.try_recv().unwrap().media, b.media("image").unwrap());
         let image = (1, 1, Arc::from([1; 4]));
         tx.send(Some(image.clone())).unwrap();
         art.select(&b, [Some(&c), None]);

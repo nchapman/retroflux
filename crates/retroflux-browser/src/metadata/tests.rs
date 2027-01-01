@@ -50,7 +50,7 @@ fn games(
         fs::write(root.join("gb").join(name), []).unwrap();
     }
     let mut browser = Browser::new(root, home.path().into(), &["gb"], ListingOptions::default());
-    install_provider(&mut browser, lookup);
+    install_provider(&mut browser, Duration::from_millis(25), lookup);
     drain(&mut browser);
     browser.open(0, false);
     drain(&mut browser);
@@ -60,6 +60,7 @@ fn games(
 
 fn install_provider(
     browser: &mut Browser,
+    settle: Duration,
     lookup: impl FnMut(&str, &str) -> Lookup + Send + 'static,
 ) {
     browser.metadata.service = Some(
@@ -70,7 +71,7 @@ fn install_provider(
             browser.extensions.clone(),
             Mode::Scoped,
             Fixture(Arc::new(Mutex::new(Box::new(lookup)))),
-            Duration::from_millis(25),
+            settle,
             Duration::from_millis(150),
         )
         .unwrap(),
@@ -226,7 +227,7 @@ fn indexed_titles() -> (tempfile::TempDir, Browser) {
     }
     let mut b = Browser::managed(root, home.path().into(), &["gb"], ListingOptions::default());
     drain(&mut b);
-    install_provider(&mut b, |_, _| {
+    install_provider(&mut b, Duration::from_millis(25), |_, _| {
         Ok(Some(Enrichment {
             name: "Renamed".into(),
             ..Default::default()
@@ -594,10 +595,12 @@ fn a_dense_layout_caps_the_window_without_displacing_the_selection() {
             .collect(),
     );
     b.select(299);
-    let (games, visible) = b.page.metadata_games(Window::Library(&indices));
+    let (games, visible) = b
+        .page
+        .metadata_rows(Window::Library(&indices), &mut Vec::new());
     assert_eq!((games.len(), visible), (256, 256));
-    assert!(games[0].path.ends_with("299.gb"));
-    assert!(games[255].path.ends_with("254.gb"));
+    assert!(games[0].ends_with("299.gb"));
+    assert!(games[255].ends_with("254.gb"));
 }
 
 #[test]
@@ -827,4 +830,87 @@ fn damaged_job_intent_is_diagnostic_but_does_not_restart_a_working_session() {
     assert_eq!(b.metadata_error(), Some(io::ErrorKind::InvalidData));
     assert_eq!(b.metadata_service().unwrap().error(), None);
     assert_eq!(b.open(1, true).unwrap().name, matched().name);
+}
+
+#[test]
+fn latest_foreground_settles_from_layout_not_worker_startup() {
+    let (_home, mut b) = library(|_, _| unreachable!());
+    b.metadata.service.take().unwrap().shutdown().unwrap();
+    // Fence coordinator startup so both layouts precede its first mailbox read.
+    let lease = b.catalog.metadata_lease().unwrap();
+    let settle = Duration::from_secs(60);
+    install_provider(&mut b, settle, |_, _| unreachable!());
+    b.request_nearby_metadata(true);
+    b.select(1);
+    let earliest = Instant::now() + settle;
+    b.request_metadata(true);
+    let latest = Instant::now() + settle;
+    b.request_metadata(true);
+    assert!(b.loading());
+    assert_eq!(b.metadata.paths.len(), 1);
+    assert!(b.metadata.paths[0].ends_with("B.gb"));
+    drop(lease);
+    let end = Instant::now() + Duration::from_secs(5);
+    let deadline = loop {
+        if let Some(due) = b.metadata_deadline() {
+            break due;
+        }
+        assert!(Instant::now() < end);
+        thread::yield_now();
+    };
+    assert!(
+        (earliest..=latest).contains(&deadline),
+        "{deadline:?} outside {earliest:?}..={latest:?}"
+    );
+    b.request_metadata(false);
+    assert_eq!(b.metadata_deadline(), None);
+    assert!(!b.loading());
+}
+
+#[test]
+fn visibility_and_authorization_can_change_without_reordering_foreground() {
+    let (_home, mut b) = library(|_, _| Ok(None));
+    b.request_library_metadata(false, &[1]);
+    b.request_nearby_metadata(true);
+    assert_eq!(
+        b.metadata_service().unwrap().pause(1).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    let priority = b.metadata.paths.clone();
+    b.metadata.changes.push(priority[1].clone());
+    assert!(!b.metadata_visible());
+    b.request_library_metadata(true, &[1]);
+    assert_eq!(b.metadata.paths, priority);
+    assert!(b.metadata_visible());
+    b.request_library_metadata(true, &[]);
+    assert_eq!(b.metadata.paths, priority);
+    assert!(!b.metadata_visible());
+    b.request_metadata(false);
+    assert!(!b.loading());
+    assert_eq!(b.metadata_deadline(), None);
+    b.request_nearby_metadata(true);
+    assert_eq!(b.metadata.paths, priority);
+    assert!(b.metadata_service().unwrap().pause(1).is_ok());
+    through_retry(&mut b);
+}
+
+#[test]
+fn retry_relocates_authorized_games_without_substituting_reused_offsets() {
+    let (_home, mut b) = games(&["A.gb", "B.gb", "C.gb"], |_, _| Ok(None));
+    b.request_nearby_metadata(true);
+    let Listing::Ready(entries) = &mut b.page.listing else {
+        unreachable!()
+    };
+    entries.swap(1, 2);
+    b.page.retry_rows(&mut b.metadata);
+    assert_eq!(b.metadata.rows, [0, 2]);
+    let Listing::Ready(entries) = &mut b.page.listing else {
+        unreachable!()
+    };
+    entries.pop();
+    b.page.retry_rows(&mut b.metadata);
+    assert_eq!(b.metadata.rows, [0]);
+    assert_eq!(b.metadata.visible, 1);
+    assert_eq!(b.metadata.paths.len(), 1);
+    assert!(b.metadata.paths[0].ends_with("A.gb"));
 }

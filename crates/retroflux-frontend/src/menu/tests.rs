@@ -59,7 +59,7 @@ fn clean_selection_is_instant_for_taps_and_repeats() {
         assert!(menu.navigate(Movement::List(direction), repeat));
         assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(index)));
         assert_eq!(menu.deadline(), None);
-        assert_eq!(menu.poll_updates(), (false, false));
+        assert_eq!(menu.poll_updates(), Damage::None);
     }
     assert!(!menu.navigate(Movement::List(Navigation::Up), true));
     assert!(menu.navigate(Movement::List(Navigation::Up), false));
@@ -90,7 +90,7 @@ fn only_a_library_with_a_host_reader_polls_for_battery_changes() {
         assert!(start.elapsed() < Duration::from_secs(5));
         let updates = menu.poll_updates();
         if menu.power.battery.is_some() {
-            assert_eq!(updates, (true, false));
+            assert_eq!(updates, Damage::Paint);
         }
         thread::yield_now();
     }
@@ -206,8 +206,16 @@ fn hidden_clean_previews_stop_requesting_artwork_until_visible_again() {
     let mut ui = crate::ui::new();
     settle(&mut menu);
     menu.apply(Message::Browse(0));
-    settle(&mut menu);
-    let loading = |menu: &Menu| menu.browser.as_ref().unwrap().loading();
+    // The listing transition starts the cover before the first layout.
+    // Don't drain its completion while waiting for the game.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !menu.playable() {
+        assert!(Instant::now() < deadline);
+        menu.update();
+        thread::yield_now();
+    }
+    let loading = |menu: &Menu| menu.browser.as_ref().unwrap().artwork_pending();
+    assert!(loading(&menu));
 
     focused(&mut ui, &mut menu);
     assert!(loading(&menu));
@@ -227,7 +235,7 @@ fn hidden_clean_previews_stop_requesting_artwork_until_visible_again() {
     assert!(!loading(&menu));
     // A launch transition may still paint the library, but must not start
     // work until the standalone embedder presents it again.
-    menu.layout_for(&mut ui, Viewport::new(640, 480, 480., 1.).unwrap(), false);
+    menu.layout_current(&mut ui, Viewport::new(640, 480, 480., 1.).unwrap());
     assert!(!loading(&menu));
     focused(&mut ui, &mut menu);
     assert!(loading(&menu));
@@ -610,11 +618,9 @@ fn metadata_follows_demand_not_frame_rate() {
     }
     let mut menu = library(dir.path(), false);
     let mut ui = crate::ui::new();
-    menu.metadata_scope = MetadataScope::Library;
-    menu.present(true);
+    menu.transition_view(Action::Authorize(MetadataScope::Library));
     assert!(menu.last_metadata.take().is_some());
     settle(&mut menu);
-    menu.present(true);
     assert!(
         menu.last_metadata.take().is_some(),
         "retry after session open"
@@ -623,31 +629,31 @@ fn metadata_follows_demand_not_frame_rate() {
     settle(&mut menu);
     let active = |rows| Some((MetadataScope::Library, true, rows));
     focused(&mut ui, &mut menu);
-    menu.present(true);
     assert_eq!(menu.last_metadata.take(), active(vec![0, 1]));
     for _ in 0..3 {
         menu.update();
         focused(&mut ui, &mut menu);
-        menu.present(true);
         assert_eq!(menu.last_metadata.take(), None);
     }
     assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    assert_eq!(
+        menu.last_metadata.take(),
+        active(vec![]),
+        "commit the new focus without the old viewport"
+    );
     focused(&mut ui, &mut menu);
-    menu.present(true);
     assert_eq!(menu.last_metadata.take(), active(vec![0, 1]));
     menu.apply(Message::Actions);
     assert_eq!(
         menu.last_metadata.take(),
         Some((MetadataScope::Library, false, vec![]))
     );
-    menu.present(true);
+    menu.update();
     assert_eq!(menu.last_metadata.take(), None);
     menu.apply(Message::Back);
     focused(&mut ui, &mut menu);
-    menu.present(true);
     assert_eq!(menu.last_metadata.take(), active(vec![0, 1]));
-    menu.metadata_scope = MetadataScope::Nearby;
-    menu.present(true);
+    menu.transition_view(Action::Authorize(MetadataScope::Nearby));
     assert_eq!(
         menu.last_metadata.take(),
         Some((MetadataScope::Nearby, true, vec![]))
@@ -669,7 +675,7 @@ fn replacing_a_window_at_the_same_offsets_renews_metadata_demand() {
     settle(&mut menu);
     menu.apply(Message::Browse(0));
     settle(&mut menu);
-    menu.metadata_scope = MetadataScope::Library;
+    menu.transition_view(Action::Authorize(MetadataScope::Library));
     for name in ["Alpha", "Bravo"] {
         menu.browser
             .as_mut()
@@ -683,7 +689,6 @@ fn replacing_a_window_at_the_same_offsets_renews_metadata_demand() {
             browser_view::entry_name(listing.get(0).unwrap()),
             format!("{name}00")
         );
-        menu.present(true);
         assert_eq!(
             menu.last_metadata.take(),
             Some((MetadataScope::Library, true, menu.visible_rows.clone()))
@@ -694,16 +699,13 @@ fn replacing_a_window_at_the_same_offsets_renews_metadata_demand() {
     // demand without cancelling a press on another, already resident row.
     assert!(menu.navigate(Movement::List(Navigation::Last), false));
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::PendingRow));
-    menu.present(true);
     let pending = menu.last_metadata.take().unwrap();
     let limit = Instant::now() + Duration::from_secs(5);
     while !menu.game_selected() {
         assert!(Instant::now() < limit);
-        let (_, structural) = menu.poll_updates();
-        assert!(!structural);
+        assert_ne!(menu.poll_updates(), Damage::Targets);
         thread::yield_now();
     }
-    menu.present(true);
     assert_eq!(menu.last_metadata.take(), Some(pending));
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(99)));
 }

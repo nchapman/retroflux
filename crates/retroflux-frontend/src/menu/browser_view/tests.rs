@@ -1,4 +1,4 @@
-use super::super::{EXTENSIONS, Menu};
+use super::super::{Damage, EXTENSIONS, Menu};
 use super::*;
 use retroflux_browser::ListingOptions;
 use retroflux_ui::clean::Style;
@@ -719,9 +719,13 @@ fn clean_artwork_is_a_visual_update_that_preserves_row_targets() {
     let press = before.press(50., y).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let (redraw, structural) = menu.poll_updates();
-        assert!(!structural, "artwork must not cancel a pending tap");
-        if redraw {
+        let damage = menu.poll_updates();
+        assert_ne!(
+            damage,
+            Damage::Targets,
+            "artwork must not cancel a pending tap"
+        );
+        if damage == Damage::Paint {
             break;
         }
         assert!(menu.loading() && std::time::Instant::now() < deadline);
@@ -747,8 +751,8 @@ fn clean_artwork_is_a_visual_update_that_preserves_row_targets() {
         blue
     );
     while menu.loading() {
-        let (_, structural) = menu.poll_updates();
-        assert!(!structural && std::time::Instant::now() < deadline);
+        assert_ne!(menu.poll_updates(), Damage::Targets);
+        assert!(std::time::Instant::now() < deadline);
         thread::yield_now();
     }
     let missing = menu.layout(&mut ui, viewport);

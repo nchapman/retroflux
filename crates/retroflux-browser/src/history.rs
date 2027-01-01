@@ -1,60 +1,162 @@
 use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
-#[cfg(test)]
-use std::thread;
 use std::time::{Duration, Instant};
 use std::{fs, io};
 
 use blake3::Hash;
-
+use rxrust::prelude::{Observable, ObservableFactory, Observer, Shared, SharedSubject};
 use tempfile::NamedTempFile;
 
 use super::{Entry, Location, Page};
+
+#[cfg(test)]
+mod tests;
 
 // One opaque key per logical folder, then a cursor key (or '-' for a new page).
 // Saved data can only match entries returned by discovery, never supply a path.
 const MAX_BYTES: u64 = 16 * 1024;
 
-const NAVIGATION_IDLE: Duration = Duration::from_millis(500);
+const IDLE: Duration = Duration::from_millis(500);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum File {
     Navigation,
     Zoom,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct Checkpoint {
+    folders: Vec<Hash>,
+    cursor: Option<Hash>,
+}
+
+impl Checkpoint {
+    fn encode(self) -> String {
+        let mut state = String::new();
+        for key in self.folders {
+            state.push_str(&key.to_hex());
+            state.push('\n');
+        }
+        match self.cursor {
+            Some(key) => state.push_str(&key.to_hex()),
+            None => state.push('-'),
+        }
+        state
+    }
+}
+
+struct Pending {
+    due: Instant,
+    text: String,
+}
+
 #[derive(Default)]
 struct Writes {
-    navigation: Option<(Instant, String)>,
-    zoom: Option<String>,
+    navigation: Option<Pending>,
+    zoom: Option<Pending>,
     active: bool,
-    failure: Option<File>,
+    failures: VecDeque<File>,
 }
 
 impl Writes {
-    fn navigate(&mut self, state: String, now: Instant) {
-        self.navigation = Some((now + NAVIGATION_IDLE, state));
+    fn slot(&mut self, file: File) -> &mut Option<Pending> {
+        match file {
+            File::Navigation => &mut self.navigation,
+            File::Zoom => &mut self.zoom,
+        }
     }
 
     fn deadline(&self) -> Option<Instant> {
-        self.navigation.as_ref().map(|(due, _)| *due)
+        self.navigation
+            .iter()
+            .chain(&self.zoom)
+            .map(|write| write.due)
+            .min()
     }
 
     fn needs_poll(&self, now: Instant) -> bool {
         self.active
             || self.zoom.is_some()
-            || self.failure.is_some()
+            || !self.failures.is_empty()
             || self.deadline().is_some_and(|due| due <= now)
     }
 
     fn take_ready(&mut self, now: Instant) -> Option<(File, String)> {
-        if let Some(text) = self.zoom.take() {
-            return Some((File::Zoom, text));
+        [File::Zoom, File::Navigation].into_iter().find_map(|file| {
+            self.slot(file)
+                .take_if(|write| write.due <= now)
+                .map(|write| (file, write.text))
+        })
+    }
+
+    fn flush(&mut self, now: Instant) {
+        for write in self.navigation.iter_mut().chain(&mut self.zoom) {
+            write.due = now;
         }
-        self.navigation
-            .take_if(|(due, _)| *due <= now)
-            .map(|(_, text)| (File::Navigation, text))
+    }
+}
+
+type Preference<T> = SharedSubject<'static, Option<T>, Infallible>;
+
+// Deduplicate before serialization and before starting the quiet period. The
+// single writer owns the timer: it can sleep through replacements and flush
+// both trailing values synchronously without entering Tokio on the UI thread.
+fn preference<T: Clone + PartialEq + Send + 'static>(
+    file: File,
+    encode: fn(T) -> String,
+    writes: Arc<Mutex<Writes>>,
+    wake: tokio::sync::mpsc::Sender<()>,
+    now: impl Fn() -> Instant + Send + 'static,
+) -> Preference<T> {
+    let source = Shared::subject::<Option<T>, Infallible>();
+    source
+        .clone()
+        .distinct_until_changed()
+        .filter_map(move |value| value.map(encode))
+        .map(move |text| Pending {
+            text,
+            due: now() + IDLE,
+        })
+        .subscribe(move |pending| {
+            if writes.lock().unwrap().slot(file).replace(pending).is_none() {
+                let _ = wake.try_send(());
+            }
+        });
+    source
+}
+
+struct Preferences {
+    navigation: Preference<Checkpoint>,
+    zoom: Preference<u16>,
+    wake: tokio::sync::mpsc::Sender<()>,
+}
+
+impl Preferences {
+    fn new(
+        writes: &Arc<Mutex<Writes>>,
+        wake: tokio::sync::mpsc::Sender<()>,
+        now: impl Fn() -> Instant + Clone + Send + 'static,
+    ) -> Self {
+        Self {
+            navigation: preference(
+                File::Navigation,
+                Checkpoint::encode,
+                writes.clone(),
+                wake.clone(),
+                now.clone(),
+            ),
+            zoom: preference(
+                File::Zoom,
+                |percent: u16| percent.to_string(),
+                writes.clone(),
+                wake.clone(),
+                now,
+            ),
+            wake,
+        }
     }
 }
 
@@ -64,7 +166,7 @@ pub(super) struct History {
     cursor: Option<Hash>,
     pub zoom: Option<u16>,
     writes: Arc<Mutex<Writes>>,
-    wake: Option<tokio::sync::mpsc::Sender<()>>,
+    preferences: Option<Preferences>,
     finished: mpsc::Receiver<()>,
 }
 
@@ -159,7 +261,7 @@ impl History {
                     (ready, writes.deadline())
                 };
                 let Some((file, text)) = ready else {
-                    // Zoom, suspension and shutdown interrupt the idle wait.
+                    // A new preference, suspension or shutdown interrupts the idle wait.
                     let closed = match deadline {
                         Some(due) => matches!(
                             tokio::time::timeout_at(due.into(), rx.recv()).await,
@@ -185,7 +287,9 @@ impl History {
                     writes.active = false;
                     if let Err(error) = result {
                         eprintln!("Could not save launcher history: {}", error.kind());
-                        writes.failure = Some(file);
+                        if !writes.failures.contains(&file) {
+                            writes.failures.push_back(file);
+                        }
                     }
                 }
                 tasks.post();
@@ -197,8 +301,8 @@ impl History {
             restore,
             cursor,
             zoom,
+            preferences: Some(Preferences::new(&writes, wake, Instant::now)),
             writes,
-            wake: Some(wake),
             finished,
         })
     }
@@ -230,37 +334,33 @@ impl History {
     }
 
     pub fn save(&self, parents: &[Page], page: &Page) {
-        let mut state = String::new();
-        for page in parents.iter().chain([page]) {
-            if matches!(page.location, Location::Root) {
-                continue;
-            }
-            state.push_str(&location_key(&page.location).to_hex());
-            state.push('\n');
-        }
-        match page.selected() {
-            Some(entry) => state.push_str(&Self::key(&self.root, entry).to_hex()),
-            None => state.push('-'),
-        }
-        let mut writes = self.writes.lock().unwrap();
-        // An existing timer will recheck the latest deadline when it fires.
-        let wake = writes.navigation.is_none();
-        writes.navigate(state, Instant::now());
-        if wake {
-            self.notify();
-        }
+        let checkpoint = Checkpoint {
+            folders: parents
+                .iter()
+                .chain([page])
+                .filter(|page| !matches!(page.location, Location::Root))
+                .map(|page| location_key(&page.location))
+                .collect(),
+            cursor: page.selected().map(|entry| Self::key(&self.root, entry)),
+        };
+        self.preferences
+            .as_ref()
+            .unwrap()
+            .navigation
+            .clone()
+            .next(Some(checkpoint));
     }
 
     pub fn set_zoom(&mut self, percent: u16) {
         self.zoom = Some(percent);
-        self.writes.lock().unwrap().zoom = Some(percent.to_string());
-        self.notify();
+        self.preferences.as_mut().unwrap().zoom.next(Some(percent));
     }
 
     pub fn flush_navigation(&self) {
-        if let Some((due, _)) = &mut self.writes.lock().unwrap().navigation {
-            *due = Instant::now();
-            self.notify();
+        let mut writes = self.writes.lock().unwrap();
+        if writes.deadline().is_some() {
+            writes.flush(Instant::now());
+            let _ = self.preferences.as_ref().unwrap().wake.try_send(());
         }
     }
 
@@ -281,12 +381,19 @@ impl History {
     }
 
     pub fn take_failure(&self) -> Option<File> {
-        self.writes.lock().unwrap().failure.take()
+        let file = self.writes.lock().unwrap().failures.pop_front()?;
+        // A failed value is not durable. Allow the next identical request to retry.
+        let preferences = self.preferences.as_ref().unwrap();
+        match file {
+            File::Navigation => preferences.navigation.clone().next(None),
+            File::Zoom => preferences.zoom.clone().next(None),
+        }
+        Some(file)
     }
 
     pub fn shutdown_until(mut self, deadline: Instant) -> io::Result<()> {
         self.flush_navigation();
-        self.wake.take();
+        self.preferences.take();
         self.finished
             .recv_timeout(
                 Duration::from_millis(250).min(deadline.saturating_duration_since(Instant::now())),
@@ -296,88 +403,21 @@ impl History {
                 mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe.into(),
             })
     }
-
-    fn notify(&self) {
-        let _ = self.wake.as_ref().unwrap().try_send(());
-    }
 }
 
 impl Drop for History {
     fn drop(&mut self) {
-        if self.wake.is_none() {
+        if self.preferences.is_none() {
             return;
         }
         self.flush_navigation();
         if !self.needs_poll() {
             return;
         }
-        self.wake.take();
+        self.preferences.take();
         // History is best effort. Don't let slow storage hold shutdown hostage.
         let _ = self.finished.recv_timeout(Duration::from_millis(250));
     }
-}
-
-#[test]
-fn cursor_waits_for_idle_after_the_last_move_but_zoom_does_not() {
-    let mut writes = Writes::default();
-    let start = Instant::now();
-    let at = |ms| start + Duration::from_millis(ms);
-    writes.navigate("first".into(), start);
-    writes.navigate("last".into(), at(400));
-    writes.zoom = Some("115".into());
-    assert!(matches!(writes.take_ready(at(400)), Some((File::Zoom, _))));
-    assert!(writes.take_ready(at(899)).is_none());
-    assert!(matches!(writes.take_ready(at(900)), Some((File::Navigation, text)) if text == "last"));
-    assert!(writes.take_ready(at(901)).is_none());
-}
-
-#[test]
-fn explicit_shutdown_bounds_the_wait_for_history_storage() {
-    let (block, wait) = mpsc::channel::<()>();
-    let (done, completed) = mpsc::channel();
-    thread::spawn(move || {
-        let (wake, _rx) = tokio::sync::mpsc::channel(1);
-        let history = History {
-            root: PathBuf::new(),
-            restore: VecDeque::new(),
-            cursor: None,
-            zoom: None,
-            writes: Arc::default(),
-            wake: Some(wake),
-            finished: wait,
-        };
-        let _ = done.send(
-            history
-                .shutdown_until(Instant::now() + Duration::from_secs(2))
-                .unwrap_err()
-                .kind(),
-        );
-    });
-    let result = completed.recv_timeout(Duration::from_secs(1));
-    drop(block);
-    assert_eq!(result.unwrap(), io::ErrorKind::TimedOut);
-}
-
-#[test]
-fn shutdown_does_not_wait_forever_for_history_storage() {
-    let (block, wait) = mpsc::channel::<()>();
-    let (done, completed) = mpsc::channel();
-    thread::spawn(move || {
-        let (wake, _rx) = tokio::sync::mpsc::channel(1);
-        drop(History {
-            root: PathBuf::new(),
-            restore: VecDeque::new(),
-            cursor: None,
-            zoom: None,
-            writes: Arc::default(),
-            wake: Some(wake),
-            finished: wait,
-        });
-        let _ = done.send(());
-    });
-    let result = completed.recv_timeout(std::time::Duration::from_secs(1));
-    drop(block);
-    assert!(result.is_ok());
 }
 
 #[cfg(windows)]

@@ -5,12 +5,14 @@ mod animation;
 mod stream;
 mod video;
 
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use retroflux_library::Media;
 use retroflux_theme::Element;
+use rxrust::prelude::{Observable, ObservableFactory, Observer, Shared, SharedSubjectMutRef};
 
 use super::Wake;
 use super::assets::Raster;
@@ -25,7 +27,7 @@ struct Picture {
     pixels: Arc<[u8]>,
 }
 
-#[derive(PartialEq, Clone)]
+#[derive(PartialEq)]
 enum Source {
     Animation {
         path: PathBuf,
@@ -39,7 +41,7 @@ enum Source {
     },
 }
 
-#[derive(PartialEq, Clone)]
+#[derive(PartialEq)]
 struct Spec {
     source: Source,
     raster: Raster,
@@ -55,22 +57,61 @@ pub(super) struct Playback {
     animations: [Lane; 2],
     // Coalesce independent decoder clocks into at most one presentation per
     // display interval. Input, newly loaded assets and first frames bypass it.
-    pub cadence: Cadence,
+    cadence: Cadence,
     not_before: Option<Instant>,
     pub fade_end: Option<Instant>,
-    pub videos: bool,
+    videos: bool,
     pub animated: bool,
 }
 
-#[derive(Default)]
 struct Lane {
     worker: Option<Worker>,
     track: Option<Track>,
-    used: bool,
+    visible: Option<Preview>,
+    demand: SharedSubjectMutRef<'static, Lane, Infallible>,
+}
+
+struct Preview {
+    spec: Arc<Spec>,
+    delay: Duration,
+    now: Instant,
+}
+
+impl Default for Lane {
+    fn default() -> Self {
+        // Each lane owns its subscription. Time belongs to the first binding,
+        // not its identity: unrelated redraws must not postpone a preview.
+        let demand: SharedSubjectMutRef<'static, Lane, Infallible> = Shared::subject_mut_ref();
+        demand
+            .clone()
+            .distinct_until_key_changed(|lane| {
+                lane.visible.as_ref().map(|p| (p.spec.clone(), p.delay))
+            })
+            .subscribe(|lane| {
+                // Replacing the track drops both channels of the old session.
+                lane.track = lane
+                    .visible
+                    .as_ref()
+                    .map(|p| Track::new(p.spec.clone(), p.now + p.delay));
+            });
+        Self {
+            worker: None,
+            track: None,
+            visible: None,
+            demand,
+        }
+    }
+}
+
+impl Lane {
+    fn bind(&mut self, preview: Option<Preview>) {
+        self.visible = preview;
+        self.demand.clone().next(self);
+    }
 }
 
 struct Track {
-    spec: Spec,
+    spec: Arc<Spec>,
     session: Option<Session>,
     start: Option<Instant>,
     due: Option<Instant>,
@@ -94,11 +135,11 @@ impl Playback {
         }
     }
 
-    pub fn begin(&mut self) {
+    pub fn begin(&mut self, cadence: Cadence, videos: bool, animated: bool) {
+        self.cadence = cadence;
+        self.videos = videos;
+        self.animated = animated;
         self.fade_end = None;
-        for lane in self.lanes() {
-            lane.used = false;
-        }
     }
 
     fn lanes(&mut self) -> impl Iterator<Item = &mut Lane> {
@@ -106,15 +147,29 @@ impl Playback {
     }
 
     pub fn finish(&mut self) {
-        for lane in self.lanes().filter(|lane| !lane.used) {
-            lane.track = None;
+        let wake = self.wake.clone();
+        for lane in self.lanes() {
+            // Only an accepted frame can start a decoder. A retained frame
+            // during scene compilation carries pixels but no live bindings.
+            let Some(preview) = lane.visible.take() else {
+                lane.bind(None);
+                continue;
+            };
+            if let Some(track) = &mut lane.track
+                && track.session.is_none()
+                && track.due.is_some_and(|due| preview.now >= due)
+            {
+                track.open(&mut lane.worker, preview.now, &wake);
+            }
         }
     }
 
     pub fn stop(&mut self) {
         self.not_before = None;
-        self.begin();
-        self.finish();
+        self.fade_end = None;
+        for lane in self.lanes() {
+            lane.bind(None);
+        }
     }
 
     // First-frame work is asynchronous like asset discovery. Once started,
@@ -169,7 +224,11 @@ impl Playback {
             let Some(path) = e.path("path") else {
                 return Display::Blank;
             };
-            let Some(lane) = self.animations.iter_mut().find(|lane| !lane.used) else {
+            let Some(lane) = self
+                .animations
+                .iter_mut()
+                .find(|lane| lane.visible.is_none())
+            else {
                 return Display::Blank;
             };
             (
@@ -182,7 +241,7 @@ impl Playback {
                 Duration::ZERO,
             )
         } else {
-            if self.video.used || !self.videos {
+            if self.video.visible.is_some() || !self.videos {
                 return Display::Still;
             }
             let file = e.path("path").map(PathBuf::from);
@@ -215,14 +274,12 @@ impl Playback {
             raster,
             iterations: e.uint("iterationCount").unwrap_or(0).min(10),
         };
-        lane.used = true;
-        if lane.track.as_ref().is_none_or(|t| t.spec != spec) {
-            lane.track = Some(Track::new(spec, now + delay));
-        }
-        let track = lane.track.as_mut().unwrap();
-        if track.session.is_none() && track.due.is_some_and(|due| now >= due) {
-            track.open(&mut lane.worker, now, &self.wake);
-        }
+        lane.bind(Some(Preview {
+            spec: Arc::new(spec),
+            delay,
+            now,
+        }));
+        let track = lane.track.as_ref().unwrap();
         let Some(picture) = &track.picture else {
             return if track.ended && e.string("onIterationsDone") != Some("image") {
                 Display::Blank
@@ -274,7 +331,7 @@ impl Track {
         })
     }
 
-    fn new(spec: Spec, due: Instant) -> Self {
+    fn new(spec: Arc<Spec>, due: Instant) -> Self {
         Self {
             spec,
             due: Some(due),

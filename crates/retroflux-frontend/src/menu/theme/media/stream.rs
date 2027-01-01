@@ -2,6 +2,7 @@
 //! dropping the old pair cancels future work and stale replies by construction.
 use super::{Picture, Source, Spec, animation::Animation, video::Video};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ pub(super) struct Session {
 pub(super) struct Worker(SyncSender<Job>);
 
 struct Job {
-    spec: Spec,
+    spec: Arc<Spec>,
     times: Receiver<Duration>,
     output: SyncSender<Frame>,
 }
@@ -52,7 +53,7 @@ impl Worker {
         Some(Self(tx))
     }
 
-    pub fn open(&self, spec: Spec) -> Result<Session, TrySendError<()>> {
+    pub fn open(&self, spec: Arc<Spec>) -> Result<Session, TrySendError<()>> {
         let (request, times) = mpsc::sync_channel(1);
         let (output, frames) = mpsc::sync_channel(1);
         self.0
@@ -177,6 +178,7 @@ fn full_worker_backs_off_until_it_accepts_a_new_selection() {
         raster: Raster::new([1, 1], u32::MAX, false),
         iterations: 1,
     };
+    let spec = Arc::new(spec);
     let _busy = worker.open(spec.clone()).unwrap();
     let mut player = Playback::default();
     player.video.worker = Some(worker);
@@ -191,4 +193,57 @@ fn full_worker_backs_off_until_it_accepts_a_new_selection() {
     assert!(!player.update(due));
     assert!(player.pending());
     assert_eq!(player.deadline(), Some(due + Duration::from_millis(4)));
+}
+
+#[test]
+fn rapid_selections_disconnect_stale_jobs_and_only_commit_eligible_layers() {
+    use super::{Display, Page, Playback, Raster, tests::layer};
+    use std::time::Instant;
+
+    let dir = tempfile::tempdir().unwrap();
+    let preview = |name| {
+        layer(
+            dir.path(),
+            &format!(r#"<video name="preview"><path>./{name}.mp4</path></video>"#),
+        )
+    };
+    let (a, b) = (preview("a"), preview("b"));
+    let mut player = Playback::default();
+    let (sender, jobs) = mpsc::sync_channel(1);
+    player.video.worker = Some(Worker(sender));
+    let now = Instant::now();
+    let page = Page::Demo(None, &Default::default());
+    let raster = Raster::new([32, 32], u32::MAX, false);
+    let paint = |player: &mut Playback, element, enabled| {
+        player.begin(player.cadence, enabled, true);
+        assert!(matches!(
+            player.display(element, &page, 0, raster, now),
+            Display::Still
+        ));
+    };
+    // Rejecting an unusable primary must not even queue the preview.
+    paint(&mut player, &a, true);
+    player.stop();
+    assert!(jobs.try_recv().is_err());
+    for (current, next) in [(&a, &b), (&b, &a)] {
+        paint(&mut player, current, true);
+        player.finish();
+        let stale = jobs.try_recv().unwrap();
+        paint(&mut player, current, true);
+        player.finish();
+        assert!(jobs.try_recv().is_err());
+        paint(&mut player, next, true);
+        player.finish();
+        assert!(stale.output.try_send(Frame::End).is_err());
+        assert_eq!(
+            stale.times.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        );
+        let active = jobs.try_recv().unwrap();
+        paint(&mut player, next, false);
+        player.finish();
+        assert!(active.output.try_send(Frame::End).is_err());
+        assert!(!player.pending());
+        assert_eq!(player.deadline(), None);
+    }
 }

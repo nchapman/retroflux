@@ -13,7 +13,9 @@ use crate::setup::{Installation, Outcome, Setup};
 use retroflux_input::{Button, Pad};
 use retroflux_ui::{Frame, Navigation, Press, Ui, Viewport};
 
-use crate::menu::{Menu, Message, MetadataScope, Movement};
+use crate::menu::{
+    Action as ViewAction, Damage, Menu, Message, MetadataScope, Movement, Surface as Layer,
+};
 use crate::pause::Key;
 use crate::repeat::Held;
 use crate::ui;
@@ -112,7 +114,6 @@ pub struct Application<B> {
     size: (u32, u32),
     ui_scale: UiScale,
     frame: Option<Frame<Message>>,
-    repaint: bool,
     press: Option<(Press<Message>, f32, f32)>,
     held: Option<Held<Button>>,
     wait_release: bool,
@@ -133,7 +134,6 @@ impl<B: Backend> Application<B> {
             size: (0, 0),
             ui_scale: UiScale::default(),
             frame: None,
-            repaint: false,
             press: None,
             held: None,
             wait_release: false,
@@ -152,6 +152,7 @@ impl<B: Backend> Application<B> {
         if let Some(opened) = opened {
             app.open_library(opened);
         }
+        app.sync_surface();
         app
     }
 
@@ -198,7 +199,6 @@ impl<B: Backend> Application<B> {
     pub fn start(&mut self, result: Result<B, String>) {
         match result {
             Ok(game) => {
-                self.menu.present(false);
                 self.game = Some(game);
                 self.wait_release = true;
                 self.held = None;
@@ -209,13 +209,13 @@ impl<B: Backend> Application<B> {
                 self.menu.failed(error);
             }
         }
-        self.invalidate();
+        self.sync_surface();
     }
 
     /// Call after disconnecting pending host requests, even on an event-loop error.
     /// Keep the first error primary without silently losing a save failure.
     pub fn shutdown(&mut self, result: AppResult<()>) -> AppResult<()> {
-        let result: AppResult<()> = match (result, self.close()) {
+        let result: AppResult<()> = match (result, self.finish_backend()) {
             (Err(host), Err(game)) => Err(format!("{host}; closing game: {game}").into()),
             (Ok(()), Err(game)) => Err(game.into()),
             (result, Ok(())) => result,
@@ -228,11 +228,16 @@ impl<B: Backend> Application<B> {
     }
 
     pub fn close(&mut self) -> Result<(), String> {
+        let result = self.finish_backend();
+        self.sync_surface();
+        result
+    }
+
+    fn finish_backend(&mut self) -> Result<(), String> {
         // Count wall time through the return request, not backend teardown.
         // Like ES-DE 0b2897d FileData::setPlayMetadata, consume the start once.
         let end = Instant::now();
         let session = std::mem::take(&mut self.session);
-        self.invalidate();
         self.system = None;
         if let Some(game) = self.game.take() {
             game.finish()?;
@@ -246,7 +251,7 @@ impl<B: Backend> Application<B> {
     pub fn finished(&mut self, presenter: Option<&mut impl Presentation>) {
         let game = self.launched.take();
         let needs_consent = self.game.as_ref().is_some_and(Backend::needs_consent);
-        if let Err(error) = self.close() {
+        if let Err(error) = self.finish_backend() {
             match game {
                 Some(game) if needs_consent => self.menu.offer_saves(game),
                 _ => self.menu.failed(error),
@@ -255,7 +260,7 @@ impl<B: Backend> Application<B> {
         if let Some(presenter) = presenter {
             presenter.clear_frame();
         }
-        self.invalidate();
+        self.sync_surface();
     }
 
     /// Update the UI animation clock for the current display. Pass None if the
@@ -282,7 +287,7 @@ impl<B: Backend> Application<B> {
         if self.ui_scale.fixed_base != base {
             self.ui_scale.fixed_base = base;
             self.cancel_pointer();
-            self.invalidate();
+            self.menu.transition_view(ViewAction::Geometry);
         }
     }
 
@@ -293,7 +298,7 @@ impl<B: Backend> Application<B> {
         if self.ui_scale.density_dpi != dpi {
             self.ui_scale.density_dpi = dpi;
             self.cancel_pointer();
-            self.invalidate();
+            self.menu.transition_view(ViewAction::Geometry);
         }
     }
 
@@ -313,11 +318,7 @@ impl<B: Backend> Application<B> {
     /// Drop menu media work and release its audio device while hidden.
     /// On return, rebuild even if no user input has arrived.
     pub fn set_menu_active(&mut self, active: bool) -> bool {
-        if self.menu.set_active(active) && active {
-            self.invalidate();
-            return true;
-        }
-        false
+        self.menu.set_active(active) && active
     }
 
     pub fn reset_input(&mut self) {
@@ -333,7 +334,7 @@ impl<B: Backend> Application<B> {
     }
 
     pub fn reset_graphics(&mut self) {
-        self.invalidate();
+        self.menu.transition_view(ViewAction::Geometry);
         if let Some(screen) = self.game().and_then(Backend::screen) {
             screen.reset_graphics();
         }
@@ -342,32 +343,32 @@ impl<B: Backend> Application<B> {
     /// Authorize lookups for the selected game and adjacent rows only.
     /// Embedded previews and headless tools stay local by default.
     pub fn enable_automatic_metadata(&mut self) {
-        self.menu.metadata_scope = MetadataScope::Nearby;
+        self.menu
+            .transition_view(ViewAction::Authorize(MetadataScope::Nearby));
     }
 
     /// Authorize lookups for visible games and a background pass over the
     /// library. This can send system IDs and filename stems to Retroflux DB.
     pub fn enable_library_metadata(&mut self) {
-        self.menu.metadata_scope = MetadataScope::Library;
+        self.menu
+            .transition_view(ViewAction::Authorize(MetadataScope::Library));
     }
 
-    fn library_visible(&self) -> bool {
-        !self.setup_visible() && !self.playing() && matches!(self.session, LibrarySession::Idle)
+    // Derive coverage at session/setup boundaries, never from the fact that
+    // a host requested a frame (the launch portal also paints the library).
+    fn sync_surface(&mut self) {
+        let surface = if self.playing() || !matches!(self.session, LibrarySession::Idle) {
+            Layer::Game
+        } else if self.setup_visible() {
+            Layer::Setup
+        } else {
+            Layer::Library
+        };
+        self.menu.transition_view(ViewAction::Surface(surface));
     }
 
     pub fn update(&mut self) -> bool {
-        if self.playing() {
-            return false;
-        }
-        let (changed, structural) = self.menu.poll_updates();
-        if structural {
-            self.invalidate();
-        } else if changed {
-            // Keep the visible hit targets live until the host draws again.
-            self.repaint = true;
-        }
-        self.menu.present(self.library_visible());
-        changed
+        !self.playing() && self.menu.update()
     }
 
     pub fn deadline(&mut self) -> Option<Instant> {
@@ -408,29 +409,31 @@ impl<B: Backend> Application<B> {
             .min()
     }
 
-    fn invalidate(&mut self) {
-        self.frame = None;
-        self.menu.visible_rows.clear();
-        self.press = None;
+    fn discard_stale_targets(&mut self) {
+        if self.menu.damage() == Damage::Targets {
+            self.frame = None;
+            self.press = None;
+        }
     }
 
     fn layout(&mut self) {
-        if self.repaint || self.frame.is_none() {
-            self.repaint = false;
-            let visible = self.library_visible();
-            let zoom = self.ui_scale.zoom(self.size, self.menu.layout_percent());
-            self.frame =
-                Viewport::new(self.size.0, self.size.1, 480.0, zoom).map(
-                    |viewport| match &mut self.setup {
-                        Some(setup) if setup.visible() => {
-                            let clock = chrono::Local::now().format("%H:%M").to_string();
-                            let header = ui::status(self.menu.power.battery, &clock);
-                            setup.layout(&mut self.ui, viewport, self.menu.accent(), header)
-                        }
-                        _ => self.menu.layout_for(&mut self.ui, viewport, visible),
-                    },
-                );
+        self.discard_stale_targets();
+        if self.menu.damage() == Damage::None && self.frame.is_some() {
+            return;
         }
+        let zoom = self.ui_scale.zoom(self.size, self.menu.layout_percent());
+        self.frame = Viewport::new(self.size.0, self.size.1, 480.0, zoom).map(|viewport| {
+            match &mut self.setup {
+                Some(setup) if setup.visible() => {
+                    let clock = chrono::Local::now().format("%H:%M").to_string();
+                    let header = ui::status(self.menu.power.battery, &clock);
+                    let frame = setup.layout(&mut self.ui, viewport, self.menu.accent(), header);
+                    self.menu.transition_view(ViewAction::LaidOut);
+                    frame
+                }
+                _ => self.menu.layout_current(&mut self.ui, viewport),
+            }
+        });
     }
 
     /// Seed the compositor before lending the window to the session thread.
@@ -448,7 +451,7 @@ impl<B: Backend> Application<B> {
         }
         if self.size != size {
             self.size = size;
-            self.invalidate();
+            self.menu.transition_view(ViewAction::Geometry);
         }
         self.layout();
         if let Some(frame) = &self.frame {
@@ -464,8 +467,9 @@ impl<B: Backend> Application<B> {
     ) -> AppResult<Draw> {
         if size != self.size {
             self.size = size;
-            self.invalidate();
+            self.menu.transition_view(ViewAction::Geometry);
         }
+        self.discard_stale_targets();
         if let Some(game) = self.game.as_mut() {
             let Some(screen) = game.screen() else {
                 return Ok(Draw::default());
@@ -488,7 +492,7 @@ impl<B: Backend> Application<B> {
                     let zoom = self.ui_scale.zoom(size, self.menu.layout_percent());
                     let viewport = Viewport::new(size.0, size.1, 480., zoom)
                         .expect("nonempty portal viewport");
-                    self.menu.layout_for(&mut self.ui, viewport, false)
+                    self.menu.layout_current(&mut self.ui, viewport)
                 });
                 (&mut self.ui, &*frame)
             })?;
@@ -543,31 +547,31 @@ impl<B: Backend> Application<B> {
 
     fn navigate(&mut self, movement: Movement, repeat: bool) -> Option<Request> {
         self.layout();
-        let moved = match &mut self.setup {
-            Some(setup) if setup.visible() => setup.navigate(movement, repeat),
-            _ => self.menu.navigate(movement, repeat),
-        };
-        if moved {
-            self.invalidate();
+        match &mut self.setup {
+            Some(setup) if setup.visible() => {
+                if setup.navigate(movement, repeat) {
+                    self.menu.transition_view(ViewAction::Input);
+                }
+            }
+            _ => {
+                self.menu.navigate(movement, repeat);
+            }
         }
         None
     }
 
     /// Finish a setup step, whichever input or host answer caused it.
     fn set_up(&mut self, step: impl FnOnce(&mut Setup) -> Outcome) -> Option<Request> {
-        let outcome = step(self.setup.as_mut()?);
-        if self.setup_visible() {
-            self.menu.present(false);
-        }
-        self.invalidate();
-        match outcome {
+        let request = match step(self.setup.as_mut()?) {
             Outcome::None | Outcome::Close => None,
             Outcome::Request(request) => Some(request),
             Outcome::Open(opened) => {
                 self.open_library(*opened);
                 None
             }
-        }
+        };
+        self.sync_surface();
+        request
     }
 
     pub fn input(&mut self, event: Event) -> Option<Request> {
@@ -605,6 +609,7 @@ impl<B: Backend> Application<B> {
                 Message::Zoom(self.menu.percent().saturating_add_signed(step.into()))
             }
             Event::Pointer { down, x, y } => {
+                self.discard_stale_targets();
                 let frame = self.frame.as_ref()?;
                 if down {
                     self.press = frame.press(x, y).map(|press| (press, x, y));
@@ -616,8 +621,8 @@ impl<B: Backend> Application<B> {
                 // Separate drags from taps even within a tall row (RetroArch
                 // 69a4f0e menu_driver.c:6237-6312), using Pause's pixel threshold.
                 if dx.max(dy) >= 40. {
-                    if !setup && dy > dx && self.menu.swipe(start_y > y) {
-                        self.invalidate();
+                    if !setup && dy > dx {
+                        self.menu.swipe(start_y > y);
                     }
                     return None;
                 }
@@ -656,13 +661,12 @@ impl<B: Backend> Application<B> {
                 _ => None,
             };
         }
-        self.invalidate();
         let game = self.menu.apply(message);
         if message == Message::LibraryFolder
             && let Some(setup) = &mut self.setup
         {
             setup.show();
-            self.menu.present(false);
+            self.sync_surface();
         }
         let game = game?;
         self.system = Some(game.system.name.clone());

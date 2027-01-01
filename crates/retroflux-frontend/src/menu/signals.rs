@@ -1,90 +1,213 @@
-//! Two synchronous publication points: focus before painting, viewport after
-//! layout. Observers borrow the owner for this turn only. They may submit work
-//! but never publish recursively; completions come back through Browser::poll.
-//! Shared keeps the menu movable. No timed operators or runtime entry here.
-use super::{Listing, Menu, MetadataScope, Overlay};
+//! One synchronous graph per library. A transition first reduces the owner's
+//! state, then lends it to independent effect subscribers. No subscriber
+//! captures the owner or posts back into this graph. Worker replies enter on
+//! a later turn, through the normal host wake path.
+use super::{Listing, Menu, MetadataScope, Overlay, Update, metadata_visible};
 use rxrust::prelude::{Observable, ObservableFactory, Observer, Shared, SharedSubjectMutRef};
 use std::convert::Infallible;
+use std::sync::Arc;
 
-type Source = SharedSubjectMutRef<'static, Menu, Infallible>;
-
-pub(super) struct Signals {
-    focus: Source,
-    viewport: Source,
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Surface {
+    #[default]
+    Library,
+    Setup,
+    Game,
 }
 
-// Offsets alone don't identify the selected game. A replacement can change
-// every row, and a fill can resolve a placeholder without moving focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Damage {
+    #[default]
+    None,
+    // Keep the visible hit targets alive, including a held pointer.
+    Paint,
+    // Existing messages can refer to another game or geometry now.
+    Targets,
+}
+
+pub(crate) enum Action {
+    Activity(bool),
+    Surface(Surface),
+    Authorize(MetadataScope),
+    Input,
+    Geometry,
+    Theme,
+    Poll {
+        browser: Option<Update>,
+        visual: bool,
+    },
+    LaidOut,
+}
+
+#[derive(Default)]
+pub(super) struct Lifecycle {
+    pub(super) surface: Surface,
+    pub(super) suspended: bool,
+    pub(super) scope: MetadataScope,
+}
+
+impl Lifecycle {
+    fn visible(&self) -> bool {
+        !self.suspended && self.surface == Surface::Library
+    }
+}
+
+pub(super) struct Presentation {
+    source: SharedSubjectMutRef<'static, Menu, Infallible>,
+    pub(super) lifecycle: Lifecycle,
+    pending: Damage,
+    rows_version: u64,
+    // Immutable committed viewport. Animated paints normally reuse the same
+    // allocation, and polling never clones the layout scratch buffer.
+    rows: Arc<[usize]>,
+    theme_version: u64,
+}
+
+// Even at the same offset a fill can resolve a placeholder, or a replacement
+// can change every game. Queued can advance without a visible repaint.
 #[derive(PartialEq)]
 struct Selection {
     version: u64,
     depth: usize,
     index: usize,
-    // Opening a writable catalog can advance Queued to Reading without paint.
     queued: bool,
 }
 
 impl Menu {
+    pub(crate) fn damage(&self) -> Damage {
+        self.presentation.pending
+    }
+
+    pub(crate) fn transition_view(&mut self, action: Action) -> Damage {
+        use Damage::{None as Clean, Paint, Targets};
+        let damage = match action {
+            Action::Activity(active) => {
+                if self.presentation.lifecycle.suspended != active {
+                    return Clean;
+                }
+                self.presentation.lifecycle.suspended = !active;
+                Targets
+            }
+            Action::Surface(surface) => {
+                self.presentation.lifecycle.surface = surface;
+                Targets
+            }
+            Action::Authorize(scope) => {
+                self.presentation.lifecycle.scope = scope;
+                Clean
+            }
+            Action::Theme => {
+                self.presentation.theme_version = self.presentation.theme_version.wrapping_add(1);
+                Targets
+            }
+            Action::Input | Action::Geometry => Targets,
+            Action::Poll { browser, visual } => {
+                let change = match browser {
+                    Some(Update::Listing) => {
+                        self.validate_actions();
+                        Targets
+                    }
+                    Some(Update::Rows | Update::Notice) => Paint,
+                    Some(Update::Artwork) if self.artwork_visible() => Paint,
+                    Some(Update::Metadata)
+                        if self.presentation.lifecycle.visible()
+                            && self.browser.as_ref().is_some_and(|b| {
+                                metadata_visible(b, &self.visible_rows, b.metadata_changes())
+                            }) =>
+                    {
+                        Paint
+                    }
+                    _ => Clean,
+                };
+                if matches!(
+                    browser,
+                    Some(Update::Listing | Update::Rows | Update::Metadata)
+                ) && change != Clean
+                {
+                    self.presentation.rows_version = self.presentation.rows_version.wrapping_add(1);
+                }
+                if visual { change.max(Paint) } else { change }
+            }
+            Action::LaidOut => {
+                self.presentation.pending = Clean;
+                if self.presentation.rows.as_ref() != self.visible_rows {
+                    self.presentation.rows = Arc::from(self.visible_rows.as_slice());
+                }
+                Clean
+            }
+        };
+        if damage == Targets {
+            self.visible_rows.clear();
+            if !self.presentation.rows.is_empty() {
+                self.presentation.rows = Arc::default();
+            }
+        }
+        self.presentation.pending = self.presentation.pending.max(damage);
+        self.presentation.source.clone().next(self);
+        damage
+    }
+
     fn selection(&self) -> Option<Selection> {
         let b = self.browser.as_ref()?;
         Some(Selection {
-            version: self.rows_version,
+            version: self.presentation.rows_version,
             depth: b.depth(),
             index: b.index(),
             queued: matches!(b.listing(), Listing::Queued),
         })
     }
 
-    pub(super) fn publish_focus(&mut self) {
-        self.signals.focus.clone().next(self);
-    }
-
-    pub(super) fn publish_viewport(&mut self) {
-        self.signals.viewport.clone().next(self);
+    fn artwork_visible(&self) -> bool {
+        self.presentation.lifecycle.visible()
+            && self.theme.is_none()
+            && matches!(self.overlay(), Overlay::None | Overlay::Actions)
+            && !self.starting()
     }
 
     fn metadata_visible(&self) -> bool {
-        !self.obscured && !self.suspended && self.overlay() == Overlay::None
+        self.presentation.lifecycle.visible() && self.overlay() == Overlay::None
     }
 
-    fn metadata_rows(&self) -> &[usize] {
-        if self.metadata_scope == MetadataScope::Library && self.metadata_visible() {
-            &self.visible_rows
-        } else {
-            &[]
-        }
+    fn metadata_rows(&self) -> Option<&Arc<[usize]>> {
+        (self.presentation.lifecycle.scope == MetadataScope::Library && self.metadata_visible())
+            .then_some(&self.presentation.rows)
     }
 
     fn publish_metadata(&mut self) {
         let visible = self.metadata_visible();
+        let scope = self.presentation.lifecycle.scope;
+        let rows = self.metadata_rows().cloned();
+        let rows = rows.as_deref().unwrap_or_default();
         // Never send fixture filenames to a provider, even in background jobs.
         #[cfg(test)]
         {
-            self.last_metadata =
-                Some((self.metadata_scope, visible, self.metadata_rows().to_vec()));
+            self.last_metadata = Some((scope, visible, rows.to_vec()));
         }
         #[cfg(not(test))]
         {
             let browser = self.browser.as_mut().unwrap();
-            match self.metadata_scope {
+            match scope {
                 MetadataScope::Nearby => browser.request_nearby_metadata(visible),
-                MetadataScope::Library => browser.request_library_metadata(
-                    visible,
-                    if visible { &self.visible_rows } else { &[] },
-                ),
+                MetadataScope::Library => browser.request_library_metadata(visible, rows),
                 MetadataScope::Local => unreachable!(),
             }
         }
     }
 }
 
-impl Default for Signals {
+impl Default for Presentation {
     fn default() -> Self {
-        // The subjects own their subscriptions for exactly one library session.
-        // No observer captures the menu, the source, or a host wake handle.
-        let focus: Source = Shared::subject_mut_ref();
-        let viewport: Source = Shared::subject_mut_ref();
-        focus
+        let source: SharedSubjectMutRef<'static, Menu, Infallible> = Shared::subject_mut_ref();
+        source
+            .clone()
+            .distinct_until_key_changed(|m| m.presentation.lifecycle.suspended)
+            .filter(|m| m.presentation.lifecycle.suspended)
+            .subscribe(|m| {
+                if let Some(browser) = &m.browser {
+                    browser.flush_navigation();
+                }
+            });
+        source
             .clone()
             .distinct_until_key_changed(|m| m.selection().filter(|_| m.artwork_visible()))
             .subscribe(|m| {
@@ -93,39 +216,61 @@ impl Default for Signals {
                     browser.artwork(show);
                 }
             });
-        focus
+        source
             .clone()
             .filter(|m| m.theme.is_some())
-            .distinct_until_key_changed(|m| (m.suspended, m.obscured, m.picker.is_some()))
+            .distinct_until_key_changed(|m| {
+                (
+                    m.presentation.theme_version,
+                    m.presentation.lifecycle.visible(),
+                    m.picker.is_some(),
+                )
+            })
             .subscribe(|m| {
                 let theme = m.theme.as_mut().unwrap();
-                theme.suspended = m.suspended || m.obscured;
+                theme.suspended = !m.presentation.lifecycle.visible();
                 if theme.suspended {
                     theme.stop();
                 } else if m.picker.is_some() {
                     theme.hide();
                 }
             });
-        viewport
+        source
+            .clone()
+            .distinct_until_key_changed(|m| {
+                (m.presentation.lifecycle.visible()
+                    && m.browser
+                        .as_ref()
+                        .is_some_and(|b| matches!(b.listing(), Listing::Window(_))))
+                .then(|| (m.selection(), m.presentation.rows.clone()))
+            })
+            .filter(|m| m.presentation.lifecycle.visible() && m.browser.is_some())
+            .subscribe(|m| {
+                m.browser
+                    .as_mut()
+                    .unwrap()
+                    .request_rows(&m.presentation.rows)
+            });
+        source
             .clone()
             .filter(|m| {
-                m.browser
-                    .as_ref()
-                    .is_some_and(|b| matches!(b.listing(), Listing::Window(_)))
+                m.presentation.lifecycle.scope != MetadataScope::Local && m.browser.is_some()
             })
-            .distinct_until_key_changed(|m| (m.selection(), m.visible_rows.clone()))
-            .subscribe(|m| m.browser.as_mut().unwrap().request_rows(&m.visible_rows));
-        viewport
-            .clone()
-            .filter(|m| m.metadata_scope != MetadataScope::Local && m.browser.is_some())
             .distinct_until_key_changed(|m| {
                 (
-                    m.metadata_scope,
+                    m.presentation.lifecycle.scope,
                     m.selection().filter(|_| m.metadata_visible()),
-                    m.metadata_rows().to_vec(),
+                    m.metadata_rows().cloned(),
                 )
             })
             .subscribe(Menu::publish_metadata);
-        Self { focus, viewport }
+        Self {
+            source,
+            lifecycle: Lifecycle::default(),
+            pending: Damage::Targets,
+            rows_version: 0,
+            rows: Arc::default(),
+            theme_version: 0,
+        }
     }
 }

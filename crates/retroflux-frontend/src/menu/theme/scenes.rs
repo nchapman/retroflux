@@ -125,7 +125,7 @@ pub(super) struct Scenes {
     repaint: bool,
     requests: mpsc::SyncSender<Batch>,
     replies: mpsc::Receiver<Replies>,
-    pub pending: bool,
+    pub in_flight: bool,
     failed: bool,
 }
 
@@ -219,7 +219,7 @@ impl Scenes {
             repaint: false,
             requests,
             replies,
-            pending: false,
+            in_flight: false,
             failed: false,
         })
     }
@@ -233,13 +233,13 @@ impl Scenes {
             self.cache.retain(|(key, scene)| {
                 key.systems || scene.as_ref().is_some_and(|s| !s.media_fallback)
             });
-            self.stale_probe = self.pending;
+            self.stale_probe = self.in_flight;
         }
     }
 
     pub fn update(&mut self) -> bool {
-        let repaint = std::mem::take(&mut self.repaint);
-        if !self.pending {
+        let repaint = std::mem::take(&mut self.repaint) && self.requested != 0;
+        if !self.in_flight {
             return repaint;
         }
         match self.replies.try_recv() {
@@ -269,11 +269,23 @@ impl Scenes {
             Err(mpsc::TryRecvError::Empty) => return repaint,
             Err(mpsc::TryRecvError::Disconnected) => self.failed = true,
         }
-        self.pending = false;
+        self.in_flight = false;
         if self.stale_probe {
             self.retry_media();
         }
-        true
+        self.requested != 0
+    }
+
+    // A detached batch may still populate the cache. Only a viewport that
+    // asked for scenes needs to poll it or repaint on its completion.
+    pub fn pending(&self) -> bool {
+        self.in_flight && self.requested != 0
+    }
+
+    pub fn clear_viewport(&mut self) {
+        self.wanted.clear();
+        self.requested = 0;
+        self.active_fallback = false;
     }
 
     pub fn begin(&mut self, aspect: f32, revision: u64) {
@@ -282,8 +294,7 @@ impl Scenes {
             self.aspect = aspect;
             self.cache.clear();
         }
-        self.wanted.clear();
-        self.requested = 0;
+        self.clear_viewport();
     }
 
     pub fn get(&mut self, key: &Key) -> Option<Arc<Scene>> {
@@ -299,7 +310,7 @@ impl Scenes {
             self.cache.push_front(entry);
             scene
         } else {
-            if !self.pending
+            if !self.in_flight
                 && !self.failed
                 && self.wanted.len() < CAPACITY
                 && !self.wanted.contains(key)
@@ -312,7 +323,7 @@ impl Scenes {
 
     pub fn submit(&mut self, page: &Page<'_>, active: &Key, scene: Option<&Scene>) {
         self.active_fallback = !page.systems() && scene.is_some_and(|s| s.media_fallback);
-        if self.failed || self.pending {
+        if self.failed || self.in_flight {
             return;
         }
         // Never crawl neighbouring systems just to draw their carousel tiles.
@@ -327,7 +338,7 @@ impl Scenes {
             self.wanted.push(active.clone());
         }
         if !self.wanted.is_empty() {
-            self.pending = self
+            self.in_flight = self
                 .requests
                 .try_send(Batch {
                     aspect: self.aspect,
@@ -336,7 +347,7 @@ impl Scenes {
                     revision: self.revision,
                 })
                 .is_ok();
-            self.failed = !self.pending;
+            self.failed = !self.in_flight;
         }
     }
 }

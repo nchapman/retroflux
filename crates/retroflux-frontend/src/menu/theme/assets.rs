@@ -2,6 +2,7 @@
 mod effects;
 pub(super) use effects::Raster;
 use std::collections::{HashSet, VecDeque};
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak, mpsc};
 use std::thread;
@@ -9,6 +10,7 @@ use std::thread;
 use resvg::{tiny_skia, usvg};
 use retroflux_browser::raster;
 use retroflux_library::Media;
+use rxrust::prelude::{Observable, ObservableFactory, Observer, Shared, SharedSubjectMutRef};
 
 const MAX_PATH_BYTES: usize = 4096;
 // Cached artwork survives driver switches, so even a Vulkan-first handheld
@@ -103,8 +105,39 @@ struct Overflow {
     last_frame: u64,
 }
 
+struct Demand(SharedSubjectMutRef<'static, Assets, Infallible>);
+
+impl Default for Demand {
+    fn default() -> Self {
+        let supply: SharedSubjectMutRef<'static, Assets, Infallible> = Shared::subject_mut_ref();
+        // Only a new layout can revoke interest. Replies refill the same
+        // viewport without changing the lifetime of other in-flight reads.
+        supply
+            .clone()
+            .distinct_until_key_changed(|a| a.frame)
+            .subscribe(Assets::retire_unseen);
+        // Both layout and replies can expose capacity. A full pipeline sleeps
+        // until a reply; overflow competes for space only when otherwise idle.
+        supply
+            .clone()
+            .filter(|a| a.active.len() < PIPELINE && !a.waiting.is_empty())
+            .subscribe(Assets::dispatch);
+        supply
+            .clone()
+            .filter(|a| a.active.is_empty() && a.waiting.is_empty() && !a.overflow.is_empty())
+            .subscribe(|a| {
+                if let Some(index) = a.retry_index() {
+                    a.waiting.push_back(a.overflow.swap_remove(index).request);
+                    a.dispatch();
+                }
+            });
+        Self(supply)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Assets {
+    demand: Demand,
     wake: super::Wake,
     overflow: Vec<Overflow>,
     cache: Vec<Entry>,
@@ -114,7 +147,7 @@ pub(super) struct Assets {
     focus: Option<PathBuf>,
     deferred: bool,
     // Keep a slot for invalidated requests until their ordered replies arrive.
-    active: VecDeque<Option<(Arc<Request>, bool)>>,
+    active: VecDeque<Option<(Arc<Request>, u64)>>,
     worker: Option<Worker>,
 }
 
@@ -151,9 +184,6 @@ impl Assets {
         self.waiting.clear();
         self.focus = None;
         self.deferred = false;
-        for (_, wanted) in self.active.iter_mut().flatten() {
-            *wanted = false;
-        }
         self.frame += 1;
     }
 
@@ -164,14 +194,16 @@ impl Assets {
     // Like RetroArch 4e43908 gfx_thumbnail_cancel_pending_requests, discard
     // obsolete work before decoding. Keep ordered reply slots, not ownership
     // of the requests. The worker can finish a decode it already started.
-    pub fn end_frame(&mut self) {
+    fn retire_unseen(&mut self) {
         for slot in &mut self.active {
-            if matches!(slot, Some((_, false))) {
+            if matches!(slot, Some((_, seen)) if *seen != self.frame) {
                 *slot = None;
             }
         }
-        self.dispatch();
-        self.retry_overflow();
+    }
+
+    pub fn publish_demand(&mut self) {
+        self.demand.0.clone().next(self);
     }
 
     pub fn get(
@@ -222,13 +254,13 @@ impl Assets {
             entry.last_frame = self.frame;
             return None;
         }
-        if let Some((_, wanted)) = self
+        if let Some((_, seen)) = self
             .active
             .iter_mut()
             .flatten()
             .find(|(r, _)| **r == request)
         {
-            *wanted = true;
+            *seen = self.frame;
         } else if !self.waiting.contains(&request) {
             // Grids and carousels paint the selected card last. Reserve its
             // place even on a very large grid, preserving imageType order.
@@ -251,7 +283,9 @@ impl Assets {
     }
 
     pub fn pending(&self) -> bool {
-        !self.active.is_empty() || !self.waiting.is_empty() || self.retry_index().is_some()
+        self.active.iter().any(Option::is_some)
+            || !self.waiting.is_empty()
+            || self.retry_index().is_some()
     }
 
     // Only after layout do we know which residents can be evicted, regardless
@@ -289,25 +323,12 @@ impl Assets {
                 .as_ref()
                 .is_some_and(|w| w.requests.try_send(Arc::downgrade(&request)).is_ok())
             {
-                self.active.push_back(Some((request, true)));
+                self.active.push_back(Some((request, self.frame)));
             } else {
                 self.worker = None;
                 self.active.clear();
                 self.waiting.clear();
             }
-        }
-    }
-
-    // Layout can free space without any worker in flight. Likewise, the last
-    // reply in a full batch may be our last wake. Start one retry when idle
-    // so multiple images never claim the same space.
-    fn retry_overflow(&mut self) {
-        if self.active.is_empty()
-            && let Some(index) = self.retry_index()
-        {
-            self.waiting
-                .push_back(self.overflow.swap_remove(index).request);
-            self.dispatch();
         }
     }
 
@@ -319,7 +340,7 @@ impl Assets {
             }
             changed |= self.receive();
         }
-        self.retry_overflow();
+        self.publish_demand();
         // Even an entirely negative batch can uncover later artwork. Refill
         // from a fresh layout once drained, but only while we can remember
         // the result (including images that exceed the visible byte budget).
@@ -348,10 +369,7 @@ impl Assets {
             }
         };
         let slot = self.active.pop_front().flatten();
-        self.dispatch();
-        slot.is_some_and(|(request, wanted)| {
-            wanted && self.insert(Arc::unwrap_or_clone(request), asset)
-        })
+        slot.is_some_and(|(request, _)| self.insert(Arc::unwrap_or_clone(request), asset))
     }
 
     fn insert(&mut self, request: Request, asset: Option<Asset>) -> bool {

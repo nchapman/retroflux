@@ -125,7 +125,7 @@ struct Mailbox {
     closed: bool,
     active: bool,
     upgrade: bool,
-    viewport: Option<Vec<Game>>,
+    viewport: Option<(Vec<Game>, Instant)>,
     pending: bool,
     deadline: Option<Instant>,
     changes: Vec<Change>,
@@ -140,6 +140,7 @@ pub struct Service {
     shared: Arc<Mutex<Mailbox>>,
     send: mpsc::SyncSender<Event>,
     paths: Vec<PathBuf>,
+    settle: Duration,
     mode: Mode,
     next_drain: Instant,
 }
@@ -195,7 +196,6 @@ impl Service {
                         base,
                         extensions,
                         mode,
-                        settle,
                         retry,
                     },
                     shared.clone(),
@@ -222,6 +222,7 @@ impl Service {
             shared: mailbox,
             send: sender,
             paths: vec![],
+            settle,
             mode,
             next_drain: Instant::now() + Duration::from_millis(500),
         })
@@ -276,7 +277,9 @@ impl Service {
             return;
         }
         state.pending = !games.is_empty();
-        state.viewport = Some(games);
+        // Startup, disk preflight and publication can hold the coordinator.
+        // Time already spent waiting counts toward this layout’s scroll delay.
+        state.viewport = Some((games, Instant::now() + self.settle));
         self.wake();
     }
 

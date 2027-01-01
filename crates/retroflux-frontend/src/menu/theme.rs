@@ -163,6 +163,15 @@ impl Runtime {
     }
 
     pub fn hide(&mut self) {
+        self.scenes.clear_viewport();
+        self.release_layers();
+    }
+
+    fn release_layers(&mut self) {
+        // Publish an empty viewport. Ordered reply slots can drain later,
+        // without keeping the hidden menu awake or evicting cached pixels.
+        self.assets.begin_frame();
+        self.assets.publish_demand();
         self.playback.stop();
         self.presentation_origin = None;
         self.camera = Default::default();
@@ -187,7 +196,7 @@ impl Runtime {
     }
 
     fn work_pending(&self) -> bool {
-        self.scenes.pending || self.assets.pending()
+        !self.suspended && (self.scenes.pending() || self.assets.pending())
     }
 
     pub fn pending(&self) -> bool {
@@ -207,7 +216,7 @@ impl Runtime {
         if tick {
             self.deadline = None;
         }
-        scenes || assets || media || tick
+        !self.suspended && (scenes || assets || media || tick)
     }
 
     pub fn navigate(
@@ -251,14 +260,13 @@ impl Runtime {
         ui: &mut Ui,
         viewport: Viewport,
     ) -> Option<Frame<Message>> {
-        self.playback.begin();
-        self.playback.videos = !self.suspended && self.options.enabled("Video Previews");
-        self.playback.animated = !self.suspended && self.options.enabled("Animations");
         let frame = self.paint(menu, ui, viewport, Instant::now());
-        self.assets.end_frame();
-        self.playback.finish();
         if self.suspended || frame.is_none() {
-            self.hide();
+            // A stock placeholder may still be waiting for its first scene.
+            self.release_layers();
+        } else {
+            self.assets.publish_demand();
+            self.playback.finish();
         }
         frame
     }
@@ -271,11 +279,16 @@ impl Runtime {
         now: Instant,
     ) -> Option<Frame<Message>> {
         let cadence = menu.cadence;
-        self.playback.cadence = cadence;
+        self.playback.begin(
+            cadence,
+            !self.suspended && self.options.enabled("Video Previews"),
+            !self.suspended && self.options.enabled("Animations"),
+        );
         let navigation = std::mem::take(&mut self.navigation);
         self.deadline = None;
         let previous = self.scroll.take();
         self.assets.begin_frame();
+        self.scenes.clear_viewport();
         let overlay = match menu.overlay() {
             Overlay::None => false,
             Overlay::Sizes => true,
@@ -327,8 +340,13 @@ impl Runtime {
         self.scenes.begin(width / height, page.revision());
         let scene = self.scenes.get(&key);
         let Some(scene) = scene else {
+            // A launch transition may borrow cached pixels while suspended,
+            // but must not start a compiler batch or a library survey.
+            if self.suspended {
+                return waiting();
+            }
             self.scenes.submit(&page, &key, None);
-            if self.scenes.pending {
+            if self.scenes.pending() {
                 return waiting();
             }
             return None;
@@ -383,8 +401,16 @@ impl Runtime {
                 }
             }
         }
-        self.scenes.submit(&page, &key, Some(&scene));
         let content = p.canvas.finish();
+        // An off-screen or empty primary must not strand the user.
+        if !overlay && content.confirm().is_none() {
+            self.navigation = NavigationMode::List;
+            self.scenes.clear_viewport();
+            return None;
+        }
+        if !self.suspended {
+            self.scenes.submit(&page, &key, Some(&scene));
+        }
         let mut frame = if overlay {
             let help = scene
                 .layers
@@ -392,11 +418,6 @@ impl Runtime {
                 .any(|e| e.kind == "helpsystem" && e.string("scope") != Some("view"));
             menu.stock_layout(ui, viewport, !help, None)
         } else {
-            // An off-screen or empty primary must not strand the user.
-            if content.confirm().is_none() {
-                self.navigation = NavigationMode::List;
-                return None;
-            }
             if !same_list {
                 self.navigation_list = Some(match &page {
                     Page::Library(browser, _) => {

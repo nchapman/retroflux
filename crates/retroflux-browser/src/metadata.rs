@@ -1,14 +1,37 @@
-//! The browser supplies physical games in presentation order. The service
-//! owns the scroll delay, deduplication, network and publication workers.
+//! Rank physical games synchronously, then replace foreground interest on
+//! changes only. The service owns the single scroll timer and background jobs.
 #[cfg(test)]
 mod tests;
 
 use super::*;
 use retroflux_metadata::{Mode, Service};
+use rxrust::observer::FnMutObserver;
+use rxrust::prelude::{
+    Local, Observable, ObservableFactory, Observer, Shared, SharedSubjectMutRef,
+};
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::time::Instant;
 
 const MAX_VIEWPORT: usize = 256;
+
+// One subscription per worker. The observer borrows the browser only while
+// the layout is current; no listing or service handle escapes to a worker.
+type Foreground = SharedSubjectMutRef<'static, Browser, Infallible>;
+
+fn foreground() -> Foreground {
+    let source: Foreground = Shared::subject_mut_ref();
+    source
+        .clone()
+        .distinct_until_key_changed(|browser| {
+            let d = &browser.metadata;
+            // A prefetched row becoming visible changes repaint eligibility,
+            // but must not restart settlement if priority didn't change.
+            (d.active, d.library, d.paths.clone())
+        })
+        .subscribe(Browser::replace_foreground);
+    source
+}
 
 #[derive(Default)]
 pub(super) struct Downloads {
@@ -17,8 +40,9 @@ pub(super) struct Downloads {
     error: Option<io::ErrorKind>,
     active: bool,
     library: bool,
-    // Avoid cloning game metadata on every layout of an unchanged viewport.
-    paths: Vec<PathBuf>,
+    foreground: Option<Foreground>,
+    rows: Vec<usize>,
+    paths: Arc<[PathBuf]>,
     visible: usize,
     changes: Vec<PathBuf>,
     refilter: bool,
@@ -32,8 +56,13 @@ impl Downloads {
     pub(super) fn pending(&self) -> bool {
         self.refilter
             || self.service.as_ref().is_some_and(|service| {
-                service.pending() || (self.active && service.error().is_some())
+                service.pending() || (self.demanded() && service.error().is_some())
             })
+    }
+
+    // A visible scoped folder can drain a previous commit but never starts work.
+    fn demanded(&self) -> bool {
+        self.active && (self.library || !self.paths.is_empty())
     }
 
     fn start(
@@ -67,6 +96,7 @@ impl Downloads {
 
     fn failed(&mut self, error: io::ErrorKind) {
         self.service = None;
+        self.foreground = None;
         self.error = Some(error);
         self.retry_start = Some(Instant::now() + Duration::from_secs(60));
     }
@@ -82,61 +112,91 @@ enum Window<'a> {
 impl Page {
     // Poll-only embedders may not send another layout after a failure.
     // Replay only the exact physical paths still in the current page.
-    fn retry_games(&self, paths: &[PathBuf]) -> Vec<Game> {
-        let entries: &mut dyn Iterator<Item = &Entry> = match &self.listing {
-            Listing::Ready(entries) => &mut entries.iter(),
-            Listing::Window(window) => &mut window.rows.values(),
-            _ => return vec![],
-        };
-        if paths.is_empty() {
-            return vec![];
+    fn retry_rows(&self, downloads: &mut Downloads) {
+        if downloads.paths.is_empty() {
+            return;
         }
-        let mut wanted: HashMap<_, _> = paths.iter().map(|path| (path, None)).collect();
-        for entry in entries {
+        let mut wanted: HashMap<_, _> = downloads.paths.iter().map(|path| (path, None)).collect();
+        let mut locate = |index, entry: &Entry| {
             if let Entry::Game(game) = entry
                 && let Some(row) = wanted.get_mut(&game.path)
             {
-                *row = Some(game);
+                *row = Some(index);
             }
+        };
+        match &self.listing {
+            Listing::Ready(entries) => {
+                for (index, entry) in entries.iter().enumerate() {
+                    locate(index, entry);
+                }
+            }
+            Listing::Window(window) => {
+                for (&index, entry) in &window.rows {
+                    locate(index, entry);
+                }
+            }
+            _ => (),
         }
-        paths
+        downloads.rows.clear();
+        let visible = std::mem::take(&mut downloads.visible);
+        downloads.paths = downloads
+            .paths
             .iter()
-            .filter_map(|path| wanted[path].cloned())
-            .collect()
+            .enumerate()
+            .filter_map(|(rank, path)| {
+                downloads.rows.push(wanted[path]?);
+                downloads.visible += usize::from(rank < visible);
+                Some(path.clone())
+            })
+            .collect();
     }
 
-    fn metadata_games(&self, window: Window<'_>) -> (Vec<&Game>, usize) {
-        let entries = &self.listing;
+    fn metadata_rows(&self, window: Window<'_>, rows: &mut Vec<usize>) -> (Arc<[PathBuf]>, usize) {
         let indices = match window {
             Window::Library(indices) => indices,
             // A scoped request from a folder doesn't authorize its neighbours.
-            _ if !matches!(self.selected(), Some(Entry::Game(_))) => return (vec![], 0),
+            _ if !matches!(self.selected(), Some(Entry::Game(_))) => return (Arc::default(), 0),
             _ => &[],
         };
-        let mut seen = HashSet::new();
-        let mut game = |index: usize| match entries.get(index) {
-            Some(Entry::Game(game)) if seen.insert(&game.path) => Some(game),
-            _ => None,
-        };
-        let mut games: Vec<_> = std::iter::once(self.index)
-            .chain(indices.iter().copied())
-            .filter_map(&mut game)
-            .take(MAX_VIEWPORT)
-            .collect();
-        let visible = games.len();
-        // Never speculate through a folder or wrap to a distant end. Layout
-        // may still explicitly report wrapped carousel items above.
-        if !matches!(window, Window::Selected) {
-            let adjacent = [Some(self.index + 1), self.index.checked_sub(1)];
-            games.extend(
-                adjacent
-                    .into_iter()
-                    .flatten()
-                    .filter_map(game)
-                    .take(MAX_VIEWPORT - visible),
-            );
+        enum Priority {
+            Selected,
+            Visible(usize),
+            Nearby(usize),
         }
-        (games, visible)
+        // Only layout can authorize wrapped items. Neighbours never wrap.
+        let nearby = match window {
+            Window::Selected => [None, None],
+            _ => [self.index.checked_add(1), self.index.checked_sub(1)],
+        };
+        let priority = std::iter::once(Priority::Selected)
+            .chain((0..indices.len()).map(Priority::Visible))
+            .chain(nearby.into_iter().flatten().map(Priority::Nearby));
+        let mut paths = Vec::new();
+        let mut count = 0;
+        let mut seen = HashSet::new();
+        Local::from_iter(priority)
+            .filter_map(|rank| {
+                let (index, visible) = match rank {
+                    Priority::Selected => (self.index, true),
+                    Priority::Visible(offset) => (indices[offset], true),
+                    Priority::Nearby(index) => (index, false),
+                };
+                match self.listing.get(index) {
+                    Some(Entry::Game(game)) if seen.insert(&game.path) => {
+                        Some((index, visible, &game.path))
+                    }
+                    _ => None,
+                }
+            })
+            .take(MAX_VIEWPORT)
+            .subscribe_with(FnMutObserver(
+                |(index, visible, path): (usize, bool, &PathBuf)| {
+                    rows.push(index);
+                    paths.push(path.clone());
+                    count += usize::from(visible);
+                },
+            ));
+        (paths.into(), count)
     }
 }
 
@@ -169,33 +229,21 @@ impl Browser {
             return;
         }
         let downloads = &mut self.metadata;
-        if !visible {
-            if let Some(service) = &mut downloads.service {
-                service.set_active(false);
-                service.viewport(Vec::new());
-            }
-            downloads.active = false;
-            downloads.paths.clear();
-            downloads.visible = 0;
-            return;
-        }
-        let (games, count) = self.page.metadata_games(window);
-        if matches!(window, Window::Library(_)) && !downloads.library {
-            // Authorization belongs to the browser, not a particular worker.
-            downloads.library = true;
-            if let Some(service) = &mut downloads.service {
-                service.enable_library();
-            }
-        }
-        downloads.active = downloads.library || !games.is_empty();
-        downloads.visible = count;
-        let changed = !downloads.paths.iter().eq(games.iter().map(|g| &g.path));
-        if changed {
-            downloads.paths = games.iter().map(|g| g.path.clone()).collect();
-        }
-        let starting = downloads.service.is_none();
-        if starting
-            && downloads.active
+        downloads.rows.clear();
+        (downloads.paths, downloads.visible) = if visible {
+            downloads.library |= matches!(window, Window::Library(_));
+            self.page.metadata_rows(window, &mut downloads.rows)
+        } else {
+            (Arc::default(), 0)
+        };
+        downloads.active = visible;
+        self.publish_foreground();
+    }
+
+    fn publish_foreground(&mut self) {
+        let downloads = &mut self.metadata;
+        if downloads.service.is_none()
+            && downloads.demanded()
             && downloads.retry_start.is_none_or(|at| at <= Instant::now())
         {
             downloads.start(
@@ -206,12 +254,38 @@ impl Browser {
                 self.wake.clone(),
             );
         }
-        if let Some(service) = &mut downloads.service {
-            if changed || starting {
-                service.viewport(games.into_iter().cloned().collect());
-            }
-            service.set_active(true);
+        if downloads.service.is_some() {
+            downloads
+                .foreground
+                .get_or_insert_with(foreground)
+                .clone()
+                .next(self);
         }
+    }
+
+    fn replace_foreground(&mut self) {
+        let downloads = &mut self.metadata;
+        let Some(service) = &mut downloads.service else {
+            return;
+        };
+        if !downloads.active {
+            service.set_active(false);
+            service.viewport(Vec::new());
+            return;
+        }
+        if downloads.library {
+            service.enable_library();
+        }
+        let games = downloads
+            .rows
+            .iter()
+            .filter_map(|&index| match self.page.listing.get(index) {
+                Some(Entry::Game(game)) => Some(game.clone()),
+                _ => None,
+            })
+            .collect();
+        service.viewport(games);
+        service.set_active(true);
     }
 
     /// The existing session for explicit jobs, without implicitly starting one.
@@ -233,7 +307,8 @@ impl Browser {
     pub fn metadata_deadline(&self) -> Option<Instant> {
         // Listing polls already have a cadence. A past service wake cannot
         // advance until we can drain it against the installed snapshot.
-        if !self.metadata.active || matches!(self.page.listing, Listing::Queued | Listing::Reading)
+        if !self.metadata.demanded()
+            || matches!(self.page.listing, Listing::Queued | Listing::Reading)
         {
             return None;
         }
@@ -284,18 +359,11 @@ impl Browser {
             return None;
         }
         let downloads = &mut self.metadata;
-        if downloads.active && downloads.retry_start.is_some_and(|at| at <= Instant::now()) {
-            downloads.start(
-                &self.catalog,
-                &self.root,
-                &self.base,
-                &self.extensions,
-                self.wake.clone(),
-            );
-            if let Some(service) = &mut downloads.service {
-                service.viewport(self.page.retry_games(&downloads.paths));
-            }
+        if downloads.demanded() && downloads.retry_start.is_some_and(|at| at <= Instant::now()) {
+            self.page.retry_rows(downloads);
+            self.publish_foreground();
         }
+        let downloads = &mut self.metadata;
         let service = downloads.service.as_mut()?;
         // Observe terminal state *before* draining: it guarantees there can
         // be no later commits. A racing failure is handled on the next poll.

@@ -2,7 +2,7 @@ use super::*;
 use retroflux_theme::Theme;
 use std::fs;
 
-fn layer(dir: &std::path::Path, body: &str) -> Element {
+pub(super) fn layer(dir: &std::path::Path, body: &str) -> Element {
     fs::write(dir.join("capabilities.xml"), "<themeCapabilities/>").unwrap();
     fs::write(
         dir.join("theme.xml"),
@@ -18,9 +18,7 @@ fn layer(dir: &std::path::Path, body: &str) -> Element {
 }
 
 fn display(player: &mut Playback, e: &Element, now: Instant) -> Display {
-    player.begin();
-    player.animated = true;
-    player.videos = true;
+    player.begin(player.cadence, true, true);
     let raster = Raster::new([32, 32], u32::MAX, false);
     let result = player.display(e, &Page::Demo(None, &Default::default()), 0, raster, now);
     player.finish();
@@ -178,7 +176,7 @@ fn stalled_decoder_backs_off_and_resets_after_a_picture() {
         raster: Raster::new([1, 1], u32::MAX, false),
         iterations: 1,
     };
-    let mut track = Track::new(spec, now);
+    let mut track = Track::new(Arc::new(spec), now);
     let (tx, frames) = mpsc::sync_channel(1);
     let (request, _rx) = mpsc::sync_channel(1);
     track.session = Some(Session { request, frames });
@@ -241,4 +239,35 @@ fn first_picture_or_failure_wakes_without_polling_then_uses_source_timing() {
             valid.then_some(now + Duration::from_millis(200))
         );
     }
+}
+
+#[test]
+fn rapid_scene_changes_keep_only_the_current_preview_delay() {
+    let dir = tempfile::tempdir().unwrap();
+    let preview = |delay| {
+        layer(
+            dir.path(),
+            &format!(
+                r#"<video name="preview"><path>./clip.mp4</path><imageType>cover</imageType><delay>{delay}</delay></video>"#
+            ),
+        )
+    };
+    let first = preview(3);
+    let next = preview(1);
+    let mut player = Playback::default();
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    for (ms, e, due) in [
+        (0, &first, 3000),
+        (40, &next, 1040),
+        (80, &first, 3080),
+        (120, &first, 3080),
+    ] {
+        assert!(matches!(display(&mut player, e, at(ms)), Display::Still));
+        assert_eq!(player.deadline(), Some(at(due)));
+    }
+    player.stop();
+    assert_eq!(player.deadline(), None);
+    display(&mut player, &first, at(300));
+    assert_eq!(player.deadline(), Some(at(3300)));
 }

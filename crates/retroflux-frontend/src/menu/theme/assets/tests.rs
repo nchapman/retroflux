@@ -30,7 +30,7 @@ fn png() -> Vec<u8> {
 }
 
 fn finish(assets: &mut Assets) -> bool {
-    assets.end_frame();
+    assets.publish_demand();
     let timeout = Instant::now() + Duration::from_secs(5);
     let mut redraw = false;
     while assets.pending() {
@@ -201,7 +201,7 @@ fn frame_replaces_backlog_and_hits_share_storage_even_after_removal() {
         assets.get(&path, [width, 0], u32::MAX, false);
     }
     assert_eq!(assets.waiting.len(), MAX_WAITING);
-    assets.end_frame();
+    assets.publish_demand();
     assets.begin_frame();
     for _ in 0..3 {
         assert!(assets.get(&path, [0, 0], u32::MAX, false).is_none());
@@ -244,14 +244,14 @@ fn a_full_queue_admits_focused_media_and_skips_stale_decodes() {
     };
     assets.lookup(focused("image"));
     assets.lookup(focused("marquee"));
-    assets.end_frame();
+    assets.publish_demand();
     let first = rx.try_recv().unwrap();
     let second = rx.try_recv().unwrap();
     assert!(*first.upgrade().unwrap() == focused("image"));
     assert!(*second.upgrade().unwrap() == focused("marquee"));
     assets.begin_frame();
     assets.lookup(focused("marquee"));
-    assets.end_frame();
+    assets.publish_demand();
     assert!(
         first.upgrade().is_none(),
         "skip unseen work before reading files"
@@ -293,7 +293,7 @@ fn animated_layout_retries_overflow_only_when_space_opens() {
         for n in 0..count {
             assert!(assets.lookup(key(n)).is_some());
         }
-        assets.end_frame();
+        assets.publish_demand();
         assert!(!assets.update());
         if let Ok(work) = rx.try_recv() {
             assert!(*work.upgrade().unwrap() == key(count));
@@ -314,7 +314,7 @@ fn animated_layout_retries_overflow_only_when_space_opens() {
         assert!(assets.lookup(key(n)).is_some());
     }
     assert!(assets.pending());
-    assets.end_frame();
+    assets.publish_demand();
     assert!(*rx.try_recv().unwrap().upgrade().unwrap() == key(count));
     tx.send(Some(image)).unwrap();
     assert!(assets.update());
@@ -411,7 +411,7 @@ fn a_new_download_retries_cached_and_outstanding_media_misses() {
         assets.begin_frame();
         assert!(fetch(&mut assets).is_none());
         if in_flight {
-            assets.end_frame();
+            assets.publish_demand();
         } else {
             assert!(!finish(&mut assets));
         }
@@ -549,7 +549,7 @@ fn draining_a_full_batch_of_misses_dispatches_visible_overflow() {
     for i in 0..PIPELINE {
         assets.lookup(request(Path::new(&i.to_string())));
     }
-    assets.end_frame();
+    assets.publish_demand();
     for _ in 0..PIPELINE {
         rx.try_recv().unwrap();
         tx.send(None).unwrap();
