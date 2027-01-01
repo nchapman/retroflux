@@ -71,6 +71,7 @@ pub struct Resources {
     /// Names the emulator's states. Defaults to the core's own name.
     emulator: Option<String>,
     prefer_rgb565: bool,
+    resume_paused: bool,
     #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
     gpu: Option<Box<dyn FnOnce() -> Result<GpuContext, String> + Send>>,
     #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
@@ -117,6 +118,7 @@ impl Resources {
             library: None,
             emulator: None,
             prefer_rgb565: false,
+            resume_paused: false,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             gpu: None,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
@@ -205,6 +207,10 @@ impl Game {
             Playback::start_libretro(launch, resources.into(), open, wake, audio)
                 .map_err(|e| e.to_string())?;
         Ok(Self::new(platform, title, player, frames))
+    }
+
+    pub(crate) fn resume_receipt(&self) -> impl FnOnce() -> bool + use<> {
+        self.screen.control.player.resume_receipt()
     }
 
     fn new(

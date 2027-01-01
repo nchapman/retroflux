@@ -1553,3 +1553,152 @@ fn rapid_advances_use_the_stepping_clock_and_stop_on_failure() {
         game.finish().unwrap();
     }
 }
+
+#[test]
+fn cold_resume_uses_the_selected_game_and_never_primes_pulse() {
+    use retroflux_frontend::{
+        Application, Event, Request,
+        emulators::Resolver,
+        environment::card::{Profile, Storage},
+    };
+    use std::{fs, task::Poll, time::Instant};
+    #[derive(Clone, Copy)]
+    struct Card;
+    impl Profile for Card {
+        fn data_directory(self) -> &'static str {
+            "data"
+        }
+        fn platform(self) -> Platform {
+            Platform::Rg40xxV
+        }
+    }
+    let (_guard, dir) = fixture();
+    let card = Storage::local(Card, &dir.0).unwrap();
+    let rom = card.roms.join("pulse/Pulse.pulse");
+    fs::write(&rom, [3]).unwrap();
+    fs::write(dir.0.join("libretroflux_pulse_libretro.so"), []).unwrap();
+    let resolver = Resolver::package(&dir.0, &card.saves);
+    let boot = || {
+        let mut app = card.application([]).unwrap();
+        app.set_resolver(resolver.clone());
+        app
+    };
+    let poll = |app: &mut Application<Game>, hint: &[u8]| {
+        let end = Instant::now() + TIMEOUT;
+        loop {
+            assert!(Instant::now() < end);
+            app.update();
+            if let Poll::Ready(result) = app.cold_resume(hint) {
+                return result;
+            }
+            std::thread::yield_now();
+        }
+    };
+    let mut app = boot();
+    assert!(poll(&mut app, b"../../other.pulse").is_none());
+    assert!(app.playable());
+    assert!(app.shutdown_with_resume(Ok(())).unwrap().is_none());
+    app.draw(&mut PulseDisplay::default(), (640, 480), || {})
+        .unwrap();
+    let Some(Request::Launch(launch)) = app.input(Event::Button(Button::A, false)) else {
+        panic!("manual launch")
+    };
+    let (wake, wakes) = mpsc::channel();
+    app.start(resolver.plan(launch).unwrap().start_with_audio(
+        |_| open(),
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    ));
+    let game = app.game().unwrap();
+    assert!(!game.menu_open());
+    game.screen().unwrap().control.command(Command::Advance);
+    next(game, &wakes);
+    let hint = app.shutdown_with_resume(Ok(())).unwrap().unwrap();
+    assert!(hint.len() <= 1024 && !hint.contains("Pulse"));
+    drop(app);
+    // Identical contents under another selection are not a launch request.
+    let renamed = rom.with_file_name("Elsewhere.pulse");
+    fs::rename(&rom, &renamed).unwrap();
+    let mut other = boot();
+    assert!(poll(&mut other, hint.as_bytes()).is_none());
+    assert!(other.playable());
+    drop(other);
+    fs::rename(&renamed, &rom).unwrap();
+    let files = core_files(&card.saves, &rom, "retroflux_pulse");
+    let content = ContentId::new(Some(std::io::Cursor::new(&[3][..]))).unwrap();
+    let slots = files.states("Pulse", content).unwrap();
+    let state = slots.path(StateSlots::RESUME);
+    let ram = files.ram_path();
+    let saved = fs::read(&state).unwrap();
+    assert_eq!(fs::read(&ram).unwrap(), [1]);
+    let restore = || {
+        let mut app = boot();
+        let plan = poll(&mut app, hint.as_bytes()).expect("resume plan");
+        let (wake, wakes) = mpsc::channel();
+        let (opened, audio) = mpsc::channel();
+        app.start(plan.start_with_audio(
+            |_| open(),
+            move || wake.send(()).unwrap(),
+            move |_, _| {
+                opened.send(()).unwrap();
+                None
+            },
+        ));
+        let game = app.game().unwrap();
+        game.set_active(true);
+        assert!(game.menu_open() && !game.running());
+        wakes.recv_timeout(TIMEOUT).unwrap();
+        (app, wakes, audio)
+    };
+    for play in [false, true] {
+        let (mut app, wakes, audio) = restore();
+        let game = app.game().unwrap();
+        assert!(!game.pad(buttons(&[Button::A])));
+        game.pad(Pad::default());
+        game.set_active(false);
+        game.set_active(true);
+        let mut display = PulseDisplay::default();
+        app.draw(&mut display, (640, 480), || {}).unwrap();
+        assert!(display.column.is_none());
+        let game = app.game().unwrap();
+        assert!(game.menu_open() && !game.running() && !game.transitioning());
+        assert!(audio.try_recv().is_err());
+        if play {
+            assert!(game.pad(buttons(&[Button::A])));
+            assert!(game.running());
+            audio.recv_timeout(TIMEOUT).unwrap();
+            next(game, &wakes);
+            assert!(app.shutdown_with_resume(Err("host failed".into())).is_err());
+            // Pulse increments RAM on every retro_run, even a hidden priming
+            // step, but only serializes its column. The two must stay in sync.
+            let steps = fs::read(&ram).unwrap()[0];
+            assert_eq!(
+                slots.load(StateSlots::RESUME).unwrap()[0],
+                (steps.wrapping_add(3)) % 16
+            );
+        } else {
+            assert_eq!(app.shutdown_with_resume(Ok(())).unwrap().unwrap(), hint);
+            assert_eq!(fs::read(&state).unwrap(), saved);
+            assert_eq!(fs::read(&ram).unwrap(), [1]);
+        }
+    }
+    for mode in ["missing", "stale", "rejected"] {
+        match mode {
+            "missing" => fs::remove_file(&state).unwrap(),
+            "stale" => {
+                fs::write(&state, &saved).unwrap();
+                fs::write(&ram, [7]).unwrap();
+            }
+            _ => slots
+                .save_resume(&[255], files.battery_id().unwrap())
+                .unwrap(),
+        }
+        let before = (fs::read(&state).ok(), fs::read(&ram).unwrap());
+        let (mut app, _wakes, audio) = restore();
+        assert!(app.game().unwrap().finished());
+        app.finished(Some(&mut PulseDisplay::default()));
+        assert!(app.playable() && audio.try_recv().is_err());
+        assert!(app.shutdown_with_resume(Ok(())).unwrap().is_none());
+        assert_eq!((fs::read(&state).ok(), fs::read(&ram).unwrap()), before);
+    }
+}

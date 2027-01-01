@@ -636,13 +636,13 @@ fn pause_background_does_not_count_as_the_first_game_presentation() {
         .draw(&mut surface, size, || panic!("no frame yet"))
         .unwrap();
     assert!(waiting.presented.is_none());
-    assert!(matches!(app.session, LibrarySession::AwaitingFrame));
+    assert!(matches!(app.session, LibrarySession::AwaitingFrame { .. }));
 
     let sampled = publish(&mut video);
     app.input(Event::Back);
     let paused = app.draw(&mut surface, size, || {}).unwrap();
     assert!(paused.presented.is_none());
-    assert!(matches!(app.session, LibrarySession::AwaitingFrame));
+    assert!(matches!(app.session, LibrarySession::AwaitingFrame { .. }));
 
     app.input(Event::Back);
     let resumed = app.draw(&mut surface, size, || {}).unwrap();

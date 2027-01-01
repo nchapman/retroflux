@@ -446,6 +446,10 @@ impl Pending {
         }
     }
 
+    pub fn has_resume(&self) -> bool {
+        self.state.is_some()
+    }
+
     pub fn commit(self) -> Result<(), String> {
         let mut failures: Vec<_> = self.error.into_iter().collect();
         let mut current = failures.is_empty();

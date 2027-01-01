@@ -531,6 +531,57 @@ mod tests {
     }
 
     #[test]
+    fn native_pause_submits_interactive_redraws_before_any_game_frame() {
+        use super::super::{Playback, Player};
+        use crate::{Application, Platform, menu::Menu, pause::Key, playback::Game};
+        let mut display = NativeDisplay::new(vec![]);
+        let changes = display.changes.clone();
+        changes.invalidate();
+        let controls = Arc::new(Controls {
+            native: Some(changes.clone()),
+            ..Default::default()
+        });
+        let playback = Playback {
+            controls: controls.clone(),
+            worker: None,
+        };
+        let (_, frames) = Player::new(std::time::Instant::now());
+        let mut app = Application::new(Platform::Rg40xxV, Menu::default());
+        let mut game = Game::new(Platform::Rg40xxV, "Pulse".into(), playback, frames);
+        game.menu_key(Key::Toggle);
+        game.set_active(true);
+        app.start(Ok(game));
+        for key in [None, Some(Key::Down), Some(Key::Up)] {
+            if let Some(key) = key {
+                app.game().unwrap().menu_key(key);
+            }
+            assert!(!app.game().unwrap().running());
+            let draw = app.draw(&mut display, (640, 480), || {}).unwrap();
+            assert!(draw.presented.is_none());
+            app.game().unwrap().redraw_native();
+            let (_, composition, redraw) = changes.take_redraw(false).unwrap();
+            assert!(redraw && composition.overlay.is_some());
+            assert!(!changes.0.lock().unwrap().record(1, false, false));
+            assert!(!display.direct_frame());
+        }
+        assert_eq!((display.redraws(), display.game_draws()), (3, 0));
+        let game = app.game().unwrap();
+        game.menu_key(Key::Accept);
+        assert!(game.running());
+        let mut pending = controls.state.lock().unwrap();
+        assert!(matches!(
+            pending.queue.pop_back(),
+            Some(Event::Control(super::super::Command::Resume))
+        ));
+        assert!(
+            pending
+                .queue
+                .iter()
+                .all(|e| matches!(e, Event::Redraw | Event::Action(Action::Preview)))
+        );
+    }
+
+    #[test]
     fn first_swap_is_covered_until_gameplay_is_ready() {
         let mut ui = crate::ui::new();
         let mut display = NativeDisplay::new(vec![]);

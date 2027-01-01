@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::drivers::{self, Pending, Screens};
 use crate::input::Controls;
 use crate::renderer::Renderer;
-use crate::{Device, Storage};
+use crate::{Device, Storage, standalone};
 use retroflux_handheld::{Mapping, Session};
 use retroflux_libretro::HardwareApi;
 
@@ -190,6 +190,13 @@ pub fn run(
     let mut power = power
         .map(|stream| crate::power::Client::start(stream, wakes.sender(&events)))
         .transpose()?;
+    let standalone = standalone::directory(power.is_some());
+    let mut hint = standalone
+        .as_deref()
+        .map(standalone::prepare)
+        .transpose()?
+        .flatten();
+    let mut wait_release = standalone.is_some();
     let mut quitting = false;
     let granted = session
         .as_ref()
@@ -208,11 +215,13 @@ pub fn run(
     };
     let mut controls = Controls::new(device);
     controls.device_keys = shortcuts(stick.as_ref());
-    let mut host = Session::new(app, device.size(), ready, |launch| {
-        let plan = resolver.plan(launch)?;
+    let start = |plan| -> Result<Game, String> {
         let (game, display) = drivers::start(plan, library_vulkan.get(), wakes.sender(&events))?;
         started.send(display).map_err(|_| "display closed")?;
         Ok(game)
+    };
+    let mut host = Session::new(app, device.size(), ready, |launch| {
+        start(resolver.plan(launch)?)
     });
     // Publish only an observed library renderer, including after fallback
     // when a game gives the display back to the library.
@@ -277,6 +286,19 @@ pub fn run(
                 screens.restore(&mut host.app)?;
                 publish_info(&mut host.app);
             }
+            if !host.inhibited()
+                && let Some(bytes) = &hint
+                && let std::task::Poll::Ready(plan) = host.app.cold_resume(bytes)
+            {
+                hint = None;
+                if let Some(plan) = plan {
+                    eprintln!("Standalone: restoring selected game");
+                    host.app.start(start(plan));
+                } else {
+                    eprintln!("Standalone: resume hint ignored");
+                }
+                host.dirty = true;
+            }
             if let Ok(launch) = launches.try_recv() {
                 pending = Some(launch);
             }
@@ -304,7 +326,12 @@ pub fn run(
                 // Also service requests when an SDL notice couldn't be queued.
                 16
             };
-            let first = pump.wait_event_timeout(timeout);
+            // Native redraws are asynchronous and don't wake SDL on success.
+            let first = pump.wait_event_timeout(if wait_release {
+                timeout.min(16)
+            } else {
+                timeout
+            });
             let mut check_display = false;
             let mut drained = 0;
             for event in first.into_iter().chain(pump.poll_iter()).take(128) {
@@ -367,7 +394,7 @@ pub fn run(
                         controls.device_keys = shortcuts(stick.as_ref());
                     }
                     _ if wakes.received(&event) => host.dirty |= host.app.playing(),
-                    _ if host.focused() && !host.inhibited() => {
+                    _ if !wait_release && host.focused() && !host.inhibited() => {
                         if let Some(action) = controls.handle(&event, id) {
                             if let Some(client) = &mut power {
                                 client.interaction();
@@ -382,7 +409,7 @@ pub fn run(
             }
             let inhibited = host.inhibited();
             let available = ready && !screens.drawable.suspended.load(Ordering::Acquire);
-            if !crate::power::Client::service(&mut power, &mut host, available, || {
+            let neutral = || {
                 drained < 128
                     && pump.keyboard_state().pressed_scancodes().next().is_none()
                     && stick.as_ref().is_some_and(|pad| {
@@ -392,7 +419,28 @@ pub fn run(
                                 matches!(pad.hat(i), Ok(sdl2::joystick::HatState::Centered))
                             })
                     })
-            })? {
+            };
+            // Drain startup presses (including dedicated Menu edges) through a
+            // successful Pause swap. A native overlay isn't a core frame.
+            if wait_release
+                && hint.is_none()
+                && available
+                && host.focused()
+                && !inhibited
+                && !host.dirty
+                && neutral()
+                && pending
+                    .as_ref()
+                    .is_none_or(|p| p.display.active() != Some(true) || p.display.redraws() > 0)
+            {
+                controls.reset();
+                host.reset();
+                wait_release = false;
+                if host.app.playing() {
+                    eprintln!("Standalone: Pause ready");
+                }
+            }
+            if !crate::power::Client::service(&mut power, &mut host, available, neutral)? {
                 break;
             }
             if inhibited != host.inhibited() {
@@ -413,7 +461,7 @@ pub fn run(
     })();
     drop(launches);
     drop(pending);
-    host.app.shutdown(result)
+    standalone::shutdown(standalone.as_deref(), &mut host.app, result)
 }
 
 #[cfg(test)]

@@ -380,6 +380,33 @@ playing or waiting for wake requires an SDL thread acknowledgement. After
 restore the client sends `listening` with the next ticket only when input
 is ready. This is backlight-off standby, **not kernel suspend**.
 
+### Standalone Power shutdown and paused boot
+
+In `watch-live`, a hold released while listening can answer the current
+`listening` ticket with `{"v":1,"op":"close","id":1}` (use the current ID).
+This ends the stream without a doze or a wake. SDL Quit and this close both
+join playback and finish saves before the host exits. Only the supervisor
+controls power. A disconnect or wrong ticket is an error, not a close.
+
+For the supervised `--device` single-Pulse trial only, the boot shell sets
+`RETROFLUX_STANDALONE=1` with a private absolute `TMPDIR`. It consumes its
+persistent hint into `TMPDIR/resume` before startup and persists a nonempty
+`TMPDIR/resume.next` only after clean exit. Pass the bytes unchanged, including
+the newline. The player consumes at most 1024 bytes of marker data; the
+versioned digest identifies the selected library path but cannot specify one.
+A clean game shutdown publishes a replacement only after the automatic state
+commits. Shutting down again at boot Pause reuses the validated state. A
+library exit, including after choosing Quit in Pause, produces no marker.
+
+The normal resolver and state checks still apply. A mismatch, missing or
+stale state, or a refused load returns to the library without starting play
+or replacing the save. Only Pulse is verified for state loading before the
+first step. Ordinary manual launches retain their usual warm-up. On a match,
+look for `Standalone: Pause ready` after a successful redraw and neutral
+controls. The live Pause menu has no game backdrop yet. With
+`RETROFLUX_LAUNCH_LOG=1`, `cold resume paused` must precede any `opening audio`
+or `first frame published`, neither of which should appear until Resume.
+
 ### Probe a fullscreen device without a library
 
 Run the device build with its bundled `Cores/` beside it. Turn down the volume

@@ -118,6 +118,12 @@ fn live_power_keeps_the_same_session_across_standby_and_quick_wake() {
         }
     }
     assert!(client.is_some());
+    server
+        .write_all(b"{\"v\":1,\"op\":\"close\",\"id\":3}\n")
+        .unwrap();
+    wakes.recv_timeout(IO).unwrap();
+    assert!(!Client::service(&mut client, &mut host, true, || false).unwrap());
+    assert!(!host.inhibited());
 }
 
 #[test]

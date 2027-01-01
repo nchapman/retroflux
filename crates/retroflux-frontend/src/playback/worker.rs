@@ -181,6 +181,11 @@ impl Playback {
         self.controls.consent.load(Ordering::Acquire)
     }
 
+    pub(super) fn resume_receipt(&self) -> impl FnOnce() -> bool + use<> {
+        let controls = self.controls.clone();
+        move || controls.resume_saved.load(Ordering::Acquire)
+    }
+
     /// Stop and wait for teardown. Poll `finished` first on the event thread.
     pub fn join(mut self) -> Result<(), String> {
         self.send(Command::Stop);
@@ -213,6 +218,7 @@ struct Controls {
     changed: Condvar,
     updated: AtomicBool,
     consent: AtomicBool,
+    resume_saved: AtomicBool,
 }
 
 #[derive(Default)]

@@ -9,6 +9,7 @@ mod power;
 mod renderer;
 mod session;
 mod smoke;
+mod standalone;
 mod vulkan;
 
 use std::ffi::{OsStr, OsString};

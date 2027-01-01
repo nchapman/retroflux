@@ -372,6 +372,40 @@ impl Menu {
             && self.game_selected()
     }
 
+    /// Wait for navigation history. On a new card the selected system may
+    /// still need opening; never walk other pages looking for a matching game.
+    #[cfg(feature = "playback")]
+    pub(crate) fn resume_selection(
+        &mut self,
+        matches: impl FnOnce(&retroflux_library::Game) -> bool,
+    ) -> std::task::Poll<Option<retroflux_library::Game>> {
+        use retroflux_browser::{Entry, Listing, Location};
+        use std::task::Poll;
+        let playable = self.playable();
+        let Some(browser) = &mut self.browser else {
+            return Poll::Ready(None);
+        };
+        let index = browser.index();
+        match browser.listing() {
+            Listing::Queued | Listing::Reading => Poll::Pending,
+            Listing::Ready(entries)
+                if browser.depth() == 0
+                    && matches!(entries.get(index), Some(Entry::Folder(Location::Folder(_)))) =>
+            {
+                browser.open(index, false);
+                Poll::Pending
+            }
+            Listing::Ready(entries)
+                if let Some(Entry::Game(game)) = entries.get(index)
+                    && matches(game)
+                    && playable =>
+            {
+                Poll::Ready(self.apply(Message::Browse(index)))
+            }
+            _ => Poll::Ready(None),
+        }
+    }
+
     fn game_selected(&self) -> bool {
         self.browser
             .as_ref()

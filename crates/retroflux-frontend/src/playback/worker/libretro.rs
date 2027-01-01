@@ -123,12 +123,20 @@ impl Playback {
                             .connect_gpu(request()?, resources.require_gpu)
                             .map_err(|e| e.to_string())?;
                     }
+                    if resources.resume_paused {
+                        states::resume_paused(&mut saves, &mut session, &mut player, &mut input)?;
+                    }
                     #[cfg(all(target_os = "linux", feature = "gpu"))]
                     if let Some(display) = &worker.controls.native {
+                        if resources.resume_paused {
+                            display.invalidate();
+                        }
                         display.connect(&mut session, video)?;
                         (worker.wake)();
                     }
-                    if states::resume(&mut saves, &mut session, &mut player, &mut input)? {
+                    if !resources.resume_paused
+                        && states::resume(&mut saves, &mut session, &mut player, &mut input)?
+                    {
                         #[cfg(all(target_os = "linux", feature = "gpu"))]
                         if let Some(display) = &worker.controls.native {
                             display.invalidate();
@@ -137,6 +145,11 @@ impl Playback {
                     }
                     let mut menu = Actions::new(settings, saves, discs, &mut session, &player)
                         .map_err(|e| e.to_string())?;
+                    if resources.resume_paused {
+                        worker.controls.publish(menu.status(true));
+                        log_launch("cold resume paused");
+                        (worker.wake)();
+                    }
                     let name = session.core_name().to_owned();
                     if let Some(mode) = player.mode() {
                         log_mode(&name, session.core_version(), mode);
@@ -171,7 +184,13 @@ impl Playback {
                 let closed = session.close(&mut player.host(&mut Discard, &mut input));
                 let pending = result?;
                 closed.map_err(|e| e.to_string())?;
-                pending.commit()
+                // A second shutdown at the boot menu reuses the validated
+                // state without recapturing or changing the battery image.
+                let saved =
+                    pending.has_resume() || (resources.resume_paused && player.stats().steps == 0);
+                pending.commit()?;
+                worker.controls.resume_saved.store(saved, Ordering::Release);
+                Ok(())
             },
         )
     }

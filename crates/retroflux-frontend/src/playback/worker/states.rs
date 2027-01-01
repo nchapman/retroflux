@@ -54,7 +54,7 @@ pub(super) fn load(
 pub(super) struct Resume {
     files: GameFiles,
     slots: StateSlots,
-    /// Loaded after the first step.
+    /// Normally loaded after the first step.
     state: Option<Vec<u8>>,
     /// Keep the file on disk when replacing it: another version may read it.
     set_aside: bool,
@@ -107,6 +107,29 @@ impl Resume {
 }
 
 const FAILED: &str = "Couldn't resume; continuing from the last save";
+
+/// Only Pulse is verified to restore before its first step. Failure cancels
+/// this launch entirely: no reset, fallback play or publication on exit.
+pub(super) fn resume_paused(
+    saves: &mut Saves,
+    session: &mut LibretroSession,
+    player: &mut Player,
+    input: &mut LiveInput<()>,
+) -> Result<(), String> {
+    let state = saves
+        .resume
+        .as_mut()
+        .and_then(|r| r.state.take())
+        .ok_or("No current automatic state")?;
+    if session.core_name() != "Pulse" {
+        return Err("Core cannot resume before the first step".into());
+    }
+    session
+        .restore_state(&mut player.host(&mut Discard, input), &state)
+        .map_err(|e| format!("Cannot restore automatic state: {e}"))?;
+    player.video_sink_mut().invalidate();
+    Ok(())
+}
 
 /// Some cores finish starting up only in their first step, and reject or crash
 /// on states before it. RetroArch 69a4f0e, runloop.c:4364, queues its automatic

@@ -229,8 +229,13 @@ fn button(stream: &mut UnixStream, notify: impl Fn(Event) -> Option<()>) -> Opti
 // heartbeat proves that thread is responsive, not just the socket worker.
 fn live(stream: &mut UnixStream, notify: impl Fn(Event) -> Option<()>) -> Option<()> {
     for id in 1..=u64::MAX {
-        if wait_live(stream, &notify, id, "listening")?.get("op")? != "doze" {
-            return None;
+        match wait_live(stream, &notify, id, "listening")?
+            .get("op")?
+            .as_str()?
+        {
+            "close" => return notify(Event::Close),
+            "doze" => (),
+            _ => return None,
         }
         let response = match checkpoint(stream, Stage::Warm, &notify, id, true)? {
             Response::Deepen => checkpoint(stream, Stage::Deep, &notify, id, true)?,

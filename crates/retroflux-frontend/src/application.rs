@@ -1,6 +1,8 @@
 //! One library → game → library lifecycle. The host supplies the selected
 //! playback backend, physical size and OS events, never screen layouts.
 mod activity;
+#[cfg(feature = "playback")]
+mod cold;
 mod device;
 pub use activity::{Activity, WakeSources};
 pub use device::{DeviceKey, DeviceResponse};
@@ -76,7 +78,9 @@ pub enum Event {
 enum LibrarySession {
     #[default]
     Idle,
-    AwaitingFrame,
+    AwaitingFrame {
+        cold: bool,
+    },
     Playing(Instant),
 }
 
@@ -201,7 +205,15 @@ impl<B: Backend> Application<B> {
 
     pub fn start(&mut self, result: Result<B, String>) {
         match result {
-            Ok(game) => {
+            Ok(mut game) => {
+                if matches!(self.session, LibrarySession::AwaitingFrame { cold: true })
+                    && let Some(screen) = game.screen()
+                {
+                    // Open Pause before even the first focus update can send Resume.
+                    screen.system = self.system.take();
+                    screen.accent = self.menu.accent();
+                    screen.key(Key::Toggle, false);
+                }
                 self.keys = device::Keys::default();
                 self.menu.device_notice = None;
                 self.game = Some(game);
@@ -247,9 +259,12 @@ impl<B: Backend> Application<B> {
 
     pub fn finished(&mut self, presenter: Option<&mut impl Presentation>) {
         let game = self.launched.take();
+        let cold = matches!(self.session, LibrarySession::AwaitingFrame { cold: true });
         let needs_consent = self.game.as_ref().is_some_and(Backend::needs_consent);
         if let Err(error) = self.close() {
             match game {
+                // Never offer to adopt another game's saves on an unattended boot.
+                _ if cold => retroflux_core::log!("Cold resume failed: {error}"),
                 Some(game) if needs_consent => self.menu.offer_saves(game),
                 _ => self.menu.failed(error),
             }
@@ -476,7 +491,7 @@ impl<B: Backend> Application<B> {
         display: &mut crate::playback::NativeDisplay,
         size: (u32, u32),
     ) {
-        if !matches!(self.session, LibrarySession::AwaitingFrame)
+        if !matches!(self.session, LibrarySession::AwaitingFrame { cold: false })
             || self.menu.transition() == retroflux_ui::clean::Transition::Instant
         {
             return;
@@ -506,7 +521,7 @@ impl<B: Backend> Application<B> {
                 return Ok(Draw::default());
             };
             let now = Instant::now();
-            if matches!(self.session, LibrarySession::AwaitingFrame) {
+            if matches!(self.session, LibrarySession::AwaitingFrame { cold: false }) {
                 screen
                     .portal
                     .configure(presenter.game_transition(self.menu.transition()));
@@ -531,7 +546,7 @@ impl<B: Backend> Application<B> {
             if !screen.portal.busy() && !screen.portal.waiting() {
                 self.frame = None;
             }
-            if matches!(self.session, LibrarySession::AwaitingFrame)
+            if matches!(self.session, LibrarySession::AwaitingFrame { .. })
                 && (draw.presented.is_some() || presenter.direct_frame())
             {
                 self.session = LibrarySession::Playing(Instant::now());
@@ -697,9 +712,7 @@ impl<B: Backend> Application<B> {
             setup.show();
         }
         let game = game?;
-        self.system = Some(game.system.name.clone());
-        self.session = LibrarySession::AwaitingFrame;
-        self.launched = Some(game.clone());
+        self.begin_launch(&game, false);
         Some(Request::Launch(Launch {
             game,
             // Another game's states can't be resumed, only its battery saves.
@@ -707,5 +720,11 @@ impl<B: Backend> Application<B> {
             adopt: message == Message::UseSaves,
             platform: self.platform,
         }))
+    }
+
+    fn begin_launch(&mut self, game: &retroflux_library::Game, cold: bool) {
+        self.system = Some(game.system.name.clone());
+        self.session = LibrarySession::AwaitingFrame { cold };
+        self.launched = Some(game.clone());
     }
 }

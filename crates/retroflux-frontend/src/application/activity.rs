@@ -115,7 +115,7 @@ impl Application<crate::playback::Game> {
         self.inactive
             || self.setup_visible()
             || self.menu.sleep_busy(self.playing())
-            || matches!(self.session, super::LibrarySession::AwaitingFrame)
+            || matches!(self.session, super::LibrarySession::AwaitingFrame { .. })
             || self
                 .game()
                 .is_some_and(|game| game.transitioning() || game.finished())
