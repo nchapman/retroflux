@@ -68,6 +68,19 @@ macro_rules! show {
     };
 }
 
+pub fn open_source(app: &AndroidApp, url: &str) {
+    with(app, |env, activity| {
+        let url = env.new_string(url)?;
+        env.call_method(
+            activity,
+            jni_str!("openSource"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[(&url).into()],
+        )?
+        .v()
+    });
+}
+
 pub fn ui_base(app: &AndroidApp) -> Option<String> {
     text!(app, "uiBase")
 }

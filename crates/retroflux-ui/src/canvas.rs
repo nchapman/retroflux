@@ -13,6 +13,24 @@ use crate::element::Image;
 use crate::frame::{Button, Target};
 use crate::{Color, Frame, Primitive, Rect, Ui, Viewport};
 
+/// A long document retains just its own layout while open. Normal labels
+/// share a small shape cache that shouldn't be evicted on every scroll.
+pub struct Document {
+    text: String,
+    layout: Option<(f32, f32, Buffer, usize)>,
+    pub cursor: crate::ListState,
+}
+
+impl Document {
+    pub fn new(text: String) -> Self {
+        Self {
+            text,
+            layout: None,
+            cursor: Default::default(),
+        }
+    }
+}
+
 /// Image-local effects, applied before clipping to the canvas.
 #[derive(Clone, Copy, Debug)]
 pub struct ImageTransform {
@@ -306,6 +324,40 @@ impl<M> Canvas<'_, M> {
             .layout_runs()
             .next()
             .map_or(0., |run| run.line_w)
+    }
+
+    pub(crate) fn document(
+        &mut self,
+        bounds: Rect,
+        doc: &mut Document,
+        mut font: TextStyle<'_>,
+    ) -> (usize, usize) {
+        let width = bounds.width.max(1.);
+        if !matches!(doc.layout, Some((w, size, ..)) if w == width && size == font.size) {
+            font.lines = doc.text.len().max(2);
+            let buffer = self
+                .ui
+                .canvas_text(&doc.text, font, Some(width))
+                .into_owned();
+            let count = buffer.layout_runs().count();
+            doc.layout = Some((width, font.size, buffer, count));
+        }
+        let (_, _, buffer, count) = doc.layout.as_ref().unwrap();
+        let page = ((bounds.height / (font.size * font.line_spacing)).floor() as usize).max(1);
+        let last = count.saturating_sub(page);
+        doc.cursor.fit(last + 1, page);
+        let first = doc.cursor.selected().unwrap_or(0);
+        if let Some(clip) = self.clip.intersect(self.frame.viewport.pixels(bounds)) {
+            self.frame.label_lines(
+                buffer,
+                bounds.x,
+                bounds.y,
+                clip,
+                font.color,
+                first..first + page,
+            );
+        }
+        (first, last)
     }
 
     /// Top-align a wrapped paragraph within its reserved line budget.

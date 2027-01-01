@@ -108,6 +108,10 @@ pub enum Message {
     StartFresh,
     UseSaves,
     Settings,
+    Licenses,
+    License(usize),
+    NoticeBody,
+    OpenSource,
     AppTab(usize),
     AppDefault,
     AppOption(AppSetting),
@@ -265,6 +269,7 @@ pub struct Menu {
     demo_zoom: Option<u16>,
     /// Name of a library that the player can change in the app.
     pub(crate) folder: Option<String>,
+    pub(crate) open_links: bool,
     pub(crate) power: super::power::Monitor,
 }
 
@@ -393,6 +398,7 @@ impl Menu {
         self.cadence = old.cadence;
         self.preferences = old.preferences;
         self.power = old.power;
+        self.open_links = old.open_links;
         self.folder = Some(folder);
         if let (Some(browser), Some(previous)) = (&mut self.browser, old.browser) {
             browser.follow(previous);
@@ -635,6 +641,13 @@ impl Menu {
         moved
     }
 
+    pub(crate) fn source_link(&self) -> Option<&'static str> {
+        if !self.open_links || self.overlay() != Overlay::Settings {
+            return None;
+        }
+        self.picker.as_ref()?.licenses.as_ref()?.source()
+    }
+
     fn swipe_cursor(&mut self, forward: bool) -> bool {
         if self.dialog.is_some() || self.showing_details() {
             return false;
@@ -649,6 +662,9 @@ impl Menu {
             return swipe_list(sizes, SIZE_COUNT, forward);
         }
         if let Some(picker) = &mut self.picker {
+            if let Some(licenses) = &mut picker.licenses {
+                return licenses.swipe(forward);
+            }
             let (cursor, count) =
                 picker.active_list(&self.themes, self.theme.as_ref().map(|t| &t.options));
             return swipe_list(cursor, count, forward);
@@ -895,6 +911,15 @@ impl Menu {
         if let Some(picker) = &mut self.picker {
             match message {
                 Message::Back | Message::Zoom(_) => (),
+                Message::Licenses if picker.at_root() => {
+                    picker.focus(message)?;
+                    picker.licenses = Some(Default::default());
+                    return Some(changed);
+                }
+                Message::License(index) => {
+                    picker.licenses.as_mut()?.open(index)?;
+                    return Some(changed);
+                }
                 Message::AppTab(index) if picker.at_root() => {
                     return picker.select_tab(index).then_some(changed);
                 }
@@ -956,7 +981,11 @@ impl Menu {
         }
         match message {
             Message::Settings => self.open_settings(),
-            Message::AppTab(_)
+            Message::Licenses
+            | Message::License(_)
+            | Message::NoticeBody
+            | Message::OpenSource
+            | Message::AppTab(_)
             | Message::AppDefault
             | Message::AppOption(_)
             | Message::AppValue(_)
@@ -1171,6 +1200,12 @@ impl Menu {
                 0 => CleanRow::new("Back", Message::Back).icon(Icon::Back),
                 _ => CleanRow::new("Use These Saves", Message::UseSaves).icon(Icon::Play),
             });
+        } else if let Some(licenses) = self
+            .picker
+            .as_mut()
+            .and_then(|picker| picker.licenses.as_mut())
+        {
+            licenses.draw(&mut screen, header, self.open_links);
         } else if let Some(picker) = &mut self.picker {
             picker.draw(
                 &mut screen,

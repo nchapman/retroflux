@@ -13,6 +13,7 @@ use retroflux_ui::clean::{
     Header, Hint, Icon, MINT, Row as CleanRow, Screen, Trailing, Transition,
 };
 
+mod licenses;
 mod themes;
 pub(super) use themes::Themes;
 
@@ -414,6 +415,7 @@ pub(super) struct Picker {
     folder: Option<String>,
     root: ListState,
     panel: Option<(Panel, ListState)>,
+    pub(super) licenses: Option<licenses::Licenses>,
 }
 
 // With no discovered installations the current browser is still a real choice.
@@ -487,6 +489,7 @@ impl Picker {
                 }));
             }
         }
+        tabs[2].push(Message::Licenses);
         let mut root = ListState::default();
         root.fit(tabs[0].len(), 1);
         Self {
@@ -495,11 +498,12 @@ impl Picker {
             folder,
             root,
             panel: None,
+            licenses: None,
         }
     }
 
     fn count(&self) -> usize {
-        if self.tabs[2].is_empty() { 2 } else { 3 }
+        self.tabs.len()
     }
 
     pub fn select_tab(&mut self, index: usize) -> bool {
@@ -590,7 +594,7 @@ impl Picker {
     }
 
     pub fn at_root(&self) -> bool {
-        self.panel.is_none()
+        self.panel.is_none() && self.licenses.is_none()
     }
 
     pub fn option(&self) -> Option<usize> {
@@ -601,6 +605,12 @@ impl Picker {
     }
 
     pub fn back(&mut self) -> bool {
+        if let Some(licenses) = &mut self.licenses {
+            if !licenses.back() {
+                self.licenses = None;
+            }
+            return true;
+        }
         self.panel.take().is_some()
     }
 
@@ -631,22 +641,31 @@ impl Picker {
                 "Choose the effect when launching or quitting a game."
             }
             Message::LibraryFolder => "Your games, saves and BIOS files live here.",
+            Message::Licenses => "Meet the people and projects behind Retroflux.",
             _ => "",
         };
         let reset = match self.selected() {
             Message::ThemeOption(i) => rows[i].default.is_some(),
             Message::Themes => themes.available() || options.is_none(),
-            Message::LibraryFolder => false,
+            Message::LibraryFolder | Message::Licenses => false,
             _ => true,
         };
         let default = reset.then_some(Hint::new("X", "Default", Message::AppDefault));
-        screen.footer(help, default.into_iter().chain(controls("Change")));
+        let verb = if self.selected() == Message::Licenses {
+            "View"
+        } else {
+            "Change"
+        };
+        screen.footer(help, default.into_iter().chain(controls(verb)));
         let actions = &self.tabs[self.tab];
         screen.list(&mut self.root, actions.len(), |i| {
             let action = actions[i];
             let row = match action {
                 Message::Themes => CleanRow::new("Theme", action)
                     .trailing(Trailing::Value(themes.name(current, options).into())),
+                Message::Licenses => {
+                    return CleanRow::new("Licenses & Credits", action).trailing(Trailing::Chevron);
+                }
                 Message::LibraryFolder => {
                     return CleanRow::new("Retroflux Folder", action).trailing(Trailing::Value(
                         self.folder.clone().unwrap_or_default().into(),
@@ -736,6 +755,9 @@ impl Menu {
 
     pub(super) fn navigate_settings(&mut self, movement: Movement, repeat: bool) -> bool {
         let picker = self.picker.as_mut().unwrap();
+        if let Some(licenses) = &mut picker.licenses {
+            return movement.apply(licenses.cursor(), true);
+        }
         let direction = match movement {
             Movement::Left => Movement::List(Navigation::Up),
             Movement::Right => Movement::List(Navigation::Down),
@@ -851,8 +873,7 @@ impl Menu {
                     retroflux_core::log!("Could not apply theme setting: {error}");
                 }
             }
-            // A folder has no next or default value.
-            Message::LibraryFolder => return false,
+            Message::LibraryFolder | Message::Licenses => return false,
             _ => unreachable!("only settings are added to tabs"),
         }
         true

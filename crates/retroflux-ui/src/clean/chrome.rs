@@ -63,7 +63,55 @@ impl<M> Screen<'_, M> {
         self.content.height = (self.content.height - height).max(0.);
     }
 
+    // Snap the sprites to device pixels so fractional UI scales keep crisp edges.
+    fn credit_hearts(&mut self, bounds: Rect, name_width: f32) -> Rect {
+        const HEART: [&[u8; 9]; 8] = [
+            b".###.###.",
+            b"#+**#***#",
+            b"#+******#",
+            b"#******s#",
+            b".#****s#.",
+            b"..#**s#..",
+            b"...#s#...",
+            b"....#....",
+        ];
+        let unit = (self.em * 0.137 / self.pixel).round().max(1.) * self.pixel;
+        let snap = |v: f32| (v / self.pixel).round() * self.pixel;
+        let gap = self.em * 0.5;
+        let inset = unit * 9. + gap;
+        if bounds.width < inset * 2. + self.em {
+            return bounds;
+        }
+        let width = (name_width + self.pixel).min(bounds.width - inset * 2.);
+        let y = snap(bounds.y + bounds.height * 0.5 - unit * 4.);
+        for x in [snap(bounds.x), snap(bounds.x + inset + width + gap)] {
+            for (row, pixels) in HEART.iter().enumerate() {
+                for (column, &color) in pixels.iter().enumerate() {
+                    let tint = match color {
+                        b'#' => Color::rgb(101, 32, 70),
+                        b'+' => Color::rgb(255, 225, 223),
+                        b'*' => Color::rgb(255, 99, 130),
+                        b's' => Color::rgb(215, 53, 100),
+                        _ => continue,
+                    };
+                    let left = x + column as f32 * unit;
+                    self.canvas
+                        .fill(rect(left, y + row as f32 * unit, unit, unit), tint, 0.);
+                }
+            }
+        }
+        rect(bounds.x + inset, bounds.y, width, bounds.height)
+    }
+
+    pub fn credit_header(&mut self, header: Header<'_>) {
+        self.draw_header(header, true);
+    }
+
     pub fn header(&mut self, header: Header<'_>) {
+        self.draw_header(header, false);
+    }
+
+    fn draw_header(&mut self, header: Header<'_>, credit: bool) {
         let area = self.content;
         let em = self.em;
         let pause = self.style == Style::Pause;
@@ -106,11 +154,12 @@ impl<M> Screen<'_, M> {
         if header.battery.is_some() || !header.status.is_empty() {
             end -= em;
         }
-        self.canvas.text(
-            rect(area.x, area.y, end - area.x, height),
-            header.title,
-            title,
-        );
+        let mut bounds = rect(area.x, area.y, end - area.x, height);
+        if credit {
+            let width = self.canvas.text_width(header.title, title);
+            bounds = self.credit_hearts(bounds, width);
+        }
+        self.canvas.text(bounds, header.title, title);
         self.reserve_top(height);
         if pause {
             let size = em * 0.88;

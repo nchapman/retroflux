@@ -299,13 +299,33 @@ impl<M> Frame<M> {
         color: Color,
         lines: usize,
     ) {
-        let viewport = self.viewport;
         let height: f32 = buffer
             .layout_runs()
             .take(lines)
             .map(|run| run.line_height)
             .sum();
-        for run in buffer.layout_runs().take(lines) {
+        self.label_lines(
+            buffer,
+            content.x,
+            content.y + (content.height - height) / 2.,
+            clip,
+            color,
+            0..lines,
+        );
+    }
+
+    pub(crate) fn label_lines(
+        &mut self,
+        buffer: &Buffer,
+        x: f32,
+        y: f32,
+        clip: Rect,
+        color: Color,
+        lines: std::ops::Range<usize>,
+    ) {
+        let viewport = self.viewport;
+        let mut top = (lines.start == 0).then_some(0.);
+        for run in buffer.layout_runs().skip(lines.start).take(lines.len()) {
             // cosmic-text 0.19 can start the last line with the space it wrapped at.
             let wrapped = !run.rtl && run.glyphs.first().is_some_and(|glyph| glyph.start > 0);
             let spaces = run
@@ -318,9 +338,9 @@ impl<M> Frame<M> {
             if buffer.lines[run.line_i].align() == Some(Align::Center) {
                 indent /= 2.0;
             }
-            let baseline = content.y + (content.height - height) / 2.0 + run.line_y;
+            let baseline = y + (run.line_y - *top.get_or_insert(run.line_top));
             let origin = (
-                (content.x - indent) * viewport.scale,
+                (x - indent) * viewport.scale,
                 (baseline * viewport.scale).round(),
             );
             for glyph in glyphs {

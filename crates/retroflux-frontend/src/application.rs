@@ -52,6 +52,8 @@ pub struct Launch {
 /// Work that only the host can do. It reports the answer as an [`Event`].
 pub enum Request {
     Launch(Launch),
+    /// Open a source link supplied by the built-in credits, never game metadata.
+    OpenSource(&'static str),
     /// Show the system's folder picker and answer with [`Event::Folder`].
     ChooseFolder,
     /// Ask for ordinary file access to shared storage, then report the current
@@ -134,7 +136,8 @@ pub struct Application<B> {
 }
 
 impl<B: Backend> Application<B> {
-    pub fn new(platform: Platform, menu: Menu) -> Self {
+    pub fn new(platform: Platform, mut menu: Menu) -> Self {
+        menu.open_links = matches!(platform, Platform::Desktop | Platform::Android);
         Self {
             platform,
             menu,
@@ -656,6 +659,9 @@ impl<B: Backend> Application<B> {
                 Message::Back => self.set_up(Setup::back),
                 _ => None,
             };
+        }
+        if message == Message::OpenSource {
+            return self.menu.source_link().map(Request::OpenSource);
         }
         let game = self.menu.apply(message);
         if message == Message::LibraryFolder

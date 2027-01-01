@@ -20,6 +20,7 @@ mod rows;
 #[cfg(test)]
 mod tests;
 
+pub use crate::canvas::Document;
 pub use chrome::{Header, Hint};
 pub use game::GamePreview;
 pub use grid::{SystemGrid, SystemIcon, SystemTile};
@@ -128,6 +129,35 @@ impl<'a, M> Screen<'a, M> {
     /// The current body after subtracting all reserved chrome.
     pub fn body(&self) -> Rect {
         self.content
+    }
+
+    /// Scroll a wrapped document by line or by page without truncating long URLs.
+    pub fn document(&mut self, doc: &mut Document, body: M, confirm: Option<M>) {
+        let mut area = self.content;
+        area.width -= self.em;
+        let mut font = label(self.em * 0.94, 430, MUTED);
+        font.line_spacing = 1.35;
+        self.canvas.target(area, body, false);
+        let (first, last) = self.canvas.document(area, doc, font);
+        if last > 0 {
+            let thumb = (area.height * area.height
+                / (area.height + last as f32 * font.size * font.line_spacing))
+                .max(self.em * 0.65);
+            let top = area.y + (area.height - thumb) * first as f32 / last as f32;
+            self.canvas.fill(
+                rect(
+                    area.x + area.width + self.em * 0.7,
+                    top,
+                    self.em * 0.15,
+                    thumb,
+                ),
+                self.accent,
+                self.em * 0.08,
+            );
+        }
+        if let Some(action) = confirm {
+            self.canvas.focus_only(action);
+        }
     }
 
     pub fn finish(self) -> Frame<M> {

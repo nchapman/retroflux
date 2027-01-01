@@ -1409,6 +1409,68 @@ fn clean_swipes_page_from_visible_edges_without_activating_rows() {
 }
 
 #[test]
+fn credit_rows_open_individual_notices_and_swipes_do_not_launch_the_browser() {
+    for platform in [Platform::Android, Platform::Desktop] {
+        let mut app: Application<GameScreen<Recorder>> =
+            Application::new(platform, Menu::default());
+        app.size = (640, 480);
+        app.menu.apply(Message::Settings);
+        app.menu.apply(Message::AppTab(2));
+        app.input(Event::Button(Button::A, false));
+        app.layout();
+        let mut renderer = retroflux_ui::SoftwareRenderer::default();
+        let mut pixels = |app: &mut Application<GameScreen<Recorder>>| {
+            app.layout();
+            renderer
+                .draw_overlay(&mut app.ui, app.frame.as_ref().unwrap())
+                .unwrap()
+        };
+        let list = pixels(&mut app);
+        let row = Message::License(1);
+        let y = (0..480)
+            .find(|y| app.frame.as_ref().unwrap().hit_test(320., *y as f32) == Some(&row))
+            .unwrap() as f32;
+        for down in [true, false] {
+            assert!(app.input(Event::Pointer { down, x: 320., y }).is_none());
+        }
+        let notice = pixels(&mut app);
+        assert!(list != notice);
+        let frame = app.frame.as_ref().unwrap();
+        let (x, y) = (0..480)
+            .flat_map(|y| (0..640).map(move |x| (x as f32, y as f32)))
+            .find(|&(x, y)| frame.hit_test(x, y) == Some(&Message::OpenSource))
+            .unwrap();
+        app.input(Event::Pointer { down: true, x, y });
+        assert!(matches!(
+            app.input(Event::Pointer { down: false, x, y }),
+            Some(Request::OpenSource("https://github.com/libretro/a5200"))
+        ));
+
+        assert!(matches!(
+            app.input(Event::Button(Button::A, false)),
+            Some(Request::OpenSource("https://github.com/libretro/a5200"))
+        ));
+        for (down, y) in [(true, 320.), (false, 150.)] {
+            assert!(app.input(Event::Pointer { down, x: 320., y }).is_none());
+        }
+        let next = pixels(&mut app);
+        assert!(notice != next, "swiping the document should page it");
+        app.input(Event::First);
+        // Compare below the live clock.
+        assert!(notice[640 * 64 * 4..] == pixels(&mut app)[640 * 64 * 4..]);
+        app.input(Event::Back);
+        app.layout();
+        assert_eq!(app.frame.as_ref().unwrap().confirm(), Some(&row));
+        app.input(Event::Back);
+        app.layout();
+        assert_eq!(
+            app.frame.as_ref().unwrap().confirm(),
+            Some(&Message::Licenses)
+        );
+    }
+}
+
+#[test]
 fn clean_swipes_page_the_size_picker_without_applying_zoom() {
     let mut app: Application<GameScreen<Recorder>> =
         Application::new(Platform::Android, Menu::default());

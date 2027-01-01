@@ -86,6 +86,21 @@ historical release names, not every catalog ID. A new default also needs a
 frontend mapping; `mise run check` tests this. System/extension matching and
 ES-DE ordering are still frontend policy.
 
+**Settings → General → Licenses & Credits** lists projects in the default
+bundle. Select a project to read its notices offline. Scroll by line, page
+with Left/Right or swipe, and use Back to return to the same row. Android
+and desktop can open the source link; card-based handhelds display the URL.
+Core dependencies have their own list. Local library overrides aren't detected.
+
+When pins change, keep the project title and authors in the catalog up to
+date. With both app caches populated, run `python3 -B tools/core_notices.py`
+to regenerate [release notices](../crates/retroflux-frontend/licenses/releases.json)
+from the verified ZIPs. Review each [nightly notice](../crates/retroflux-frontend/licenses/)
+against upstream source separately. The reference commits there are **not**
+verified build commits. Check file-specific restrictions, missing credits,
+and corresponding source before publishing; these screens aren't a complete
+inventory of every driver or frontend dependency.
+
 **Snapshot and refresh:** The initial catalog covers every Emulator, Computer
 and Virtual machine in [libretro-super at d2c3eae](https://github.com/libretro/libretro-super/tree/d2c3eae849ce39a6182dbe865ed08ba5fe2f1fbd/dist/info),
 plus selected engines, fantasy consoles, legacy build IDs and Retroflux cores.

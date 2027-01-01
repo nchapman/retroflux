@@ -70,6 +70,16 @@ public final class MainActivity extends NativeActivity {
         folder = value;
     }
 
+    void openSource(String url) {
+        runOnUiThread(() -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (ActivityNotFoundException | SecurityException error) {
+                android.widget.Toast.makeText(this, "No browser available", android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
     void chooseFolder() {
         runOnUiThread(() -> {
             synchronized (this) {

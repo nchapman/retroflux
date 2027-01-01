@@ -117,6 +117,7 @@ impl Host {
     fn dispatch(&mut self, app: &AndroidApp, event: Event) {
         match self.frontend.input(event) {
             Some(Request::Launch(launch)) => self.launch(launch),
+            Some(Request::OpenSource(url)) => system::open_source(app, url),
             Some(Request::ChooseFolder) => {
                 if !system::choose_folder(app) {
                     let error = "This device has no folder picker. In a file manager, make a folder called Retroflux in internal storage with a folder called ROMs inside. Then open Retroflux again.";

@@ -69,6 +69,8 @@
     },
     "retroflux_gb": {
       "name": "Nintendo - Game Boy / Color (Retroflux GB)",
+      "title": "Retroflux GB",
+      "authors": "Retroflux contributors",
       "license": "GPL-2.0-only",
       "repository": "https://github.com/nchapman/retroflux-gb",
       "provider": "github",
@@ -78,6 +80,8 @@
     },
     "retroflux_gba": {
       "name": "Nintendo - Game Boy Advance (Retroflux GBA)",
+      "title": "Retroflux GBA",
+      "authors": "Retroflux contributors",
       "license": "GPL-2.0-only",
       "repository": "https://github.com/nchapman/retroflux-gba",
       "provider": "github",
@@ -87,6 +91,8 @@
     },
     "retroflux_md": {
       "name": "Sega - SG-1000 / Master System / Game Gear / Genesis / Pico / Sega CD (retroflux-md)",
+      "title": "Retroflux MD",
+      "authors": "Retroflux contributors",
       "license": "Genesis Plus GX (non-commercial; see LICENSE-Genesis-Plus-GX.txt)",
       "repository": "https://github.com/nchapman/retroflux-md",
       "provider": "github",
@@ -99,6 +105,8 @@
     },
     "retroflux_nes": {
       "name": "Nintendo - Nintendo Entertainment System (Retroflux NES)",
+      "title": "Retroflux NES",
+      "authors": "Retroflux contributors",
       "license": "GPL-2.0-only",
       "repository": "https://github.com/nchapman/retroflux-nes",
       "provider": "github",
@@ -117,6 +125,8 @@
     },
     "retroflux_p8": {
       "name": "PICO-8 (retroflux-p8)",
+      "title": "Retroflux P8",
+      "authors": "Retroflux contributors",
       "license": "MIT",
       "repository": "https://github.com/nchapman/retroflux-p8",
       "provider": "github",
@@ -129,6 +139,8 @@
     },
     "retroflux_psx": {
       "name": "Sony PlayStation (PSX) (retroflux-psx)",
+      "title": "Retroflux PSX",
+      "authors": "Retroflux contributors",
       "license": "GPL-2.0-or-later",
       "repository": "https://github.com/nchapman/retroflux-psx",
       "provider": "github",
@@ -138,6 +150,8 @@
     },
     "retroflux_snes": {
       "name": "Nintendo - Super Nintendo Entertainment System (Retroflux SNES)",
+      "title": "Retroflux SNES",
+      "authors": "Retroflux contributors",
       "license": "GPL-2.0-only",
       "repository": "https://github.com/nchapman/retroflux-snes",
       "provider": "github",
@@ -147,6 +161,8 @@
     },
     "retroflux_pulse": {
       "name": "Retroflux Pulse",
+      "title": "Retroflux Pulse",
+      "authors": "Retroflux contributors",
       "license": "MIT",
       "repository": "https://github.com/nchapman/retroflux-sdk",
       "provider": "sdk",
@@ -171,6 +187,8 @@
     },
     "a5200": {
       "name": "Atari - 5200 (a5200)",
+      "title": "a5200",
+      "authors": "Petr Stehlik, zx81, Alekmaul, wavemotion-dave",
       "license": "GPL-2.0-or-later",
       "repository": "https://github.com/libretro/a5200",
       "provider": "buildbot",
@@ -774,6 +792,8 @@
     },
     "fbneo": {
       "name": "Arcade (FinalBurn Neo)",
+      "title": "FinalBurn Neo",
+      "authors": "Team FBNeo",
       "license": "Non-commercial",
       "repository": "https://github.com/libretro/FBNeo",
       "provider": "buildbot",
@@ -1022,6 +1042,8 @@
     },
     "genesis_plus_gx": {
       "name": "Sega - MS/GG/MD/CD (Genesis Plus GX)",
+      "title": "Genesis Plus GX",
+      "authors": "Charles McDonald, Eke-Eke",
       "license": "Non-commercial",
       "repository": "https://github.com/libretro/Genesis-Plus-GX",
       "provider": "buildbot",
@@ -1078,6 +1100,8 @@
     },
     "handy": {
       "name": "Atari - Lynx (Handy)",
+      "title": "Handy",
+      "authors": "K. Wilkins",
       "license": "Zlib",
       "repository": "https://github.com/libretro/libretro-handy",
       "provider": "buildbot",
@@ -1326,6 +1350,8 @@
     },
     "mame2003_plus": {
       "name": "Arcade (MAME 2003-Plus)",
+      "title": "MAME 2003-Plus",
+      "authors": "MAMEdev, MAME 2003-Plus Team, et al (see license and changelog)",
       "license": "MAME Noncommercial",
       "repository": "https://github.com/libretro/mame2003-plus-libretro",
       "provider": "buildbot",
@@ -1406,6 +1432,8 @@
     },
     "mednafen_ngp": {
       "name": "SNK - Neo Geo Pocket / Color (Beetle NeoPop)",
+      "title": "Beetle NeoPop",
+      "authors": "neopop_uk, Mednafen Team",
       "license": "GPL-2.0-or-later",
       "repository": "https://github.com/libretro/beetle-ngp-libretro",
       "provider": "buildbot",
@@ -1414,6 +1442,8 @@
     },
     "mednafen_pce": {
       "name": "NEC - PC Engine / SuperGrafx / CD (Beetle PCE)",
+      "title": "Beetle PCE",
+      "authors": "Mednafen Team",
       "license": "GPL-2.0-or-later",
       "repository": "https://github.com/libretro/beetle-pce-libretro",
       "provider": "buildbot",
@@ -1486,6 +1516,8 @@
     },
     "mednafen_vb": {
       "name": "Nintendo - Virtual Boy (Beetle VB)",
+      "title": "Beetle VB",
+      "authors": "Mednafen Team",
       "license": "GPL-2.0-or-later",
       "repository": "https://github.com/libretro/beetle-vb-libretro",
       "provider": "buildbot",
@@ -1494,6 +1526,8 @@
     },
     "mednafen_wswan": {
       "name": "Bandai - WonderSwan/Color (Beetle Wonderswan)",
+      "title": "Beetle WonderSwan",
+      "authors": "Dox, Mednafen Team",
       "license": "GPL-2.0-or-later",
       "repository": "https://github.com/libretro/beetle-wswan-libretro",
       "provider": "buildbot",
@@ -1686,6 +1720,8 @@
     },
     "neocd": {
       "name": "SNK - Neo Geo CD (NeoCD)",
+      "title": "NeoCD",
+      "authors": "Elta",
       "license": "LGPLv3",
       "repository": "https://github.com/libretro/neocd_libretro",
       "provider": "buildbot",
@@ -1966,6 +2002,8 @@
     },
     "picodrive": {
       "name": "Sega - MS/GG/MD/CD/32X (PicoDrive)",
+      "title": "PicoDrive",
+      "authors": "notaz, fdave, irixxxx",
       "license": "MAME",
       "repository": "https://github.com/libretro/picodrive",
       "provider": "buildbot",
@@ -1998,6 +2036,8 @@
     },
     "pokemini": {
       "name": "Nintendo - Pokemon Mini (PokeMini)",
+      "title": "PokeMini",
+      "authors": "JustBurn",
       "license": "GPL-3.0-or-later",
       "repository": "https://github.com/libretro/PokeMini",
       "provider": "buildbot",
@@ -2054,6 +2094,8 @@
     },
     "prosystem": {
       "name": "Atari - 7800 (ProSystem)",
+      "title": "ProSystem",
+      "authors": "Greg Stanton, Brian Berlin, Leonis, Greg DeMent",
       "license": "GPL-2.0-or-later",
       "repository": "https://github.com/libretro/prosystem-libretro",
       "provider": "buildbot",
@@ -2326,6 +2368,8 @@
     },
     "stella": {
       "name": "Atari - 2600 (Stella)",
+      "title": "Stella",
+      "authors": "Stephen Anthony, Bradford Mott, Eckhard Stolberg, Brian Watson",
       "license": "GPL-2.0-or-later",
       "repository": "https://github.com/stella-emu/stella",
       "provider": "buildbot",

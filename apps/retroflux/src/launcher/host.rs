@@ -338,6 +338,22 @@ impl Launcher {
         match self.frontend.input(event) {
             Some(Request::Launch(launch)) => self.launch(launch),
             Some(Request::ChooseFolder) => self.choose_folder(),
+            Some(Request::OpenSource(url)) => {
+                #[cfg(target_os = "macos")]
+                let mut open = std::process::Command::new("/usr/bin/open");
+                #[cfg(target_os = "windows")]
+                let mut open = {
+                    let mut command = std::process::Command::new("rundll32.exe");
+                    command.arg("url.dll,FileProtocolHandler");
+                    command
+                };
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                let mut open = std::process::Command::new("xdg-open");
+                match open.arg(url).spawn() {
+                    Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+                    Err(error) => retroflux_core::log!("Could not open source link: {error}"),
+                }
+            }
             // Only a macOS installation offers this.
             Some(Request::ShowFolder(folder)) => {
                 match std::process::Command::new("/usr/bin/open")
