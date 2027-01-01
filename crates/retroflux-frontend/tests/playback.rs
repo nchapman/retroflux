@@ -202,6 +202,16 @@ fn menu_retains_healthy_audio_but_resume_replaces_a_lost_device() {
     // Synchronize with the worker: restoring a visible menu isn't a resume.
     game.screen().unwrap().control.command(Command::Preview);
     assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+    for (number, request, expected) in [(7, 1, 7), (255, 2, 7), (0, 3, 0)] {
+        game.screen()
+            .unwrap()
+            .control
+            .command(Command::SelectSlot { number, request });
+        let reply = next(&mut game, &wakes);
+        assert_eq!(reply.menu_slot, Some(request));
+        assert_eq!(reply.slot.number, expected);
+        assert!(!matches!(reply.slot.preview, Preview::Pending));
+    }
     assert!(matches!(devices.try_recv(), Err(mpsc::TryRecvError::Empty)));
     game.menu_key(Key::Toggle);
     let (third, _third_reader) = devices.recv_timeout(TIMEOUT).unwrap();

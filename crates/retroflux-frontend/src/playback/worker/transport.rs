@@ -154,6 +154,7 @@ impl Actions {
         let mut menu_reset = None;
         let mut loaded = false;
         let mut menu_load = None;
+        let mut menu_slot = None;
         let number = self.slot.number;
         let message = match action {
             Command::Quit => unreachable!("quit is queued as stop"),
@@ -208,6 +209,17 @@ impl Actions {
                 }
                 "Reset".into()
             }
+            Command::SelectSlot { number, request } => {
+                menu_slot = Some(request);
+                if number >= SLOT_COUNT {
+                    "Invalid state slot".into()
+                } else if !paused {
+                    "Pause to select a slot".into()
+                } else {
+                    self.slot.number = number;
+                    self.state(Command::Preview, session, player, input, &mut loaded)?
+                }
+            }
             Command::Slot(next) => {
                 self.slot.number = (number + if next { 1 } else { SLOT_COUNT - 1 }) % SLOT_COUNT;
                 if paused {
@@ -240,6 +252,7 @@ impl Actions {
             message,
             loaded,
             menu_load,
+            menu_slot,
             menu_reset,
             ..self.snapshot(paused)
         })

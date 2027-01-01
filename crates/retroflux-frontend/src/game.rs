@@ -126,11 +126,7 @@ impl<C: Control> GameScreen<C> {
             menu.accent = self.accent;
             menu.system.clone_from(&self.system);
             menu.zoom = self.zoom;
-            if let Some(settings) = &self.settings {
-                menu.update(settings.clone());
-            }
-            menu.slot = self.slot.clone();
-            menu.set_undo(self.undo);
+            menu.sync(self.settings.as_ref(), self.undo, &self.slot, None);
             self.menu = Some(menu);
         }
     }
@@ -200,9 +196,6 @@ impl<C: Control> GameScreen<C> {
         while let Some(status) = self.control.status() {
             if let Some(settings) = status.settings {
                 self.video = Some(settings.front.video);
-                if let Some(menu) = &mut self.menu {
-                    menu.update(settings.clone());
-                }
                 self.settings = Some(settings);
             }
             self.slot = status.slot;
@@ -214,8 +207,12 @@ impl<C: Control> GameScreen<C> {
                 self.resume();
             }
             if let Some(menu) = &mut self.menu {
-                menu.slot = self.slot.clone();
-                menu.set_undo(self.undo);
+                menu.sync(
+                    self.settings.as_ref(),
+                    self.undo,
+                    &self.slot,
+                    status.menu_slot,
+                );
             }
             self.overlay
                 .apply_status(now, status.indicator, status.message);
