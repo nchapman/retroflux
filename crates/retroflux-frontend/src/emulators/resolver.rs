@@ -184,7 +184,20 @@ impl Preferences {
 
 impl Source {
     fn find(&self, id: &str, checked_extension: Option<&str>) -> Result<Option<PathBuf>, String> {
-        if !matches!(self.layout, Layout::Library) && !is_bundled_id(id) {
+        let allowed = match self.layout {
+            Layout::Library => true,
+            Layout::Package => is_bundled_id("android-arm64", id),
+            Layout::Bundled | Layout::BesideExecutable { .. } => is_bundled_id("macos-arm64", id),
+        };
+        if !allowed {
+            return Ok(None);
+        }
+        // PCEE2 968b2d82 advertises CSO but not CISO. Keep ParaLLEl PS2
+        // reachable for that format; user installs have their own .info files.
+        if !matches!(self.layout, Layout::Library)
+            && id == "pcee2"
+            && checked_extension == Some("ciso")
+        {
             return Ok(None);
         }
         let name = match self.layout {

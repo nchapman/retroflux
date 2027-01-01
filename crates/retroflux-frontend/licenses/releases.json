@@ -64,6 +64,10 @@
       "android-arm64": "2027-01-01",
       "macos-arm64": "2027-01-01"
     },
+    "pcee2": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
     "pcsx2": {
       "android-arm64": "2027-01-01",
       "macos-arm64": "2027-01-01"
@@ -119,6 +123,9 @@
     "stella": {
       "android-arm64": "2027-01-01",
       "macos-arm64": "2027-01-01"
+    },
+    "xemu": {
+      "android-arm64": "2027-01-01"
     }
   },
   "projects": {

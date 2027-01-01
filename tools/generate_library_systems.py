@@ -63,6 +63,9 @@ def generate(repository):
         # SystemData.cpp readList uses whitespace and commas. PC-FX lists .cue and CUE.
         tokens = system.findtext("extension").replace(",", " ").split()
         extensions = sorted({token.removeprefix(".").lower() for token in tokens})
+        # xemu-libretro 8c32504, ui/libretro.c:4480 also accepts Xbox CHDs.
+        if key == "xbox":
+            extensions = sorted(set(extensions) | {"chd"})
         if not extensions or not all(ext.isascii() and ext.isalnum() for ext in extensions):
             raise ValueError(f"Unexpected extensions for {key}: {extensions}")
         args = ", ".join(json.dumps(field, ensure_ascii=False) for field in (key, name, theme))

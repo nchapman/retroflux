@@ -189,7 +189,7 @@
     definition("wonderswancolor", "Bandai WonderSwan Color", "wonderswancolor", &["7z", "pc2", "ws", "wsc", "zip"]),
     definition("x1", "Sharp X1", "x1", &["2d", "2hd", "7z", "88d", "cmd", "d88", "dup", "dx1", "hdm", "tap", "tfd", "xdf", "zip"]),
     definition("x68000", "Sharp X68000", "x68000", &["2hd", "7z", "88d", "cmd", "d88", "dim", "dup", "hdf", "hdm", "img", "m3u", "xdf", "zip"]),
-    definition("xbox", "Microsoft Xbox", "xbox", &["iso", "xiso"]),
+    definition("xbox", "Microsoft Xbox", "xbox", &["chd", "iso", "xiso"]),
     definition("xbox360", "Microsoft Xbox 360", "xbox360", &["7z", "zip"]),
     definition("xboxone", "Microsoft Xbox One", "xboxone", &["7z", "zip"]),
     definition("zmachine", "Infocom Z-machine", "zmachine", &["dat", "z1", "z2", "z3", "z4", "z5", "z6", "z7", "z8", "zblorb", "zlb"]),

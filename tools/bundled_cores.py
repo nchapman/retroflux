@@ -144,7 +144,7 @@ class Pin:
 
 
 def read_lock(text):
-    expected = {(target, core) for target in APP_TARGETS for core in catalog().defaults()}
+    expected = {(target, core) for target in APP_TARGETS for core in catalog().defaults(target)}
     pins = []
     lines = text.splitlines()
     header = lines[0].split() if lines else []
@@ -264,7 +264,7 @@ def resolve(selector):
                 or data['core_count'] != len(data['cores'])
                 or target_id(target, data['cores']) != summary['snapshot']):
             raise ValueError(f'inconsistent Retroflux DB manifest for {target}')
-        for core in sorted(catalog().defaults()):
+        for core in sorted(catalog().defaults(target)):
             try:
                 rows.append(from_entry(target, core, data['cores'][core]).row())
             except (KeyError, ValueError, TypeError) as error:

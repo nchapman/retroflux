@@ -41,6 +41,23 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(list(android['retroflux_md']['downloads']), ['android-arm64'])
         self.assertIn('flycast', dict(self.catalog.listing('android-arm64')))
 
+    def test_ps2_defaults_on_both_apps_but_xemu_only_on_android(self):
+        for target in ('android-arm64', 'macos-arm64'):
+            selected = dict(self.catalog.listing(target, defaults=True))
+            self.assertTrue({'pcee2', 'pcsx2'} <= selected.keys())
+            self.assertEqual('xemu' in selected, target == 'android-arm64')
+
+    def test_non_app_downloads_are_not_app_defaults(self):
+        self.assertIn('xemu', dict(self.catalog.listing('linux-x86_64')))
+        self.assertEqual(dict(self.catalog.listing('linux-x86_64', defaults=True)), {})
+
+    def test_rejects_invalid_app_target_limits(self):
+        for targets in ([], ['macos-arm64'], ['linux-arm64'], ['android-arm64'] * 2, 'android-arm64'):
+            with self.subTest(targets=targets), self.assertRaises(ValueError):
+                data = json.loads(CATALOG.read_text(encoding='utf-8'))
+                data['cores']['xemu']['app_targets'] = targets
+                Catalog(data)
+
     def test_rejects_duplicate_keys_before_selecting_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'catalog.json'

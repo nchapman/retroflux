@@ -23,7 +23,7 @@ class LockTests(unittest.TestCase):
         pins = bundle.read_lock(bundle.LOCK.read_text())
         for target in SUFFIX:
             names = {p.name for p in pins if p.target == target}
-            self.assertEqual(len(names), len(bundle.catalog().defaults()))
+            self.assertEqual(len(names), len(bundle.catalog().defaults(target)))
 
     def test_rejects_incomplete_duplicate_unknown_or_invalid_pins(self):
         text = bundle.LOCK.read_text()
@@ -95,6 +95,14 @@ class SnapshotTests(unittest.TestCase):
     def download(self, url, *args):
         data = self.urls[url]
         return data if isinstance(data, bytes) else json.dumps(data).encode()
+
+    def test_update_pins_only_explicit_app_targets(self):
+        bundle.catalog().cores['stella']['app_targets'] = ['android-arm64']
+        bundle.update(self.snapshot)
+        pins = bundle.read_lock(bundle.LOCK.read_text())
+        self.assertEqual([p.target for p in pins if p.core == 'stella'], ['android-arm64'])
+        excluded = self.manifests['macos-arm64']['cores']['stella']['url']
+        self.assertNotIn(BASE + excluded, [call.args[0] for call in self.get.call_args_list])
 
     def test_one_global_pin_then_build_offline_with_canonical_names(self):
         preview = bundle.resolve('latest')

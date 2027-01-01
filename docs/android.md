@@ -119,7 +119,7 @@ intended release revision and its reviewed pins. Run `mise run check` and
 
 ## Bundled emulators
 
-Android and macOS [fetch](../tools/fetch-bundled-cores.sh) the same
+Android and macOS [fetch](../tools/fetch-bundled-cores.sh) their respective
 [pinned emulators](releases.md#app-emulator-pins) using Python 3.8+, curl and
 `zstd`. You need a network connection unless all the downloads are cached. The build stops if any
 checksum differs. Retroflux's own emulators come first, then
@@ -140,7 +140,17 @@ additional cores:
 | Saturn | Beetle Saturn | CHD, M3U |
 | 3DO | Opera | CHD |
 | GameCube | Dolphin | RVZ, M3U |
-| PlayStation 2 | ParaLLEl PS2 (`pcsx2`) | CHD |
+| PlayStation 2 | PCEE2 (`pcee2`), ParaLLEl PS2 (`pcsx2`) | CHD |
+
+**PS2:** Automatic selection prefers PCEE2 for CHD and ISO. Use **Game Actions →
+Emulator** to keep ParaLLEl PS2 for an existing game or system. Back up your
+saves before switching; save states aren't interchangeable.
+
+**Original Xbox (experimental):** The APK also includes [xemu](https://github.com/WizzardSK/xemu-libretro).
+Its Android build needs Android 10+ and a libretro Vulkan context. The SDK
+pinned here doesn't supply that context on Android, so the APK can list and
+select the core but cannot start Xbox games yet. See [Xbox setup](library.md#launch-games)
+for disc formats and firmware.
 
 **Multi-disc games:** [Retroflux PSX v0.3.0](https://github.com/nchapman/retroflux-psx/blob/fb4edc2d09ec0704cb22eaa5b7e0b29720a122aa/src/lib.rs#L422-L425)
 opens M3U playlists on macOS and Linux. Android uses **Beetle PSX** for

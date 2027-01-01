@@ -61,12 +61,18 @@ class Catalog:
         for key, provider in (('asset_ids', 'github'), ('archives', 'buildbot')):
             if key in entry and (entry['provider'] != provider or not isinstance(entry[key], dict)):
                 raise ValueError(f'invalid {key} for {core}')
+        if 'app_targets' in entry:
+            apps = entry['app_targets']
+            if (not entry['default'] or entry['provider'] != 'buildbot'
+                    or not isinstance(apps, list) or not apps
+                    or not all(app in APP_TARGETS for app in apps) or len(set(apps)) != len(apps)):
+                raise ValueError(f'invalid app_targets for {core}')
         if core == 'retroflux_pulse':
             if entry['provider'] != 'sdk' or not entry['default'] or targets:
                 raise ValueError('Pulse must be built from the SDK')
             return
         if entry['default'] and (not repo or not re.fullmatch('[a-z0-9_]+', core)
-                                 or not set(APP_TARGETS) <= set(targets)):
+                                 or not set(entry.get('app_targets', APP_TARGETS)) <= set(targets)):
             raise ValueError(f'invalid or unavailable app default: {core}')
         if entry['provider'] == 'github':
             if not core.startswith('retroflux_') or repo != 'https://github.com/nchapman/' + core.replace('_', '-'):
@@ -84,8 +90,12 @@ class Catalog:
         else:
             raise ValueError(f'invalid provider for {core}')
 
-    def defaults(self):
-        return [k for k, v in self.cores.items() if v['default'] and v['provider'] != 'sdk']
+    @staticmethod
+    def is_default(entry, target):
+        return entry['default'] and (target is None or target in entry.get('app_targets', APP_TARGETS))
+
+    def defaults(self, target=None):
+        return [k for k, v in self.cores.items() if v['provider'] != 'sdk' and self.is_default(v, target)]
 
     def asset_id(self, core, tag):
         # Preserve filenames on tags published before a project rename.
@@ -107,7 +117,7 @@ class Catalog:
 
     def listing(self, target=None, defaults=False):
         for core, entry in self.cores.items():
-            if defaults and not entry['default']:
+            if defaults and not self.is_default(entry, target):
                 continue
             if target and target not in entry['targets']:
                 continue

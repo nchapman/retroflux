@@ -387,6 +387,18 @@ library mapped until exit. Quit before updating a library, even if it failed
 validation. In particular, avoid MAME 2015 and MAME 2016 builds that fail
 on repeated initialization. A successful standalone launch doesn’t test reuse.
 
+**PlayStation 2:** Put your dumped BIOS in `BIOS/pcsx2/bios/`. The apps
+prefer PCEE2 for ISO and CHD, with ParaLLEl PS2 still selectable. Bundled
+CISO games use ParaLLEl PS2.
+
+**Original Xbox:** The pinned ES-DE list has no libretro Xbox entry, so
+Retroflux looks for `xemu` for games under `ROMs/xbox/`. Use Xbox-format
+`.iso` or `.xiso` images or `.chd`. Put your own `mcpx_1.0.bin` and
+`Complex_4627v1.03.bin` dumps in `BIOS/xemu/`. Keep the folder writable:
+[xemu](https://github.com/WizzardSK/xemu-libretro#setup) stores the virtual
+hard disk and EEPROM there. Desktop users must supply a trusted build in
+`Cores/` with its dependencies. See [Android limitations](android.md#bundled-emulators).
+
 Open **Game Actions → Emulator** to check what would launch without
 opening native code. Choose a game override or a system default. The list
 contains installed candidates for this system and format, not every file in
