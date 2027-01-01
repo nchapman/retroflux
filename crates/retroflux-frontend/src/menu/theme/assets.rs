@@ -1,6 +1,7 @@
 //! Theme images are read, scaled and tinted once, off the menu thread.
 mod effects;
 pub(super) use effects::Raster;
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::thread;
 
 use resvg::{tiny_skia, usvg};
 use retroflux_browser::raster;
-use retroflux_library::Media;
+use retroflux_library::MediaKey;
 use rxrust::prelude::{Observable, ObservableFactory, Observer, Shared, SharedSubjectMutRef};
 
 const MAX_PATH_BYTES: usize = 4096;
@@ -64,16 +65,34 @@ impl Raster {
 }
 
 #[derive(Clone, PartialEq)]
-enum Source {
-    Theme(PathBuf),
-    Media(PathBuf, Media),
-    Manual(Media),
+enum Source<'a> {
+    Theme(Cow<'a, Path>),
+    Media(Cow<'a, Path>, MediaKey<'a>),
+    Manual(MediaKey<'a>),
 }
 
+type Request = Lookup<'static>;
+
 #[derive(Clone, PartialEq)]
-struct Request {
-    source: Source,
+struct Lookup<'a> {
+    source: Source<'a>,
     raster: Raster,
+}
+
+impl Lookup<'_> {
+    fn into_owned(self) -> Request {
+        let source = match self.source {
+            Source::Theme(path) => Source::Theme(Cow::Owned(path.into_owned())),
+            Source::Media(path, media) => {
+                Source::Media(Cow::Owned(path.into_owned()), media.into_owned())
+            }
+            Source::Manual(media) => Source::Manual(media.into_owned()),
+        };
+        Request {
+            source,
+            raster: self.raster,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -160,7 +179,7 @@ impl Assets {
     }
 
     pub fn retry_media(&mut self, paths: &[PathBuf]) {
-        let changed = |request: &Request| matches!(&request.source, Source::Media(path, _) if paths.contains(path));
+        let changed = |request: &Request| matches!(&request.source, Source::Media(path, _) if paths.iter().any(|p| p == path.as_ref()));
         // An existing fallback may have been superseded by a higher priority
         // image. Drop hits as well as misses, but never unrelated theme assets.
         self.cache.retain(|entry| {
@@ -223,12 +242,12 @@ impl Assets {
         self.image(Source::Theme(path.into()), raster)
     }
 
-    pub fn media(&mut self, path: &Path, media: Media, raster: Raster) -> Option<Bitmap> {
-        self.image(Source::Media(path.to_owned(), media), raster)
+    pub fn media(&mut self, path: &Path, media: MediaKey<'_>, raster: Raster) -> Option<Bitmap> {
+        self.image(Source::Media(path.into(), media), raster)
     }
 
-    pub fn manual(&mut self, media: Media) -> Option<bool> {
-        let Asset::Manual(available) = self.lookup(Request {
+    pub fn manual(&mut self, media: MediaKey<'_>) -> Option<bool> {
+        let Asset::Manual(available) = self.lookup(Lookup {
             source: Source::Manual(media),
             raster: Raster::new([0, 0], 0, false),
         })?
@@ -238,14 +257,14 @@ impl Assets {
         Some(available)
     }
 
-    fn image(&mut self, source: Source, raster: Raster) -> Option<Bitmap> {
-        let Asset::Image(bitmap) = self.lookup(Request { source, raster })? else {
+    fn image(&mut self, source: Source<'_>, raster: Raster) -> Option<Bitmap> {
+        let Asset::Image(bitmap) = self.lookup(Lookup { source, raster })? else {
             return None;
         };
         Some(bitmap)
     }
 
-    fn lookup(&mut self, request: Request) -> Option<Asset> {
+    fn lookup(&mut self, request: Lookup<'_>) -> Option<Asset> {
         if let Some(entry) = self.cache.iter_mut().rfind(|e| e.request == request) {
             entry.last_frame = self.frame;
             return entry.asset.clone();
@@ -261,10 +280,13 @@ impl Assets {
             .find(|(r, _)| **r == request)
         {
             *seen = self.frame;
-        } else if !self.waiting.contains(&request) {
+        } else if !self.waiting.iter().any(|queued| *queued == request) {
+            // Borrow until admission: hits, cached misses and in-flight
+            // matches all keep their existing owned paths.
+            let request = request.into_owned();
             // Grids and carousels paint the selected card last. Reserve its
             // place even on a very large grid, preserving imageType order.
-            let focused = |r: &Request| matches!(&r.source, Source::Media(path, _) if Some(path) == self.focus.as_ref());
+            let focused = |r: &Request| matches!(&r.source, Source::Media(path, _) if Some(path.as_ref()) == self.focus.as_deref());
             let position = if focused(&request) {
                 self.waiting.iter().take_while(|r| focused(r)).count()
             } else {
@@ -333,6 +355,13 @@ impl Assets {
     }
 
     pub fn update(&mut self) -> bool {
+        if self.active.is_empty()
+            && self.waiting.is_empty()
+            && self.overflow.is_empty()
+            && !self.deferred
+        {
+            return false;
+        }
         let mut changed = false;
         for _ in 0..PIPELINE {
             if self.active.is_empty() {

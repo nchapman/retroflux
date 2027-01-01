@@ -299,6 +299,36 @@ fn title_search_losing_a_match_closes_details_and_reports_a_listing_change() {
 }
 
 #[test]
+fn one_turn_delivers_media_paths_before_refiltering_the_only_match() {
+    let (home, mut browser) = games(&["Match.gb"], |_, _| Ok(Some(matched())));
+    browser.arrange(Arrange::Search("match".into()));
+    drain(&mut browser);
+    browser.open(0, false);
+    let (send, commit) = mpsc::channel();
+    browser
+        .metadata
+        .service
+        .as_mut()
+        .unwrap()
+        .set_waker(move || {
+            let _ = send.send(());
+        });
+    browser.request_metadata(true);
+    commit.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut updates = Vec::new();
+    browser.drain_updates(|b, update| {
+        updates.push(update);
+        if update == Update::Metadata {
+            assert_eq!(b.metadata_changes(), [home.path().join("roms/gb/Match.gb")]);
+            assert!(b.details().is_some());
+        }
+    });
+    assert_eq!(updates, [Update::Metadata, Update::Listing]);
+    assert!(browser.details().is_none());
+    assert_eq!(browser.listing().count(), Some(0));
+}
+
+#[test]
 fn resident_title_search_keeps_the_selected_game_when_an_earlier_match_leaves() {
     let (_home, mut b) = games(&["Match One.gb", "Match Two.gb"], |_, stem| {
         Ok((stem == "Match One").then(matched))

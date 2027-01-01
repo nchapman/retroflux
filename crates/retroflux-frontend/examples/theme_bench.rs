@@ -1,15 +1,26 @@
 //! Headless theme probe. No ROMs, native cores, window or device required.
 use std::hint::black_box;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
+
+#[path = "theme_bench/heap.rs"]
+mod heap;
 
 use retroflux_frontend::menu::{Menu, Message, Movement, ThemeSettings};
 use retroflux_theme::Theme;
 use retroflux_ui::{Frame, Navigation, SoftwareRenderer, Ui, Viewport};
 
-fn connect(menu: &mut Menu) {
+fn connect(menu: &mut Menu) -> Arc<AtomicUsize> {
     let owner = std::thread::current();
-    menu.set_waker(std::sync::Arc::new(move || owner.unpark()));
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let count = wakes.clone();
+    menu.set_waker(Arc::new(move || {
+        count.fetch_add(1, Relaxed);
+        owner.unpark();
+    }));
+    wakes
 }
 
 fn settle(menu: &mut Menu, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
@@ -78,6 +89,76 @@ fn motion(
     Ok(())
 }
 
+// Linux /proc reports user and system CPU in clock ticks, including worker
+// threads. Keep the raw units; not all probe hosts provide /proc.
+fn cpu_ticks() -> Option<u64> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let user = fields.nth(11)?.parse::<u64>().ok()?;
+    Some(user + fields.next()?.parse::<u64>().ok()?)
+}
+
+// Observe a settled page long enough to include the deferred cursor save.
+// Count callbacks separately: several can share one turn, and a deadline
+// needs no callback. Stale park tokens and spurious returns aren't turns.
+fn idle(menu: &mut Menu, ui: &mut Ui, viewport: Viewport, wakes: &AtomicUsize) {
+    // Drain work notified before the baseline, without losing a racing wake.
+    let baseline = wakes.load(Relaxed);
+    if menu.update() {
+        black_box(menu.layout(ui, viewport));
+    }
+    let mut seen = baseline;
+    let mut turns = 0;
+    let mut redraws = 0;
+    let mut active = Duration::ZERO;
+    let cpu = cpu_ticks();
+    let start = Instant::now();
+    let end = start + Duration::from_secs(2);
+    let mut due = menu.deadline().unwrap_or(end).min(end);
+    loop {
+        let now = Instant::now();
+        if now >= end {
+            break;
+        }
+        let count = wakes.load(Relaxed);
+        if count == seen && now < due {
+            std::thread::park_timeout(due - now);
+            continue;
+        }
+        seen = count;
+        turns += 1;
+        if menu.update() {
+            redraws += 1;
+            black_box(menu.layout(ui, viewport));
+        }
+        due = menu.deadline().unwrap_or(end).min(end);
+        active += now.elapsed();
+    }
+    if let (Some(before), Some(after)) = (cpu, cpu_ticks()) {
+        println!("idle process CPU: {} ticks (user + system)", after - before);
+    }
+    println!(
+        "idle {:?}: {} wake callbacks, {turns} owner turns, {redraws} redraw requests, {active:?} active owner wall (update + layout + deadline)",
+        start.elapsed(),
+        seen.wrapping_sub(baseline)
+    );
+}
+
+// Forced work, not part of the idle loop. Drop each frame inside the sample.
+fn unchanged(label: &str, mut run: impl FnMut()) {
+    const N: u32 = 500;
+    let start = Instant::now();
+    let (calls, net) = heap::measure(|| {
+        for _ in 0..N {
+            run();
+        }
+    });
+    println!(
+        "unchanged {label}: {:?} mean, {calls} Rust alloc/realloc calls, {net:+} net bytes (process totals over {N} iterations)",
+        start.elapsed() / N
+    );
+}
+
 // Measure the actual shared navigation, not just SQL reads. Include worker
 // completion, active writes and artwork, not the cursor idle timer or index build.
 fn indexed(
@@ -113,7 +194,7 @@ fn indexed(
     if let Some(path) = theme {
         menu.set_theme(path, settings)?;
     }
-    connect(&mut menu);
+    let wakes = connect(&mut menu);
     let mut ui = retroflux_frontend::ui::new();
     let start = Instant::now();
     settle(&mut menu, &mut ui, viewport);
@@ -127,6 +208,7 @@ fn indexed(
         start.elapsed()
     );
     for (name, jump) in [("scroll", false), ("jump", true)] {
+        let before = wakes.load(Relaxed);
         let mut times = Vec::new();
         for i in 0..100 {
             let nav = if !jump {
@@ -149,10 +231,19 @@ fn indexed(
         }
         times.sort_unstable();
         println!(
-            "{name}, input to settled layout: median {:?}, p95 {:?}",
-            times[50], times[95]
+            "{name}, input to settled layout: median {:?}, p95 {:?}, {} wake callbacks over 100 inputs",
+            times[50],
+            times[95],
+            wakes.load(Relaxed).wrapping_sub(before)
         );
     }
+    idle(&mut menu, &mut ui, viewport, &wakes);
+    unchanged("update", || {
+        black_box(menu.update());
+    });
+    unchanged("layout", || {
+        black_box(menu.layout(&mut ui, viewport));
+    });
     menu.shutdown()?;
     Ok(())
 }
@@ -161,9 +252,9 @@ fn main() -> retroflux_frontend::AppResult<()> {
     let mut args = std::env::args().skip(1).peekable();
     let managed = args.next_if(|s| s == "--managed").is_some();
     let use_index = managed || args.next_if(|s| s == "--indexed").is_some();
-    let dir = args
-        .next()
-        .ok_or("usage: theme_bench (THEME_DIR [VARIANT] | --clean) [WIDTH HEIGHT]")?;
+    let dir = args.next().ok_or(
+        "usage: theme_bench [--managed | --indexed] (THEME_DIR [VARIANT] | --clean) [WIDTH HEIGHT]",
+    )?;
     let path = Path::new(&dir);
     let stock = dir == "--clean";
     let settings = ThemeSettings {

@@ -150,7 +150,11 @@ Hosts register one nonblocking `Application::set_waker` callback. It posts to
 winit, the Android looper, SDL2 or the Mini's bounded wake channel. As in [RetroArch 4e43908's task queue](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/libretro-common/queues/task_queue.c#L1276-L1314),
 workers publish results before the owner applies them. A wake means **update**,
 not **draw**. Rearm before draining so a concurrent completion schedules another
-turn. `playback_waker` records a separate frame or status change before
+turn. The menu drains up to eight ready browser events per turn, inspecting
+each event's metadata paths and physical target before the next event can
+replace them. A full batch schedules a continuation; a shorter one doesn't.
+Single-event `Browser::poll` callers get a continuation after each event.
+`playback_waker` records a separate frame or status change before
 posting, so `take_playback_notice` still observes it if the OS combines wakes.
 A library completion alone doesn't repaint gameplay.
 
@@ -163,10 +167,12 @@ its own executor.
 Clean and themed menus share a [per-library rxRust graph](../crates/retroflux-frontend/src/menu/signals.rs).
 Input, activity, surface changes, worker replies and layout all enter the same
 presentation state. A move publishes focus immediately without the old rows.
-Layout then commits the actual viewport. Each subscription compares its own
-key: an animation frame doesn't restart work, but a new row at the same offset
-does. Launch, setup and suspension withdraw hidden demand even if the host
-borrows a library frame for a transition.
+Layout then commits the actual viewport. Idle turns, paint-only ticks and
+unchanged layouts skip publication. A batch that changes the listing, fills
+a gap or updates visible metadata publishes the final demand once. New data
+at an existing offset can renew artwork or metadata without resubmitting
+the viewport. Launch, setup and suspension withdraw hidden demand even if
+the host borrows a library frame for a transition.
 
 Only the owner publishes into each graph. The [rxRust subjects](https://github.com/rxRust/rxRust/blob/0079e2ce711a90b4f3f8fe9389fd268c574d3afe/src/subject/subject_core.rs)
 lend the menu or browser synchronously to subscribers; no observer retains

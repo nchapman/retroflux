@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use retroflux_browser::{Browser, Entry, Listing, Location};
-use retroflux_library::{Media, Metadata, System};
+use retroflux_library::{MediaKey, Metadata, System};
 use retroflux_theme::Collection;
 
 use super::super::browser_view::{entry_name, location_name, rating};
@@ -143,13 +143,13 @@ impl<'a> Page<'a> {
         }
     }
 
-    pub fn media(&self, index: usize, kind: &str) -> Option<Media> {
+    pub fn media(&self, index: usize, kind: &str) -> Option<MediaKey<'_>> {
         let Self::Library(_, entries) = self else {
             return None;
         };
         match entries.get(index)? {
-            Entry::Game(game) => game.media(kind),
-            Entry::Folder(Location::Folder(folder)) if !self.systems() => folder.media(kind),
+            Entry::Game(game) => game.media_key(kind),
+            Entry::Folder(Location::Folder(folder)) if !self.systems() => folder.media_key(kind),
             _ => None,
         }
     }

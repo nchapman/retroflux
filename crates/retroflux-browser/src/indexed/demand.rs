@@ -19,9 +19,9 @@ pub(super) enum Change<'a> {
 
 pub(super) struct Demand {
     source: SharedSubjectMutRef<'static, Browser, Infallible>,
-    // One revision per required read, not per render or cursor event. A
-    // commit or retry must reopen even when the SQL and anchor are identical.
-    revision: u64,
+    // An edge on this publication, not a second catalog revision. Commits
+    // and retries reopen even when the SQL and anchor are identical.
+    reopen: bool,
     anchor: Anchor,
     pub(super) last_index: usize,
     pub(super) group: Option<bool>,
@@ -33,7 +33,7 @@ impl Default for Demand {
         let source: SharedSubjectMutRef<'static, Browser, Infallible> = Shared::subject_mut_ref();
         source
             .clone()
-            .distinct_until_key_changed(|b| b.indexed.as_ref().unwrap().demand.revision)
+            .filter(|b| b.indexed.as_ref().unwrap().demand.reopen)
             .subscribe(|b| {
                 let state = b.indexed.as_mut().unwrap();
                 state.send(Target::Open(Box::new(Open {
@@ -69,7 +69,7 @@ impl Default for Demand {
             .subscribe(Browser::fill_window);
         Self {
             source,
-            revision: 0,
+            reopen: false,
             anchor: Anchor::First,
             last_index: 0,
             group: None,
@@ -79,10 +79,6 @@ impl Default for Demand {
 }
 
 impl Demand {
-    fn invalidate(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
-    }
-
     fn anchor(&mut self, page: &Page, root: &Path) {
         if page.listing.count() == Some(0) {
             self.anchor = Anchor::First;
@@ -128,31 +124,25 @@ impl Browser {
         ) {
             state.retries = 0;
         }
+        demand.reopen = matches!(change, Change::Enter(_) | Change::Commit | Change::Retry);
         match change {
             Change::Enter(anchor) => {
                 demand.anchor = anchor;
                 demand.last_index = 0;
                 demand.group = None;
                 demand.visible.clear();
-                demand.invalidate();
             }
             Change::Commit => {
                 demand.anchor(&self.page, &self.root);
-                demand.invalidate();
             }
             Change::Retry => {
                 state.retries += 1;
-                demand.invalidate();
             }
             Change::Move => {
                 demand.group = None;
                 demand.visible.clear();
                 demand.anchor(&self.page, &self.root);
-                if let Some(Target::Open(open)) = &state.pending
-                    && open.anchor != demand.anchor
-                {
-                    demand.invalidate();
-                }
+                demand.reopen = matches!(&state.pending, Some(Target::Open(open)) if open.anchor != demand.anchor);
             }
             Change::Jump(group) => {
                 if demand.group == group {

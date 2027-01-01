@@ -12,7 +12,7 @@ fn theme_art_fits_the_handheld_atlas_after_driver_switches() {
 
 fn request(path: &Path) -> Request {
     Request {
-        source: Source::Theme(path.into()),
+        source: Source::Theme(path.to_owned().into()),
         raster: Raster::new([0, 0], u32::MAX, false),
     }
 }
@@ -239,7 +239,7 @@ fn a_full_queue_admits_focused_media_and_skips_stale_decodes() {
         assets.lookup(request(&dir.path().join(n.to_string())));
     }
     let focused = |kind| Request {
-        source: Source::Media(game.path.clone(), game.media(kind).unwrap()),
+        source: Source::Media(game.path.clone().into(), game.media(kind).unwrap()),
         raster: request(&game.path).raster,
     };
     assets.lookup(focused("image"));
@@ -404,7 +404,7 @@ fn a_new_download_retries_cached_and_outstanding_media_misses() {
         let fetch = |a: &mut Assets| {
             a.media(
                 &game.path,
-                game.media("image").unwrap(),
+                game.media_key("image").unwrap(),
                 request(&mix).raster,
             )
         };
@@ -446,7 +446,7 @@ fn media_tries_next_kind_after_corrupt_image_but_never_renders_svg() {
     .unwrap();
     fs::write(&cover, png()).unwrap();
     let mut r = request(&mix);
-    r.source = Source::Media(game.path.clone(), game.media("image").unwrap());
+    r.source = Source::Media(game.path.clone().into(), game.media("image").unwrap());
     let Some(Asset::Image(bitmap)) = r.load() else {
         panic!()
     };
@@ -508,7 +508,7 @@ fn download_invalidates_only_the_physical_games_hits_and_misses() {
     let mut assets = Assets::default();
     let theme = request(&a.path);
     let image = |game: &Game, kind| Request {
-        source: Source::Media(game.path.clone(), game.media(kind).unwrap()),
+        source: Source::Media(game.path.clone().into(), game.media(kind).unwrap()),
         raster: theme.raster,
     };
     let hit = Asset::Image(Bitmap {

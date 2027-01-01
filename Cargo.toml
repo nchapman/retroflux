@@ -20,6 +20,7 @@ cosmic-text = { version = "0.19", default-features = false }
 cpal = "0.18.2"
 gilrs = "0.11.2"
 glow = "0.18"
+hashbrown = { version = "0.16", default-features = false }
 image-webp = "0.2.5"
 png = "0.18"
 resvg = { version = "0.51", default-features = false }

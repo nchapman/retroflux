@@ -246,7 +246,7 @@ impl Playback {
             }
             let file = e.path("path").map(PathBuf::from);
             let game = if file.is_none() {
-                page.media(index, "video")
+                page.media(index, "video").map(|key| key.into_owned())
             } else {
                 None
             };

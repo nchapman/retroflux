@@ -33,10 +33,6 @@ pub(crate) enum Action {
     Input,
     Geometry,
     Theme,
-    Poll {
-        browser: Option<Update>,
-        visual: bool,
-    },
     LaidOut,
 }
 
@@ -81,7 +77,7 @@ impl Menu {
     }
 
     pub(crate) fn transition_view(&mut self, action: Action) -> Damage {
-        use Damage::{None as Clean, Paint, Targets};
+        use Damage::{None as Clean, Targets};
         let damage = match action {
             Action::Waker(wake) => {
                 self.wake = Some(wake);
@@ -108,41 +104,86 @@ impl Menu {
                 Targets
             }
             Action::Input | Action::Geometry => Targets,
-            Action::Poll { browser, visual } => {
-                let change = match browser {
-                    Some(Update::Listing) => {
-                        self.validate_actions();
-                        Targets
-                    }
-                    Some(Update::Rows | Update::Notice) => Paint,
-                    Some(Update::Artwork) if self.artwork_visible() => Paint,
-                    Some(Update::Metadata)
-                        if self.presentation.lifecycle.visible()
-                            && self.browser.as_ref().is_some_and(|b| {
-                                metadata_visible(b, &self.visible_rows, b.metadata_changes())
-                            }) =>
-                    {
-                        Paint
-                    }
-                    _ => Clean,
-                };
-                if matches!(
-                    browser,
-                    Some(Update::Listing | Update::Rows | Update::Metadata)
-                ) && change != Clean
-                {
-                    self.presentation.rows_version = self.presentation.rows_version.wrapping_add(1);
-                }
-                if visual { change.max(Paint) } else { change }
-            }
             Action::LaidOut => {
                 self.presentation.pending = Clean;
-                if self.presentation.rows.as_ref() != self.visible_rows {
-                    self.presentation.rows = Arc::from(self.visible_rows.as_slice());
+                if self.presentation.rows.as_ref() == self.visible_rows {
+                    return Clean;
                 }
+                self.presentation.rows = Arc::from(self.visible_rows.as_slice());
                 Clean
             }
         };
+        self.publish(damage)
+    }
+
+    pub(crate) fn poll_updates(&mut self) -> Damage {
+        use Damage::{None as Clean, Paint, Targets};
+
+        let mut damage = Clean;
+        let mut changed = false;
+        let artwork = self.artwork_visible();
+        if let Some(browser) = &mut self.browser {
+            let queued = matches!(browser.listing(), Listing::Queued);
+            if self.power.update(std::time::Instant::now()) {
+                damage = Paint;
+            }
+            browser.drain_updates(|browser, update| {
+                let next = match update {
+                    Update::Listing => {
+                        if let Some(actions) = &self.actions
+                            && actions.target.as_deref() != super::action_target(browser)
+                        {
+                            self.actions = None;
+                            self.emulator = None;
+                            self.organizer = None;
+                        }
+                        Targets
+                    }
+                    Update::Rows | Update::Notice => Paint,
+                    Update::Artwork if artwork => Paint,
+                    Update::Metadata => {
+                        // Evict offscreen misses too, before the next reply
+                        // replaces the list of paths.
+                        let paths = browser.metadata_changes();
+                        if let Some(theme) = &mut self.theme {
+                            theme.metadata_changed(paths);
+                        }
+                        if self.presentation.lifecycle.visible()
+                            && metadata_visible(browser, &self.visible_rows, paths)
+                        {
+                            Paint
+                        } else {
+                            Clean
+                        }
+                    }
+                    _ => Clean,
+                };
+                changed |= next != Clean
+                    && matches!(update, Update::Listing | Update::Rows | Update::Metadata);
+                damage = damage.max(next);
+            });
+            // Starting a read may unblock demand without producing a reply.
+            changed |= queued != matches!(browser.listing(), Listing::Queued);
+        }
+        if self
+            .theme
+            .as_mut()
+            .is_some_and(super::theme::Runtime::update)
+        {
+            damage = damage.max(Paint);
+        }
+        if changed {
+            self.presentation.rows_version = self.presentation.rows_version.wrapping_add(1);
+            self.publish(damage)
+        } else {
+            // Clocks, animations and artwork need paint, not new demand.
+            self.presentation.pending = self.presentation.pending.max(damage);
+            damage
+        }
+    }
+
+    fn publish(&mut self, damage: Damage) -> Damage {
+        use Damage::Targets;
         if damage == Targets {
             self.visible_rows.clear();
             if !self.presentation.rows.is_empty() {
@@ -266,7 +307,7 @@ impl Default for Presentation {
                     && m.browser
                         .as_ref()
                         .is_some_and(|b| matches!(b.listing(), Listing::Window(_))))
-                .then(|| (m.selection(), m.presentation.rows.clone()))
+                .then(|| m.presentation.rows.clone())
             })
             .subscribe(|m| {
                 // A fill may outlive the surface. Withdraw its viewport
@@ -301,6 +342,60 @@ impl Default for Presentation {
             rows: Arc::default(),
             theme_version: 0,
             wake_version: 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rxrust::Context;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    #[test]
+    fn idle_turns_and_repeated_layouts_do_not_publish() {
+        let mut menu = Menu::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        menu.presentation.source.clone().subscribe(move |_| {
+            seen.fetch_add(1, Relaxed);
+        });
+        menu.visible_rows = vec![3, 4];
+        menu.transition_view(Action::LaidOut);
+        assert_eq!(calls.load(Relaxed), 1);
+        for _ in 0..100 {
+            assert!(!menu.update());
+            menu.transition_view(Action::LaidOut);
+        }
+        assert_eq!(calls.load(Relaxed), 1);
+        menu.visible_rows.reverse();
+        menu.transition_view(Action::LaidOut);
+        assert_eq!(calls.load(Relaxed), 2);
+    }
+
+    #[test]
+    fn replacement_drops_subscribers_and_starts_with_a_fixed_graph() {
+        let mut menu = Menu::default();
+        let count = menu.presentation.source.inner().subscriber_count();
+        assert_ne!(count, 0);
+        for _ in 0..32 {
+            let token = Arc::new(());
+            let weak = Arc::downgrade(&token);
+            menu.presentation.source.clone().subscribe(move |_| {
+                let _ = &token;
+            });
+            for _ in 0..10 {
+                menu.set_active(false);
+                menu.set_active(true);
+            }
+            assert!(weak.upgrade().is_some());
+            assert_eq!(
+                menu.presentation.source.inner().subscriber_count(),
+                count + 1
+            );
+            menu.reopen("Next".into(), Menu::default);
+            assert!(weak.upgrade().is_none());
+            assert_eq!(menu.presentation.source.inner().subscriber_count(), count);
         }
     }
 }

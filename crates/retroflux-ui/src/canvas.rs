@@ -340,8 +340,13 @@ impl<M> Canvas<'_, M> {
 // Positions, density and tint are deliberately absent: moving or highlighting
 // a carousel item only needs physical glyph placement, not another shape.
 #[derive(PartialEq, Eq, Hash)]
-struct ShapeKey {
-    value: String,
+struct ShapeKey<T> {
+    value: T,
+    style: ShapeStyle,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ShapeStyle {
     family: Option<Arc<str>>,
     size: u32,
     spacing: u32,
@@ -352,11 +357,28 @@ struct ShapeKey {
     tracking: u32,
 }
 
+// The borrowed and owned keys derive the same hash. Only a cache miss
+// needs to allocate the string or retain the font family.
+impl hashbrown::Equivalent<ShapeKey<String>> for ShapeKey<&str> {
+    fn equivalent(&self, key: &ShapeKey<String>) -> bool {
+        self.value == key.value && self.style == key.style
+    }
+}
+
+impl From<&ShapeKey<&str>> for ShapeKey<String> {
+    fn from(key: &ShapeKey<&str>) -> Self {
+        Self {
+            value: key.value.to_owned(),
+            style: key.style.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Cache {
     paths: HashMap<PathBuf, Option<Arc<str>>>,
     font_bytes: usize,
-    shapes: HashMap<ShapeKey, Buffer>,
+    shapes: hashbrown::HashMap<ShapeKey<String>, Buffer, std::hash::RandomState>,
     text_bytes: usize,
 }
 
@@ -398,22 +420,27 @@ impl Ui {
             size.is_finite() && spacing.is_finite() && style.tracking.is_finite(),
             "expected finite text metrics"
         );
-        let mut value = value.to_owned();
-        if style.lines == 1 && value.contains(['\n', '\r']) {
-            value = value.replace("\r\n", " ").replace(['\n', '\r'], " ");
-        }
+        let single_line;
+        let value = if style.lines == 1 && value.contains(['\n', '\r']) {
+            single_line = value.replace("\r\n", " ").replace(['\n', '\r'], " ");
+            single_line.as_str()
+        } else {
+            value
+        };
         let key = ShapeKey {
             value,
-            family: style.font.and_then(|p| self.canvas_font(p)),
-            size: size.to_bits(),
-            spacing: spacing.to_bits(),
-            width: width.map(f32::to_bits),
-            align: style.align,
-            lines: style.lines,
-            weight: style.weight.clamp(1, 1000),
-            tracking: style.tracking.to_bits(),
+            style: ShapeStyle {
+                family: style.font.and_then(|p| self.canvas_font(p)),
+                size: size.to_bits(),
+                spacing: spacing.to_bits(),
+                width: width.map(f32::to_bits),
+                align: style.align,
+                lines: style.lines,
+                weight: style.weight.clamp(1, 1000),
+                tracking: style.tracking.to_bits(),
+            },
         };
-        let mut shape = |key: &ShapeKey| {
+        let mut shape = || {
             let mut buffer = Buffer::new_empty(Metrics::new(size, size * spacing));
             buffer.set_size(width, None);
             buffer.set_wrap(if style.lines == 1 {
@@ -423,17 +450,18 @@ impl Ui {
             });
             buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(style.lines)));
             let family = key
+                .style
                 .family
                 .as_deref()
                 .map_or(Family::SansSerif, Family::Name);
-            let weight = Weight(key.weight);
+            let weight = Weight(key.style.weight);
             let align = match style.align {
                 TextAlign::Left => Align::Left,
                 TextAlign::Center => Align::Center,
                 TextAlign::Right => Align::Right,
             };
             buffer.set_text(
-                &key.value,
+                value,
                 &Attrs::new()
                     .family(family)
                     .weight(weight)
@@ -446,9 +474,9 @@ impl Ui {
         };
         const MAX_BYTES: usize = 32 * 1024;
         let cache = &mut self.canvas_cache;
-        let bytes = key.value.len();
+        let bytes = value.len();
         if bytes > MAX_BYTES {
-            return Cow::Owned(shape(&key));
+            return Cow::Owned(shape());
         }
         if (cache.shapes.len() >= 512 || cache.text_bytes + bytes > MAX_BYTES)
             && !cache.shapes.contains_key(&key)
@@ -456,9 +484,9 @@ impl Ui {
             cache.shapes.clear();
             cache.text_bytes = 0;
         }
-        Cow::Borrowed(cache.shapes.entry(key).or_insert_with_key(|key| {
+        Cow::Borrowed(cache.shapes.entry_ref(&key).or_insert_with(|| {
             cache.text_bytes += bytes;
-            shape(key)
+            shape()
         }))
     }
 }

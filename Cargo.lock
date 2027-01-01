@@ -3188,6 +3188,7 @@ dependencies = [
  "bytemuck",
  "cosmic-text",
  "glow",
+ "hashbrown 0.16.1",
  "pollster",
  "resvg",
  "taffy",

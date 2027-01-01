@@ -24,7 +24,7 @@ use std::{fs, time::SystemTime};
 pub use compression::{content_extension, content_stem, is_compressed};
 pub use edits::working::browse::{AllGamesView, GameCard, GameOrder, GameScope};
 pub use edits::{Change, Committed, Enrichment, MetadataNeed};
-pub use media::Media;
+pub use media::{Media, MediaKey};
 use metadata::Gamelist;
 pub use metadata::Metadata;
 pub use ownership::MetadataLease;

@@ -54,6 +54,26 @@ fn a_new_folder_waits_for_an_abandoned_read_without_blocking_navigation() {
 }
 
 #[test]
+fn drained_listing_does_not_schedule_an_empty_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut browser = Browser {
+        page: page(Listing::Reading),
+        pending: Some(rx),
+        ..start(temp.path())
+    };
+    let (wake, turns) = mpsc::channel();
+    browser.set_waker(move || wake.send(()).unwrap());
+    turns.try_recv().unwrap();
+    tx.send(Err(io::ErrorKind::PermissionDenied.into()))
+        .unwrap();
+    let mut updates = Vec::new();
+    browser.drain_updates(|_, update| updates.push(update));
+    assert_eq!(updates, [Update::Listing]);
+    assert!(turns.try_recv().is_err());
+}
+
+#[test]
 fn failed_reads_report_the_error_instead_of_an_empty_listing() {
     let temp = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::channel();

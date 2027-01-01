@@ -343,17 +343,12 @@ impl Menu {
     /// Replace this menu's library, keeping what doesn't belong to a library.
     /// Drain the old session off-thread before the new browser starts work.
     pub(crate) fn reopen(&mut self, folder: String, open: impl FnOnce() -> Self) {
-        let old = std::mem::take(self);
-        let (cadence, preferences, power) = (old.cadence, old.preferences, old.power);
-        let previous = old.browser;
-        *self = Self {
-            cadence,
-            preferences,
-            power,
-            folder: Some(folder),
-            ..open()
-        };
-        if let (Some(browser), Some(previous)) = (&mut self.browser, previous) {
+        let old = std::mem::replace(self, open());
+        self.cadence = old.cadence;
+        self.preferences = old.preferences;
+        self.power = old.power;
+        self.folder = Some(folder);
+        if let (Some(browser), Some(previous)) = (&mut self.browser, old.browser) {
             browser.follow(previous);
         }
         self.wake = old.wake;
@@ -473,16 +468,6 @@ impl Menu {
             .is_some_and(|b| b.game_selected() && b.details().is_none())
     }
 
-    fn validate_actions(&mut self) {
-        if let Some(actions) = &self.actions
-            && actions.target.as_deref() != self.browser.as_ref().and_then(action_target)
-        {
-            self.actions = None;
-            self.emulator = None;
-            self.organizer = None;
-        }
-    }
-
     pub(super) fn active(&self) -> bool {
         !self.presentation.lifecycle.suspended
     }
@@ -513,22 +498,6 @@ impl Menu {
 
     pub fn update(&mut self) -> bool {
         self.poll_updates() != Damage::None
-    }
-
-    pub(super) fn poll_updates(&mut self) -> Damage {
-        let battery = self.browser.is_some() && self.power.update(std::time::Instant::now());
-        let browser = self.browser.as_mut().and_then(Browser::poll);
-        // Evict offscreen misses too: a download can change the active variant.
-        if browser == Some(Update::Metadata)
-            && let Some(theme) = &mut self.theme
-        {
-            theme.metadata_changed(self.browser.as_ref().unwrap().metadata_changes());
-        }
-        let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
-        self.transition_view(Action::Poll {
-            browser,
-            visual: animation || battery,
-        })
     }
 
     /// Earliest owner turn, including poll-only embedders.

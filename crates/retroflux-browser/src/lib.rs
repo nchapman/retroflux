@@ -529,22 +529,37 @@ impl Browser {
     /// [`Update::Metadata`] includes off-screen cache invalidations; check
     /// [`Self::metadata_changes`] against the current layout before repainting.
     pub fn poll(&mut self) -> Option<Update> {
+        let mut result = None;
+        self.poll_batch(1, |_, update| result = Some(update));
+        result
+    }
+
+    /// Process ready changes in order, yielding to input after a bounded batch.
+    /// Inspect metadata paths in the callback: the next read can replace them.
+    /// Unlike repeated single-event polls, draining a short batch doesn't
+    /// schedule another owner turn just to check for more completions.
+    pub fn drain_updates(&mut self, visit: impl FnMut(&Self, Update)) {
+        self.poll_batch(8, visit);
+    }
+
+    fn poll_batch(&mut self, limit: usize, mut visit: impl FnMut(&Self, Update)) {
         self.wake.rearm();
-        let update = self.poll_one();
-        // Play from details acts on the selected row. A filter may remove
-        // that game without changing the numerical selection.
-        if update == Some(Update::Listing)
-            && let Some(game) = &self.details
-            && self.page.selected().and_then(Entry::path) != Some(&game.path)
-        {
-            self.details = None;
+        for _ in 0..limit {
+            let Some(update) = self.poll_one() else {
+                return;
+            };
+            // A filter may remove the game behind Play without moving the index.
+            if update == Update::Listing
+                && let Some(game) = &self.details
+                && self.page.selected().and_then(Entry::path) != Some(&game.path)
+            {
+                self.details = None;
+            }
+            visit(self, update);
         }
-        // Public poll returns one event, but several completions may have
-        // shared a single host notification.
-        if update.is_some() {
-            self.wake.post();
-        }
-        update
+        // Several completions can share one notification. Never strand the
+        // remainder, including when the caller requested just one event.
+        self.wake.post();
     }
 
     fn poll_one(&mut self) -> Option<Update> {

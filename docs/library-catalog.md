@@ -174,6 +174,18 @@ Replace `--indexed` with `--managed` to include startup and the first
 All Games reconciliation in separate timings. Replace `--clean` with a
 trusted theme directory to exercise its primary. The probe parks between
 notifications and deadlines rather than spinning while a worker is busy.
+It counts callbacks separately from owner turns: notifications can coalesce,
+and a timer can wake the owner without a callback. The two-second idle
+window includes the deferred cursor save. Active owner wall time excludes
+parking; Linux process CPU ticks include workers when `/proc` is available.
+
+After idle the probe forces 500 unchanged updates, then 500 layouts. The
+[allocation counters](../crates/retroflux-frontend/examples/theme_bench/heap.rs)
+include concurrent Rust workers, not native allocations or allocator overhead.
+Net bytes are the signed change in requested storage over the loop, not
+peak RSS or a leak detector. Freeing a pre-existing allocation counts
+negatively; a new allocation freed later counts positively. Counters are
+off during navigation. Use the same probe on both revisions.
 
 On a fresh 2,000-game library on the Brick's synchronous FAT SD card,
 `--managed` at 640×480 measured the following (milliseconds, no artwork).
@@ -219,6 +231,26 @@ jump times on the Brick were 0.87 / 4.76 ms for Clean and 2.76 / 4.45 ms for
 the grid. The new timings wait for active writes but exclude the half-second
 idle timer, so they measure when navigation settles, not when the cursor is
 saved. The fixture has **no artwork**. These are not frame times.
+
+#### Batching browser updates and borrowing cache keys
+
+Two paired runs of the managed probe on the Brick’s synchronous SD card
+used the same 2,000-game fixture and probe on both revisions, reversing
+run order on the second pair. Ranges are the two per-run medians in ms.
+Calls count Rust allocations and reallocations per unchanged layout.
+
+| Menu | Revision | Scroll | Jump | Calls | Wake callbacks per 100 scrolls / jumps |
+|---|---|---:|---:|---:|---:|
+| Clean | `2fdd356` | 1.05–1.08 | 4.41–4.45 | 75 | 107–108 / 302–306 |
+| Clean | Batched | 0.96–0.99 | 3.94–4.04 | 18 | 108 / 300 |
+| Grid | `2fdd356` | 2.26–2.40 | 3.19–4.00 | 35 | 100 / 200 |
+| Grid | Batched | 2.02–2.06 | 2.94–3.18 | 16 | 50 / 100 |
+
+Both revisions had zero allocations on unchanged updates. Each two-second
+idle window had one callback, one owner turn, no redraws and 0–1 process
+CPU ticks. Fewer layout allocations did **not** lower peak RSS: Clean rose
+from 44.8 to 46.7 MiB and grid from 48.2 to 48.8 MiB. Clean’s first All
+Games layout also varied from 848–852 ms before to 868–963 ms after.
 
 ### Measure real artwork
 
@@ -354,6 +386,20 @@ to 2 MiB lowered Brick peaks to 67.0 and 80.8 MiB but brought back all
 36 repeated decodes on both desktop and Brick. An indexed jump can park
 both the selection and its neighbor at each end while waiting for the new
 window.
+
+#### Artwork after batching browser updates
+
+The paired Brick runs against `2fdd356` used **synthetic** 256×256 WebPs
+on SD, not the real covers above. Clean’s median forward settle time fell
+from 30.5–30.6 to 23.7–23.9 ms. Grid results depended on run order:
+95.7 → 104.5 ms, then 121.8 → 111.2 ms when running the new build first.
+Both revisions decoded 396 covers with no repeats over 100 forward steps.
+In both pairs the new grid displayed just 4 of 60 burst selections, and
+settled twice. The last input took 255–293 ms to settle versus 284–334 ms
+before. Batching does not make cover decoding keep up with fast scrolling.
+
+On macOS with real WebP and mixed fixtures, median forward settle times
+were about 8.4 ms in Clean and 22–24 ms in the grid on both revisions.
 
 ### Use the virtual All Games worker
 

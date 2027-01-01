@@ -2,6 +2,7 @@
 //! Trust the configured data directory, not its contents. Path checks assume
 //! directories aren't concurrently replaced between inspection and use.
 
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
@@ -29,19 +30,28 @@ fn extensions(directory: &str) -> &'static [&'static str] {
     }
 }
 
+/// An owned media lookup suitable for a background worker.
+pub type Media = MediaKey<'static>;
+
 /// A deferred lookup keyed by the physical ROM path, not its display title.
+/// Layout can compare these keys without copying paths on cache hits.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Media {
-    root: PathBuf,
+pub struct MediaKey<'a> {
+    root: Cow<'a, Path>,
     directories: &'static [&'static str],
     folder: bool,
-    rom: PathBuf,
+    rom: Cow<'a, Path>,
 }
 
 impl Game {
     /// Build a lookup without touching the filesystem. The file may not exist.
     pub fn media(&self, kind: &str) -> Option<Media> {
-        Media::new(&self.system, &self.path, kind, false)
+        self.media_key(kind).map(MediaKey::into_owned)
+    }
+
+    /// Build a key borrowing this game for a synchronous cache lookup.
+    pub fn media_key(&self, kind: &str) -> Option<MediaKey<'_>> {
+        MediaKey::new(&self.system, &self.path, kind, false)
     }
 
     /// Blocking convenience lookup for a single media type.
@@ -53,7 +63,12 @@ impl Game {
 impl Folder {
     /// Defer lookup using the full directory name, even if it contains dots.
     pub fn media(&self, kind: &str) -> Option<Media> {
-        Media::new(&self.system, &self.path, kind, true)
+        self.media_key(kind).map(MediaKey::into_owned)
+    }
+
+    /// Build a key borrowing this folder for a synchronous cache lookup.
+    pub fn media_key(&self, kind: &str) -> Option<MediaKey<'_>> {
+        MediaKey::new(&self.system, &self.path, kind, true)
     }
 }
 
@@ -71,8 +86,8 @@ fn valid_root(root: &Path) -> bool {
         && directory(root)
 }
 
-impl Media {
-    fn new(system: &System, path: &Path, kind: &str, folder: bool) -> Option<Self> {
+impl<'a> MediaKey<'a> {
+    fn new(system: &'a System, path: &'a Path, kind: &str, folder: bool) -> Option<Self> {
         let directories: &'static [&str] = match kind {
             // FileData::getImagePath is a lookup order, not a variant probe.
             "image" => &["miximages", "screenshots", "titlescreens", "covers"],
@@ -91,16 +106,26 @@ impl Media {
                 return None;
             }
         }
-        Some(Media {
-            root: system.media.clone(),
+        Some(Self {
+            root: Cow::Borrowed(&system.media),
             directories,
             folder,
             // A compressed game shares artwork with the original file.
             rom: match crate::compression::original_name(rom) {
-                Some(name) if !folder => rom.with_file_name(name),
-                _ => rom.to_owned(),
+                Some(name) if !folder => Cow::Owned(rom.with_file_name(name)),
+                _ => Cow::Borrowed(rom),
             },
         })
+    }
+
+    /// Detach a validated lookup from the listing for storage or dispatch.
+    pub fn into_owned(self) -> Media {
+        Media {
+            root: Cow::Owned(self.root.into_owned()),
+            rom: Cow::Owned(self.rom.into_owned()),
+            directories: self.directories,
+            folder: self.folder,
+        }
     }
 
     /// Blocking lookup in ES-DE extension order, mirroring ROM subfolders.
