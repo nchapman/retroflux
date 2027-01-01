@@ -4,18 +4,21 @@
 use super::{Control, Duration, Instant};
 use retroflux_ui::clean::{Screen, Style};
 use retroflux_ui::{Color, Frame, Ui, Viewport};
+use retroflux_video::Scale;
 use rxrust::prelude::{Observable, ObservableFactory, Observer, Shared, SharedSubjectMutRef};
 use std::convert::Infallible;
 use std::sync::Arc;
 
-pub(super) struct Overlay {
-    source: SharedSubjectMutRef<'static, Overlay, Infallible>,
+pub(super) struct Scene {
+    source: SharedSubjectMutRef<'static, Scene, Infallible>,
     indicator: Option<Arc<str>>,
     notice: Option<TimedLabel>,
     reset: Option<TimedLabel>,
     changed: bool,
     layer: Layer,
     surface: u64,
+    scale: Option<Scale>,
+    pending_scale: Option<Scale>,
     notify: bool,
     pub(super) pause_label: Option<Arc<str>>,
     pub(super) toast: Option<Toast>,
@@ -54,9 +57,15 @@ impl Toast {
     }
 }
 
-impl Default for Overlay {
-    fn default() -> Self {
-        let source: SharedSubjectMutRef<'static, Overlay, Infallible> = Shared::subject_mut_ref();
+impl Scene {
+    pub(super) fn new(scale: Option<Scale>) -> Self {
+        let source: SharedSubjectMutRef<'static, Scene, Infallible> = Shared::subject_mut_ref();
+        // Share the same surface generation as the HUD. Ordered replies can
+        // change scale several times in one drain; only the final value paints.
+        source
+            .clone()
+            .distinct_until_key_changed(|s| (s.surface, s.scale))
+            .subscribe(|s| s.pending_scale = s.scale);
         // Pause paints its own popup. A notice can change there without
         // relabeling the game or disturbing the HUD's shaping cache.
         source
@@ -78,7 +87,9 @@ impl Default for Overlay {
             indicator: None,
             notice: None,
             reset: None,
-            changed: false,
+            scale,
+            pending_scale: None,
+            changed: scale.is_some(),
             layer: Layer::Game,
             surface: 0,
             notify: false,
@@ -86,9 +97,12 @@ impl Default for Overlay {
             toast: None,
         }
     }
-}
 
-impl Overlay {
+    pub(super) fn set_scale(&mut self, scale: Scale) {
+        self.changed |= self.scale != Some(scale);
+        self.scale = Some(scale);
+    }
+
     pub(super) fn press_reset(&mut self, now: Instant) -> bool {
         let confirmed = self.reset.as_ref().is_some_and(|prompt| now < prompt.end);
         self.reset = (!confirmed).then(|| TimedLabel {
@@ -147,13 +161,18 @@ impl Overlay {
 
     /// Commands and replies stay ordered. Only the final presentation after
     /// the drain is observable, including when a reply resumes gameplay.
-    pub(super) fn prepare(&mut self, now: Instant, paused: bool, control: &mut impl Control) {
+    pub(super) fn prepare(
+        &mut self,
+        now: Instant,
+        paused: bool,
+        control: &mut impl Control,
+    ) -> Option<Scale> {
         let layer = if paused { Layer::Pause } else { Layer::Game };
         // Both timers keep running even when the reset prompt covers a notice.
         self.changed |= self.reset.take_if(|p| p.end <= now).is_some();
         self.changed |= self.notice.take_if(|p| p.end <= now).is_some();
         if !self.changed && self.layer == layer {
-            return;
+            return None;
         }
         self.changed = false;
         self.layer = layer;
@@ -161,6 +180,7 @@ impl Overlay {
         if std::mem::take(&mut self.notify) {
             control.label(self.toast.as_ref().map(|toast| toast.text.as_ref()));
         }
+        self.pending_scale.take()
     }
 }
 
@@ -169,7 +189,7 @@ fn idle_frames_do_not_publish_or_retain_a_closed_game() {
     use rxrust::Context;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-    let mut overlay = Overlay::default();
+    let mut overlay = Scene::new(None);
     let mut control = super::tests::Worker::default();
     let now = Instant::now();
     let seen = Arc::new(AtomicUsize::new(0));

@@ -411,7 +411,9 @@ impl Control for PlaybackControl {
 
     fn status(&mut self) -> Option<Status> {
         let status = self.player.try_status()?;
-        if let Some(settings) = &status.settings {
+        if let Some(settings) = &status.settings
+            && self.pad.shortcuts != settings.front.shortcuts
+        {
             self.pad.shortcuts = settings.front.shortcuts;
         }
         Some(status)

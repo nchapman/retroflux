@@ -140,7 +140,8 @@ Emulation, audio callbacks, input sampling and presentation don't run on Tokio.
 
 The browser's [rxRust query graph](../crates/retroflux-browser/src/indexed/demand.rs)
 owns demand for the active order. Entering a location, changing a sort or
-search, and relevant commits reopen the order. Retrying a stale read keeps
+search, and structural commits reopen the order. [Description updates](library-catalog.md)
+can change cards without moving rows. Retrying a stale read keeps
 the physical anchor. A pending title jump waits for the replacement order;
 a direct move cancels the jump. Selection and the latest layout determine
 which gaps to fill. A new layout needn't wait for an old fill or resubmit
@@ -174,6 +175,27 @@ at an existing offset can renew artwork or metadata without resubmitting
 the viewport. Launch, setup and suspension withdraw hidden demand even if
 the host borrows a library frame for a transition.
 
+The same ownership rule applies outside the library:
+
+- [Setup](../crates/retroflux-frontend/src/setup.rs) derives the available
+  choices and cursor from the current page. Picker requests and directory
+  creation are explicit actions, not consequences of drawing a page.
+- [Pause](../crates/retroflux-frontend/src/pause/signals.rs) reconciles the
+  root, settings tab and optional category against one worker snapshot, then
+  checks picker bounds and preview demand against the resulting focus. Save
+  and Load share one preview. Paused taps and arrows use absolute
+  `Command::SelectSlot` destinations; a backend echoes the request in
+  `Status::menu_slot`, even on refusal. A late thumbnail for the same number
+  can't acknowledge a newer selection. Gameplay shortcuts remain relative.
+- [Overlays](../crates/retroflux-frontend/src/game/overlay.rs) derive separate
+  game and pause labels and the final committed video scale. Repeating a
+  notice can extend its deadline without rebuilding the toast. Replacing
+  the surface invalidates the cached display list and reapplies scaling
+  even when both values are unchanged.
+- Saves, load/reset acknowledgements, resume and quit stay ordered. The
+  [transition clock](../crates/retroflux-frontend/src/game/portal.rs) starts
+  with a real frame and delivers a pending quit once, even on interruption.
+
 Only the owner publishes into each graph. The [rxRust subjects](https://github.com/rxRust/rxRust/blob/0079e2ce711a90b4f3f8fe9389fd268c574d3afe/src/subject/subject_core.rs)
 lend the menu or browser synchronously to subscribers; no observer retains
 it or publishes recursively. Replacing the menu drops the graph. Workers return
@@ -193,7 +215,8 @@ invalidate them, and Actions closes if its physical target no longer matches.
 - [History](../crates/retroflux-browser/src/history.rs) filters repeated
   navigation and zoom values before starting independent 500 ms quiet
   periods. Suspension and shutdown flush both through the same writer.
-  This policy does not apply to durable game activity.
+  A failed write rearms an identical retry independently of when the
+  warning is displayed. This policy does not apply to durable game activity.
 
 ### Presentation
 
@@ -235,6 +258,19 @@ list and composites it over video. The [portal](../crates/retroflux-frontend/src
 doesn't run the core. Launch takes new publications. **Quit Game** keeps the
 session paused until the transition ends or is interrupted, so it cannot
 advance battery RAM just to animate the return.
+
+To measure the event-thread overhead separately from the core and renderer,
+run the [gameplay UI probe](../crates/retroflux-frontend/src/application/tests.rs)
+on both revisions with the same release build settings:
+
+```sh
+cargo test --locked --release -p retroflux-frontend --features playback,artwork-bench \
+  --lib gameplay_ui_cost -- --ignored --nocapture
+```
+
+The probe measures idle scheduling, a synthetic frame publication and draw,
+a paused redraw, and a Down/Up pair with two layouts. Its presenter records
+calls without rasterizing. These are not frame times or input-to-display latency.
 
 ## Applications and workers
 

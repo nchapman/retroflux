@@ -722,6 +722,32 @@ fn launch_composites_fresh_publications_and_quit_does_not_resume_or_flash_pause(
 }
 
 #[test]
+fn repeated_graphics_interruptions_during_quit_stop_once_without_resuming() {
+    let (mut app, _video) = running_game();
+    let screen = app.game().unwrap();
+    screen.portal = Default::default();
+    screen
+        .portal
+        .configure(retroflux_ui::clean::Transition::Reveal);
+    screen.reset_graphics();
+    screen.key(Key::Toggle, false);
+    app.draw(&mut Surface::default(), (640, 480), || {})
+        .unwrap();
+    let screen = app.game().unwrap();
+    for key in [Key::Up, Key::Accept] {
+        screen.key(key, false);
+    }
+    assert!(screen.control.actions.is_empty());
+    assert!(screen.deadline().is_some());
+    app.reset_graphics();
+    app.reset_graphics();
+    let screen = app.game().unwrap();
+    assert_eq!(screen.control.actions, [Command::Quit]);
+    assert_eq!(screen.control.paused, [true]);
+    assert!(screen.deadline().is_none());
+}
+
+#[test]
 fn pause_background_does_not_count_as_the_first_game_presentation() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());
@@ -987,6 +1013,90 @@ fn pause_shares_the_library_battery_and_wakes_for_power_reads_only_while_open() 
     assert!(app.deadline(Instant::now()).is_some());
     app.input(Event::Back);
     assert!(app.deadline(Instant::now()).is_none());
+}
+
+// Isolate frontend scheduling and presentation decisions, not rendering,
+// emulation or display timing. Compare release builds on the same host.
+#[test]
+#[ignore = "manual frontend overhead benchmark"]
+fn gameplay_ui_cost() {
+    use std::hint::black_box;
+    fn measure(name: &str, count: u32, mut turn: impl FnMut()) {
+        for _ in 0..100 {
+            turn();
+        }
+        let mut samples = [0.; 9];
+        for sample in &mut samples {
+            let start = Instant::now();
+            for _ in 0..count {
+                turn();
+            }
+            *sample = start.elapsed().as_nanos() as f64 / count as f64;
+        }
+        samples.sort_by(f64::total_cmp);
+        eprintln!("{name}: {:.1} ns/turn", samples[4]);
+    }
+
+    let (mut app, mut video) = running_game();
+    let mut surface = Surface::default();
+    let active = Activity::window(true, true);
+    let size = (640, 480);
+    measure("game idle", 50_000, || {
+        black_box(app.update());
+        black_box(app.next_wake(Instant::now(), active, WakeSources::default()));
+    });
+    measure("active publication", 25_000, || {
+        publish(&mut video);
+        black_box(app.draw(&mut surface, size, || {}).unwrap());
+    });
+    assert!(surface.video_draws >= 225_000);
+    app.input(Event::Back);
+    measure("paused redraw", 5000, || {
+        black_box(app.draw(&mut surface, size, || {}).unwrap());
+    });
+    assert!(surface.last_menu_interactive);
+    measure("paused selection", 200, || {
+        for key in [Key::Down, Key::Up] {
+            app.game().unwrap().key(key, false);
+            black_box(app.draw(&mut surface, size, || {}).unwrap());
+        }
+    });
+}
+
+#[test]
+fn repeated_returns_drop_pause_snapshots_and_game_deadlines() {
+    let home = tempfile::tempdir().unwrap();
+    let mut app = library_app(home.path());
+    let mut surface = Surface::default();
+    for _ in 0..8 {
+        let _launch = press_play(&mut app, Button::A);
+        let _video = start_game(&mut app);
+        let snapshot = Arc::new(crate::settings::Snapshot {
+            geometry: None,
+            disc: None,
+            front: Default::default(),
+            game: false,
+            options: vec![],
+            categories: vec![],
+            descriptors: vec![],
+        });
+        let retained = Arc::downgrade(&snapshot);
+        app.game().unwrap().control.status = Some(Status {
+            settings: Some(snapshot),
+            message: "Saved".into(),
+            ..Default::default()
+        });
+        app.input(Event::Back);
+        app.draw(&mut surface, (640, 480), || {}).unwrap();
+        assert!(app.game().unwrap().menu_open());
+        assert!(app.game().unwrap().deadline().is_some());
+        assert!(retained.upgrade().is_some());
+        app.finished(Some(&mut surface));
+        assert!(retained.upgrade().is_none());
+        assert!(app.playable());
+        let now = Instant::now();
+        assert_eq!(app.deadline(now), app.menu.deadline_at(now));
+    }
 }
 
 #[test]

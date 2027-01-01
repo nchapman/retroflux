@@ -15,6 +15,11 @@ use retroflux_runtime::{OptionFile, SaveFolders};
 
 type Choices = BTreeMap<String, String>;
 
+pub enum EditResult {
+    Reply(&'static str),
+    Refresh(&'static str),
+}
+
 pub struct Settings {
     directory: PathBuf,
     files: MenuPreferences,
@@ -133,27 +138,41 @@ impl Settings {
         self.files.save(game, &fields(&self.front), &self.core)
     }
 
+    fn save_edit(&mut self, game: bool) -> EditResult {
+        if let Err(error) = self.save(game) {
+            retroflux_core::log!("Saving preferences: {error}");
+            return EditResult::Reply("Could not apply changes");
+        }
+        EditResult::Reply(if game {
+            "Saved for game"
+        } else {
+            "Saved for system"
+        })
+    }
+
     pub fn edit(
         &mut self,
         edit: Edit,
         session: &mut LibretroSession,
         host: &mut Host<'_>,
-    ) -> Result<String, CoreError> {
+    ) -> Result<EditResult, CoreError> {
         match edit {
             Edit::Set(Field::Core(key), value) => {
                 match session.set_option(&key, &value) {
                     Ok(()) => (),
-                    Err(CoreError::Option { .. }) => return Ok("Could not apply changes".into()),
+                    Err(CoreError::Option { .. }) => {
+                        return Ok(EditResult::Reply("Could not apply changes"));
+                    }
                     Err(error) => return Err(error),
                 }
                 self.core.insert(key, value);
                 session.refresh_option_visibility(host)?;
             }
             Edit::Set(Field::Pad(port, _) | Field::StickDpad(port), _) if port >= PLAYERS => {
-                return Ok("Invalid port".into());
+                return Ok(EditResult::Reply("Invalid port"));
             }
             Edit::Set(Field::Shortcut(i), _) if i >= self.front.shortcuts.buttons.len() => {
-                return Ok("Invalid shortcut".into());
+                return Ok(EditResult::Reply("Invalid shortcut"));
             }
             Edit::Set(field, value) => self.front.set(field, &value),
             Edit::Restore => {
@@ -175,22 +194,11 @@ impl Settings {
                     session.set_option(&key, &value)?;
                 }
                 session.refresh_option_visibility(host)?;
-                return Ok("Defaults restored for this session".into());
+                return Ok(EditResult::Refresh("Defaults restored for this session"));
             }
-            Edit::Save { game } => {
-                if let Err(error) = self.save(game) {
-                    retroflux_core::log!("Saving preferences: {error}");
-                    return Ok("Could not apply changes".into());
-                }
-                return Ok(if game {
-                    "Saved for game"
-                } else {
-                    "Saved for system"
-                }
-                .into());
-            }
+            Edit::Save { game } => return Ok(self.save_edit(game)),
         }
-        Ok(String::new())
+        Ok(EditResult::Refresh(""))
     }
 }
 
@@ -198,6 +206,28 @@ impl Settings {
 mod tests {
     use super::*;
     use retroflux_video::Scale;
+
+    #[test]
+    fn saving_preferences_retries_the_write_without_refreshing_live_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = SaveFolders::within(dir.path());
+        std::fs::create_dir(&folders.saves).unwrap();
+        let open = || Settings::open("Core", &dir.path().join("a"), &folders, None).unwrap();
+        let mut settings = open();
+        settings.front.set(Field::Fast, "4");
+        std::fs::create_dir_all(settings.directory.parent().unwrap()).unwrap();
+        std::fs::write(&settings.directory, []).unwrap();
+        assert!(matches!(
+            settings.save_edit(true),
+            EditResult::Reply("Could not apply changes")
+        ));
+        std::fs::remove_file(&settings.directory).unwrap();
+        assert!(matches!(
+            settings.save_edit(true),
+            EditResult::Reply("Saved for game")
+        ));
+        assert_eq!(open().front.fast, 4);
+    }
 
     #[test]
     fn mame_plus_disclaimer_is_a_default_not_a_forced_choice() {

@@ -11,7 +11,7 @@ use retroflux_runtime::{Overwritten, StateSlots};
 
 use super::Discard;
 use super::saves::Saves;
-use super::settings::Settings;
+use super::settings::{EditResult, Settings};
 use super::states::{self, DiscMemory, Load};
 
 pub(super) struct Actions {
@@ -159,20 +159,29 @@ impl Actions {
         let message = match action {
             Command::Quit => unreachable!("quit is queued as stop"),
             Command::Edit(edit) => {
-                let message =
-                    self.settings
-                        .edit(edit, session, &mut player.host(&mut Discard, input))?;
-                // Option callbacks can change geometry or rotation while paused.
-                // The publisher skips unchanged pictures without a hidden step.
-                if let Some(mode) = player.mode() {
-                    player
-                        .video_sink_mut()
-                        .publish(mode.geometry)
-                        .map_err(CoreError::Callback)?;
+                match self
+                    .settings
+                    .edit(edit, session, &mut player.host(&mut Discard, input))?
+                {
+                    // Saves and rejected edits still reply in order, with the same metadata.
+                    EditResult::Reply(message) => message.into(),
+                    EditResult::Refresh(message) => {
+                        // Even reapplying an option can change visibility, geometry or rotation.
+                        if let Some(mode) = player.mode() {
+                            player
+                                .video_sink_mut()
+                                .publish(mode.geometry)
+                                .map_err(CoreError::Callback)?;
+                        }
+                        let old = &self.snapshot.front;
+                        let next = &self.settings.front;
+                        if next.pads != old.pads || next.stick_dpad != old.stick_dpad {
+                            next.apply_pads(input);
+                        }
+                        self.snapshot = self.settings.snapshot(session, player)?;
+                        message.into()
+                    }
                 }
-                self.settings.front.apply_pads(input);
-                self.snapshot = self.settings.snapshot(session, player)?;
-                message
             }
             Command::EffectUnavailable => "Shader unavailable".into(),
             Command::ChangeDisc(_) if !paused => "Pause to change discs".into(),

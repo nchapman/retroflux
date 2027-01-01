@@ -14,7 +14,7 @@ use crate::pad::Input;
 use crate::pause::{Key, Menu};
 use crate::settings::{Snapshot, Video};
 use crate::{AppResult, Command, Platform, Status, preview};
-use overlay::Overlay;
+use overlay::Scene;
 
 pub trait Control {
     fn command(&mut self, command: Command);
@@ -44,9 +44,7 @@ pub struct GameScreen<C> {
     settings: Option<Arc<Snapshot>>,
     slot: preview::Slot,
     undo: Option<crate::Undo>,
-    applied: Option<Video>,
-    video: Option<Video>,
-    overlay: Overlay,
+    scene: Scene,
     // Pause and the gameplay HUD alternate ownership of one shaping cache.
     hud: Option<Box<retroflux_ui::Ui>>,
     tapping: bool,
@@ -70,13 +68,11 @@ impl<C: Control> GameScreen<C> {
             accent: retroflux_ui::clean::MINT,
             zoom: 1.,
             control,
-            video,
             menu: None,
             settings: None,
             slot: Default::default(),
             undo: None,
-            applied: None,
-            overlay: Default::default(),
+            scene: Scene::new(video.map(|v| v.scale)),
             hud: None,
             tapping: false,
         }
@@ -87,7 +83,7 @@ impl<C: Control> GameScreen<C> {
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        self.overlay
+        self.scene
             .deadline()
             .into_iter()
             .chain(self.portal.deadline())
@@ -95,11 +91,11 @@ impl<C: Control> GameScreen<C> {
     }
 
     pub fn confirm_reset(&mut self, now: Instant) -> bool {
-        self.overlay.press_reset(now)
+        self.scene.press_reset(now)
     }
 
     pub fn cancel_reset(&mut self) -> bool {
-        self.overlay.cancel_reset()
+        self.scene.cancel_reset()
     }
 
     fn resume(&mut self) {
@@ -168,8 +164,7 @@ impl<C: Control> GameScreen<C> {
 
     pub(crate) fn reset_graphics(&mut self) {
         self.portal.interrupt(&mut self.control);
-        self.applied = None;
-        self.overlay.invalidate();
+        self.scene.invalidate();
         self.cancel_pointer();
         if let Some(menu) = &mut self.menu {
             menu.reset_graphics();
@@ -195,7 +190,7 @@ impl<C: Control> GameScreen<C> {
         self.process_input();
         while let Some(status) = self.control.status() {
             if let Some(settings) = status.settings {
-                self.video = Some(settings.front.video);
+                self.scene.set_scale(settings.front.video.scale);
                 self.settings = Some(settings);
             }
             self.slot = status.slot;
@@ -214,7 +209,7 @@ impl<C: Control> GameScreen<C> {
                     status.menu_slot,
                 );
             }
-            self.overlay
+            self.scene
                 .apply_status(now, status.indicator, status.message);
         }
     }
@@ -243,14 +238,12 @@ impl<C: Control> GameScreen<C> {
             power.update(now);
             pause.battery = power.battery;
         }
-        if self.video != self.applied
-            && let Some(next) = self.video
+        if let Some(scale) = self
+            .scene
+            .prepare(now, self.menu.is_some(), &mut self.control)
         {
-            presenter.set_scale(next.scale);
-            self.applied = self.video;
+            presenter.set_scale(scale);
         }
-        self.overlay
-            .prepare(now, self.menu.is_some(), &mut self.control);
     }
 
     fn present(
@@ -263,7 +256,7 @@ impl<C: Control> GameScreen<C> {
             let retry = menu.draw(
                 presenter,
                 size,
-                self.overlay.pause_label.as_deref(),
+                self.scene.pause_label.as_deref(),
                 &mut self.frames,
                 before_present,
             )?;
@@ -272,7 +265,7 @@ impl<C: Control> GameScreen<C> {
                 presented: None,
             });
         }
-        if let Some(toast) = &mut self.overlay.toast
+        if let Some(toast) = &mut self.scene.toast
             && let Some(viewport) = retroflux_ui::Viewport::new(size.0, size.1, 480., self.zoom)
         {
             let ui = self.hud.get_or_insert_with(|| Box::new(crate::ui::new()));
