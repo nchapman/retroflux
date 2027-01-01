@@ -281,7 +281,10 @@ fn launch_failure_and_size_picker_block_game_actions_until_dismissed() {
     let mut menu = library(temp.path(), true);
     let mut ui = crate::ui::new();
     assert!(menu.loading());
-    assert_eq!(menu.deadline(), None);
+    assert!(
+        menu.deadline().is_some(),
+        "queued launch discovery needs a poll"
+    );
     assert_eq!(focused(&mut ui, &mut menu), None);
     settle(&mut menu);
     menu.apply(Message::Browse(0));
@@ -708,4 +711,77 @@ fn replacing_a_window_at_the_same_offsets_renews_metadata_demand() {
     }
     assert_eq!(menu.last_metadata.take(), Some(pending));
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(99)));
+}
+
+#[test]
+fn suspension_withdraws_wrapped_rows_during_a_fill() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("roms/gb");
+    fs::create_dir_all(&root).unwrap();
+    for i in 0..100 {
+        fs::write(root.join(format!("Game{i:02}.gb")), []).unwrap();
+    }
+    let mut menu = library(home.path(), false);
+    settle(&mut menu);
+    menu.apply(Message::Browse(0));
+    settle(&mut menu);
+    let wrap = |menu: &mut Menu| {
+        menu.visible_rows = vec![99, 0, 1];
+        menu.transition_view(Action::LaidOut);
+    };
+    wrap(&mut menu);
+    assert!(menu.loading());
+    menu.set_active(false);
+    settle(&mut menu);
+    assert!(menu.browser.as_ref().unwrap().listing().get(99).is_none());
+    menu.set_active(true);
+    wrap(&mut menu);
+    settle(&mut menu);
+    assert!(menu.browser.as_ref().unwrap().listing().get(99).is_some());
+}
+
+#[test]
+fn standalone_deadline_covers_poll_only_library_work() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("roms")).unwrap();
+    let mut menu = library(root.path(), false);
+    assert!(menu.loading());
+    let start = Instant::now();
+    assert_eq!(
+        menu.deadline_at(start),
+        Some(start + Duration::from_millis(30))
+    );
+    let due = menu.deadline().expect("opening a library needs a fallback");
+    assert!(due >= start && due <= Instant::now() + Duration::from_millis(30));
+    settle(&mut menu);
+    assert_eq!(menu.deadline(), None);
+}
+
+#[test]
+fn library_replacement_rebinds_the_current_transport_without_poll_feedback() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("roms")).unwrap();
+    let mut menu = library(root.path(), false);
+    settle(&mut menu);
+    let connect = |menu: &mut Menu| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        menu.set_waker(std::sync::Arc::new(move || {
+            let _ = tx.send(());
+        }));
+        rx.try_recv().expect("a new listener must get a turn");
+        rx
+    };
+    let old = connect(&mut menu);
+    let current = connect(&mut menu);
+    for _ in 0..3 {
+        menu.update();
+        menu.transition_view(Action::Geometry);
+    }
+    assert!(current.try_recv().is_err());
+    menu.reopen("Replacement".into(), || library(root.path(), false));
+    current
+        .try_recv()
+        .expect("replacement must post to the current owner");
+    assert!(old.try_recv().is_err());
+    settle(&mut menu);
 }

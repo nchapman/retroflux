@@ -50,26 +50,17 @@ impl Drawable {
     }
 }
 
-/// Queue at most one notice per source while presentation stalls. Library
-/// updates must not acknowledge frame notices or cause a playback redraw.
+/// Bound the SDL queue while presentation stalls. The frontend remembers
+/// playback independently of whether its wake merged with a library update.
 #[derive(Default)]
 pub struct Wakes {
     queued: Arc<AtomicBool>,
-    code: i32,
 }
 
 impl Wakes {
-    fn updates() -> Self {
-        Self {
-            code: 1,
-            ..Self::default()
-        }
-    }
-
     pub fn sender(&self, events: &sdl2::EventSubsystem) -> impl Fn() + Send + Sync + 'static {
         let sender = events.event_sender();
         let queued = self.queued.clone();
-        let code = self.code;
         move || {
             if queued.swap(true, Ordering::AcqRel) {
                 return;
@@ -78,7 +69,7 @@ impl Wakes {
                 timestamp: 0,
                 window_id: 0,
                 type_: EventType::User as u32,
-                code,
+                code: 0,
                 data1: std::ptr::null_mut(),
                 data2: std::ptr::null_mut(),
             };
@@ -93,9 +84,7 @@ impl Wakes {
             return false;
         };
         // Rearm before sampling the latest frame or draining worker status.
-        *type_ == EventType::User as u32
-            && *code == self.code
-            && self.queued.swap(false, Ordering::AcqRel)
+        *type_ == EventType::User as u32 && *code == 0 && self.queued.swap(false, Ordering::AcqRel)
     }
 }
 
@@ -168,14 +157,14 @@ pub fn run(
     eprintln!("Retroflux device: {device:?}");
     let sdl = sdl2::init()?;
     let events = sdl.event()?;
-    let updates = Wakes::updates();
+    let wakes = Wakes::default();
     let mapping = trusted
         .map(|(path, types)| Mapping::new(&path, &types, &storage.roms))
         .transpose()?;
     let mut app = storage.application(mapping.iter().flat_map(Mapping::extensions))?;
     let resolver = retroflux_handheld::resolver(&storage, mapping.as_ref())?;
     app.set_resolver(resolver.clone());
-    app.set_waker(updates.sender(&events));
+    app.set_waker(wakes.sender(&events));
     app.enable_library_metadata();
     let mut screens = Screens::open(device, fullscreen, &mut app)?;
     let mut pump = sdl.event_pump()?;
@@ -186,11 +175,11 @@ pub fn run(
     }
     let library_vulkan = screens.library_vulkan.clone();
     let (started, queued) = std::sync::mpsc::channel();
-    let wakes = Wakes::default();
+    let playback = app.playback_waker();
     let mut controls = Controls::new(device);
     let mut host = Session::new(app, device.size(), ready, |launch| {
         let plan = resolver.plan(launch)?;
-        let (game, display) = drivers::start(plan, library_vulkan.get(), wakes.sender(&events))?;
+        let (game, display) = drivers::start(plan, library_vulkan.get(), playback.clone())?;
         started.send(display).map_err(|_| "display closed")?;
         Ok(game)
     });
@@ -303,8 +292,7 @@ pub fn run(
                     SdlEvent::JoyDeviceAdded { which, .. } if stick.is_none() => {
                         stick = open(device, &joysticks, which)
                     }
-                    _ if updates.received(&event) => (),
-                    _ if wakes.received(&event) => host.dirty |= host.app.playing(),
+                    _ if wakes.received(&event) => (),
                     _ if host.focused() => {
                         if let Some(action) = controls.handle(&event, id)
                             && !host.handle(action)
@@ -408,14 +396,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stalled_display_queues_one_wake_per_source_ahead_of_quit() {
+    fn a_stalled_display_queues_one_shared_wake_ahead_of_quit() {
         let sdl = sdl2::init().unwrap();
         let events = sdl.event().unwrap();
         let mut pump = sdl.event_pump().unwrap();
         let wakes = Wakes::default();
         let wake = wakes.sender(&events);
-        let updates = Wakes::updates();
-        let update = updates.sender(&events);
+        let update = wakes.sender(&events);
         for _ in 0..10_000 {
             update();
             wake();
@@ -428,18 +415,12 @@ mod tests {
         let mut queued = pump
             .poll_iter()
             .filter(|event| matches!(event, SdlEvent::User { .. } | SdlEvent::Quit { .. }));
-        let ui = queued.next().unwrap();
-        assert!(!wakes.received(&ui));
-        assert!(updates.received(&ui));
-        let frame = queued.next().unwrap();
-        assert!(!updates.received(&frame));
-        assert!(wakes.received(&frame));
+        assert!(wakes.received(&queued.next().unwrap()));
         assert!(matches!(queued.next(), Some(SdlEvent::Quit { .. })));
         assert!(queued.next().is_none());
         update();
         wake();
         let mut notices = pump.poll_iter();
-        assert!(updates.received(&notices.next().unwrap()));
         assert!(wakes.received(&notices.next().unwrap()));
         assert!(notices.next().is_none());
     }

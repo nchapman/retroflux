@@ -107,6 +107,109 @@ fn rapid_jumps_only_resolve_resident_games_and_back_discards_unpolled_work() {
     assert_eq!(browser.index(), 90);
 }
 
+#[test]
+fn latest_viewport_survives_an_unpolled_selection_fill() {
+    let (home, catalog) = setup();
+    catalog.index_all_games(&["gb"]).unwrap();
+    let mut browser = start(&home, &catalog);
+    all(&mut browser);
+
+    // No poll between the move and layout, just like a direct pointer jump.
+    browser.select(90);
+    browser.request_rows(&[0, 89, 90, 91, 179]);
+    browser.request_rows(&[90, 0, 0, 160, usize::MAX]);
+    settle(&mut browser);
+    assert_eq!(browser.index(), 90);
+    for index in [0, 90, 160] {
+        assert!(
+            browser.listing().get(index).is_some(),
+            "missing row {index}"
+        );
+    }
+    assert!(browser.listing().get(179).is_none());
+}
+
+#[test]
+fn withdrawn_viewport_does_not_install_obsolete_rows() {
+    let (home, catalog) = setup();
+    catalog.index_all_games(&["gb"]).unwrap();
+    let mut browser = start(&home, &catalog);
+    all(&mut browser);
+    browser.request_rows(&[132]);
+    browser.request_rows(&[0, 1]);
+    settle(&mut browser);
+    assert!(browser.listing().get(132).is_none());
+    assert!(browser.open(132, true).is_none());
+    browser.request_rows(&[134]);
+    settle(&mut browser);
+    assert_eq!(browser.open(134, true).unwrap().name, "B134");
+}
+
+#[test]
+fn latest_viewport_is_filled_after_an_order_refresh_without_a_second_layout() {
+    let (home, catalog) = setup();
+    catalog.index_all_games(&["gb"]).unwrap();
+    let mut browser = start(&home, &catalog);
+    all(&mut browser);
+    fs::write(catalog.root().join("gb/0.gb"), []).unwrap();
+    catalog.index_game_system("gb", &["gb"]).unwrap();
+    browser.refresh_indexed();
+    browser.request_rows(&[179]);
+    settle(&mut browser);
+    assert_eq!(browser.index(), 1);
+    assert_eq!(browser.selected_game().unwrap().name, "A000");
+    assert_eq!(browser.open(179, true).unwrap().name, "B178");
+}
+
+#[test]
+fn superseded_searches_preserve_the_last_resolved_identity() {
+    let (home, catalog) = setup();
+    catalog.index_all_games(&["gb"]).unwrap();
+    let mut browser = start(&home, &catalog);
+    all(&mut browser);
+    browser.select(123);
+    settle(&mut browser);
+    for term in ["A", "B1", "B12"] {
+        browser.arrange(Arrange::Search(term.into()));
+        browser.poll();
+        assert!(browser.open(0, true).is_none());
+    }
+    settle(&mut browser);
+    assert_eq!(browser.listing().count(), Some(10));
+    assert_eq!(browser.index(), 3);
+    assert_eq!(browser.selected_game().unwrap().name, "B123");
+    browser.back();
+    settle(&mut browser);
+    assert_eq!(browser.index(), 123);
+}
+
+#[test]
+fn a_commit_outside_a_physical_window_does_not_replace_its_order() {
+    let (home, catalog) = setup();
+    fs::write(catalog.root().join("gb/Other.gb"), []).unwrap();
+    let mut browser = start(&home, &catalog);
+    browser.open(0, false);
+    settle(&mut browser);
+    let other = browser.open(1, true).unwrap();
+    assert_eq!(other.name, "Other");
+    let action = Action::Favorite(true);
+    let saved = catalog.commit(&other, action).unwrap();
+    browser.open(0, false);
+    settle(&mut browser);
+    assert!(matches!(browser.listing(), Listing::Window(_)));
+    browser.request_rows(&[140]);
+    settle(&mut browser);
+    browser.saved(saved.game, action, saved.parent);
+    assert!(
+        !browser.loading(),
+        "a sibling game cannot reorder this folder"
+    );
+    assert!(browser.listing().get(140).is_some());
+    browser.back();
+    settle(&mut browser);
+    assert!(browser.open(1, true).unwrap().is_favorite());
+}
+
 fn favorite_during_jump(group: bool, save_first: bool) {
     let (home, catalog) = setup();
     catalog.index_all_games(&["gb"]).unwrap();

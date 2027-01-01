@@ -26,6 +26,7 @@ pub(crate) enum Damage {
 }
 
 pub(crate) enum Action {
+    Waker(super::HostWake),
     Activity(bool),
     Surface(Surface),
     Authorize(MetadataScope),
@@ -61,6 +62,7 @@ pub(super) struct Presentation {
     // allocation, and polling never clones the layout scratch buffer.
     rows: Arc<[usize]>,
     theme_version: u64,
+    wake_version: u64,
 }
 
 // Even at the same offset a fill can resolve a placeholder, or a replacement
@@ -81,6 +83,11 @@ impl Menu {
     pub(crate) fn transition_view(&mut self, action: Action) -> Damage {
         use Damage::{None as Clean, Paint, Targets};
         let damage = match action {
+            Action::Waker(wake) => {
+                self.wake = Some(wake);
+                self.presentation.wake_version = self.presentation.wake_version.wrapping_add(1);
+                Clean
+            }
             Action::Activity(active) => {
                 if self.presentation.lifecycle.suspended != active {
                     return Clean;
@@ -198,6 +205,23 @@ impl Menu {
 impl Default for Presentation {
     fn default() -> Self {
         let source: SharedSubjectMutRef<'static, Menu, Infallible> = Shared::subject_mut_ref();
+        // A fresh library owns a fresh graph. Rebind only the producer that
+        // changed: reconnecting the browser itself posts a notification.
+        source
+            .clone()
+            .filter(|m| m.wake.is_some() && m.browser.is_some())
+            .distinct_until_key_changed(|m| m.presentation.wake_version)
+            .subscribe(|m| {
+                let wake = m.wake.clone().unwrap();
+                m.browser.as_mut().unwrap().set_waker(move || wake());
+            });
+        source
+            .clone()
+            .filter(|m| m.wake.is_some() && m.theme.is_some())
+            .distinct_until_key_changed(|m| {
+                (m.presentation.wake_version, m.presentation.theme_version)
+            })
+            .subscribe(|m| m.theme.as_mut().unwrap().set_waker(m.wake.clone().unwrap()));
         source
             .clone()
             .distinct_until_key_changed(|m| m.presentation.lifecycle.suspended)
@@ -244,12 +268,17 @@ impl Default for Presentation {
                         .is_some_and(|b| matches!(b.listing(), Listing::Window(_))))
                 .then(|| (m.selection(), m.presentation.rows.clone()))
             })
-            .filter(|m| m.presentation.lifecycle.visible() && m.browser.is_some())
             .subscribe(|m| {
-                m.browser
-                    .as_mut()
-                    .unwrap()
-                    .request_rows(&m.presentation.rows)
+                // A fill may outlive the surface. Withdraw its viewport
+                // even when no replacement layout will follow.
+                if let Some(browser) = &mut m.browser {
+                    let rows = if m.presentation.lifecycle.visible() {
+                        m.presentation.rows.as_ref()
+                    } else {
+                        &[]
+                    };
+                    browser.request_rows(rows);
+                }
             });
         source
             .clone()
@@ -271,6 +300,7 @@ impl Default for Presentation {
             rows_version: 0,
             rows: Arc::default(),
             theme_version: 0,
+            wake_version: 0,
         }
     }
 }

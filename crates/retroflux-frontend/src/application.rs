@@ -6,7 +6,11 @@ pub use activity::{Activity, WakeSources};
 mod tests;
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Instant;
 
 use crate::Presentation;
 use crate::setup::{Installation, Outcome, Setup};
@@ -26,6 +30,10 @@ pub trait Backend {
     type Control: Control;
     fn screen(&mut self) -> Option<&mut GameScreen<Self::Control>>;
     fn set_active(&mut self, _active: bool) {}
+    /// When a held pause-menu control needs another sample, if any.
+    fn repeat_deadline(&self) -> Option<Instant> {
+        None
+    }
     /// Whether the game stopped rather than use another game's saves.
     fn needs_consent(&self) -> bool {
         false
@@ -118,6 +126,7 @@ pub struct Application<B> {
     held: Option<Held<Button>>,
     wait_release: bool,
     game: Option<B>,
+    playback_pending: Arc<AtomicBool>,
     session: LibrarySession,
     system: Option<String>,
     /// Kept to ask about its saves if the launch stops for that.
@@ -138,6 +147,7 @@ impl<B: Backend> Application<B> {
             held: None,
             wait_release: false,
             game: None,
+            playback_pending: Arc::default(),
             session: LibrarySession::Idle,
             system: None,
             launched: None,
@@ -159,7 +169,27 @@ impl<B: Backend> Application<B> {
     /// Register a nonblocking native event-loop notification. A wake asks
     /// the host to run update, not to draw or to change application state.
     pub fn set_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
-        self.menu.set_waker(std::sync::Arc::new(wake));
+        self.menu.set_waker(Arc::new(wake));
+    }
+
+    /// The same OS notification can carry library replies and playback. Only
+    /// playback publishes a frame/status edge, even if the OS merges wakes.
+    /// Captures the current transport. Without one, poll `take_playback_notice`.
+    pub fn playback_waker(&self) -> impl Fn() + Clone + Send + Sync + 'static + use<B> {
+        let pending = self.playback_pending.clone();
+        let wake = self.menu.wake.clone();
+        move || {
+            if !pending.swap(true, Ordering::AcqRel)
+                && let Some(wake) = &wake
+            {
+                wake();
+            }
+        }
+    }
+
+    /// Rearm before inspecting worker status, including on hidden surfaces.
+    pub fn take_playback_notice(&self) -> bool {
+        self.playback_pending.swap(false, Ordering::AcqRel) && self.playing()
     }
 
     fn open_library(&mut self, opened: crate::environment::location::Opened) {
@@ -204,6 +234,7 @@ impl<B: Backend> Application<B> {
                 self.held = None;
             }
             Err(error) => {
+                self.playback_pending.store(false, Ordering::Release);
                 self.session = LibrarySession::Idle;
                 self.system = None;
                 self.menu.failed(error);
@@ -240,7 +271,9 @@ impl<B: Backend> Application<B> {
         let session = std::mem::take(&mut self.session);
         self.system = None;
         if let Some(game) = self.game.take() {
-            game.finish()?;
+            let result = game.finish();
+            self.playback_pending.store(false, Ordering::Release);
+            result?;
             if let LibrarySession::Playing(start) = session {
                 self.menu.finished_playing(end.duration_since(start));
             }
@@ -365,48 +398,6 @@ impl<B: Backend> Application<B> {
             Layer::Library
         };
         self.menu.transition_view(ViewAction::Surface(surface));
-    }
-
-    pub fn update(&mut self) -> bool {
-        !self.playing() && self.menu.update()
-    }
-
-    pub fn deadline(&mut self) -> Option<Instant> {
-        if let Some(game) = &mut self.game {
-            let screen = game.screen()?;
-            let power = screen
-                .menu_open()
-                .then(|| self.menu.power.deadline())
-                .flatten();
-            return screen.deadline().into_iter().chain(power).min();
-        }
-        self.menu
-            .deadline()
-            .into_iter()
-            .chain(
-                self.menu
-                    .needs_tick()
-                    .then(|| Instant::now() + Duration::from_millis(30)),
-            )
-            .chain(
-                self.held
-                    .as_ref()
-                    .filter(|held| {
-                        matches!(
-                            held.button,
-                            Button::Up
-                                | Button::Down
-                                | Button::Left
-                                | Button::Right
-                                | Button::L
-                                | Button::R
-                                | Button::L2
-                                | Button::R2
-                        )
-                    })
-                    .map(Held::deadline),
-            )
-            .min()
     }
 
     fn discard_stale_targets(&mut self) {
@@ -536,12 +527,7 @@ impl<B: Backend> Application<B> {
             self.held = None;
             return None;
         };
-        let repeat = crate::repeat::sample(
-            &mut self.held,
-            button,
-            matches!(button, Up | Down | Left | Right | L | R | L2 | R2),
-            now,
-        )?;
+        let repeat = crate::repeat::sample(&mut self.held, button, activity::repeats(button), now)?;
         Some(Event::Button(button, repeat))
     }
 

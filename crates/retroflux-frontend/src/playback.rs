@@ -313,13 +313,12 @@ impl Game {
         }
         false
     }
-
-    pub fn repeat_deadline(&self) -> Option<Instant> {
-        self.screen.control.pad.deadline()
-    }
 }
 
 impl Backend for Game {
+    fn repeat_deadline(&self) -> Option<Instant> {
+        self.screen.control.pad.deadline()
+    }
     fn set_active(&mut self, active: bool) {
         Game::set_active(self, active);
     }

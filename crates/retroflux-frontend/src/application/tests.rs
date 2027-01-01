@@ -2,6 +2,7 @@ mod setup;
 use super::*;
 use crate::{Command, Library, Status, pad};
 use retroflux_video::{FramePublisher, Scale, frame_channel};
+use std::time::Duration;
 
 // Exercise the actual browser, layout, input routing and pause menu with
 // no window, sound device or emulator worker.
@@ -60,6 +61,7 @@ impl Presentation for Surface {
 
 #[derive(Default)]
 struct Recorder {
+    repeat: Option<Instant>,
     paused: Vec<bool>,
     labels: Vec<Option<String>>,
     actions: Vec<Command>,
@@ -89,6 +91,9 @@ impl Control for Recorder {
 
 impl Backend for GameScreen<Recorder> {
     type Control = Recorder;
+    fn repeat_deadline(&self) -> Option<Instant> {
+        self.control.repeat
+    }
     fn screen(&mut self) -> Option<&mut Self> {
         Some(self)
     }
@@ -328,19 +333,19 @@ fn held_library_buttons_repeat_only_navigation_and_disarm_on_focus_loss() {
         app.poll(now, pad),
         Some(Event::Button(Button::A, false))
     ));
-    assert!(app.deadline().is_none());
+    assert!(app.deadline(Instant::now()).is_none());
     pad.buttons[Button::Down as usize] = true;
     assert!(matches!(
         app.poll(now, pad),
         Some(Event::Button(Button::Down, false))
     ));
-    let due = app.deadline().unwrap();
+    let due = app.deadline(Instant::now()).unwrap();
     assert!(matches!(
         app.poll(due, pad),
         Some(Event::Button(Button::Down, true))
     ));
     app.reset_input();
-    assert!(app.deadline().is_none());
+    assert!(app.deadline(Instant::now()).is_none());
 }
 
 fn start_game(app: &mut Application<GameScreen<Recorder>>) -> FramePublisher {
@@ -665,9 +670,12 @@ fn a_display_change_reaches_the_game_screen_and_paces_the_portal() {
             .portal
             .configure(retroflux_ui::clean::Transition::Reveal);
         screen.portal.tick(&mut screen.control, now, screen.cadence);
-        assert_eq!(app.deadline(), Some(now + Duration::from_nanos(ns)));
+        assert_eq!(
+            app.deadline(Instant::now()),
+            Some(now + Duration::from_nanos(ns))
+        );
         app.reset_graphics();
-        assert_eq!(app.deadline(), None);
+        assert_eq!(app.deadline(Instant::now()), None);
     }
 }
 
@@ -973,12 +981,12 @@ fn pause_shares_the_library_battery_and_wakes_for_power_reads_only_while_open() 
         6
     );
     let _video = start_game(&mut app);
-    assert!(app.deadline().is_none());
+    assert!(app.deadline(Instant::now()).is_none());
     app.input(Event::Back);
     assert_eq!(header(&mut app, &mut surface), expected);
-    assert!(app.deadline().is_some());
+    assert!(app.deadline(Instant::now()).is_some());
     app.input(Event::Back);
-    assert!(app.deadline().is_none());
+    assert!(app.deadline(Instant::now()).is_none());
 }
 
 #[test]
@@ -991,7 +999,7 @@ fn clean_selection_is_instant_while_paused() {
     for (key, repeat) in [(Key::Down, false), (Key::Up, true)] {
         app.game().unwrap().key(key, repeat);
         app.draw(&mut surface, (640, 480), || {}).unwrap();
-        assert_eq!(app.deadline(), None);
+        assert_eq!(app.deadline(Instant::now()), None);
     }
 }
 
@@ -1004,7 +1012,7 @@ fn persistent_indicator_yields_to_the_pause_menu_and_returns_on_resume() {
         ..Status::default()
     });
     app.draw(&mut surface, (1024, 768), || {}).unwrap();
-    assert!(app.deadline().is_none());
+    assert!(app.deadline(Instant::now()).is_none());
     app.input(Event::Back);
     app.draw(&mut surface, (1024, 768), || {}).unwrap();
     app.input(Event::Back);
@@ -1241,4 +1249,94 @@ fn clean_swipes_page_the_size_picker_without_applying_zoom() {
         app.frame.as_ref().unwrap().confirm(),
         Some(&Message::Zoom(125))
     );
+}
+
+#[test]
+fn poll_only_playback_retains_the_edge_without_a_transport() {
+    let (app, _video) = running_game();
+    let playback = app.playback_waker();
+    playback();
+    playback();
+    assert!(app.take_playback_notice());
+    assert!(!app.take_playback_notice());
+}
+
+#[test]
+fn merged_wakes_keep_one_playback_edge_and_never_repaint_for_a_library_notice() {
+    // A one-slot transport like Miyoo's, including an update queued before launch.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let mut app = Application::new(Platform::MiyooMini, Menu::default());
+    app.set_waker(move || {
+        let _ = tx.try_send(());
+    });
+    let library = app.menu.wake.clone().unwrap();
+    let playback = app.playback_waker();
+    library();
+    let _video = start_game(&mut app);
+    rx.try_recv().unwrap();
+    assert!(!app.take_playback_notice());
+    assert!(!app.update());
+
+    library();
+    playback();
+    rx.try_recv().unwrap();
+    playback();
+    assert!(
+        rx.try_recv().is_err(),
+        "a stalled owner needs only one wake"
+    );
+    assert!(app.take_playback_notice());
+    assert!(!app.take_playback_notice());
+    playback();
+    rx.try_recv().unwrap();
+    app.close().unwrap();
+    let _next = start_game(&mut app);
+    assert!(
+        !app.take_playback_notice(),
+        "the joined worker left no edge"
+    );
+    playback();
+    rx.try_recv().unwrap();
+    assert!(app.take_playback_notice());
+}
+
+#[test]
+fn expired_game_timers_request_paint_only_while_interactive() {
+    let (mut app, _video) = running_game();
+    let now = Instant::now();
+    app.game()
+        .unwrap()
+        .confirm_reset(now - Duration::from_secs(3));
+    let active = Activity::window(true, true);
+    let inactive = Activity::window(false, true);
+    let mut sources = WakeSources::default();
+    assert_eq!(app.next_wake(now, active, sources), Some(now));
+    sources.draw_queued = true;
+    assert_eq!(app.next_wake(now, active, sources), None);
+    sources.poll_pad = true;
+    assert_eq!(
+        app.next_wake(now, active, sources),
+        Some(now + Duration::from_nanos(16_666_666))
+    );
+    let repeat = now + Duration::from_micros(8333);
+    app.game().unwrap().control.repeat = Some(repeat);
+    assert!(!app.sample_pad(now, active, false));
+    assert!(app.sample_pad(repeat, active, false));
+    assert!(!app.sample_pad(repeat, inactive, true));
+    assert_eq!(app.next_wake(now, active, sources), Some(repeat));
+    sources.draw_queued = false;
+    assert_eq!(app.next_wake(now, active, sources), Some(now));
+    assert_eq!(app.next_wake(now, inactive, sources), None);
+    sources.retry_draw = true;
+    assert_eq!(
+        app.next_wake(now, inactive, sources),
+        Some(now + Duration::from_millis(16))
+    );
+    app.set_activity(inactive);
+    assert!(!app.update());
+    app.set_activity(Activity::window(true, true));
+    assert!(app.update());
+    app.draw(&mut Surface::default(), (640, 480), || {})
+        .unwrap();
+    assert!(!app.update());
 }

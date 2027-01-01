@@ -5,15 +5,17 @@ use retroflux_library::AllGamesView;
 use std::sync::Mutex;
 use virtual_list::Worker;
 
+mod demand;
 #[cfg(test)]
 mod tests;
 mod view;
+use demand::{Change, Demand};
 
 const HALO: usize = 16;
 // The largest theme grid is 32x32 plus a partially clipped row.
 const MAX_VISIBLE: usize = 32 * 33;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Anchor {
     First,
     Identity(PathBuf),
@@ -88,10 +90,8 @@ pub(super) struct Indexed {
     pub(super) managed: Option<ManagedIndex>,
     retries: usize,
     pending: Option<Target>,
-    last: Box<Open>,
-    last_index: usize,
-    pending_group: Option<bool>,
-    visible: Vec<usize>,
+    lane: usize,
+    demand: Demand,
 }
 
 fn halo(index: usize, total: usize, radius: usize) -> std::ops::Range<usize> {
@@ -106,14 +106,8 @@ impl Indexed {
             managed,
             retries: 0,
             pending: None,
-            last: Box::new(Open {
-                location: Location::Root,
-                arrange: Arrange::Default,
-                anchor: Anchor::First,
-            }),
-            last_index: 0,
-            pending_group: None,
-            visible: Vec::new(),
+            lane: 0,
+            demand: Demand::default(),
         }
     }
 
@@ -130,7 +124,7 @@ impl Indexed {
 
     fn retire(&mut self) {
         if let Some(worker) = self.worker.take() {
-            let lane = self.lane(&self.last.location);
+            let lane = self.lane;
             debug_assert!(self.closing[lane].is_none());
             self.closing[lane] = Some(worker.detach());
             self.pending = None;
@@ -144,22 +138,6 @@ impl Indexed {
                 .map_err(|_| io::Error::other("index worker panicked"))?;
         }
         Ok(())
-    }
-
-    // Drop only the jump. An Open may be restoring a stale order, even
-    // when originally triggered by the jump itself.
-    fn cancel_group(&mut self) -> bool {
-        self.pending_group = None;
-        if matches!(self.pending, Some(Target::Group { .. })) {
-            self.pending = None;
-            return true;
-        }
-        false
-    }
-
-    fn submit(&mut self, target: Target) {
-        self.retries = 0;
-        self.send(target);
     }
 
     fn send(&mut self, target: Target) {
@@ -203,8 +181,9 @@ impl Browser {
             return false;
         };
         let lane = state.lane(&self.page.location);
-        if lane != state.lane(&state.last.location) {
+        if lane != state.lane {
             state.retire();
+            state.lane = lane;
         }
         if state.worker.is_none() {
             // Leave the latest page queued, including its history step, until
@@ -237,95 +216,24 @@ impl Browser {
                 .take()
                 .map_or(Anchor::First, |key| Anchor::History(key, false))
         };
-        let state = self.indexed.as_mut().unwrap();
-        state.pending_group = None;
-        state.visible.clear();
-        state.last_index = 0;
-        *state.last = Open {
-            location: self.page.location.clone(),
-            arrange: self.page.arrange.clone(),
-            anchor,
-        };
-        state.submit(Target::Open(state.last.clone()));
         self.page.listing = Listing::Reading;
+        self.change_order(Change::Enter(anchor));
         true
     }
 
-    fn anchor(&mut self) {
-        let state = self.indexed.as_mut().unwrap();
-        // While crossing an unloaded gap, a commit can remove the last
-        // resolved row. Recheck that anchor rather than losing the jump.
-        if self.page.listing.count() == Some(0) {
-            state.last.anchor = Anchor::First;
-            return;
-        }
-        if self.page.selected().is_some() {
-            state.last_index = self.page.index;
-        }
-        if let Some(entry) = self.page.listing.get(state.last_index) {
-            state.last.anchor = match entry {
-                Entry::Game(game)
-                    if (self.page.location == Location::Favorites && !game.is_favorite())
-                        || self.page.arrange.excludes(game) =>
-                {
-                    Anchor::Removed(state.last_index)
-                }
-                _ => match entry.path() {
-                    Some(path) => Anchor::Identity(path.to_owned()),
-                    None => Anchor::History(History::key(&self.root, entry), false),
-                },
-            };
-        }
-    }
-
     pub(super) fn moved(&mut self) {
-        if !matches!(self.page.listing, Listing::Window(_)) {
-            return;
+        if matches!(self.page.listing, Listing::Window(_)) {
+            self.change_order(Change::Move);
         }
-        self.anchor();
-        // A direct move supersedes a group jump. A fill never moves focus.
-        let state = self.indexed.as_mut().unwrap();
-        state.cancel_group();
-        if matches!(state.pending, Some(Target::Open(_))) {
-            state.submit(Target::Open(state.last.clone()));
-        }
-        self.request_rows(&[]);
     }
 
-    /// Request visible logical rows, including wrapped carousel tiles. Safe
-    /// to repeat every frame. Fully resident pages need no extra work.
+    /// Replace the visible logical rows, including wrapped carousel tiles.
+    /// The latest viewport also applies after an in-flight read or refresh:
+    /// callers don't have to repeat it for each completion.
     pub fn request_rows(&mut self, visible: &[usize]) {
-        let Listing::Window(window) = &self.page.listing else {
-            return;
-        };
-        let state = self.indexed.as_mut().unwrap();
-        let missing = |i: &usize| *i < window.total && !window.rows.contains_key(i);
-        let visible = &visible[..visible.len().min(MAX_VISIBLE)];
-        if !visible.iter().any(missing)
-            && !halo(self.page.index, window.total, HALO / 2).any(|i| missing(&i))
-        {
-            return;
+        if matches!(self.page.listing, Listing::Window(_)) {
+            self.change_order(Change::Viewport(visible));
         }
-        match &state.pending {
-            None | Some(Target::Group { .. }) => (),
-            Some(Target::Fill(indices))
-                if missing(&self.page.index)
-                    && indices.binary_search(&self.page.index).is_err() => {}
-            Some(_) => return,
-        }
-        visible.clone_into(&mut state.visible);
-        state.visible.sort_unstable();
-        // Layout may not repeat its demand if the jump is cancelled.
-        if matches!(state.pending, Some(Target::Group { .. })) {
-            return;
-        }
-        let mut indices: Vec<_> = halo(self.page.index, window.total, HALO)
-            .chain(visible.iter().copied())
-            .filter(missing)
-            .collect();
-        indices.sort_unstable();
-        indices.dedup();
-        state.submit(Target::Fill(indices));
     }
 
     /// Move to the next or previous contiguous title group. Windowed pages
@@ -341,12 +249,8 @@ impl Browser {
     /// Keep the current selection when opening an action overlay. Cancel
     /// even a jump waiting on a refresh, without cancelling the refresh.
     pub fn cancel_group_jump(&mut self) {
-        if let Some(state) = &mut self.indexed
-            && state.cancel_group()
-        {
-            // A jump can supersede a fill, including one for the selection.
-            let visible = std::mem::take(&mut state.visible);
-            self.request_rows(&visible);
+        if matches!(self.page.listing, Listing::Window(_)) {
+            self.change_order(Change::Jump(None));
         }
     }
 
@@ -359,20 +263,13 @@ impl Browser {
         if self.details.is_some() || window.total == 0 || (!forward && index == 0) {
             return false;
         }
-        let state = self.indexed.as_mut().unwrap();
-        // A refresh can replace the worker request, but not the jump.
-        state.pending_group = Some(forward);
-        if !matches!(state.pending, Some(Target::Open(_))) {
-            state.submit(Target::Group { index, forward });
-        }
+        self.change_order(Change::Jump(Some(forward)));
         true
     }
 
     pub(super) fn refresh_indexed(&mut self) {
-        if let Listing::Window(_) = self.page.listing {
-            self.anchor();
-            let state = self.indexed.as_mut().unwrap();
-            state.submit(Target::Open(state.last.clone()));
+        if matches!(self.page.listing, Listing::Window(_)) {
+            self.change_order(Change::Commit);
         }
     }
 
@@ -403,13 +300,7 @@ impl Browser {
         let target = state.pending.take()?;
         let batch = match reply {
             Ok(batch) => batch,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock && state.retries < 2 => {
-                // A stale offset needs a fresh identity lookup. A concurrent
-                // edit can also invalidate that reconciliation before publish.
-                state.retries += 1;
-                state.send(Target::Open(state.last.clone()));
-                return None;
-            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return self.retry_order(),
             Err(error) => {
                 self.details = None;
                 self.failed(error.kind());
@@ -442,7 +333,7 @@ impl Browser {
                 if !initial
                     && self.page.location == Location::Favorites
                     && batch.listing.count() == Some(0)
-                    && let Some(Entry::Game(game)) = self.page.listing.get(state.last_index)
+                    && let Some(Entry::Game(game)) = self.page.listing.get(state.demand.last_index)
                     && !game.is_favorite()
                 {
                     self.details = None;
@@ -456,8 +347,8 @@ impl Browser {
             // movement from the restored game, not from its obsolete offset.
             let mut focus = index;
             if !initial && let Target::Open(open) = &target {
-                let movement = self.page.index as isize - state.last_index as isize;
-                state.last_index = index;
+                let movement = self.page.index as isize - state.demand.last_index as isize;
+                state.demand.last_index = index;
                 let end = batch.listing.count().unwrap().saturating_sub(1);
                 focus = match open.anchor {
                     Anchor::Removed(row) => self.page.index - usize::from(row < self.page.index),
@@ -468,7 +359,7 @@ impl Browser {
                 // Continue from the rebased focus here, not on the empty worker.
                 if let Listing::Ready(entries) = &batch.listing
                     && !entries.is_empty()
-                    && let Some(forward) = state.pending_group
+                    && let Some(forward) = state.demand.group
                 {
                     focus = view::title_group(entries, focus, forward);
                 }
@@ -491,37 +382,19 @@ impl Browser {
                     history.cancel();
                 }
             }
-            // Continue on the new view without resetting the stale-read
-            // retry budget. A newer direct move cancels either continuation.
-            if matches!(self.page.listing, Listing::Window(_))
-                && matches!(target, Target::Open(_))
-                && self.page.listing.count() != Some(0)
-                && let Some(forward) = state.pending_group
+            let jumped = matches!(target, Target::Group { .. });
+            self.change_order(Change::Installed { jumped });
+            if !initial
+                && self.page.selected().is_some()
+                && !matches!(
+                    self.indexed.as_ref().unwrap().pending,
+                    Some(Target::Group { .. })
+                )
             {
-                state.send(Target::Group {
-                    index: focus,
-                    forward,
-                });
-            } else if let Listing::Window(window) = &self.page.listing
-                && self.page.selected().is_none()
-                && window.total > 0
-            {
-                let indices = halo(focus, window.total, HALO)
-                    .filter(|i| !window.rows.contains_key(i))
-                    .collect();
-                state.send(Target::Fill(indices));
-            } else {
-                state.pending_group = None;
-                if !initial {
-                    self.remember();
-                }
-            }
-            if matches!(self.page.listing, Listing::Window(_)) {
-                self.anchor();
+                self.remember();
             }
             return Some(Update::Listing);
         }
-        let state = self.indexed.as_mut().unwrap();
         let Listing::Window(window) = &mut self.page.listing else {
             return None;
         };
@@ -529,20 +402,34 @@ impl Browser {
             unreachable!()
         };
         if fill.revision != window.revision {
-            state.submit(Target::Open(state.last.clone()));
-            return None;
+            return self.retry_order();
         }
         debug_assert!(matches!(target, Target::Fill(_)));
         let unresolved = !window.rows.contains_key(&self.page.index);
-        window.rows.extend(fill.rows);
         let keep = halo(self.page.index, window.total, HALO);
+        let visible = &self.indexed.as_ref().unwrap().demand.visible;
+        window.rows.extend(fill.rows);
         window
             .rows
-            .retain(|i, _| keep.contains(i) || state.visible.binary_search(i).is_ok());
-        if unresolved && self.page.selected().is_some() {
-            self.anchor();
+            .retain(|i, _| keep.contains(i) || visible.binary_search(i).is_ok());
+        let resolved = unresolved && self.page.selected().is_some();
+        self.change_order(Change::Filled { resolved });
+        if resolved {
             self.remember();
         }
         Some(Update::Rows)
+    }
+
+    fn retry_order(&mut self) -> Option<Update> {
+        // Reconcile a stale order by identity. An intervening commit can
+        // invalidate that reconciliation too, but never retry indefinitely.
+        if self.indexed.as_ref().unwrap().retries < 2 {
+            self.change_order(Change::Retry);
+            None
+        } else {
+            self.details = None;
+            self.failed(io::ErrorKind::WouldBlock);
+            Some(Update::Listing)
+        }
     }
 }

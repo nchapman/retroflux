@@ -104,6 +104,16 @@ struct Local {
 }
 
 impl Location {
+    // Folder links may target descendants. Playlists and SQL collections can
+    // span systems, including rows that aren't in the resident window yet.
+    fn contains_games_from(&self, path: &Path) -> bool {
+        match self {
+            Self::Folder(folder) => path.starts_with(&folder.path),
+            Self::Root | Self::Collections => false,
+            Self::Playlist(_) | Self::AllGames | Self::Favorites | Self::Recent => true,
+        }
+    }
+
     /// Display title, also used to group non-game rows for shoulder jumps.
     pub fn label(&self) -> &str {
         match self {
@@ -950,7 +960,12 @@ impl Browser {
             self.page.refresh_folder(folder);
         }
         self.page.refresh_game(&game, action);
-        self.refresh_indexed();
+        // Root shortcuts can appear on the first favorite or play.
+        if self.page.location == Location::Root
+            || self.page.location.contains_games_from(&game.path)
+        {
+            self.refresh_indexed();
+        }
     }
 
     // Keep the committed snapshot in its original slot while a later toggle

@@ -138,14 +138,27 @@ A timeout is a failed handoff, not cancellation of a write.
 Metadata acquisition, media decoders and sound retain their bounded workers.
 Emulation, audio callbacks, input sampling and presentation don't run on Tokio.
 
-Hosts register a nonblocking `Application::set_waker` callback. It posts to
-winit, the Android looper, SDL2 or the Mini's bounded wake channel, separately
-from playback. As in [RetroArch 4e43908's task queue](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/libretro-common/queues/task_queue.c#L1276-L1314),
+The browser's [rxRust query graph](../crates/retroflux-browser/src/indexed/demand.rs)
+owns demand for the active order. Entering a location, changing a sort or
+search, and relevant commits reopen the order. Retrying a stale read keeps
+the physical anchor. A pending title jump waits for the replacement order;
+a direct move cancels the jump. Selection and the latest layout determine
+which gaps to fill. A new layout needn't wait for an old fill or resubmit
+its rows when that fill completes.
+
+Hosts register one nonblocking `Application::set_waker` callback. It posts to
+winit, the Android looper, SDL2 or the Mini's bounded wake channel. As in [RetroArch 4e43908's task queue](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/libretro-common/queues/task_queue.c#L1276-L1314),
 workers publish results before the owner applies them. A wake means **update**,
 not **draw**. Rearm before draining so a concurrent completion schedules another
-turn. Input repeat, animations and playback still use presentation deadlines.
-A poll-only embedder can continue using the same browser without installing a
-callback or running its own executor.
+turn. `playback_waker` records a separate frame or status change before
+posting, so `take_playback_notice` still observes it if the OS combines wakes.
+A library completion alone doesn't repaint gameplay.
+
+[Application](../crates/retroflux-frontend/src/application/activity.rs) combines
+input repeat, animation, playback and retry deadlines with the host's activity
+and controller facts. Hosts honor `next_wake` in native wait units. A poll-only
+embedder can follow `Menu::deadline` without installing a callback or running
+its own executor.
 
 Clean and themed menus share a [per-library rxRust graph](../crates/retroflux-frontend/src/menu/signals.rs).
 Input, activity, surface changes, worker replies and layout all enter the same
@@ -155,9 +168,9 @@ key: an animation frame doesn't restart work, but a new row at the same offset
 does. Launch, setup and suspension withdraw hidden demand even if the host
 borrows a library frame for a transition.
 
-Only the menu owner publishes. The [rxRust subjects](https://github.com/rxRust/rxRust/blob/0079e2ce711a90b4f3f8fe9389fd268c574d3afe/src/subject/subject_core.rs)
-lend the menu synchronously to subscribers; no observer retains it or
-publishes recursively. Replacing the menu drops the graph. Workers return
+Only the owner publishes into each graph. The [rxRust subjects](https://github.com/rxRust/rxRust/blob/0079e2ce711a90b4f3f8fe9389fd268c574d3afe/src/subject/subject_core.rs)
+lend the menu or browser synchronously to subscribers; no observer retains
+it or publishes recursively. Replacing the menu drops the graph. Workers return
 completions through the host wake path, not through a second event loop.
 Window fills and media repaint without replacing hit targets. Order changes
 invalidate them, and Actions closes if its physical target no longer matches.

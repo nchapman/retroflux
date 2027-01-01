@@ -26,10 +26,7 @@ fn settle(menu: &mut Menu, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
             // Use the native-host contract rather than busy-polling a core
             // against the worker whose latency we're trying to measure.
             let end = start + Duration::from_secs(15);
-            let mut due = menu.deadline().unwrap_or(end).min(end);
-            if menu.needs_tick() {
-                due = due.min(Instant::now() + Duration::from_millis(30));
-            }
+            let due = menu.deadline().unwrap_or(end).min(end);
             std::thread::park_timeout(due.saturating_duration_since(Instant::now()));
         }
     }

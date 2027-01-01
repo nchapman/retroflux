@@ -393,7 +393,9 @@ impl Browser {
                 .iter()
                 .filter_map(|change| change.descriptions.as_ref()),
         );
-        if changes.iter().any(|change| change.descriptions.is_some()) {
+        if changes.iter().any(|change| {
+            change.descriptions.is_some() && self.page.location.contains_games_from(&change.path)
+        }) {
             self.refresh_indexed();
         }
         for change in changes {

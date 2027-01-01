@@ -2,8 +2,6 @@
 mod input;
 
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use android_activity::{AndroidApp, MainEvent, PollEvent, WindowManagerFlags};
@@ -85,7 +83,6 @@ struct Host {
     focused: bool,
     dirty: bool,
     keep_awake: bool,
-    playback_pending: Arc<AtomicBool>,
 }
 
 impl Host {
@@ -114,13 +111,12 @@ impl Host {
             focused: false,
             dirty: true,
             keep_awake: false,
-            playback_pending: Arc::default(),
         })
     }
 
     fn dispatch(&mut self, app: &AndroidApp, event: Event) {
         match self.frontend.input(event) {
-            Some(Request::Launch(launch)) => self.launch(app, launch),
+            Some(Request::Launch(launch)) => self.launch(launch),
             Some(Request::ChooseFolder) => {
                 if !system::choose_folder(app) {
                     let error = "This device has no folder picker. In a file manager, make a folder called Retroflux in internal storage with a folder called ROMs inside. Then open Retroflux again.";
@@ -148,10 +144,8 @@ impl Host {
         }
     }
 
-    fn launch(&mut self, app: &AndroidApp, launch: Launch) {
+    fn launch(&mut self, launch: Launch) {
         if let Some(resolver) = self.frontend.resolver() {
-            let waker = app.create_waker();
-            let pending = self.playback_pending.clone();
             let game = resolver.plan(launch).and_then(|plan| {
                 plan.start(
                     move |path| {
@@ -160,11 +154,7 @@ impl Host {
                         // directory. It contains trusted, reusable cores only.
                         unsafe { LibretroCore::open_reusable(path) }.map_err(|e| e.to_string())
                     },
-                    move || {
-                        if !pending.swap(true, Ordering::AcqRel) {
-                            waker.wake();
-                        }
-                    },
+                    self.frontend.playback_waker(),
                 )
             });
             self.frontend.start(game);
@@ -265,8 +255,8 @@ impl Host {
                 now,
                 self.activity(true),
                 WakeSources {
-                    poll_pad: false,
                     retry_draw: self.dirty,
+                    ..Default::default()
                 },
             )
             // NativeActivity truncates to whole milliseconds. Round up so
@@ -336,9 +326,7 @@ pub fn run(app: AndroidApp) -> Result<()> {
         }
         // ALooper can fold wakes into any event. Rearm before sampling the
         // player; a UI-only wake just lets the usual update below run.
-        if host.playback_pending.swap(false, Ordering::AcqRel) {
-            host.dirty |= host.frontend.playing();
-        }
+        host.dirty |= host.frontend.take_playback_notice();
         if resumed {
             host.answers(&app);
         }
@@ -364,19 +352,13 @@ pub fn run(app: AndroidApp) -> Result<()> {
             host.reset_input();
         }
         if host.resumed && visible {
-            if active
-                && host.frontend.game().is_none_or(|game| {
-                    game.repeat_deadline()
-                        .is_some_and(|due| due <= Instant::now())
-                })
+            if host
+                .frontend
+                .sample_pad(Instant::now(), host.activity(visible), false)
             {
                 host.pad(&app);
             }
             host.dirty |= host.frontend.update();
-            host.dirty |= host
-                .frontend
-                .deadline()
-                .is_some_and(|due| due <= Instant::now());
             if host.dirty {
                 if let Err(error) = host.draw(&app) {
                     // Pause via sync_player, then try a fresh device and window

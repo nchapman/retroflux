@@ -197,18 +197,16 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
 
     /// Process worker teardown before the host restores the library driver.
     pub fn advance(&mut self, screen: &mut impl Presentation) {
+        self.dirty |= self.app.take_playback_notice();
         if self.app.game().is_some_and(|game| game.finished()) {
             self.app.finished(Some(screen));
             self.dirty = true;
         }
         // A launch or teardown can change the activity recipient without a focus event.
         self.sync_activity();
-        let now = Instant::now();
-        if self.focused
-            && self
-                .app
-                .game()
-                .is_none_or(|game| game.repeat_deadline().is_some_and(|due| due <= now))
+        if self
+            .app
+            .sample_pad(Instant::now(), Activity::window(self.focused, true), false)
         {
             self.sample();
         }
@@ -223,9 +221,7 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         &mut self,
         render: impl FnOnce(&mut Application<Game>, (u32, u32), &mut dyn FnMut()) -> AppResult<Draw>,
     ) -> AppResult<u32> {
-        if self.dirty
-            || self.focused && self.app.deadline().is_some_and(|due| due <= Instant::now())
-        {
+        if self.dirty {
             self.dirty = draw(&mut self.ready, |before| {
                 render(&mut self.app, self.size, before)
             })?;
@@ -242,8 +238,8 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
                 now,
                 Activity::window(self.focused, true),
                 WakeSources {
-                    poll_pad: false,
                     retry_draw: self.dirty,
+                    ..Default::default()
                 },
             )
             .map(|due| due.saturating_duration_since(now))

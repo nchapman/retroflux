@@ -12,6 +12,7 @@ use retroflux_ui::{Frame, Ui, Viewport};
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::Library;
 pub use crate::power::Battery;
@@ -197,7 +198,7 @@ type HostWake = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 pub struct Menu {
-    wake: Option<HostWake>,
+    pub(super) wake: Option<HostWake>,
     visible_rows: Vec<usize>,
     presentation: signals::Presentation,
     #[cfg(test)]
@@ -355,9 +356,7 @@ impl Menu {
         if let (Some(browser), Some(previous)) = (&mut self.browser, previous) {
             browser.follow(previous);
         }
-        if let Some(wake) = old.wake {
-            self.set_waker(wake);
-        }
+        self.wake = old.wake;
         self.presentation.lifecycle = old.presentation.lifecycle;
         self.transition_view(Action::Theme);
     }
@@ -376,12 +375,11 @@ impl Menu {
     /// Opt into a trusted, immutable ES-DE directory. On manifest failure
     /// leave the previous theme (or the stock menu) intact.
     pub fn set_theme(&mut self, path: &Path, settings: ThemeSettings) -> crate::AppResult<()> {
-        let mut theme =
-            theme::Runtime::new(&path.canonicalize()?, settings, self.storage.as_ref())?;
-        if let Some(wake) = &self.wake {
-            theme.set_waker(wake.clone());
-        }
-        self.theme = Some(theme);
+        self.theme = Some(theme::Runtime::new(
+            &path.canonicalize()?,
+            settings,
+            self.storage.as_ref(),
+        )?);
         self.picker = None;
         self.transition_view(Action::Theme);
         Ok(())
@@ -485,23 +483,21 @@ impl Menu {
         }
     }
 
+    pub(super) fn active(&self) -> bool {
+        !self.presentation.lifecycle.suspended
+    }
+
     pub(super) fn set_active(&mut self, active: bool) -> bool {
         self.transition_view(Action::Activity(active)) != Damage::None
     }
 
-    /// Wake the owner for background completions. Call update after every
-    /// notification and input, and continue honoring deadline and needs_tick.
+    /// Notifications request an owner update, never a redraw. Keep honoring
+    /// `deadline` even with a transport: queued work may still need a turn.
     pub fn set_waker(&mut self, wake: HostWake) {
-        self.wake = Some(wake.clone());
-        if let Some(theme) = &mut self.theme {
-            theme.set_waker(wake.clone());
-        }
-        if let Some(browser) = &mut self.browser {
-            browser.set_waker(move || wake());
-        }
+        self.transition_view(Action::Waker(wake));
     }
 
-    /// Whether pending work needs a fallback tick in addition to deadline.
+    /// Whether the deadline includes a polling fallback.
     pub fn needs_tick(&self) -> bool {
         (self.wake.is_none() && self.theme.as_ref().is_some_and(theme::Runtime::pending))
             || self.browser.as_ref().is_some_and(Browser::needs_tick)
@@ -535,10 +531,16 @@ impl Menu {
         })
     }
 
-    pub fn deadline(&self) -> Option<std::time::Instant> {
+    /// Earliest owner turn, including poll-only embedders.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline_at(Instant::now())
+    }
+
+    pub(super) fn deadline_at(&self, now: Instant) -> Option<Instant> {
         self.power
             .deadline()
             .into_iter()
+            .chain(self.needs_tick().then(|| now + Duration::from_millis(30)))
             .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
             .chain(self.browser.as_ref().and_then(Browser::metadata_deadline))
             .chain(self.browser.as_ref().and_then(Browser::history_deadline))
@@ -546,7 +548,7 @@ impl Menu {
                 self.browser
                     .as_ref()
                     .filter(|b| self.wake.is_none() && b.artwork_pending())
-                    .map(|_| std::time::Instant::now() + std::time::Duration::from_millis(5)),
+                    .map(|_| now + Duration::from_millis(5)),
             )
             .min()
     }

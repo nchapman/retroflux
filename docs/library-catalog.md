@@ -145,7 +145,10 @@ For a UI-independent embedder, use
 [`Browser::indexed`](../crates/retroflux-browser/src/indexed.rs).
 `Listing::count()` includes nonresident rows. Draw `Listing::get(index)`
 when present, otherwise an inert placeholder. Report visible logical indices
-with `request_rows` after layout, including wrapped tiles. Poll while
+with `request_rows` after layout, including wrapped tiles. Each call replaces
+the previous viewport; pass an empty slice to withdraw it. A pending fill
+will reconcile the latest rows without a second layout. Moving the cursor
+clears the old viewport, not the selection's navigation halo. Poll while
 loading or register [a wake callback](architecture.md#application-tasks-and-wakes)
 and poll after input, on notification, at history/metadata deadlines and
 while `needs_tick()` is true. `Update::Rows` fills gaps without changing offsets. `Update::Listing`
