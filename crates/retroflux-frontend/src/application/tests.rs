@@ -1354,6 +1354,74 @@ fn device_keys_share_confirmed_rows_without_changing_focus() {
 }
 
 #[test]
+fn live_brightness_shows_confirmed_steps_without_volume_or_game_commands() {
+    use DeviceKey::{Menu as Modifier, VolumeDown, VolumeUp};
+    for platform in [Platform::Desktop, Platform::Rg40xxV] {
+        let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
+        let (tx, panel) = std::sync::mpsc::channel();
+        app.set_live_brightness_provider(move |level| {
+            tx.send(level).unwrap();
+            Some((if level.is_some() { 6 } else { 4 }, 10))
+        });
+        let _video = start_game(&mut app);
+        let wait = |app: &mut Application<GameScreen<Recorder>>| {
+            assert!(app.deadline().is_some());
+            let end = Instant::now() + Duration::from_secs(2);
+            while !app.update() {
+                assert!(Instant::now() < end);
+                std::thread::yield_now();
+            }
+        };
+        wait(&mut app);
+        for (key, down) in [(VolumeUp, true), (Modifier, true), (Modifier, false)] {
+            assert_eq!(app.device_key(key, down), DeviceResponse::None);
+        }
+        assert_eq!(app.device_key(VolumeUp, false), DeviceResponse::Redraw);
+        wait(&mut app);
+        assert_eq!(panel.try_iter().collect::<Vec<_>>(), [None, Some(5)]);
+        let mut surface = Surface::default();
+        app.draw(&mut surface, (640, 480), || {}).unwrap();
+        let control = &app.game().unwrap().control;
+        let label = control.labels.last().unwrap().as_deref().unwrap();
+        assert_eq!(label, "Brightness: 6 / 10");
+        assert_eq!(
+            crate::ui::toast_icon(label),
+            retroflux_ui::clean::Icon::Display
+        );
+        assert!(control.actions.is_empty() && control.paused.is_empty());
+        app.menu.device_notice.as_mut().unwrap().1 = Instant::now();
+        assert!(app.update());
+        app.draw(&mut surface, (640, 480), || {}).unwrap();
+        assert!(app.game().unwrap().control.labels.last().unwrap().is_none());
+        assert!(app.deadline().is_none());
+        app.device_key(VolumeDown, true);
+        assert_eq!(app.device_key(VolumeDown, false), DeviceResponse::None);
+    }
+}
+
+#[test]
+fn live_volume_does_not_grant_brightness_or_receive_chords() {
+    use DeviceKey::{Menu as Modifier, VolumeDown};
+    for library_only in [false, true] {
+        let mut app = Application::<GameScreen<Recorder>>::new(Platform::Rg40xxV, Menu::default());
+        if library_only {
+            app.set_brightness_provider(|_| Some((4, 10)));
+        }
+        app.set_live_speaker_volume_provider(|_| Some((2, 5, false)));
+        let _video = start_game(&mut app);
+        for (key, down) in [
+            (Modifier, true),
+            (VolumeDown, true),
+            (VolumeDown, false),
+            (Modifier, false),
+        ] {
+            assert_eq!(app.device_key(key, down), DeviceResponse::None);
+        }
+        assert!(app.menu.device_notice.is_none());
+    }
+}
+
+#[test]
 fn live_volume_shows_readback_in_game_then_restores_the_worker_indicator() {
     for platform in [Platform::Desktop, Platform::Rg40xxV] {
         let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());

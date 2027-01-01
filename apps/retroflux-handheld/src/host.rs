@@ -243,8 +243,12 @@ pub fn run(
     if let Some(reader) = session {
         if reader.has_brightness {
             let brightness = reader.clone();
-            host.app
-                .set_brightness_provider(move |level| brightness.brightness(level));
+            let provider = move |level| brightness.brightness(level);
+            if standalone.is_some() {
+                host.app.set_live_brightness_provider(provider);
+            } else {
+                host.app.set_brightness_provider(provider);
+            }
         }
         if reader.has_speaker_volume {
             let volume = reader.clone();

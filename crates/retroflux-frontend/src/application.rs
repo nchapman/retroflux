@@ -347,6 +347,15 @@ impl<B: Backend> Application<B> {
         self.menu.set_brightness_provider(provider);
     }
 
+    /// Like set_brightness_provider, but also allow shortcuts in play and Pause.
+    /// Install instead of the library-only provider; the first installation wins.
+    pub fn set_live_brightness_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8)> + Send + Sync + 'static,
+    ) {
+        self.menu.set_live_brightness_provider(provider);
+    }
+
     /// Install once before the first frame. On a worker, `None` reads and
     /// `Some(level)` sets the absolute logical speaker level, even when muted.
     /// Return `Some((confirmed_level, positive_max, output_muted))` with level
@@ -400,7 +409,7 @@ impl<B: Backend> Application<B> {
 
     pub fn update(&mut self) -> bool {
         if self.playing() {
-            return self.menu.live_volume && self.menu.poll_levels(Instant::now());
+            return self.menu.live_levels() && self.menu.poll_levels(Instant::now());
         }
         let (changed, structural) = self.menu.poll_updates();
         if structural {
@@ -421,7 +430,7 @@ impl<B: Backend> Application<B> {
                 .flatten();
             let device = self
                 .menu
-                .live_volume
+                .live_levels()
                 .then(|| self.menu.level_deadline())
                 .flatten();
             return screen

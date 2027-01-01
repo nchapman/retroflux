@@ -860,6 +860,16 @@ impl Menu {
         });
     }
 
+    pub(crate) fn set_live_brightness_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8)> + Send + Sync + 'static,
+    ) {
+        if self.preferences.brightness.is_none() {
+            self.set_brightness_provider(provider);
+            self.live_brightness = true;
+        }
+    }
+
     pub(crate) fn set_speaker_volume_provider(
         &mut self,
         provider: impl Fn(Option<u8>) -> Option<(u8, u8, bool)> + Send + Sync + 'static,

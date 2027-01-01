@@ -21,6 +21,9 @@ pub(crate) fn status(battery: Option<Battery>, clock: &str) -> Header<'_> {
 
 pub(crate) fn toast_icon(text: &str) -> retroflux_ui::clean::Icon {
     use retroflux_ui::clean::Icon;
+    if text.starts_with("Brightness: ") {
+        return Icon::Display;
+    }
     if text.starts_with("Speaker volume: ") {
         return Icon::Volume;
     }

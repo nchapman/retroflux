@@ -172,6 +172,7 @@ pub struct Menu {
     storage: Option<appearance::Storage>,
     picker: Option<appearance::Picker>,
     preferences: appearance::Preferences,
+    pub(super) live_brightness: bool,
     pub(super) live_volume: bool,
     pub(super) device_notice: Option<(Message, std::time::Instant)>,
     play: bool,
@@ -487,6 +488,10 @@ impl Menu {
             animation || battery || levels || update.is_some(),
             update == Some(retroflux_browser::Update::Listing),
         )
+    }
+
+    pub(super) fn live_levels(&self) -> bool {
+        self.live_brightness || self.live_volume
     }
 
     pub(super) fn poll_levels(&mut self, now: std::time::Instant) -> bool {

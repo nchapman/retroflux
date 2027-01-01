@@ -1557,7 +1557,7 @@ fn rapid_advances_use_the_stepping_clock_and_stop_on_failure() {
 #[test]
 fn cold_resume_uses_the_selected_game_and_never_primes_pulse() {
     use retroflux_frontend::{
-        Application, Event, Request,
+        Application, DeviceKey, DeviceResponse, Event, Request,
         emulators::Resolver,
         environment::card::{Profile, Storage},
     };
@@ -1652,12 +1652,36 @@ fn cold_resume_uses_the_selected_game_and_never_primes_pulse() {
     };
     for play in [false, true] {
         let (mut app, wakes, audio) = restore();
+        let (tx, panel) = mpsc::channel();
+        app.set_live_brightness_provider(move |level| {
+            tx.send(level).unwrap();
+            Some((level.unwrap_or(4), 10))
+        });
+        let end = Instant::now() + TIMEOUT;
+        while !app.update() {
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
         let game = app.game().unwrap();
         assert!(!game.pad(buttons(&[Button::A])));
         game.pad(Pad::default());
         game.set_active(false);
         game.set_active(true);
         let mut display = PulseDisplay::default();
+        app.draw(&mut display, (640, 480), || {}).unwrap();
+        assert!(display.column.is_none());
+        assert_eq!(app.device_key(DeviceKey::Menu, true), DeviceResponse::None);
+        assert_eq!(
+            app.device_key(DeviceKey::VolumeDown, true),
+            DeviceResponse::None
+        );
+        assert_eq!(
+            app.device_key(DeviceKey::VolumeDown, false),
+            DeviceResponse::Redraw
+        );
+        assert_eq!(app.device_key(DeviceKey::Menu, false), DeviceResponse::None);
+        assert_eq!(panel.recv_timeout(TIMEOUT).unwrap(), None);
+        assert_eq!(panel.recv_timeout(TIMEOUT).unwrap(), Some(3));
         app.draw(&mut display, (640, 480), || {}).unwrap();
         assert!(display.column.is_none());
         let game = app.game().unwrap();

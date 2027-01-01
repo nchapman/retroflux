@@ -64,17 +64,14 @@ impl<B: Backend> Application<B> {
                 DeviceResponse::Menu
             };
         }
-        if conflict
-            || self.setup_visible()
-            || (self.playing() && (brightness || !self.menu.live_volume))
-        {
+        let (target, live) = if brightness {
+            (Message::Brightness, self.menu.live_brightness)
+        } else {
+            (Message::SpeakerVolume, self.menu.live_volume)
+        };
+        if conflict || self.setup_visible() || (self.playing() && !live) {
             return DeviceResponse::None;
         }
-        let target = if brightness {
-            Message::Brightness
-        } else {
-            Message::SpeakerVolume
-        };
         if self.menu.adjust_device(target, up) {
             self.repaint = true;
             DeviceResponse::Redraw

@@ -334,8 +334,11 @@ Each release requests at most one step. The temporary indicator uses the
 same readback as **Device** and doesn't move focus. Wait for confirmation
 before stepping again. An unavailable control retries the read, not the
 write. With the explicit `live` grant, **Volume −/+** also works in a game
-and on pause. The game overlay returns to the previous status after 1.5 s;
-a reset confirmation takes priority. Brightness stays library-only.
+and on pause. In [standalone sessions](#standalone-power-shutdown-and-paused-boot),
+`RETROFLUX_SESSION_BRIGHTNESS=1` also enables **Menu + Volume −/+** in play
+and Pause, even before Pulse's first frame. No speaker grant is needed.
+In other sessions brightness stays library-only. The game overlay returns
+to the previous status after 1.5 s; a reset confirmation takes priority.
 Stock launches keep their existing input handling.
 
 The SDL host supplies edges, not actions for cores. The shared frontend
