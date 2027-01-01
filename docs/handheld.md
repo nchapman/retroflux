@@ -382,9 +382,10 @@ is ready. This is backlight-off standby, **not kernel suspend**.
 
 ### Standalone Power shutdown and paused boot
 
-In `watch-live`, a hold released while listening can answer the current
+In `watch-live`, holding Power while awake can answer the current
 `listening` ticket with `{"v":1,"op":"close","id":1}` (use the current ID).
-This ends the stream without a doze or a wake. SDL Quit and this close both
+The supervisor sends close at the hold threshold without waiting for
+release. This ends the stream without a doze or a wake. SDL Quit and this close both
 join playback and finish saves before the host exits. Only the supervisor
 controls power. A disconnect or wrong ticket is an error, not a close.
 
