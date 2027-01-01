@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" id="pad">
+  <rect x="1" y="15" width="62" height="34" rx="4"/>
+  <g fill="currentColor">
+    <path stroke="currentColor" stroke-width="4" stroke-dasharray="4 2" d="M6 22h52M6 28h52M6 34h52"/>
+    <path d="M6 40h7v4H6zm10 0h30v4H16zm33 0h9v4h-9z"/>
+  </g>
+</svg>

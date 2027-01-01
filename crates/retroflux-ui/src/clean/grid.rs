@@ -104,6 +104,10 @@ impl<M> Screen<'_, M> {
         let mut title = label(em, 630, WHITE);
         title.align = TextAlign::Center;
         title.line_spacing = 1.12;
+        // Preserve the distinguishing suffix on names like “Neo Geo CD JP”.
+        // Only scale the title; keep counts and pads aligned across the page.
+        let natural = self.canvas.text_width(name, title).max(self.pixel);
+        title.size *= (tile.width * 0.90 / natural).clamp(0.76, 1.);
         let width = tile.width * 0.94;
         let x = tile.x + (tile.width - width) * 0.5;
         let center = tile.y + tile.height * 0.775;

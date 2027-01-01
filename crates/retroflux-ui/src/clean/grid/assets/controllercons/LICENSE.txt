@@ -2,7 +2,7 @@ Controllercons 2.1 — duotone SVG icons
 https://controllercons.github.io/versions/2.1/controllercons.2.1.zip
 Copyright (c) 2020, Kieran McClung
 
-Adapted for Retroflux Menu Studio: original duotone paths, with the
+Adapted for Retroflux: original duotone paths, with the
 shell and controls styled through inherited fill and currentColor.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.

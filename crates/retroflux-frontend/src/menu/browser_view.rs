@@ -226,11 +226,10 @@ fn action_label(browser: &Browser, play: bool) -> Option<&'static str> {
 }
 
 fn system_label(system: &retroflux_library::System, compact: bool) -> Cow<'_, str> {
-    if !compact || system.id == system.name {
-        return system.name.as_str().into();
+    if compact && let Some(name) = systems::compact(&system.id) {
+        return name.into();
     }
-    systems::compact(&system.id)
-        .map_or_else(|| system.id.to_ascii_uppercase().into(), Cow::Borrowed)
+    system.name.as_str().into()
 }
 
 fn entry_row<'a>(

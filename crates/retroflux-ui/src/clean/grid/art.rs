@@ -1,6 +1,7 @@
-//! Clean system tiles. The Studio SVGs are copied unchanged from
-//! tools/menu-studio/public. Controllercons 2.1 by Kieran McClung is
-//! distributed under SIL OFL 1.1 (assets/controllercons/LICENSE.txt).
+//! Clean system tiles. Controllercons 2.1 by Kieran McClung is distributed
+//! under SIL OFL 1.1 (assets/controllercons/LICENSE.txt). As in Menu Studio,
+//! use inherited fill for primary paths and currentColor for secondary ones.
+//! The remaining SVGs are original Retroflux artwork.
 
 use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 
@@ -39,6 +40,45 @@ artwork! {
     Genesis => "controllercons/mega-drive",
     Saturn => "controllercons/sega-saturn",
     PlayStation => "controllercons/ps1",
+    Atari2600 => "controllercons/atari-2600",
+    Jaguar => "controllercons/atari-jaguar",
+    MasterSystem => "controllercons/master-system",
+    PlayStation2 => "controllercons/ps2",
+    PlayStation3 => "controllercons/ps3",
+    PlayStation4 => "controllercons/ps4",
+    Switch => "controllercons/joy-cons",
+    VirtualBoy => "controllercons/virtual-boy",
+    Wii => "controllercons/wii",
+    WiiU => "controllercons/wii-u",
+    Xbox => "controllercons/xbox",
+    Xbox360 => "controllercons/xbox-360",
+    XboxOne => "controllercons/xbox-one",
+    ThreeDo => "3do",
+    Keyboard => "keyboard",
+    Mouse => "mouse",
+    Phone => "phone",
+    Arcade => "arcade",
+    Keypad => "keypad",
+    Handheld => "handheld",
+    Joystick => "joystick",
+    Famicom => "famicom",
+    Pinball => "pinball",
+    GameGear => "game-gear",
+    GameBoyColor => "game-boy-color",
+    ThreeDs => "3ds",
+    Ds => "ds",
+    NeoGeo => "neo-geo",
+    NeoGeoCd => "neo-geo-cd",
+    Pocket => "neo-geo-pocket",
+    PcEngine => "pc-engine",
+    Psp => "psp",
+    Vita => "vita",
+    WonderSwan => "wonderswan",
+    Mini => "mini",
+    Remote => "remote",
+    TwoButton => "two-button",
+    FourButton => "four-button",
+    SixButton => "six-button",
     AllGames => "all-games",
     Favorites => "favorites",
     Recent => "recent",
@@ -62,7 +102,19 @@ pub(super) fn draw<M>(
     em: f32,
 ) {
     let fraction = match icon {
-        SystemIcon::N64 | SystemIcon::Dreamcast => 0.46,
+        SystemIcon::N64
+        | SystemIcon::Dreamcast
+        | SystemIcon::Wii
+        | SystemIcon::Atari2600
+        | SystemIcon::Ds
+        | SystemIcon::ThreeDs
+        | SystemIcon::Phone
+        | SystemIcon::Remote
+        | SystemIcon::Mini
+        | SystemIcon::Keypad
+        | SystemIcon::Mouse
+        | SystemIcon::Pinball
+        | SystemIcon::GameBoyColor => 0.46,
         SystemIcon::GameCube => 0.54,
         SystemIcon::AllGames => 0.48,
         _ => 0.59,

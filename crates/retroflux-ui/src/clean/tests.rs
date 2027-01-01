@@ -32,6 +32,35 @@ fn clean_body_matches_studio_ink_without_widening_rows() {
     assert!((201.0..=207.0).contains(&width), "width: {width}");
 }
 
+#[test]
+fn system_names_keep_their_final_letters_at_large_zoom() {
+    let mut ui = ui();
+    let view = Viewport::new(480, 565, 480., 1.5625).unwrap();
+    let glyphs = |frame: crate::Frame<()>| {
+        frame
+            .paint
+            .into_iter()
+            .filter_map(|p| match p {
+                crate::Primitive::Glyph { key, .. } => Some(key.glyph_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for name in ["Master System", "Neo Geo CD JP", "Super Game Boy"] {
+        let mut reference = ui.canvas::<()>(view);
+        reference.text(rect(0., 0., 400., 40.), name, label(18., 630, WHITE));
+        let expected = glyphs(reference.finish());
+        let mut screen = Screen::new(&mut ui, view, Style::Library);
+        screen.systems(&mut ListState::default(), 1, [(); 2], |_| SystemTile {
+            name: name.into(),
+            icon: SystemIcon::Generic,
+            games: None,
+            action: (),
+        });
+        assert_eq!(glyphs(screen.finish()), expected, "{name}");
+    }
+}
+
 #[cfg(feature = "software")]
 fn system_page(
     ui: &mut crate::Ui,

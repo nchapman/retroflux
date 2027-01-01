@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" id="pad">
+  <rect x="15" y="5" width="34" height="54" rx="17"/>
+  <path fill="currentColor" d="M30 9v18H19v-5A13 13 0 0 1 30 9Zm4 0a13 13 0 0 1 11 13v5H34Z"/>
+  <rect x="28" y="14" width="8" height="12" rx="4" fill="#101323" opacity=".78"/>
+  <rect x="30" y="16" width="4" height="8" rx="2" fill="currentColor"/>
+</svg>

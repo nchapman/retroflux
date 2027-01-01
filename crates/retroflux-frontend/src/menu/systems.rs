@@ -5,25 +5,11 @@ use retroflux_ui::clean::{SystemGrid, SystemIcon, SystemTile};
 
 pub(super) const PAGES: [Message; 2] = [Message::SystemPage(false), Message::SystemPage(true)];
 
-fn identity(id: &str) -> Option<(&'static str, SystemIcon)> {
-    use SystemIcon::*;
-    Some(match id {
-        "gb" => ("Game Boy", GameBoy),
-        "gbc" => ("GBC", GameBoy),
-        "gba" => ("GBA", GameBoyAdvance),
-        "gc" => ("GameCube", GameCube),
-        "n64" => ("N64", N64),
-        "nes" => ("NES", Nes),
-        "snes" | "snesna" => ("SNES", Snes),
-        "pico8" => ("PICO-8", Pico8),
-        "dreamcast" => ("Dreamcast", Dreamcast),
-        "genesis" => ("Genesis", Genesis),
-        "megadrive" | "megadrivejp" => ("Mega Drive", Genesis),
-        "saturn" | "saturnjp" => ("Saturn", Saturn),
-        "psx" => ("PS1", PlayStation),
-        _ => return None,
-    })
-}
+#[cfg(test)]
+mod tests;
+mod tiles;
+
+use tiles::identity;
 
 pub(super) fn compact(id: &str) -> Option<&'static str> {
     identity(id).map(|(name, _)| name)
@@ -50,15 +36,7 @@ pub(super) fn tile(
     let (name, icon) = match entry {
         Some(Entry::Folder(Location::Folder(folder))) => {
             let system = &folder.system;
-            identity(&system.id).unwrap_or_else(|| {
-                // Keep user-defined directories literal, abbreviate known long names.
-                let name = if system.name.chars().count() > 12 {
-                    &system.id
-                } else {
-                    &system.name
-                };
-                (name, Generic)
-            })
+            identity(&system.id).unwrap_or((&system.name, Generic))
         }
         Some(Entry::Folder(Location::AllGames)) => ("All Games", AllGames),
         Some(Entry::Folder(Location::Recent)) => ("Recent", Recent),

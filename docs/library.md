@@ -151,9 +151,14 @@ Ignored actions, such as pressing Back at the root, leave the warning visible.
 
 Clean shows a grid of systems, along with [Recently Played](#recently-played),
 [Favorites](#favorites) and [Collections](#collections) when available.
-Short names like **GBA** don't change the discovery order. Move with the
-D-pad or arrow keys, change pages with L/R or Q/E and press Enter or A
-to open a system. Back returns to that tile. Resizing keeps it selected.
+Move with the D-pad or arrow keys, change pages with L/R or Q/E and press
+Enter or A to open a system. Back returns to that tile. Resizing keeps it selected.
+
+Clean uses [short names and controller icons](../crates/retroflux-frontend/src/menu/systems/tiles.rs)
+for registered systems. For example, `mastersystem` shows **Master System**
+and its two-button pad. Regional variants such as **Mega Drive JP** have
+distinct labels. Custom folders keep their names. These labels don't change
+discovery order, theme IDs or emulator selection.
 
 Game counts appear as the library reads each visible tile in the background.
 A missing count doesn't mean zero. System totals include games in subfolders;
