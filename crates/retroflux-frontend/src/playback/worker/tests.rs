@@ -255,7 +255,7 @@ fn checkpoint_follows_suspend_and_replies_before_waking_even_on_warning() {
         wake: &|| assert_eq!(received.try_recv().unwrap(), Err("RAM save failed".into())),
     };
     worker
-        .checkpoint(kind, reply, State::Paused, false, None, || {
+        .checkpoint(kind, reply, State::Paused, false, None, |_| {
             assert!(playback.controls.state.try_lock().is_ok());
             assert_eq!(received.try_recv(), Err(mpsc::TryRecvError::Empty));
             Ok("RAM save failed".into())
@@ -280,7 +280,7 @@ fn checkpoint_requires_pause_and_closed_stream_and_quit_vetoes_in_flight_success
                 state,
                 stream_open,
                 None,
-                || unreachable!(),
+                |_| unreachable!(),
             )
             .unwrap();
         assert!(received.try_recv().unwrap().is_err());
@@ -288,7 +288,7 @@ fn checkpoint_requires_pause_and_closed_stream_and_quit_vetoes_in_flight_success
     for stopping in [false, true] {
         let (reply, received) = mpsc::channel();
         worker
-            .checkpoint(Checkpoint::Sleep, reply, State::Paused, false, None, || {
+            .checkpoint(Checkpoint::Sleep, reply, State::Paused, false, None, |_| {
                 controls.state.lock().unwrap().stop = stopping;
                 Ok(String::new())
             })
@@ -304,21 +304,28 @@ fn warm_barrier_accepts_open_audio_but_never_retries_a_pause_warning() {
         controls: &controls,
         wake: &|| {},
     };
-    for (warm, warning, success) in [
-        (true, "", true),
-        (true, "RTC save failed", false),
-        (false, "", false),
+    for (warm, disk, warning, success) in [
+        (true, false, "", true),
+        (true, true, "", true),
+        (true, false, "RTC save failed", false),
+        (true, true, "RTC save failed", false),
+        (false, true, "", false),
     ] {
         let ready = Arc::default();
         let kind = if warm {
             Checkpoint::Warm {
                 ready: Arc::clone(&ready),
                 entered_pause: true,
+                disk,
             }
         } else {
-            Checkpoint::Deep(Arc::clone(&ready))
+            Checkpoint::Deep {
+                ready: Arc::clone(&ready),
+                disk,
+            }
         };
         let (reply, received) = mpsc::channel();
+        let mut serialized = false;
         worker
             .checkpoint(
                 kind,
@@ -326,11 +333,17 @@ fn warm_barrier_accepts_open_audio_but_never_retries_a_pause_warning() {
                 State::Paused,
                 true,
                 Some(warning.into()),
-                || unreachable!(),
+                |battery| {
+                    assert!(!battery);
+                    serialized = true;
+                    Ok(String::new())
+                },
             )
             .unwrap();
         assert_eq!(received.try_recv().unwrap().is_ok(), success);
         assert_eq!(ready.load(Ordering::Acquire), success);
+        assert_eq!(serialized, disk && success);
+        assert!(!controls.resume_saved.load(Ordering::Acquire));
     }
 }
 
@@ -391,13 +404,13 @@ fn suspend_capture_is_not_retried_but_a_menu_checkpoint_reads_the_core() {
                 State::Paused,
                 false,
                 Some(warning.into()),
-                || unreachable!(),
+                |_| unreachable!(),
             )
             .unwrap();
         assert_eq!(received.try_recv().unwrap().is_ok(), warning.is_empty());
     }
     let (reply, received) = mpsc::channel();
-    let fatal = worker.checkpoint(Checkpoint::Sleep, reply, State::Paused, false, None, || {
+    let fatal = worker.checkpoint(Checkpoint::Sleep, reply, State::Paused, false, None, |_| {
         Err("Reading RAM".into())
     });
     assert_eq!(fatal, Err("Reading RAM".into()));

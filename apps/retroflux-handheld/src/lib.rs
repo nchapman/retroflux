@@ -91,6 +91,8 @@ pub fn fixture_ready(app: &mut Application<Game>) -> bool {
     false
 }
 
+pub type Barrier = std::sync::mpsc::Receiver<Result<(), String>>;
+
 pub struct Session<F> {
     pub app: Application<Game>,
     start: F,
@@ -203,7 +205,7 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         self.dirty |= self.app.set_activity(self.activity());
     }
 
-    pub fn prepare_sleep(&mut self) -> Option<std::sync::mpsc::Receiver<Result<(), String>>> {
+    pub fn prepare_sleep(&mut self) -> Option<Barrier> {
         if !self.activity().interactive() {
             return None;
         }
@@ -213,7 +215,7 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
     }
 
     /// Pause and checkpoint without requiring the audio stream to close.
-    pub fn begin_doze(&mut self) -> Option<std::sync::mpsc::Receiver<Result<(), String>>> {
+    pub fn begin_doze(&mut self) -> Option<Barrier> {
         if !self.activity().interactive() {
             return None;
         }
@@ -222,8 +224,17 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         Some(reply)
     }
 
+    pub fn begin_durable_doze(&mut self) -> Option<(String, Barrier)> {
+        if !self.activity().interactive() {
+            return None;
+        }
+        let reply = self.app.begin_durable_doze()?;
+        self.inhibit();
+        Some(reply)
+    }
+
     /// After warm success and the host's grace interval, release audio too.
-    pub fn deepen_doze(&mut self) -> Option<std::sync::mpsc::Receiver<Result<(), String>>> {
+    pub fn deepen_doze(&mut self) -> Option<Barrier> {
         if !self.inhibited {
             return None;
         }

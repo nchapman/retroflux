@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 
 const IO: Duration = Duration::from_secs(2);
 const CHECKPOINT: Duration = Duration::from_millis(2500);
-type Barrier = Receiver<Result<(), String>>;
+type Preparation = (Option<String>, retroflux_handheld::Barrier);
 
 #[derive(Clone, Copy)]
 enum Stage {
     Sleep { idle_since: Option<Instant> },
-    Warm,
+    Warm { disk: bool },
     Deep,
 }
 
@@ -32,7 +32,7 @@ enum Event {
     },
     Prepare {
         stage: Stage,
-        reply: SyncSender<Option<Barrier>>,
+        reply: SyncSender<Option<Preparation>>,
     },
     Restore {
         user_wake: bool,
@@ -75,7 +75,11 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn start(stream: UnixStream, wake: impl Fn() + Send + 'static) -> AppResult<Self> {
+    pub fn start(
+        stream: UnixStream,
+        standalone: bool,
+        wake: impl Fn() + Send + 'static,
+    ) -> AppResult<Self> {
         let (input, activity) = mpsc::sync_channel(1);
         // A second stage requires a reply to the first. Leave room for cancellation.
         let (tx, events) = mpsc::sync_channel(2);
@@ -84,6 +88,7 @@ impl Client {
             .spawn(move || {
                 let _ = run(
                     stream,
+                    standalone,
                     |delay, idle| wait(&activity, delay, idle),
                     |event| {
                         tx.send(event).ok()?;
@@ -125,9 +130,12 @@ impl Client {
                         Stage::Sleep {
                             idle_since: Some(since),
                         } if this.last_input > since || !neutral() => None,
-                        Stage::Sleep { .. } => host.prepare_sleep(),
-                        Stage::Warm => host.begin_doze(),
-                        Stage::Deep => host.deepen_doze(),
+                        Stage::Sleep { .. } => host.prepare_sleep().map(|r| (None, r)),
+                        Stage::Warm { disk: false } => host.begin_doze().map(|r| (None, r)),
+                        Stage::Warm { disk: true } => host
+                            .begin_durable_doze()
+                            .map(|(selection, r)| (Some(selection), r)),
+                        Stage::Deep => host.deepen_doze().map(|r| (None, r)),
                     };
                     let _ = reply.send(barrier);
                     return Ok(true);
@@ -191,12 +199,13 @@ impl Client {
 
 fn run(
     mut stream: UnixStream,
+    standalone: bool,
     timer: impl FnOnce(Duration, bool) -> Option<Instant>,
     notify: impl Fn(Event) -> Option<()>,
 ) -> Option<()> {
     let arm = exchange(&mut stream, b"{\"v\":1,\"op\":\"hello\"}\n", IO)?;
     if arm.get("op")? == "watch-live" {
-        return live(&mut stream, notify);
+        return live(&mut stream, standalone, notify);
     }
     if arm.get("op")? == "watch" {
         return button(&mut stream, notify);
@@ -245,7 +254,7 @@ fn button(stream: &mut UnixStream, notify: impl Fn(Event) -> Option<()>) -> Opti
         "doze" => (),
         _ => return None,
     }
-    let response = match checkpoint(stream, Stage::Warm, &notify, 1, false)? {
+    let response = match checkpoint(stream, Stage::Warm { disk: false }, &notify, 1, false)? {
         Response::Deepen => checkpoint(stream, Stage::Deep, &notify, 1, false)?,
         response => response,
     };
@@ -256,17 +265,20 @@ fn button(stream: &mut UnixStream, notify: impl Fn(Event) -> Option<()>) -> Opti
 
 // Re-arm only after the SDL thread has finished restoring input. A live
 // heartbeat proves that thread is responsive, not just the socket worker.
-fn live(stream: &mut UnixStream, notify: impl Fn(Event) -> Option<()>) -> Option<()> {
+fn live(
+    stream: &mut UnixStream,
+    standalone: bool,
+    notify: impl Fn(Event) -> Option<()>,
+) -> Option<()> {
     for id in 1..=u64::MAX {
-        match wait_live(stream, &notify, id, "listening")?
-            .get("op")?
-            .as_str()?
-        {
+        let request = wait_live(stream, &notify, id, "listening")?;
+        match request.get("op")?.as_str()? {
             "close" => return notify(Event::Close),
             "doze" => (),
             _ => return None,
         }
-        let response = match checkpoint(stream, Stage::Warm, &notify, id, true)? {
+        let disk = standalone && request.get("disk").and_then(|v| v.as_bool()) == Some(true);
+        let response = match checkpoint(stream, Stage::Warm { disk }, &notify, id, true)? {
             Response::Deepen => checkpoint(stream, Stage::Deep, &notify, id, true)?,
             response => response,
         };
@@ -322,20 +334,26 @@ fn checkpoint(
     // ten-second backlight guard. No timeout can authorize automatic play.
     let (budget, timeout) = match stage {
         Stage::Sleep { .. } => (CHECKPOINT, IO),
-        Stage::Warm => (Duration::from_secs(8), Duration::from_secs(12)),
+        Stage::Warm { .. } => (Duration::from_secs(8), Duration::from_secs(12)),
         Stage::Deep => (Duration::from_secs(1), Duration::from_secs(7)),
     };
     let (reply, result) = mpsc::sync_channel(1);
     let end = Instant::now() + budget;
     notify(Event::Prepare { stage, reply })?;
-    let outcome = outcome(result, end);
+    let (outcome, selection) = outcome(result, end);
     let ok = outcome == "prepared";
-    let op = if ok && matches!(stage, Stage::Warm) {
+    let op = if ok && matches!(stage, Stage::Warm { .. }) {
         "quiet"
     } else {
         outcome
     };
-    let line = format!("{{\"v\":1,\"op\":\"{op}\",\"id\":{id}}}\n");
+    let line = match selection {
+        Some(selection) if op == "quiet" && matches!(stage, Stage::Warm { disk: true }) => {
+            let value = serde_json::to_string(&selection).ok()?;
+            format!(r#"{{"v":1,"op":"quiet","id":{id},"sleep_resume":{value}}}"#) + "\n"
+        }
+        _ => format!("{{\"v\":1,\"op\":\"{op}\",\"id\":{id}}}\n"),
+    };
     let response = if live && ok && matches!(stage, Stage::Deep) {
         wait_live(stream, notify, id, op)?
     } else {
@@ -347,7 +365,7 @@ fn checkpoint(
     match response.get("op")?.as_str()? {
         "cancel" => Some(Response::Cancel),
         "wake" if ok => Some(Response::Wake),
-        "prepare" if ok && matches!(stage, Stage::Warm) => Some(Response::Deepen),
+        "prepare" if ok && matches!(stage, Stage::Warm { .. }) => Some(Response::Deepen),
         _ => None,
     }
 }
@@ -375,18 +393,18 @@ fn wait(activity: &Receiver<()>, interval: Duration, idle: bool) -> Option<Insta
     }
 }
 
-fn outcome(reply: Receiver<Option<Barrier>>, end: Instant) -> &'static str {
+fn outcome(reply: Receiver<Option<Preparation>>, end: Instant) -> (&'static str, Option<String>) {
     let remaining = || end.saturating_duration_since(Instant::now());
     match reply.recv_timeout(remaining()) {
-        Ok(None) => "busy",
-        Ok(Some(barrier)) => match barrier.recv_timeout(remaining()) {
-            Ok(Ok(())) if Instant::now() < end => "prepared",
+        Ok(None) => ("busy", None),
+        Ok(Some((selection, barrier))) => match barrier.recv_timeout(remaining()) {
+            Ok(Ok(())) if Instant::now() < end => ("prepared", selection),
             Ok(Err(error)) => {
                 eprintln!("Power checkpoint failed: {error}");
-                "failed"
+                ("failed", None)
             }
-            _ => "failed",
+            _ => ("failed", None),
         },
-        Err(_) => "failed",
+        Err(_) => ("failed", None),
     }
 }

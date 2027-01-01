@@ -38,13 +38,17 @@ pub(crate) enum Checkpoint {
     Warm {
         ready: Arc<AtomicBool>,
         entered_pause: bool,
+        disk: bool,
     },
-    Deep(Arc<AtomicBool>),
+    Deep {
+        ready: Arc<AtomicBool>,
+        disk: bool,
+    },
 }
 
 impl Checkpoint {
     pub(crate) fn succeeded(&self) {
-        if let Self::Warm { ready, .. } | Self::Deep(ready) = self {
+        if let Self::Warm { ready, .. } | Self::Deep { ready, .. } = self {
             ready.store(true, Ordering::Release);
         }
     }
@@ -148,7 +152,13 @@ impl Playback {
         let mut state = self.controls.state.lock().unwrap();
         if state.stop || state.finished {
             let _ = reply.send(Err(STOPPED.into()));
-        } else if !state.started {
+        } else if !state.started
+            && !(state.cold_ready
+                && matches!(
+                    kind,
+                    Checkpoint::Warm { disk: true, .. } | Checkpoint::Deep { disk: true, .. }
+                ))
+        {
             let _ = reply.send(Err("Playback has not started".into()));
         } else {
             state.queue.push_back(Event::Checkpoint(kind, reply));
@@ -228,6 +238,7 @@ struct Pending {
     queue: VecDeque<Event>,
     updates: VecDeque<Status>,
     started: bool,
+    cold_ready: bool,
     stop: bool,
     finished: bool,
 }
@@ -328,7 +339,7 @@ impl Worker<'_> {
         state: State,
         stream_open: bool,
         pause_capture: Option<String>,
-        publish: impl FnOnce() -> Result<String, String>,
+        publish: impl FnOnce(bool) -> Result<String, String>,
     ) -> Result<(), String> {
         let mut pending = self.controls.state.lock().unwrap();
         let mut fatal = Ok(());
@@ -343,11 +354,17 @@ impl Worker<'_> {
             // The last worker event may be a manual pause from minutes ago.
             // Reuse only a capture made for this transition.
             let result = match kind {
+                // The inhibited game hasn't moved. Don't change the battery
+                // identity underneath an already acknowledged automatic state.
+                Checkpoint::Deep { disk: true, .. } => Ok(String::new()),
                 Checkpoint::Warm {
                     entered_pause: false,
                     ..
-                } => publish(),
-                _ => pause_capture.map_or_else(publish, Ok),
+                } => publish(true),
+                Checkpoint::Warm { disk: true, .. } if pause_capture.as_deref() == Some("") => {
+                    publish(false)
+                }
+                _ => pause_capture.map_or_else(|| publish(true), Ok),
             };
             pending = self.controls.state.lock().unwrap();
             match result {
@@ -462,19 +479,27 @@ fn run(
         let previous = pause_capture.take();
         match event {
             Event::Checkpoint(kind, reply) => {
+                let disk = matches!(kind, Checkpoint::Warm { disk: true, .. });
                 worker.checkpoint(
                     kind,
                     reply,
                     player.state(),
                     sound.is_some(),
                     previous,
-                    || {
+                    |capture_battery| {
                         // RetroArch 69a4f0e runloop.c:7364-7367,7432-7435 locks
                         // autosave around iteration. Here only this worker reads
                         // core memory; the writer owns independent staged images.
-                        let warning = menu
-                            .saves
-                            .checkpoint(session, &mut player.host(&mut Discard, input))?;
+                        let mut discard = Discard;
+                        let host = &mut player.host(&mut discard, input);
+                        let mut warning = if capture_battery {
+                            menu.saves.checkpoint(session, host)?
+                        } else {
+                            String::new()
+                        };
+                        if disk && warning.is_empty() {
+                            warning = menu.saves.sleep_resume(session, host)?;
+                        }
                         // An already paused game has no new Pause transition
                         // to publish a failed checkpoint to the player.
                         if !warning.is_empty() {

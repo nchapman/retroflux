@@ -146,6 +146,7 @@ impl Playback {
                     let mut menu = Actions::new(settings, saves, discs, &mut session, &player)
                         .map_err(|e| e.to_string())?;
                     if resources.resume_paused {
+                        worker.controls.state.lock().unwrap().cold_ready = true;
                         worker.controls.publish(menu.status(true));
                         log_launch("cold resume paused");
                         (worker.wake)();

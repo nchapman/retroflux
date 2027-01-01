@@ -95,11 +95,11 @@ impl Resume {
 
     /// Replace the state on disk. Call this after publishing battery saves, so
     /// that the state is tied to the files it belongs with.
-    pub fn commit(&self, bytes: &[u8]) -> io::Result<()> {
+    pub fn commit(&mut self, bytes: &[u8]) -> io::Result<()> {
         if self.set_aside {
             match self.slots.set_aside_resume() {
                 Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-                _ => (),
+                _ => self.set_aside = false,
             }
         }
         self.slots.save_resume(bytes, self.files.battery_id()?)
@@ -107,6 +107,10 @@ impl Resume {
 }
 
 const FAILED: &str = "Couldn't resume; continuing from the last save";
+
+pub(super) fn can_resume_paused(session: &LibretroSession) -> bool {
+    session.core_name() == "Pulse"
+}
 
 /// Only Pulse is verified to restore before its first step. Failure cancels
 /// this launch entirely: no reset, fallback play or publication on exit.
@@ -121,7 +125,7 @@ pub(super) fn resume_paused(
         .as_mut()
         .and_then(|r| r.state.take())
         .ok_or("No current automatic state")?;
-    if session.core_name() != "Pulse" {
+    if !can_resume_paused(session) {
         return Err("Core cannot resume before the first step".into());
     }
     session

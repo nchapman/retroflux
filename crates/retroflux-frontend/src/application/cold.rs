@@ -9,6 +9,13 @@ fn marker(game: &retroflux_library::Game) -> String {
 }
 
 impl Application<Game> {
+    pub(super) fn sleep_selection(&self) -> Option<String> {
+        if self.playing() {
+            return Some(marker(self.launched.as_ref()?).trim_end().to_owned());
+        }
+        Some("library".into())
+    }
+
     /// Poll alongside `update` during startup only. Consume the hint on either
     /// Ready result. The normal resolver still chooses the core and save layout.
     pub fn cold_resume(&mut self, hint: &[u8]) -> Poll<Option<LaunchPlan>> {

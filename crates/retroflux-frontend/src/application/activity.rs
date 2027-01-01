@@ -15,6 +15,7 @@ use std::sync::{
 pub(super) struct Doze {
     resume: bool,
     deep: bool,
+    disk: bool,
     ready: Arc<AtomicBool>,
 }
 
@@ -104,18 +105,21 @@ impl Application<crate::playback::Game> {
     /// Unlike RetroArch 69a4f0e runloop.c:6540-6600, restoring focus must
     /// never toggle away a pause imposed by a power transition.
     pub fn prepare_sleep(&mut self) -> Option<Receiver<Result<(), String>>> {
-        if self.sleep_busy() {
+        if self.sleep_busy(false) {
             return None;
         }
         self.set_activity(Activity::window(false, false));
         Some(self.checkpoint(Checkpoint::Sleep))
     }
 
-    fn sleep_busy(&mut self) -> bool {
+    fn sleep_busy(&mut self, disk: bool) -> bool {
+        // A restored Pause has no game frame yet. Only the durable barrier
+        // can also verify that the worker finished that restore.
+        let cold_pause = disk && self.game().is_some_and(|game| game.menu_open());
         self.inactive
             || self.setup_visible()
             || self.menu.sleep_busy(self.playing())
-            || matches!(self.session, super::LibrarySession::AwaitingFrame { .. })
+            || matches!(self.session, super::LibrarySession::AwaitingFrame { cold } if !cold || !cold_pause)
             || self
                 .game()
                 .is_some_and(|game| game.transitioning() || game.finished())
@@ -130,8 +134,18 @@ impl Application<crate::playback::Game> {
     /// Inhibit the UI but pause through the menu, leaving healthy audio open
     /// and silent. This save barrier is NOT permission for kernel suspend.
     pub fn begin_doze(&mut self) -> Option<Receiver<Result<(), String>>> {
+        self.doze(false)
+    }
+
+    /// The selection is only valid after the worker confirms the paired barrier.
+    pub fn begin_durable_doze(&mut self) -> Option<(String, Receiver<Result<(), String>>)> {
+        let selection = self.sleep_selection()?;
+        Some((selection, self.doze(true)?))
+    }
+
+    fn doze(&mut self, disk: bool) -> Option<Receiver<Result<(), String>>> {
         // A queued load/reset could otherwise dismiss a manual pause on redraw.
-        if self.sleep_busy() || self.game().is_some_and(|game| game.resume_pending()) {
+        if self.sleep_busy(disk) || self.game().is_some_and(|game| game.resume_pending()) {
             return None;
         }
         let entered_pause = self.game().is_some_and(|game| game.running());
@@ -144,11 +158,13 @@ impl Application<crate::playback::Game> {
         self.doze = Some(Doze {
             resume: entered_pause && !self.pause_on_wake,
             deep: false,
+            disk,
             ready: Arc::clone(&ready),
         });
         Some(self.checkpoint(Checkpoint::Warm {
             ready,
             entered_pause,
+            disk,
         }))
     }
 
@@ -161,7 +177,10 @@ impl Application<crate::playback::Game> {
         }
         doze.deep = true;
         doze.ready = Arc::default();
-        let kind = Checkpoint::Deep(Arc::clone(&doze.ready));
+        let kind = Checkpoint::Deep {
+            ready: Arc::clone(&doze.ready),
+            disk: doze.disk,
+        };
         self.set_activity(Activity::window(false, false));
         Some(self.checkpoint(kind))
     }

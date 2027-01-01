@@ -277,6 +277,8 @@ fn doze_wakes_to_pause_until_explicit_resume_after_quick_and_deep_sleep() {
     app.set_activity(active);
     let (closed, mut reader) = devices.recv_timeout(TIMEOUT).unwrap();
     next(app.game().unwrap(), &wakes);
+    // A directly started worker is not a library selection.
+    assert!(app.begin_durable_doze().is_none());
     for deep in [false, true] {
         assert!(app.game().unwrap().running());
         app.begin_doze()
@@ -497,6 +499,12 @@ impl PulseDisplay {
 }
 
 impl Presentation for PulseDisplay {
+    fn game_transition(
+        &self,
+        _: retroflux_ui::clean::Transition,
+    ) -> retroflux_ui::clean::Transition {
+        retroflux_ui::clean::Transition::Instant
+    }
     fn clear_frame(&mut self) {
         *self = Self::default();
     }
@@ -1601,14 +1609,14 @@ fn rapid_advances_use_the_stepping_clock_and_stop_on_failure() {
     }
 }
 
-#[test]
-fn cold_resume_uses_the_selected_game_and_never_primes_pulse() {
-    use retroflux_frontend::{
-        Application, DeviceKey, DeviceResponse, Event, Request,
-        emulators::Resolver,
-        environment::card::{Profile, Storage},
-    };
-    use std::{fs, task::Poll, time::Instant};
+use retroflux_frontend::{
+    Application,
+    emulators::Resolver,
+    environment::card::{Profile, Storage},
+};
+
+fn pulse_card(root: &Path) -> (Storage<impl Profile>, PathBuf, Resolver) {
+    use std::fs;
     #[derive(Clone, Copy)]
     struct Card;
     impl Profile for Card {
@@ -1619,30 +1627,33 @@ fn cold_resume_uses_the_selected_game_and_never_primes_pulse() {
             Platform::Rg40xxV
         }
     }
-    let (_guard, dir) = fixture();
-    let card = Storage::local(Card, &dir.0).unwrap();
+    let card = Storage::local(Card, root).unwrap();
     let rom = card.roms.join("pulse/Pulse.pulse");
     fs::write(&rom, [3]).unwrap();
-    fs::write(dir.0.join("libretroflux_pulse_libretro.so"), []).unwrap();
-    let resolver = Resolver::package(&dir.0, &card.saves);
-    let boot = || {
-        let mut app = card.application([]).unwrap();
-        app.set_resolver(resolver.clone());
-        app
-    };
-    let poll = |app: &mut Application<Game>, hint: &[u8]| {
-        let end = Instant::now() + TIMEOUT;
-        loop {
-            assert!(Instant::now() < end);
-            app.update();
-            if let Poll::Ready(result) = app.cold_resume(hint) {
-                return result;
-            }
-            std::thread::yield_now();
+    fs::write(root.join("libretroflux_pulse_libretro.so"), []).unwrap();
+    let resolver = Resolver::package(root, &card.saves);
+    (card, rom, resolver)
+}
+
+fn poll_resume(
+    app: &mut Application<Game>,
+    hint: &[u8],
+) -> Option<retroflux_frontend::playback::LaunchPlan> {
+    use std::{task::Poll, time::Instant};
+    let end = Instant::now() + TIMEOUT;
+    loop {
+        assert!(Instant::now() < end);
+        app.update();
+        if let Poll::Ready(result) = app.cold_resume(hint) {
+            return result;
         }
-    };
-    let mut app = boot();
-    assert!(poll(&mut app, b"../../other.pulse").is_none());
+        std::thread::yield_now();
+    }
+}
+
+fn launch_one_frame(app: &mut Application<Game>, resolver: &Resolver) -> mpsc::Receiver<()> {
+    use retroflux_frontend::{Event, Request};
+    assert!(poll_resume(app, b"../../other.pulse").is_none());
     assert!(app.playable());
     assert!(app.shutdown_with_resume(Ok(())).unwrap().is_none());
     app.draw(&mut PulseDisplay::default(), (640, 480), || {})
@@ -1660,6 +1671,161 @@ fn cold_resume_uses_the_selected_game_and_never_primes_pulse() {
     assert!(!game.menu_open());
     game.screen().unwrap().control.command(Command::Advance);
     next(game, &wakes);
+    wakes
+}
+
+#[test]
+fn durable_doze_publishes_exact_pulse_state_before_quick_or_deep_wake() {
+    use std::fs;
+    let (_guard, dir) = fixture();
+    let (card, rom, resolver) = pulse_card(&dir.0);
+    let mut app = card.application([]).unwrap();
+    app.set_resolver(resolver.clone());
+    let wakes = launch_one_frame(&mut app, &resolver);
+    let files = core_files(&card.saves, &rom, "retroflux_pulse");
+    let content = ContentId::new(Some(std::io::Cursor::new(&[3][..]))).unwrap();
+    let slots = files.states("Pulse", content).unwrap();
+    let state = slots.path(StateSlots::RESUME);
+    let ram = files.ram_path();
+    assert!(
+        app.draw(&mut PulseDisplay::default(), (640, 480), || {})
+            .unwrap()
+            .presented
+            .is_some()
+    );
+    app.require_resume_after_wake();
+    slots.save(2, &[7]).unwrap();
+    let active = retroflux_frontend::Activity::window(true, true);
+    app.game()
+        .unwrap()
+        .menu_key(retroflux_frontend::pause::Key::Toggle);
+    app.set_activity(active);
+    // A foreign battery image must survive; a failed automatic slot must
+    // not tear down the running worker or authorize a second stage.
+    fs::write(&ram, [99]).unwrap();
+    let fail = |app: &mut Application<Game>| {
+        // The launch's history write can still be in flight.
+        let end = std::time::Instant::now() + TIMEOUT;
+        let reply = loop {
+            if let Some((_, reply)) = app.begin_durable_doze() {
+                break reply;
+            }
+            assert!(std::time::Instant::now() < end);
+            std::thread::yield_now();
+        };
+        let error = reply.recv_timeout(TIMEOUT).unwrap().unwrap_err();
+        assert!(app.deepen_doze().is_none());
+        app.restore(active);
+        assert!(app.game().unwrap().menu_open());
+        error
+    };
+    assert!(fail(&mut app).contains("RAM save failed"));
+    assert!(!state.exists());
+    assert_eq!(fs::read(&ram).unwrap(), [99]);
+    fs::remove_file(&ram).unwrap();
+    fs::create_dir(&state).unwrap();
+    assert!(fail(&mut app).contains("Saving sleep state"));
+    fs::remove_dir(&state).unwrap();
+    for deep in [false, true] {
+        let (selection, reply) = app.begin_durable_doze().expect("ready to sleep");
+        assert_eq!(
+            selection,
+            format!(
+                "pause-v1:{}",
+                blake3::hash(rom.as_os_str().as_encoded_bytes())
+            )
+        );
+        reply.recv_timeout(TIMEOUT).unwrap().unwrap();
+        assert_eq!(
+            slots.resume(files.battery_id().unwrap()).unwrap(),
+            Some(vec![4])
+        );
+        assert_eq!(fs::read(&ram).unwrap(), [1]);
+        if deep {
+            app.deepen_doze()
+                .unwrap()
+                .recv_timeout(TIMEOUT)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                slots.resume(files.battery_id().unwrap()).unwrap(),
+                Some(vec![4])
+            );
+        }
+        assert!(app.wake_doze(active));
+        assert!(app.game().unwrap().menu_open());
+        assert_eq!(slots.load(2).unwrap(), [7]);
+    }
+    let saved = fs::read(&state).unwrap();
+    // Start actual playback, then sleep again. No shutdown has run yet.
+    let game = app.game().unwrap();
+    while game.screen().unwrap().control.status().is_some() {}
+    game.menu_key(retroflux_frontend::pause::Key::Toggle);
+    next(game, &wakes);
+    assert!(game.running());
+    let (selection, reply) = app.begin_durable_doze().unwrap();
+    reply.recv_timeout(TIMEOUT).unwrap().unwrap();
+    let steps = fs::read(&ram).unwrap()[0];
+    assert!(steps > 1);
+    assert_eq!(
+        slots.resume(files.battery_id().unwrap()).unwrap(),
+        Some(vec![steps.wrapping_add(3) % 16])
+    );
+    assert!(app.wake_doze(active));
+    assert!(app.game().unwrap().menu_open());
+    assert_eq!(
+        app.shutdown_with_resume(Ok(())).unwrap().unwrap(),
+        format!("{selection}\n")
+    );
+    assert_eq!(slots.load(2).unwrap(), [7]);
+    drop(app);
+
+    // Only one core can be loaded at a time. Boot with the bytes copied
+    // while asleep at frame one, not the newer files from clean shutdown.
+    fs::write(&state, saved).unwrap();
+    fs::write(&ram, [1]).unwrap();
+    let mut app = card.application([]).unwrap();
+    app.set_resolver(resolver);
+    let plan = poll_resume(&mut app, format!("{selection}\n").as_bytes()).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    app.start(plan.start_with_audio(
+        |_| open(),
+        move || wake.send(()).unwrap(),
+        |_, _| unreachable!(),
+    ));
+    let game = app.game().unwrap();
+    next(game, &wakes);
+    assert!(game.menu_open() && !game.running());
+    app.set_activity(active);
+    let (_, reply) = app.begin_durable_doze().expect("sleep from cold Pause");
+    reply.recv_timeout(TIMEOUT).unwrap().unwrap();
+    app.deepen_doze()
+        .unwrap()
+        .recv_timeout(TIMEOUT)
+        .unwrap()
+        .unwrap();
+    assert!(app.wake_doze(active));
+    assert_eq!(
+        slots.resume(files.battery_id().unwrap()).unwrap(),
+        Some(vec![4])
+    );
+    assert_eq!(fs::read(&ram).unwrap(), [1]);
+    app.shutdown(Ok(())).unwrap();
+}
+
+#[test]
+fn cold_resume_uses_the_selected_game_and_never_primes_pulse() {
+    use retroflux_frontend::{DeviceKey, DeviceResponse};
+    use std::{fs, time::Instant};
+    let (_guard, dir) = fixture();
+    let (card, rom, resolver) = pulse_card(&dir.0);
+    let boot = || {
+        let mut app = card.application([]).unwrap();
+        app.set_resolver(resolver.clone());
+        app
+    };
+    let mut app = boot();
+    let _wakes = launch_one_frame(&mut app, &resolver);
     let hint = app.shutdown_with_resume(Ok(())).unwrap().unwrap();
     assert!(hint.len() <= 1024 && !hint.contains("Pulse"));
     drop(app);
@@ -1667,7 +1833,7 @@ fn cold_resume_uses_the_selected_game_and_never_primes_pulse() {
     let renamed = rom.with_file_name("Elsewhere.pulse");
     fs::rename(&rom, &renamed).unwrap();
     let mut other = boot();
-    assert!(poll(&mut other, hint.as_bytes()).is_none());
+    assert!(poll_resume(&mut other, hint.as_bytes()).is_none());
     assert!(other.playable());
     drop(other);
     fs::rename(&renamed, &rom).unwrap();
@@ -1680,7 +1846,7 @@ fn cold_resume_uses_the_selected_game_and_never_primes_pulse() {
     assert_eq!(fs::read(&ram).unwrap(), [1]);
     let restore = || {
         let mut app = boot();
-        let plan = poll(&mut app, hint.as_bytes()).expect("resume plan");
+        let plan = poll_resume(&mut app, hint.as_bytes()).expect("resume plan");
         let (wake, wakes) = mpsc::channel();
         let (opened, audio) = mpsc::channel();
         app.start(plan.start_with_audio(

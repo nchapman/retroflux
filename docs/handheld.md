@@ -407,6 +407,27 @@ open, it stays on the same page. Sleeping in the library returns to the
 library. During the grace period the retained audio stream stays silent;
 after deep sleep the closed stream waits for Resume before reopening.
 
+In a supervised standalone session, `watch-live` can request a durable
+checkpoint with `{"v":1,"op":"doze","id":1,"disk":true}`. Only a successful
+`quiet` reply adds `sleep_resume`: `library` when no game is open, otherwise
+`pause-v1:` followed by the 64 lowercase hex digits of the same selection
+as a clean shutdown (no newline in JSON). Other sessions, one-shot trials
+and requests without the boolean `true` retain the ordinary protocol.
+
+Before `quiet`, even for a quick wake, the paused worker finishes the RAM
+and RTC checkpoint and writes the automatic state against those files without
+running another frame. A later `prepare` closes audio without changing that
+battery image. Manual slots and the exit receipt are separate. Missing game
+identity, unsupported paused restore, save warnings, write failures and timeouts
+do not authorize a hint. The supervisor alone verifies the card, publishes
+and syncs the hint before suspend, and retires it before input on wake or
+cancellation. The player does not write `resume.next` on standby.
+
+This is frontend policy, not a libretro sleep operation. [RetroArch v1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L4360-L4368)
+selects automatic loading at startup according to settings and entry slot.
+Here the supervisor hint selects a game and only a verified pre-frame restore
+can open Pause. Host tests exercise Pulse, not physical suspend or power loss.
+
 In `watch-live`, holding Power while awake can answer the current
 `listening` ticket with `{"v":1,"op":"close","id":1}` (use the current ID).
 The supervisor sends close at the hold threshold without waiting for

@@ -187,10 +187,12 @@ pub fn run(
     let library_vulkan = screens.library_vulkan.clone();
     let (started, queued) = std::sync::mpsc::channel();
     let wakes = Wakes::default();
-    let mut power = power
-        .map(|stream| crate::power::Client::start(stream, wakes.sender(&events)))
-        .transpose()?;
     let standalone = standalone::directory(power.is_some());
+    let mut power = power
+        .map(|stream| {
+            crate::power::Client::start(stream, standalone.is_some(), wakes.sender(&events))
+        })
+        .transpose()?;
     if standalone.is_some() {
         app.require_resume_after_wake();
     }

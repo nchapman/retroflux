@@ -15,7 +15,7 @@ fn trial_drains_input_until_a_matching_wake_and_neutral_pad() {
     let (stream, mut server) = UnixStream::pair().unwrap();
     let (wake, wakes) = mpsc::channel();
     let mut client = Some(
-        Client::start(stream, move || {
+        Client::start(stream, false, move || {
             let _ = wake.send(());
         })
         .unwrap(),
@@ -54,7 +54,7 @@ fn button_trial_requires_quiet_before_deepening_and_allows_early_wake() {
         let (stream, mut server) = UnixStream::pair().unwrap();
         let (wake, wakes) = mpsc::channel();
         let mut client = Some(
-            Client::start(stream, move || {
+            Client::start(stream, false, move || {
                 let _ = wake.send(());
             })
             .unwrap(),
@@ -90,7 +90,7 @@ fn live_power_keeps_the_same_session_across_standby_and_quick_wake() {
     let (stream, mut server) = UnixStream::pair().unwrap();
     let (wake, wakes) = mpsc::channel();
     let mut client = Some(
-        Client::start(stream, move || {
+        Client::start(stream, true, move || {
             let _ = wake.send(());
         })
         .unwrap(),
@@ -148,16 +148,17 @@ fn failed_doze_never_allows_wake_or_a_second_stage() {
         });
         let result = run(
             stream,
+            false,
             |_, _| unreachable!(),
             |event| {
                 match event {
                     Event::Prepare {
-                        stage: Stage::Warm,
+                        stage: Stage::Warm { disk: false },
                         reply,
                     } => {
                         let (tx, rx) = mpsc::channel();
                         tx.send(Err("conflict".into())).unwrap();
-                        reply.send(Some(rx)).unwrap();
+                        reply.send(Some((None, rx))).unwrap();
                     }
                     Event::Restore { user_wake: false } => assert_eq!(op, "cancel"),
                     _ => panic!("unsafe transition"),
@@ -195,6 +196,7 @@ fn lost_reply_stale_wake_or_close_in_place_of_prepare_never_restores_or_quits() 
         });
         let result = run(
             stream,
+            false,
             |delay, idle| {
                 assert!(idle && delay == Duration::from_secs(1));
                 Some(Instant::now())
@@ -304,7 +306,7 @@ fn missing_failed_blocked_or_late_checkpoints_are_not_prepared() {
     for result in [None, Some(Ok(())), Some(Err("save conflict".to_string()))] {
         let (reply, request) = mpsc::sync_channel(1);
         let (worker, barrier) = mpsc::channel();
-        reply.send(Some(barrier)).unwrap();
+        reply.send(Some((Some("library".into()), barrier))).unwrap();
         let mut deadline = Instant::now();
         if let Some(result) = result {
             if result.is_err() {
@@ -312,11 +314,11 @@ fn missing_failed_blocked_or_late_checkpoints_are_not_prepared() {
             }
             worker.send(result).unwrap();
         }
-        assert_eq!(outcome(request, deadline), "failed");
+        assert_eq!(outcome(request, deadline), ("failed", None));
     }
     let (reply, request) = mpsc::sync_channel(1);
     drop(reply);
-    assert_eq!(outcome(request, Instant::now() + IO), "failed");
+    assert_eq!(outcome(request, Instant::now() + IO), ("failed", None));
 }
 
 #[test]
@@ -324,7 +326,7 @@ fn live_warnings_are_optional_and_acknowledged_without_drawing_or_sampling_input
     let (stream, mut server) = UnixStream::pair().unwrap();
     let (wake, wakes) = mpsc::channel();
     let mut client = Some(
-        Client::start(stream, move || {
+        Client::start(stream, false, move || {
             let _ = wake.send(());
         })
         .unwrap(),
@@ -386,6 +388,48 @@ fn live_warnings_are_optional_and_acknowledged_without_drawing_or_sampling_input
         assert!(host.inhibited());
         if op == "heartbeat" {
             assert!(!host.dirty);
+        }
+    }
+}
+
+#[test]
+fn only_standalone_live_disk_doze_returns_a_library_hint_and_only_on_quiet() {
+    for standalone in [true, false] {
+        let (stream, mut server) = UnixStream::pair().unwrap();
+        let (wake, wakes) = mpsc::channel();
+        let mut client = Some(
+            Client::start(stream, standalone, move || {
+                let _ = wake.send(());
+            })
+            .unwrap(),
+        );
+        let mut app = Application::new(Platform::Rg40xxV, Menu::default());
+        if standalone {
+            app.require_resume_after_wake();
+        }
+        let mut host = Session::new(app, (640, 480), None, |_| unreachable!());
+        server.set_read_timeout(Some(IO)).unwrap();
+        for (i, line) in include_str!("../../tests/fixtures/power-live-v1.jsonl")
+            .lines()
+            .enumerate()
+        {
+            match i {
+                5 => writeln!(server, r#"{{"v":1,"op":"doze","id":1,"disk":true}}"#).unwrap(),
+                6 if standalone => {
+                    let reply: serde_json::Value = serde_json::from_str(&read(&server)).unwrap();
+                    assert_eq!(
+                        reply,
+                        serde_json::json!({"v":1,"op":"quiet","id":1,"sleep_resume":"library"})
+                    );
+                }
+                13 => writeln!(server, r#"{{"v":1,"op":"doze","id":2,"disk":"true"}}"#).unwrap(),
+                _ if i % 2 == 0 => assert_eq!(read(&server).trim(), line),
+                _ => writeln!(server, "{line}").unwrap(),
+            }
+            if i > 1 && i % 2 == 1 {
+                wakes.recv_timeout(IO).unwrap();
+                assert!(Client::service(&mut client, &mut host, true, || true).unwrap());
+            }
         }
     }
 }
