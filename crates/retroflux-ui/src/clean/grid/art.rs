@@ -120,12 +120,12 @@ pub(super) fn draw<M>(
         _ => 0.59,
     };
     let scale = canvas.scale();
-    let size = (bounds.width * fraction * scale).round();
+    let size = (bounds.width * fraction * 0.88 * scale).round();
     if !size.is_finite() || size < 1. {
         return;
     }
-    // Bound both the supersampled raster and the padded Canvas image. Studio
-    // caps the label at 15% of a tile and its smallest icon is 46% wide.
+    // Bound the supersampled raster and cap shadow padding independently
+    // so smaller pads keep the same label-relative shadow.
     // Nine padded icons (≤376²), two tile surfaces (≤400² and
     // ≤652²), and the backdrop fit the software renderer's 2 Mi-pixel limit.
     let side = (size as u32).min(256);
@@ -134,7 +134,7 @@ pub(super) fn draw<M>(
         icon,
         accent,
         side,
-        em: em.min(side.div_ceil(3)),
+        em: em.min(86),
     };
     let width = art.width();
     let extent = (size * width as f32 / side as f32).round();

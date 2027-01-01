@@ -133,7 +133,9 @@ fn clean_focus_changes_the_tile_and_shadows_but_not_the_pad() {
         (60, 173, [105, 238, 209]),
         (53, 173, [25, 32, 39]),
         (78, 319, [23, 33, 41]),
-        (164, 211, [47, 72, 72]),
+        (164, 108, [54, 81, 81]),
+        (164, 198, [49, 135, 124]),
+        (164, 206, [48, 73, 75]),
         (164, 225, [51, 78, 77]),
     ] {
         let color = pixel(&first, x, y);
@@ -143,12 +145,12 @@ fn clean_focus_changes_the_tile_and_shadows_but_not_the_pad() {
         );
     }
     assert_ne!(pixel(&first, 60, 173), pixel(&second, 60, 173));
-    for y in 110..200 {
-        for x in 146..205 {
-            // Compare the opaque shell and controls, not its screen cutout.
-            if pixel(&first, x, y)[1] > 100 {
-                assert_eq!(pixel(&first, x, y), pixel(&second, x, y));
-            }
+    // Include the lower buttons, but skip the rounded bottom-right
+    // corner where the tile shows through the antialiased silhouette.
+    for y in 116..200 {
+        let right = if y < 188 { 203 } else { 196 };
+        for x in 148..right {
+            assert_eq!(pixel(&first, x, y), pixel(&second, x, y));
         }
     }
 }

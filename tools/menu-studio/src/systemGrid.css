@@ -37,7 +37,7 @@
   --controls: oklch(from var(--seed) 95% min(c, 0.072) h);
 }
 .picture .system-icon {
-  width: calc(var(--side) * var(--icon-size, 0.59));
+  width: calc(var(--side) * var(--icon-size, 0.59) * 0.88);
   height: auto;
   aspect-ratio: 1;
   color: var(--controls);
