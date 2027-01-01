@@ -645,6 +645,35 @@ fn deferred_image_requires_matching_published_description_not_matching_activity(
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn inherited_descriptor_does_not_extend_the_catalog_session() -> Result<()> {
+    let dir = fixture()?;
+    let home = dir.path();
+    let catalog = open(home)?;
+    // Model a concurrent child between fork and exec, without relying on timing.
+    let session = &catalog.persistent().unwrap().session;
+    let inherited = session.lock.as_ref().unwrap().try_clone()?;
+    let last = catalog.clone();
+    drop(catalog);
+    assert_eq!(open(home).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+    drop(last);
+    let reopened = open(home)?;
+    drop(inherited);
+    reopened.flush_working()?;
+    Ok(())
+}
+
+#[test]
+fn a_busy_catalog_lock_reports_would_block() -> Result<()> {
+    let dir = fixture()?;
+    let home = dir.path();
+    let owner = fs::File::create(home.join("private/catalog.lock"))?;
+    owner.try_lock()?;
+    assert_eq!(open(home).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+    Ok(())
+}
+
 #[test]
 fn closed_library_can_reconcile_but_never_silently_reset() -> Result<()> {
     let dir = fixture()?;

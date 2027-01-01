@@ -46,9 +46,16 @@ use platform::identity;
 struct Session {
     owner: Arc<ownership::Ownership>,
     exclusive: bool,
+    lock: Option<fs::File>,
 }
+
 impl Drop for Session {
     fn drop(&mut self) {
+        // A concurrent fork can keep the descriptor alive until exec. Release
+        // the lock explicitly before allowing another local writer to open.
+        if let Some(lock) = &self.lock {
+            let _ = lock.unlock();
+        }
         if self.exclusive {
             self.owner.working.store(false, Ordering::Release);
         }
@@ -74,11 +81,11 @@ pub(crate) struct Store {
     roots: [Vec<u8>; 3],
     gates: Mutex<HashMap<String, Arc<Gate>>>,
     listing: Mutex<Option<publication::Listing>>,
-    _lock: Option<fs::File>,
     initial_epoch: usize,
     browse_epoch: AtomicUsize,
     descriptions: Mutex<browse::Descriptions>,
     indexing: Mutex<()>,
+    // Drop the SQLite connection before releasing either writer lock.
     session: Session,
 }
 
@@ -105,6 +112,7 @@ impl Catalog {
             Session {
                 owner,
                 exclusive: true,
+                lock: None,
             }
         };
         catalog.storage = Storage::Persistent(Arc::new(
@@ -158,7 +166,7 @@ impl Catalog {
 }
 
 impl Store {
-    fn open(catalog: &Catalog, state: &Path, session: Session, mode: &str) -> Result<Self> {
+    fn open(catalog: &Catalog, state: &Path, mut session: Session, mode: &str) -> Result<Self> {
         // Keep the supplied Windows location for subsequent no-follow checks,
         // independent of any later change to the working directory.
         #[cfg(windows)]
@@ -181,7 +189,8 @@ impl Store {
             .truncate(false)
             .write(true)
             .open(state.join("catalog.lock"))?;
-        lock.try_lock()?;
+        lock.try_lock().map_err(io::Error::from)?;
+        let lock = session.lock.insert(lock);
         let path = state.join("catalog.sqlite");
         let fresh = !path.try_exists()?;
         if fresh && lock.metadata()?.len() != 0 {
@@ -218,7 +227,7 @@ impl Store {
         }
         #[cfg(windows)]
         let state = state_root;
-        Self::initialize(db, session, state, roots, Some(lock))
+        Self::initialize(session, db, state, roots)
     }
 
     fn memory(owner: Arc<ownership::Ownership>) -> Result<Self> {
@@ -227,23 +236,22 @@ impl Store {
         let roots = Default::default();
         migration::open(&mut db, true, &roots)?;
         Self::initialize(
-            db,
             Session {
                 owner,
                 exclusive: false,
+                lock: None,
             },
+            db,
             PathBuf::new(),
             roots,
-            None,
         )
     }
 
     fn initialize(
-        db: Connection,
         session: Session,
+        db: Connection,
         state: PathBuf,
         roots: [Vec<u8>; 3],
-        lock: Option<fs::File>,
     ) -> Result<Self> {
         // Only completion keys are ephemeral. A crash leaves the original
         // receipt intact and the ordinary media check finds the synced file.
@@ -256,7 +264,6 @@ impl Store {
             roots,
             gates: Mutex::default(),
             listing: Mutex::default(),
-            _lock: lock,
             indexing: Mutex::default(),
             descriptions: Mutex::default(),
             browse_epoch: AtomicUsize::new(session.owner.generation.load(Ordering::Acquire)),
