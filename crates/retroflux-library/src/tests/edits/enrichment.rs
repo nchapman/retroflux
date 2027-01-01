@@ -16,6 +16,27 @@ fn matched() -> Enrichment {
 }
 
 #[test]
+fn unchanged_title_still_installs_the_requested_artwork() {
+    let home = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/A.gb"]);
+    gamelist(
+        home.path(),
+        "<game><path>./A.gb</path><name>A</name></game>",
+    );
+    let game = first(&catalog);
+    let data = Enrichment {
+        name: "A".into(),
+        artwork: Some(b"image".to_vec()),
+        ..Default::default()
+    };
+    assert!(catalog.enrich(&game, &data).unwrap().is_some());
+    assert_eq!(
+        fs::read(game.system.media.join("miximages/A.webp")).unwrap(),
+        b"image"
+    );
+}
+
+#[test]
 fn fresh_match_writes_one_name_and_uses_the_original_compressed_stem() {
     let home = tempfile::tempdir().unwrap();
     let catalog = library(home.path(), &["gb/Set.v1/Sub/A & B.2.gb.zst"]);

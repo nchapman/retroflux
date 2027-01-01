@@ -76,37 +76,22 @@ impl Catalog {
         if game.metadata.curated_for(&game.path) {
             return Ok(false);
         }
-        #[cfg(feature = "sqlite-catalog")]
-        if let Some(store) = &self.working {
-            return Ok(store.needs(self, std::slice::from_ref(game))?[0] == MetadataNeed::Identify);
-        }
-        let _writer = self.lock_writer()?;
-        let relative = self.check_game(game)?;
-        let (path, existing) = self.list_metadata(&Path::new("gamelists").join(&game.system.id))?;
-        self.eligible(game, relative, &path, existing.as_ref())
+        self.with_store(|store| {
+            Ok(store.needs(self, std::slice::from_ref(game), None)?[0] == MetadataNeed::Identify)
+        })
     }
 
     /// Recheck eligibility from disk under the writer. A stale selection or
     /// a competing lookup can no longer replace a populated record.
     pub fn enrich(&self, game: &Game, data: &Enrichment) -> io::Result<Option<Committed>> {
-        self.save(game, Update::Enrich(data))
-    }
-
-    pub(super) fn eligible(
-        &self,
-        game: &Game,
-        relative: &Path,
-        path: &Path,
-        existing: Option<&fs::Metadata>,
-    ) -> io::Result<bool> {
-        let system = &game.system;
-        if self.excluded(system, relative)? {
-            return Ok(false);
+        match self.save(game, Update::Enrich(data)) {
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists && data.artwork.is_some() =>
+            {
+                Ok(None)
+            }
+            result => result,
         }
-        let Some(meta) = existing.filter(|m| m.len() > 0) else {
-            return Ok(true);
-        };
-        Ok(self.inspect(path, Some(meta), &system.root, &[relative])?[0].eligible())
     }
 
     pub(super) fn excluded(&self, system: &System, relative: &Path) -> io::Result<bool> {

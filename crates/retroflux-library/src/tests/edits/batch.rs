@@ -27,9 +27,6 @@ fn need(catalog: &Catalog, game: &Game, state: &Path) -> MetadataNeed {
         .unwrap()
 }
 
-#[cfg(feature = "sqlite-bench")]
-mod sqlite_sweep;
-
 #[test]
 fn batch_artwork_checks_follow_each_subfolder_and_refresh_before_publication() {
     let home = tempfile::tempdir().unwrap();

@@ -299,7 +299,7 @@ fn with_probe(
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[test]
 fn real_decodes_are_required_for_both_layouts_and_placeholders_do_not_count() -> AppResult<()> {
     observe();

@@ -265,7 +265,6 @@ impl Menu {
     /// Browse a caller-owned working session with a prebuilt All Games index.
     /// Build with policy.extensions() off the UI thread. Keep the owner alive
     /// through shutdown and flush after stopping producers, before handoff.
-    #[cfg(feature = "sqlite-catalog")]
     pub fn indexed(
         catalog: retroflux_library::Catalog,
         storage: PathBuf,
@@ -293,13 +292,14 @@ impl Menu {
         play: bool,
         extensions: &[&str],
     ) -> Self {
-        #[cfg(all(feature = "sqlite-catalog", unix))]
-        let open = Browser::managed;
-        #[cfg(not(all(feature = "sqlite-catalog", unix)))]
-        let open = Browser::new;
         Self {
             storage: Some(appearance::Storage::new(&library, &storage)),
-            browser: Some(open(library.root, storage, extensions, library.options)),
+            browser: Some(Browser::managed(
+                library.root,
+                storage,
+                extensions,
+                library.options,
+            )),
             play,
             ..Self::default()
         }

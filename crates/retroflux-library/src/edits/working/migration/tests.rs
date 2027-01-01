@@ -158,7 +158,6 @@ fn only_a_fresh_database_gets_a_new_binding() -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
 #[test]
 fn migrates_then_flushes_against_the_accepted_xml() -> Result<()> {
     let dir = tempfile::tempdir()?;

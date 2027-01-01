@@ -13,7 +13,6 @@ pub(super) struct Closing {
     started: std::time::Instant,
 }
 
-#[cfg(feature = "sqlite-catalog")]
 pub(super) enum Managed {
     Queued,
     Opening(Receiver<io::Result<Option<Catalog>>>),
@@ -26,7 +25,6 @@ impl Browser {
     /// Queue a private working catalog. Opening and recovery run on a worker;
     /// the first root page never waits for a full inventory scan. At handoff
     /// call [`Self::shutdown`] off the UI thread to export accepted changes.
-    #[cfg(feature = "sqlite-catalog")]
     pub fn managed(
         root: PathBuf,
         local_base: PathBuf,
@@ -45,30 +43,19 @@ impl Browser {
     }
 
     pub(super) fn opening_catalog(&self) -> bool {
-        #[cfg(feature = "sqlite-catalog")]
-        if matches!(
-            self.managed,
-            Some(Managed::Queued | Managed::Opening(_) | Managed::Failed)
-        ) {
-            return true;
-        }
         self.closing.is_some()
+            || matches!(
+                self.managed,
+                Some(Managed::Queued | Managed::Opening(_) | Managed::Failed)
+            )
     }
 
     pub(super) fn manages_catalog(&self) -> bool {
-        #[cfg(feature = "sqlite-catalog")]
-        if matches!(self.managed, Some(Managed::Ready(..))) {
-            return true;
-        }
-        false
+        matches!(self.managed, Some(Managed::Ready(..)))
     }
 
     pub(super) fn session_notice(&self) -> Option<Notice> {
-        #[cfg(feature = "sqlite-catalog")]
-        if matches!(self.managed, Some(Managed::ReadOnly)) {
-            return Some(Notice::ReadOnly);
-        }
-        None
+        matches!(self.managed, Some(Managed::ReadOnly)).then_some(Notice::ReadOnly)
     }
 
     pub(super) fn writable(&self) -> bool {
@@ -76,7 +63,6 @@ impl Browser {
     }
 
     pub(super) fn retry_session(&mut self) {
-        #[cfg(feature = "sqlite-catalog")]
         if matches!(self.managed, Some(Managed::Failed | Managed::ReadOnly)) {
             self.managed = Some(Managed::Queued);
         }
@@ -99,48 +85,45 @@ impl Browser {
             }
             self.closing = None;
         }
-        #[cfg(feature = "sqlite-catalog")]
-        {
-            let result = match &self.managed {
-                Some(Managed::Queued) => {
-                    let (send, receive) = mpsc::channel();
-                    let catalog = self.catalog.clone();
-                    let base = self.base.clone();
-                    match thread::Builder::new()
-                        .name("retroflux-open".into())
-                        .spawn(move || {
-                            let _ = send.send(open(catalog, base));
-                        }) {
-                        Ok(_) => {
-                            self.managed = Some(Managed::Opening(receive));
-                            return false;
-                        }
-                        Err(error) => Err(error),
+        let result = match &self.managed {
+            Some(Managed::Queued) => {
+                let (send, receive) = mpsc::channel();
+                let catalog = self.catalog.clone();
+                let base = self.base.clone();
+                match thread::Builder::new()
+                    .name("retroflux-open".into())
+                    .spawn(move || {
+                        let _ = send.send(open(catalog, base));
+                    }) {
+                    Ok(_) => {
+                        self.managed = Some(Managed::Opening(receive));
+                        return false;
                     }
+                    Err(error) => Err(error),
                 }
-                Some(Managed::Opening(receive)) => match receive.try_recv() {
-                    Ok(result) => result,
-                    Err(TryRecvError::Empty) => return false,
-                    Err(TryRecvError::Disconnected) => Err(io::ErrorKind::BrokenPipe.into()),
-                },
-                _ => return false,
-            };
-            let result = result.and_then(|catalog| {
-                if let Some(catalog) = catalog {
-                    self.catalog = catalog;
-                    self.enable_managed_index()?;
-                    let (source, drained) = summary::SurveySource::new(self.catalog.clone());
-                    self.managed = Some(Managed::Ready(source, drained));
-                } else {
-                    self.managed = Some(Managed::ReadOnly);
-                }
-                Ok(())
-            });
-            if let Err(error) = result {
-                self.managed = Some(Managed::Failed);
-                self.failed(error.kind());
-                return true;
             }
+            Some(Managed::Opening(receive)) => match receive.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Err(io::ErrorKind::BrokenPipe.into()),
+            },
+            _ => return false,
+        };
+        let result = result.and_then(|catalog| {
+            if let Some(catalog) = catalog {
+                self.catalog = catalog;
+                self.enable_managed_index()?;
+                let (source, drained) = summary::SurveySource::new(self.catalog.clone());
+                self.managed = Some(Managed::Ready(source, drained));
+            } else {
+                self.managed = Some(Managed::ReadOnly);
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            self.managed = Some(Managed::Failed);
+            self.failed(error.kind());
+            return true;
         }
         false
     }
@@ -175,13 +158,11 @@ impl Browser {
         if let Some(previous) = self.closing.take() {
             return wait(&previous.finished, deadline, "previous library shutdown")?;
         }
-        #[cfg(feature = "sqlite-catalog")]
         if let Some(Managed::Opening(receive)) = &self.managed {
             return wait(receive, deadline, "catalog open")?.map(drop);
         }
 
         self.flush_navigation();
-        #[cfg(feature = "sqlite-catalog")]
         if let Some(Managed::Ready(source, _)) = &self.managed {
             source.revoke();
         }
@@ -195,7 +176,6 @@ impl Browser {
         if let Some(metadata) = metadata {
             result = result.and(wait(&metadata, deadline, "metadata shutdown").and_then(|r| r));
         }
-        #[cfg(feature = "sqlite-catalog")]
         if self.manages_catalog() {
             result = result.and(if Instant::now() < deadline {
                 self.catalog.flush_working()
@@ -207,17 +187,14 @@ impl Browser {
         if let Some(history) = self.history.take() {
             result = result.and(history.shutdown_until(deadline));
         }
-        #[cfg(feature = "sqlite-catalog")]
+        if let Some(index) = self.indexed.take() {
+            result = result.and(index.shutdown(deadline));
+        }
+        if let Some(Managed::Ready(_, drained)) = &self.managed
+            && let Err(mpsc::RecvTimeoutError::Timeout) =
+                drained.recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {
-            if let Some(index) = self.indexed.take() {
-                result = result.and(index.shutdown(deadline));
-            }
-            if let Some(Managed::Ready(_, drained)) = &self.managed
-                && let Err(mpsc::RecvTimeoutError::Timeout) =
-                    drained.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            {
-                result = result.and(Err(io::Error::new(io::ErrorKind::TimedOut, "theme survey")));
-            }
+            result = result.and(Err(io::Error::new(io::ErrorKind::TimedOut, "theme survey")));
         }
         if let Some(read) = self.pending.take() {
             result = result.and(wait(&read, deadline, "library listing").map(drop));
@@ -242,15 +219,14 @@ pub(super) fn wait<T>(
         })
 }
 
-#[cfg(feature = "sqlite-catalog")]
 fn open(paths: Catalog, base: PathBuf) -> io::Result<Option<Catalog>> {
     let root = paths.root();
     let data = paths.data_dir();
     if !root.metadata()?.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
     }
-    // A browser with no usable private directory must never switch to a
-    // second XML writer. Existing journals and binding failures fail closed.
+    // Without private storage the in-memory catalog is for reads only.
+    // Existing journals and binding failures fail closed.
     let Ok(local) = history::LocalDir::new(root, &base, data) else {
         return Ok(None);
     };

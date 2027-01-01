@@ -245,7 +245,7 @@ fn folderlink_matches_only_visible_physical_descendants_with_both_filters() {
 }
 
 #[test]
-fn invalidation_reloads_same_stamp_metadata_across_clones_and_pending_reads() {
+fn invalidation_reloads_same_stamp_metadata_across_clones() {
     let home = tempfile::tempdir().unwrap();
     let catalog = library(home.path(), &["gb/A.gb"]);
     let reader = catalog.clone();
@@ -268,12 +268,8 @@ fn invalidation_reloads_same_stamp_metadata_across_clones_and_pending_reads() {
         .set_modified(stamp)
         .unwrap();
     assert_eq!(read(), "Old");
-    // Simulate a worker finishing an old parse after the browser requests reload.
-    let mut cache = reader.cache.lock().unwrap();
-    let pending = cache.take().unwrap();
+    // Invalidate a warm SQLite snapshot across clones.
     catalog.invalidate();
-    *cache = Some(pending);
-    drop(cache);
     assert_eq!(read(), "New");
 }
 

@@ -237,5 +237,5 @@ impl<Q: Send + 'static, R: Send + 'static> Worker<Q, R> {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;

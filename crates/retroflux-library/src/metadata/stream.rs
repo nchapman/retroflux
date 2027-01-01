@@ -95,14 +95,12 @@ struct Text {
     value: String,
     complete: bool,
     explicit: bool,
-    #[cfg(feature = "sqlite-catalog")]
     shallow: bool,
 }
 
 impl Text {
     fn depth(&self) -> usize {
         // System settings can be one level above ordinary metadata fields.
-        #[cfg(feature = "sqlite-catalog")]
         if self.shallow {
             return 2;
         }
@@ -178,7 +176,6 @@ impl Parser {
         if self.depth > MAX_DEPTH {
             return Err(invalid("gamelist nested too deeply"));
         }
-        #[cfg(feature = "sqlite-catalog")]
         if self.depth == 2 {
             self.text.shallow = matches!(
                 (self.in_list, name),
@@ -223,6 +220,7 @@ impl Parser {
 }
 
 impl Gamelist {
+    #[cfg(test)]
     pub(super) fn parse(input: impl BufRead, system_root: &Path) -> io::Result<Self> {
         Self::from_records(records(input, system_root, |_, _| true))
     }

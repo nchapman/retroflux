@@ -10,10 +10,8 @@ use tempfile::NamedTempFile;
 
 mod batch;
 mod enrichment;
+mod platform;
 mod receipts;
-#[cfg(feature = "sqlite-bench")]
-pub(super) mod sqlite_sweep;
-#[cfg(feature = "sqlite-catalog")]
 pub(super) mod working;
 pub use batch::MetadataNeed;
 pub use enrichment::Enrichment;
@@ -25,7 +23,6 @@ pub(super) enum SavePoint<'a> {
     Inspecting(&'a Path),
     Written(&'a Path),
     Verified(&'a Path),
-    #[cfg(feature = "sqlite-catalog")]
     Prepared,
     Replaced,
 }
@@ -127,100 +124,7 @@ impl Catalog {
     }
 
     fn save(&self, game: &Game, update: Update<'_>) -> io::Result<Option<Committed>> {
-        #[cfg(feature = "sqlite-catalog")]
-        if let Some(store) = &self.working {
-            return store.save(self, game, update);
-        }
-        #[cfg(feature = "metadata-bench")]
-        let start = std::time::Instant::now();
-        let _writer = self.lock_writer()?;
-        #[cfg(feature = "metadata-bench")]
-        crate::acquisition_stats::waited(start.elapsed());
-        let relative = self.check_game(game)?;
-        #[cfg(feature = "sqlite-bench")]
-        if let Some(store) = &self.sweep {
-            let Update::Activity(change) = update else {
-                return Err(io::ErrorKind::Unsupported.into());
-            };
-            return store.activity(game, change).map(Some);
-        }
-        let system = &game.system;
-        let list_dir = Path::new("gamelists").join(&system.id);
-        let (path, existing) = self.list_metadata(&list_dir)?;
-        let (mut edits, image) = match update {
-            Update::Activity(change) => (change.edits(relative)?, None),
-            Update::Enrich(data) => {
-                if !self.eligible(game, relative, &path, existing.as_ref())? {
-                    return Ok(None);
-                }
-                (vec![data.edit(relative)?], data.artwork.as_deref())
-            }
-        };
-        if existing
-            .as_ref()
-            .is_some_and(|m| m.permissions().readonly())
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        self.writable_directory(&list_dir)?;
-        let (temp, changes, _) = self.stage(&path, existing.as_ref(), &system.root, &mut edits)?;
-        let updated = changes.get(relative, false).cloned().unwrap_or_default();
-        let parent = edits.iter().find(|edit| edit.folder).map(|edit| {
-            let metadata = changes
-                .get(edit.path, true)
-                .expect("verified folder timestamp");
-            Folder::with_metadata(
-                system.root.join(edit.path),
-                system.clone(),
-                metadata.clone(),
-            )
-        });
-        let artwork = image
-            .map(|bytes| self.stage_artwork(game, relative, bytes))
-            .transpose()?;
-        #[cfg(test)]
-        (self.on_save)(SavePoint::Verified(temp.path()));
-        if matches!(update, Update::Enrich(_))
-            && media::artwork_probe(&self.data, &system.id)(relative)?
-        {
-            return Ok(None);
-        }
-        self.publish_list(system, temp, &path, existing.as_ref(), artwork)?;
-        Ok(Some(Committed {
-            game: Game::with_metadata(game.path.clone(), system.clone(), updated),
-            parent,
-        }))
-    }
-
-    fn publish_list(
-        &self,
-        system: &System,
-        temp: NamedTempFile,
-        path: &Path,
-        existing: Option<&fs::Metadata>,
-        artwork: Option<(NamedTempFile, PathBuf)>,
-    ) -> io::Result<()> {
-        let mut cache = self.cache.lock().unwrap();
-        let published_image = publish(temp, path, existing, artwork)?;
-        self.invalidate();
-        #[cfg(feature = "metadata-bench")]
-        crate::acquisition_stats::replaced();
-        #[cfg(test)]
-        (self.on_save)(SavePoint::Replaced);
-        // Rename is the commit point. Even a size/mtime match can't prove
-        // that the other records in a cached index came from this file.
-        if cache
-            .as_ref()
-            .is_some_and(|entry| entry.root == system.root)
-        {
-            *cache = None;
-        }
-        drop(cache);
-        if let Some(image) = published_image {
-            sync_directory(image.parent().unwrap());
-        }
-        sync_directory(path.parent().unwrap());
-        Ok(())
+        self.with_store(|store| store.save(self, game, update))
     }
 
     fn stage(
@@ -483,7 +387,7 @@ fn publish(
         None
     };
     let result = if existing.is_some() {
-        temp.persist(path).map(|_| ()).map_err(|e| e.error)
+        platform::persist(temp, path, true)
     } else {
         persist_new(temp, path)
     };
@@ -505,17 +409,5 @@ fn publish(
 
 /// Create a file without replacing one that appeared meanwhile.
 fn persist_new(temp: NamedTempFile, path: &Path) -> io::Result<()> {
-    let Err(failed) = temp.persist_noclobber(path) else {
-        return Ok(());
-    };
-    // Shared storage on some Android versions has neither an exclusive rename
-    // nor hard links: AOSP android14-release, MediaProvider FuseDaemon.cpp.
-    // Checking first leaves the same small race as updating an existing list.
-    if cfg!(target_os = "android")
-        && matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
-    {
-        failed.file.persist(path)?;
-        return Ok(());
-    }
-    Err(failed.error)
+    platform::persist(temp, path, false)
 }

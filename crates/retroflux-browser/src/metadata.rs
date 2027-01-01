@@ -292,7 +292,6 @@ impl Browser {
                 .iter()
                 .filter_map(|change| change.descriptions.as_ref()),
         );
-        #[cfg(feature = "sqlite-catalog")]
         if changes.iter().any(|change| change.descriptions.is_some()) {
             self.refresh_indexed();
         }

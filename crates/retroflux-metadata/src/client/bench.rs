@@ -3,8 +3,10 @@ mod meter;
 
 use super::{Client, agent_config};
 use meter::Meter;
+use retroflux_library::Catalog;
 use std::thread;
 use std::time::Instant;
+use std::{fs, io};
 
 const NAMES: [&str; 10] = [
     "Tetris (World)",
@@ -203,16 +205,17 @@ fn batch_and_parallel_images_match_single_lookups_offline() {
     let paths = identify(&mut client, NAMES.len(), &expected).unwrap();
     assert_eq!(paths.len(), NAMES.len());
     images(&client, &paths, &expected, 3).unwrap();
+    let home = system_job(client.clone()).unwrap();
+    verify_job(home.path(), &expected).unwrap();
     expected[0].image = blake3::hash(&[]);
     assert!(images(&client, &paths, &expected, 1).is_err());
 }
 
 // Run a real system job, including discovery, receipt storage, grouped XML
 // publication and image installation. Never point this at the user's library.
-fn system_job(client: Client, expected: &[Expected]) -> std::io::Result<()> {
+fn system_job(client: Client) -> io::Result<tempfile::TempDir> {
     use crate::{Mode, Scope, Service, Status};
-    use retroflux_library::Catalog;
-    use std::{fs, io, time::Duration};
+    use std::time::Duration;
 
     let home = tempfile::tempdir()?;
     let root = home.path().join("roms");
@@ -221,7 +224,10 @@ fn system_job(client: Client, expected: &[Expected]) -> std::io::Result<()> {
     for stem in NAMES {
         fs::write(system.join(format!("{stem}.gb")), [])?;
     }
-    let catalog = Catalog::new(root.clone(), Default::default());
+    fs::create_dir(home.path().join("ES-DE"))?;
+    let state = home.path().join("working");
+    fs::create_dir(&state)?;
+    let catalog = Catalog::open_working(root.clone(), Default::default(), &state)?;
     let service = Service::with_provider(
         catalog.clone(),
         root,
@@ -256,6 +262,17 @@ fn system_job(client: Client, expected: &[Expected]) -> std::io::Result<()> {
         }
         thread::sleep(Duration::from_millis(1));
     }
+    service.finish_sweep()?;
+    catalog.flush_working()?;
+    drop(catalog);
+    Ok(home)
+}
+
+// Check the portable handoff outside the timer, without the private database.
+fn verify_job(home: &std::path::Path, expected: &[Expected]) -> io::Result<()> {
+    let root = home.join("roms");
+    let system = root.join("gb");
+    let catalog = Catalog::new(root, Default::default());
     let games = catalog.games(&["gb"]).collect::<io::Result<Vec<_>>>()?;
     for (stem, expected) in NAMES.into_iter().zip(expected) {
         let image = catalog
@@ -335,9 +352,10 @@ pub fn run() -> Result<(), String> {
                 .1;
         }
     }
-    meter.time("system job + verification", || {
-        system_job(client, &expected).map_err(|e| e.to_string())
+    let (home, _) = meter.time("SQLite job through close", || {
+        system_job(client).map_err(|e| e.to_string())
     })?;
+    verify_job(home.path(), &expected).map_err(|e| e.to_string())?;
     println!("Warm medians (titles and image hashes verified)");
     let labels = requests
         .iter()

@@ -1,4 +1,4 @@
-//! Opt-in local working copy. One connection serializes short transactions;
+//! SQLite working copy. One connection serializes short transactions;
 //! only imports and publishers take the per-system file gate. An activity
 //! transaction can append a suffix while XML is being written or synced.
 use super::*;
@@ -37,35 +37,21 @@ fn require_one(count: usize) -> Result<()> {
     Ok(())
 }
 
-fn key(path: &Path) -> io::Result<&str> {
-    path.to_str()
-        .ok_or_else(|| invalid("expected UTF-8 catalog path"))
+fn key(path: &Path) -> io::Result<std::borrow::Cow<'_, str>> {
+    projection::path_key(path).ok_or_else(|| invalid("expected UTF-8 catalog path"))
 }
 
-// Only enable on filesystems with stable directory identity and durable
-// directory sync. Remounts that change these IDs require explicit recovery.
-#[cfg(unix)]
-fn identity(path: &Path) -> io::Result<Vec<u8>> {
-    use std::os::unix::fs::MetadataExt;
-    let info = path.symlink_metadata()?;
-    if !info.is_dir() || info.ino() == 0 {
-        return Err(invalid("expected a stable library directory"));
-    }
-    let mut id = info.dev().to_le_bytes().to_vec();
-    id.extend(info.ino().to_le_bytes());
-    id.extend(path.as_os_str().as_encoded_bytes());
-    Ok(id)
-}
+use platform::identity;
 
-#[cfg(not(unix))]
-fn identity(_: &Path) -> io::Result<Vec<u8>> {
-    Err(io::ErrorKind::Unsupported.into())
+struct Session {
+    owner: Arc<ownership::Ownership>,
+    exclusive: bool,
 }
-
-struct Session(Arc<ownership::Ownership>);
 impl Drop for Session {
     fn drop(&mut self) {
-        self.0.working.store(false, Ordering::Release);
+        if self.exclusive {
+            self.owner.working.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -88,7 +74,7 @@ pub(crate) struct Store {
     roots: [Vec<u8>; 3],
     gates: Mutex<HashMap<String, Arc<Gate>>>,
     listing: Mutex<Option<publication::Listing>>,
-    _lock: fs::File,
+    _lock: Option<fs::File>,
     initial_epoch: usize,
     browse_epoch: AtomicUsize,
     indexing: Mutex<()>,
@@ -96,7 +82,7 @@ pub(crate) struct Store {
 }
 
 impl Catalog {
-    /// Experimental, blocking worker API. Supply exclusive, stable, existing
+    /// Blocking worker API. Supply exclusive, stable, existing
     /// directories and a dedicated private state directory. Drop every clone
     /// after a successful flush before handing the library to another writer.
     pub fn open_working(root: PathBuf, options: ListingOptions, state: &Path) -> io::Result<Self> {
@@ -115,12 +101,37 @@ impl Catalog {
             let owner = catalog.ownership()?.clone();
             owner.working.store(true, Ordering::Release);
             owner.generation.fetch_add(1, Ordering::Release);
-            Session(owner)
+            Session {
+                owner,
+                exclusive: true,
+            }
         };
-        catalog.working = Some(Arc::new(
+        catalog.storage = Storage::Persistent(Arc::new(
             Store::open(&catalog, state, session, mode).map_err(as_io)?,
         ));
         Ok(catalog)
+    }
+
+    // Tools without private storage use the same schema and journal in memory.
+    // Serialize synchronous exports with other handles on this physical tree;
+    // after a failed edit, discard the unexported snapshot, never replay it.
+    pub(crate) fn with_store<T>(&self, run: impl FnOnce(&Store) -> io::Result<T>) -> io::Result<T> {
+        let slot = match &self.storage {
+            Storage::Persistent(store) => return run(store),
+            Storage::Memory(slot) => slot,
+        };
+        let _writer = self.lock_writer()?;
+        let mut slot = slot
+            .lock()
+            .map_err(|_| invalid("interrupted library operation"))?;
+        if slot.is_none() {
+            *slot = Some(Store::memory(self.ownership()?.clone()).map_err(as_io)?);
+        }
+        let result = run(slot.as_ref().unwrap());
+        if result.is_err() {
+            *slot = None;
+        }
+        result
     }
 
     /// Durable local changes are not portable until this succeeds. Stop
@@ -138,7 +149,7 @@ impl Catalog {
 
     /// Check whether any system still needs portable publication.
     pub fn publication_pending(&self) -> io::Result<bool> {
-        self.working.as_ref().map_or(Ok(false), |s| s.pending())
+        self.persistent().map_or(Ok(false), |s| s.pending())
     }
 }
 
@@ -195,8 +206,35 @@ impl Store {
         if fresh {
             lock.set_len(1)?;
             lock.sync_all()?;
-            fs::File::open(&state)?.sync_all()?;
+            platform::sync_directory(&state)?;
         }
+        Self::initialize(db, session, state, roots, Some(lock))
+    }
+
+    fn memory(owner: Arc<ownership::Ownership>) -> Result<Self> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
+        let roots = Default::default();
+        migration::open(&mut db, true, &roots)?;
+        Self::initialize(
+            db,
+            Session {
+                owner,
+                exclusive: false,
+            },
+            PathBuf::new(),
+            roots,
+            None,
+        )
+    }
+
+    fn initialize(
+        db: Connection,
+        session: Session,
+        state: PathBuf,
+        roots: [Vec<u8>; 3],
+        lock: Option<fs::File>,
+    ) -> Result<Self> {
         // Only completion keys are ephemeral. A crash leaves the original
         // receipt intact and the ordinary media check finds the synced file.
         db.execute_batch(
@@ -210,19 +248,20 @@ impl Store {
             listing: Mutex::default(),
             _lock: lock,
             indexing: Mutex::default(),
-            browse_epoch: AtomicUsize::new(session.0.generation.load(Ordering::Acquire)),
-            initial_epoch: session.0.generation.load(Ordering::Acquire),
+            browse_epoch: AtomicUsize::new(session.owner.generation.load(Ordering::Acquire)),
+            initial_epoch: session.owner.generation.load(Ordering::Acquire),
             session,
         })
     }
 
     fn check(&self, catalog: &Catalog) -> Result<()> {
-        if self.roots
-            != [
-                identity(&catalog.root.canonicalize()?)?,
-                identity(&catalog.data.canonicalize()?)?,
-                identity(&self.state)?,
-            ]
+        if self.session.exclusive
+            && self.roots
+                != [
+                    identity(&catalog.root.canonicalize()?)?,
+                    identity(&catalog.data.canonicalize()?)?,
+                    identity(&self.state)?,
+                ]
         {
             return Err(invalid("library storage changed; reopen required").into());
         }
@@ -286,8 +325,22 @@ impl Store {
             .entry(system.id.clone())
             .or_default()
             .clone();
-        let epoch = self.session.0.generation.load(Ordering::Acquire);
-        if gate.ready.load(Ordering::Acquire) != epoch {
+        let epoch = self.session.owner.generation.load(Ordering::Acquire);
+        if !catalog.defers_publication() {
+            // Short-lived handles don't own the portable tree between calls.
+            // Check its stamp on reads; a reload must bypass a matching stamp.
+            let ready = gate.ready.load(Ordering::Acquire);
+            self.refresh(
+                catalog,
+                system,
+                if ready != epoch || mode == Refresh::Force {
+                    Refresh::Force
+                } else {
+                    Refresh::Index
+                },
+            )?;
+            gate.ready.store(epoch, Ordering::Release);
+        } else if gate.ready.load(Ordering::Acquire) != epoch {
             let _guard = gate
                 .files
                 .lock()
@@ -346,27 +399,67 @@ impl Store {
         game: &Game,
         update: Update<'_>,
     ) -> io::Result<Option<Committed>> {
-        match update {
-            Update::Activity(change) => self
-                .activity(catalog, game, change)
-                .map(Some)
-                .map_err(as_io),
-            // The one-shot API has no durable remote to retry after a crash.
-            Update::Enrich(data) if data.artwork.is_some() => {
-                Err(io::ErrorKind::Unsupported.into())
+        let (mut committed, image) = match update {
+            Update::Activity(change) => (
+                Some(self.activity(catalog, game, change).map_err(as_io)?),
+                None,
+            ),
+            Update::Enrich(data) => {
+                if catalog.defers_publication() && data.artwork.is_some() {
+                    // The one-shot API has no durable remote to retry after a crash.
+                    return Err(io::ErrorKind::Unsupported.into());
+                }
+                let mut games = self
+                    .fill(catalog, &game.system, [(game, data, None)], None)
+                    .map_err(as_io)?;
+                let Some(game) = games.pop() else {
+                    return Ok(None);
+                };
+                let image = data
+                    .artwork
+                    .as_ref()
+                    .map(|bytes| {
+                        if bytes.is_empty() {
+                            return Err(io::ErrorKind::InvalidInput.into());
+                        }
+                        catalog.stage_artwork(&game, Catalog::game_path(&game)?, bytes)
+                    })
+                    .transpose()?;
+                (Some(Committed { game, parent: None }), image)
             }
-            Update::Enrich(data) => self
-                .fill(catalog, &game.system, [(game, data, None)])
-                .map(|mut games| games.pop().map(|game| Committed { game, parent: None }))
-                .map_err(as_io),
+        };
+        if !catalog.defers_publication() {
+            self.publish_prefix(catalog, &game.system, image)
+                .map_err(as_io)?;
+            // Export may introduce the ES-DE default name for a new record.
+            if let Some(saved) = &mut committed {
+                let db = self.db().map_err(as_io)?;
+                let path = Catalog::game_path(game)?;
+                saved.game.metadata = projection::get(&db, &game.system.id, &key(path)?, false)
+                    .map_err(io::Error::other)?;
+                if let Some(parent) = &mut saved.parent {
+                    parent.metadata =
+                        projection::get(&db, &game.system.id, &key(path.parent().unwrap())?, true)
+                            .map_err(io::Error::other)?;
+                }
+            }
         }
+        Ok(committed)
     }
 
     fn activity(&self, catalog: &Catalog, game: &Game, change: Change) -> Result<Committed> {
         let relative = catalog.check_game(game)?;
         let system = &game.system;
         let edits = change.edits(relative)?;
-        self.ensure(catalog, system)?;
+        self.ensure_for(
+            catalog,
+            system,
+            if catalog.defers_publication() {
+                Refresh::Index
+            } else {
+                Refresh::Force
+            },
+        )?;
         #[cfg(feature = "metadata-bench")]
         let start = std::time::Instant::now();
         let mut db = self.db()?;

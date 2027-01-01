@@ -82,15 +82,20 @@ pub(super) fn benchmark(count: usize) -> io::Result<()> {
         );
     }
     drop(view);
-    drop(catalog);
-    let expected = measure("Direct XML full All Games", || {
-        Catalog::new(root.clone(), Default::default()).all_games_report(SYSTEMS)
+    let full = measure("Working catalog: full All Games", || {
+        catalog.all_games_report(SYSTEMS)
     })?;
+    assert_eq!(full.skipped_systems, 0);
+    assert_eq!(full.games.len(), count * 2);
+    drop(full);
+    drop(catalog);
+    // Independent XML reimport is a correctness check, not a timing baseline.
+    let expected = Catalog::new(root.clone(), Default::default()).all_games_report(SYSTEMS)?;
     assert_eq!(expected.skipped_systems, 0);
     let catalog = open()?;
     let mut view = catalog.all_games_view(SYSTEMS, SCREEN)?;
     verify(&mut view, &expected.games)?;
-    println!("Verified {} cards against direct XML", view.len());
+    println!("Verified {} cards against reimported XML", view.len());
     drop(expected);
     measure("Favorite local commit", || {
         catalog.set_favorite(&selected, true)

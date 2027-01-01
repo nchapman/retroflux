@@ -5,7 +5,18 @@ use super::stream::{Record, invalid};
 use super::*;
 use quick_xml::events::Event;
 use rusqlite::{Connection, OptionalExtension, Row};
+use std::borrow::Cow;
 use std::sync::LazyLock;
+
+// SQLite compares paths byte for byte. Use the journal's slash separator,
+// preserving case and literal backslashes in Unix filenames.
+pub(crate) fn path_key(path: &Path) -> Option<Cow<'_, str>> {
+    let text = path.to_str()?;
+    if cfg!(windows) && text.contains('\\') {
+        return Some(Cow::Owned(text.replace('\\', "/")));
+    }
+    Some(Cow::Borrowed(text))
+}
 
 pub(crate) fn parse(
     input: impl io::BufRead,
@@ -266,11 +277,9 @@ pub(crate) fn replace(db: &Connection, system: &str, list: &Gamelist) -> rusqlit
         "UPDATE entries SET in_xml=1 WHERE system=? AND path=? AND kind=? RETURNING entry_id",
     )?;
     for (path, metadata) in ordered {
-        let path = path
-            .to_str()
-            .ok_or_else(|| rusqlite::Error::InvalidPath(path.clone()))?;
+        let path = path_key(path).ok_or_else(|| rusqlite::Error::InvalidPath(path.clone()))?;
         // No RETURNING spool on the common first-import path.
-        let key = [system, path, kind(metadata.folder)];
+        let key = [system, path.as_ref(), kind(metadata.folder)];
         let id = if insert.execute(key)? == 1 {
             db.last_insert_rowid()
         } else {

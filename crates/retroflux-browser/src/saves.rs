@@ -103,7 +103,7 @@ impl Saves {
         self.failed.load(Ordering::Relaxed)
     }
 
-    #[cfg(all(test, unix, feature = "sqlite-catalog"))]
+    #[cfg(test)]
     fn shutdown(self) -> io::Result<()> {
         self.shutdown_until(Instant::now() + Duration::from_secs(2))
     }
@@ -233,7 +233,7 @@ impl Drop for Saves {
     }
 }
 
-#[cfg(all(test, unix, feature = "sqlite-catalog"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;

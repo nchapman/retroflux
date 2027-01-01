@@ -86,12 +86,12 @@ fn reconcile(db: &Connection, name: &str, paths: &[PathBuf]) -> rusqlite::Result
         // Match the component normalization used by resolve_report. An unknown
         // system may be nominated, but this is not evidence of physical presence.
         let relative: PathBuf = parts.collect();
-        let Some(key) = relative.to_str().filter(|s| !s.is_empty()) else {
+        let Some(key) = projection::path_key(&relative).filter(|s| !s.is_empty()) else {
             continue;
         };
-        if old.remove(&(system.to_owned(), key.to_owned())).is_none() {
+        if old.remove(&(system.to_owned(), key.to_string())).is_none() {
             register.execute([system])?;
-            entry.execute([system, key])?;
+            entry.execute([system, key.as_ref()])?;
             add.execute(params![list, system, key])?;
         }
     }
@@ -102,9 +102,28 @@ fn reconcile(db: &Connection, name: &str, paths: &[PathBuf]) -> rusqlite::Result
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_nominations_use_only_native_separators() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../../../../../schemas/es-de/catalog.sql"))?;
+        let paths = [PathBuf::from("gb/Set/A.gb"), PathBuf::from(r"gb/Set\A.gb")];
+        reconcile(&db, "Weekend", &paths)?;
+        let members = db
+            .prepare(
+                "SELECT path FROM entries JOIN collection_members USING(entry_id) ORDER BY path",
+            )?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        #[cfg(windows)]
+        assert_eq!(members, ["Set/A.gb"]);
+        #[cfg(not(windows))]
+        assert_eq!(members, ["Set/A.gb", r"Set\A.gb"]);
+        Ok(())
+    }
 
     #[test]
     fn failed_derived_write_does_not_hide_a_readable_collection() -> Result<()> {
@@ -121,7 +140,7 @@ mod tests {
             "%ROMPATH%/gb/A.gb\n",
         )?;
         let catalog = Catalog::open_working(root, Default::default(), &state)?;
-        let store = catalog.working.as_ref().unwrap();
+        let store = catalog.persistent().unwrap();
         store.db()?.execute_batch(
             "CREATE TEMP TRIGGER fail_list BEFORE INSERT ON collections
             BEGIN SELECT RAISE(ABORT,'disk full'); END",
@@ -169,7 +188,7 @@ mod tests {
         let list = catalog.discover_collections()?.pop().unwrap();
         let games = catalog.read_collection(&list, &["gb"])?;
         assert_eq!(games.len(), 1);
-        let store = catalog.working.as_ref().unwrap();
+        let store = catalog.persistent().unwrap();
         let count = || {
             store
                 .db()

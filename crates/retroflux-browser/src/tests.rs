@@ -268,12 +268,27 @@ fn failed_favorite_write_keeps_the_existing_listing() {
     let mut browser = start(base);
     wait_for_page(&mut browser);
     enter(&mut browser, 0);
-    std::fs::create_dir_all(base.join("ES-DE/gamelists/gb/gamelist.xml")).unwrap();
+    let path = base.join("ES-DE/gamelists/gb/gamelist.xml");
+    std::fs::create_dir_all(&path).unwrap();
     browser.toggle_favorite();
     wait_for_page(&mut browser);
     assert_eq!(browser.notice(), Some(Notice::FavoritesSave));
     assert_eq!(browser.favorite_selected(), Some(false));
     assert!(matches!(browser.page.selected(), Some(Entry::Game(game)) if game.name == "A"));
+
+    // A failed immediate edit must not survive in the in-memory catalog.
+    std::fs::remove_dir(&path).unwrap();
+    browser.reload();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.favorite_selected(), Some(false));
+    browser.toggle_favorite();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.favorite_selected(), Some(true));
+    assert!(
+        std::fs::read_to_string(path)
+            .unwrap()
+            .contains("<favorite>true</favorite>")
+    );
 }
 
 #[test]
@@ -505,10 +520,13 @@ fn imported_favorites_are_updated_in_place_and_follow_later_external_edits() {
     assert!(browser.select(2));
     browser.toggle_favorite();
     wait_for_page(&mut browser);
-    drop(browser);
+    // An ad-hoc browser publishes before reporting success, not at shutdown.
+    assert!(!browser.catalog.defers_publication());
+    assert!(!browser.catalog.publication_pending().unwrap());
     let saved = std::fs::read_to_string(path).unwrap();
     assert!(!saved.contains("./A.gb"));
     assert!(saved.contains(second) && saved.contains("./C.gb"));
+    browser.shutdown().unwrap();
     gamelist(base, first);
     let mut browser = es_de(base);
     wait_for_page(&mut browser);
@@ -529,12 +547,13 @@ fn imported_favorites_are_readable_with_unavailable_local_storage() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
     games(base, "gb", &["A.gb"]);
-    gamelist(
+    let path = gamelist(
         base,
         "<game><path>./A.gb</path><favorite>true</favorite></game>",
     );
+    let original = std::fs::read(&path).unwrap();
     let data = base.join("custom-data");
-    let mut browser = Browser::new(
+    let mut browser = Browser::managed(
         base.join("roms"),
         data.clone(),
         EXTENSIONS,
@@ -547,11 +566,12 @@ fn imported_favorites_are_readable_with_unavailable_local_storage() {
     enter(&mut browser, 2);
     assert_eq!(browser.location(), &Location::Favorites);
     assert_eq!(browser.favorite_selected(), Some(true));
+    assert_eq!(browser.notice(), Some(Notice::ReadOnly));
     browser.toggle_favorite();
-    wait_for_page(&mut browser);
-    assert_eq!(browser.location(), &Location::Root);
-    assert!(!browser.loading());
-    drop(browser);
+    assert_eq!(browser.favorite_selected(), Some(true));
+    assert_eq!(browser.notice(), Some(Notice::FavoritesSave));
+    browser.shutdown().unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), original);
     assert!(!data.join(".retroflux").exists());
 }
 

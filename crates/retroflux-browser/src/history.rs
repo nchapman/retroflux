@@ -89,12 +89,48 @@ pub(super) fn location_key(location: &Location) -> Hash {
 pub(super) fn game_key(path: &Path) -> Hash {
     let mut hash = blake3::Hasher::new();
     hash.update(b"game\0");
-    hash.update(path.as_os_str().as_encoded_bytes());
+    // Keep the exact legacy bytes, including roots and verbatim prefixes.
+    // SQLite alone introduces slash separators in native Windows paths.
+    let bytes = path.as_os_str().as_encoded_bytes();
+    #[cfg(windows)]
+    if bytes.contains(&b'/') {
+        let mut native = bytes.to_vec();
+        for byte in &mut native {
+            if *byte == b'/' {
+                *byte = b'\\';
+            }
+        }
+        return hash.update(&native).finalize();
+    }
+    hash.update(bytes);
     hash.finalize()
 }
 
+#[test]
+fn absolute_fallback_keeps_the_original_cursor() {
+    let root = std::env::current_dir().unwrap();
+    let game = root.join("other").join("A.gb");
+    let library = root.join("ROMs");
+    let fallback = game.strip_prefix(library).unwrap_or(&game);
+    let mut old = blake3::Hasher::new();
+    old.update(b"game\0");
+    old.update(game.as_os_str().as_encoded_bytes());
+    assert_eq!(game_key(fallback), old.finalize());
+}
+
+#[test]
+fn indexed_paths_match_existing_native_game_cursors() {
+    let native = Path::new("gb").join("Shelf").join("Game.gb");
+    let mut old = blake3::Hasher::new();
+    old.update(b"game\0");
+    old.update(native.as_os_str().as_encoded_bytes());
+    assert_eq!(
+        game_key(&Path::new("gb").join("Shelf/Game.gb")),
+        old.finalize()
+    );
+}
+
 impl History {
-    #[cfg(feature = "sqlite-catalog")]
     pub(super) fn take_game_cursor(&mut self) -> Option<Hash> {
         let key = self.restore.is_empty().then_some(self.cursor).flatten();
         self.cancel();
@@ -359,7 +395,6 @@ impl LocalDir {
         Ok(Self { dir, id })
     }
 
-    #[cfg(feature = "sqlite-catalog")]
     pub(super) fn catalog_dir(&self, root: &Path, data: &Path) -> io::Result<Option<PathBuf>> {
         let root = root.canonicalize()?;
         if root.starts_with(&self.dir) {

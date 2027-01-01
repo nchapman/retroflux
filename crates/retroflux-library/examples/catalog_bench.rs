@@ -1,4 +1,4 @@
-//! `cargo run --offline --locked --release -p retroflux-library --features sqlite-catalog --example catalog_bench -- [games-per-system]`
+//! `cargo run --offline --locked --release -p retroflux-library --example catalog_bench -- [games-per-system]`
 //! Single-run wall times, warm OS cache. Fixture generation, external changes
 //! and independent XML verification are outside the timed phases.
 use std::io::{self, BufWriter, Write};
@@ -13,8 +13,7 @@ mod viewport;
 
 const SYSTEMS: &[&str] = &["gb", "gba"];
 const GAMELIST: &str = "ES-DE/gamelists/gb/gamelist.xml";
-const USAGE: &str =
-    "catalog_bench [games-per-system: 1..=50000, default 1000] [xml|working|viewport]";
+const USAGE: &str = "catalog_bench [games-per-system: 1..=50000, default 1000] [viewport]";
 
 fn generate(home: &Path, count: usize) -> io::Result<()> {
     let gb = home.join("ROMs/gb");
@@ -125,27 +124,14 @@ fn check_endpoints(catalog: &Catalog) -> io::Result<()> {
     Ok(())
 }
 
-fn benchmark(count: usize, working: bool) -> io::Result<()> {
+fn benchmark(count: usize) -> io::Result<()> {
     let home = tempfile::tempdir()?;
     let home = home.path();
     generate(home, count)?;
     let state = tempfile::tempdir_in(home)?;
     let root = home.join("ROMs");
-    let open = || {
-        if working {
-            Catalog::open_working(root.clone(), Default::default(), state.path())
-        } else {
-            Ok(Catalog::new(root.clone(), Default::default()))
-        }
-    };
-    println!(
-        "\n{}",
-        if working {
-            "SQLite working catalog"
-        } else {
-            "XML (edits include publication)"
-        }
-    );
+    let open = || Catalog::open_working(root.clone(), Default::default(), state.path());
+    println!("SQLite working catalog");
     let open_and_list = |systems: &[&str]| {
         let start = Instant::now();
         let catalog = open()?;
@@ -190,14 +176,12 @@ fn benchmark(count: usize, working: bool) -> io::Result<()> {
     })?;
     drop(games);
     measure("Flush + close", || {
-        if working {
-            catalog.flush_working()?;
-        }
+        catalog.flush_working()?;
         drop(catalog);
         Ok(())
     })?;
 
-    // No working catalog may participate in verifying the portable handoff.
+    // Reimport the portable XML without access to the persistent state.
     check_endpoints(&Catalog::new(root.clone(), Default::default()))?;
     let (catalog, games) = measure("Warm reopen + listing", || open_and_list(SYSTEMS))?;
     assert_eq!(games.len(), count * 2);
@@ -265,26 +249,17 @@ fn main() -> io::Result<()> {
         }
         Some(value) => value.parse().unwrap_or(0),
     };
-    let backend = args.next();
-    if !(1..=50_000).contains(&count)
-        || args.next().is_some()
-        || !matches!(
-            backend.as_deref(),
-            None | Some("xml" | "working" | "viewport")
-        )
-    {
+    let mode = args.next();
+    if !(1..=50_000).contains(&count) || args.next().is_some() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
     }
+    let run = match mode.as_deref() {
+        None => benchmark,
+        Some("viewport") => viewport::benchmark,
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
+    };
     println!("2 systems x {count} visible games; single-run wall times, warm OS cache");
-    match backend.as_deref() {
-        Some("xml") => benchmark(count, false),
-        Some("working") => benchmark(count, true),
-        Some("viewport") => viewport::benchmark(count),
-        _ => {
-            benchmark(count, false)?;
-            benchmark(count, true)
-        }
-    }
+    run(count)
 }
 
 #[cfg(test)]
@@ -293,7 +268,6 @@ mod tests {
 
     #[test]
     fn mixed_inventory_and_portable_handoff() -> io::Result<()> {
-        benchmark(5, false)?;
-        benchmark(5, true)
+        benchmark(5)
     }
 }

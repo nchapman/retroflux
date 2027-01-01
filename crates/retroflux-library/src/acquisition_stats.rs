@@ -2,7 +2,6 @@
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
-#[cfg(feature = "sqlite-catalog")]
 mod wal {
     use super::*;
     use rusqlite::{Connection, hooks::Wal};
@@ -39,9 +38,7 @@ mod wal {
     }
 }
 
-#[cfg(feature = "sqlite-catalog")]
 pub(crate) use wal::trace_wal;
-#[cfg(feature = "sqlite-catalog")]
 pub use wal::wal_writes;
 
 static SCANS: AtomicU64 = AtomicU64::new(0);

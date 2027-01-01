@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use virtual_list::Worker;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
 
 const HALO: usize = 16;
@@ -277,10 +277,12 @@ impl Browser {
             Some(Target::Open(_)) => state.submit(Target::Open(state.last.clone())),
             _ => (),
         }
-        self.prefetch(&[]);
+        self.request_rows(&[]);
     }
 
-    pub(super) fn prefetch(&mut self, visible: &[usize]) {
+    /// Request visible logical rows, including wrapped carousel tiles. Safe
+    /// to repeat every frame. Fully resident pages need no extra work.
+    pub fn request_rows(&mut self, visible: &[usize]) {
         let Listing::Window(window) = &self.page.listing else {
             return;
         };
@@ -311,7 +313,8 @@ impl Browser {
         state.submit(Target::Fill(indices));
     }
 
-    pub(super) fn seek_group(&mut self, forward: bool) -> bool {
+    /// Request an asynchronous title jump on a windowed page.
+    pub fn window_group(&mut self, forward: bool) -> bool {
         let Listing::Window(window) = &self.page.listing else {
             return false;
         };

@@ -170,7 +170,6 @@ fn shutdown_reports_coordinator_failure_and_releases_the_lease() {
     let _lease = f.catalog.metadata_lease().unwrap();
 }
 
-#[cfg(all(unix, feature = "sqlite-catalog"))]
 #[test]
 fn shutdown_publishes_pending_edits_and_allows_immediate_reopen() {
     let mut f = Fixture::new(&["gb/A.gb"]);
@@ -191,7 +190,6 @@ fn shutdown_publishes_pending_edits_and_allows_immediate_reopen() {
     assert!(f.games()[0].is_favorite());
 }
 
-#[cfg(feature = "sqlite-catalog")]
 #[test]
 fn working_download_publishes_descriptions_before_installing_images() {
     let mut f = Fixture::new(&["gb/A.gb", "gb/sub/B.gb"]);

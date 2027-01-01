@@ -78,7 +78,6 @@ enum Stamp {
     #[cfg(unix)]
     File(u64, u64, u64, i64, i64, i64, i64),
     Content(blake3::Hash),
-    #[cfg(feature = "sqlite-catalog")]
     Session,
 }
 
@@ -217,7 +216,6 @@ impl crate::Catalog {
 impl Eligibility {
     // The working catalog owns XML exclusively. Its file gate protects this
     // scan; import and publication explicitly discard the previous decisions.
-    #[cfg(feature = "sqlite-catalog")]
     pub(crate) fn working(
         catalog: &crate::Catalog,
         root: &Path,

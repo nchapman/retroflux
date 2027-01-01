@@ -83,14 +83,36 @@ impl Receipt {
         let mut record = Vec::with_capacity(blake3::OUT_LEN + remote.len());
         record.extend_from_slice(self.checksum(fields, remote.as_bytes()).as_bytes());
         record.extend_from_slice(remote.as_bytes());
-        file.write_all(&record)?;
-        // Authenticate once, when the receipt is actually used.
-        file.sync_all()
+        let result = file.write_all(&record).and_then(|()| file.sync_all());
+        drop(file);
+        if result.is_err() {
+            let _ = self.clear();
+        }
+        result
     }
 }
 
 pub(super) fn valid(remote: &str) -> bool {
     !remote.is_empty() && remote.len() <= MAX_REMOTE && !remote.contains(char::is_control)
+}
+
+#[test]
+fn incomplete_receipt_batches_remove_only_their_own_files() -> io::Result<()> {
+    let state = tempfile::tempdir()?;
+    let state = state.path();
+    let a = Receipt::new(state, Path::new("a"));
+    let b = Receipt::new(state, Path::new("b"));
+    let fields = blake3::hash(b"title");
+    fs::create_dir(state.join(DIRECTORY))?;
+    b.save(fields, "prior")?;
+    let pending = [(a, fields, "first"), (b, fields, "second")];
+    assert!(save_all(state, &pending).is_err());
+    assert!(!pending[0].0.exists()?);
+    assert_eq!(
+        pending[1].0.recover(Some(fields))?.as_deref(),
+        Some("prior")
+    );
+    Ok(())
 }
 
 /// Validate private storage and report whether receipts can exist.
@@ -126,11 +148,20 @@ pub(super) fn save_all(state: &Path, pending: &[(Receipt, blake3::Hash, &str)]) 
     if total > MAX_RECEIPTS {
         return Err(io::Error::other("too many pending artwork downloads"));
     }
-    for (receipt, fields, remote) in pending {
-        receipt.save(*fields, remote)?;
+    // The caller discards its private SQLite snapshot on failure. Roll
+    // back only the receipts we created, never an existing or competing one.
+    let mut written = 0;
+    let result = (|| {
+        for (receipt, fields, remote) in pending {
+            receipt.save(*fields, remote)?;
+            written += 1;
+        }
+        platform::sync_directory(&dir)
+    })();
+    if result.is_err() {
+        for (receipt, _, _) in &pending[..written] {
+            let _ = receipt.clear();
+        }
     }
-    // Unlike post-commit directory sync, failure here must abort the XML.
-    #[cfg(unix)]
-    fs::File::open(dir)?.sync_all()?;
-    Ok(())
+    result
 }

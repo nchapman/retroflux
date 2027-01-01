@@ -4,14 +4,14 @@
 as the portable library. No conversion wizard, second collection format,
 private favorites list or periodic full XML export. Someone can add ROMs,
 use an external scraper between sessions and return to ES-DE after a successful
-flush. As with [today's writer](library.md#saving-library-changes), close
-Retroflux before editing the library elsewhere.
+flush. [Close Retroflux](library.md#saving-library-changes) before editing
+the library elsewhere.
 
-The Unix player defaults to a private **working catalog**. It
-uses the [v2 relations](../schemas/es-de/catalog.sql) for inventory,
-gamelist projection and pending writes. Version 3 adds a persistent
-[All Games index](../schemas/es-de/browse.sql) and a browser worker. It is separate from the earlier flat
-[storage sweep](library.md#contracts-and-verification).
+SQLite is bundled in every build. **ES-DE gamelists are for interchange,
+not a catalog backend.** The Windows and Unix player defaults to a private,
+persistent working catalog. It uses the [v2 relations](../schemas/es-de/catalog.sql)
+for inventory, gamelist projection and pending writes. Version 3 adds a
+persistent [All Games index](../schemas/es-de/browse.sql) and a browser worker.
 
 See the [database design](catalog-schema.md) for how v2 separates activity,
 metadata, relationships and publication. [Opening a v1 database](catalog-schema.md#upgrade-a-working-database)
@@ -57,15 +57,19 @@ storage is a Retroflux choice, not a libretro requirement.
 Run `mise run library:catalog -- 1000` for two synthetic systems, one without
 XML, one partially curated. It verifies edits with an independent XML reader
 after closing the database, then reopens, changes one system externally and
-reattaches a missing game. `mise run library:check` includes the feature tests.
+reattaches a missing game. `mise run library:check` includes the catalog tests.
 
-With the `sqlite-catalog` feature, call `Catalog::open_working` on a worker
-with existing, disjoint ROM, ES-DE and dedicated private state directories.
-Use **clones of that catalog** for browsing, activity and metadata. The ordinary
-constructor still selects XML. The working backend currently requires Unix,
-stable device/inode identities and durable directory sync. It uses bundled
-SQLite with WAL and EXTRA synchronization. A private lock guards the database;
-it cannot exclude other applications editing the portable files.
+For short-lived tools, `Catalog::new` opens SQLite lazily in memory with the
+same schema and edit journal. Edits export synchronously before returning
+success. A failed operation discards the in-memory snapshot rather than
+replaying unexported edits later. The batch metadata API saves pending image
+receipts in private sidecar files so they can survive a restart.
+
+For a persistent session, call `Catalog::open_working` on a worker with
+existing, disjoint ROM, ES-DE and dedicated private state directories.
+Use **clones of that catalog** for browsing, activity and metadata. SQLite
+uses WAL and `synchronous=EXTRA`. A private lock guards the database; it
+cannot exclude other applications editing the portable files.
 
 - A successful edit means a **local** commit. `publication_pending()` reports
   outstanding XML. `checkpoint()` exports a prefix; concurrent activity may
@@ -74,7 +78,7 @@ it cannot exclude other applications editing the portable files.
   Keep the state on any error. An ambiguous prepared file needs manual
   reconciliation; there is no automatic discard or force-overwrite.
 - Use the batch metadata API for artwork. The one-shot `enrich` API accepts
-  text only in this backend. The coordinator checkpoints on startup and
+  text only with deferred publication. The coordinator checkpoints on startup and
   orderly exit. It groups background fills until idle, suspension, 64 saved
   games or a one-second deadline, checked between operations even if a
   provider stalls. A foreground fill triggers publication without waiting
@@ -89,12 +93,14 @@ it cannot exclude other applications editing the portable files.
   unpolled edits and flushes with a two-second handoff budget. A timeout
   is a failure, not permission to move the card. A lock, recovery or binding
   error stops opening; don't delete the database to clear it. Remounts
-  changing device or inode numbers can require manual recovery. Power-loss
+  that change directory identities can require manual recovery. Power-loss
   and cross-remount durability have not been verified on every device.
 
 ### Browse the index in either menu
 
-The shared `Menu::catalog` path uses `Browser::managed` by default on Unix.
+The shared `Menu::catalog` path uses `Browser::managed` by default on
+Windows and Unix. If private storage is unavailable, the managed session can
+browse with a read-only in-memory catalog, not a second writer.
 All Games reconciles on its first visit or theme survey, not on every
 scroll or at startup. If a complete index can't be built, the worker can
 still assemble a partial report from readable systems. Searches, alternate
@@ -135,7 +141,7 @@ Run a synthetic 2,000-game input-to-settled-layout probe (includes worker
 delivery and local history, excludes index construction and rasterization):
 
 ```sh
-cargo run --locked --release -p retroflux-frontend --no-default-features --features sqlite-catalog --example theme_bench -- --indexed --clean
+cargo run --locked --release -p retroflux-frontend --no-default-features --example theme_bench -- --indexed --clean
 ```
 
 Replace `--indexed` with `--managed` to include startup and the first
@@ -305,8 +311,8 @@ window.
 
 ### Use the virtual All Games worker
 
-Enable `sqlite-catalog` in `retroflux-browser`. For card-only consumers that
-don't need browser navigation, use the same worker directly:
+For card-only consumers that don't need browser navigation, use the same
+worker directly with a persistent catalog:
 
 1. **Maintain separately.** Call `catalog.index_all_games(extensions)` on a
    maintenance worker for the initial build, a changed filter or a full
@@ -352,13 +358,16 @@ as its journal entry. There's one active extension policy.
 Run `mise run library:catalog -- 10000 viewport` (games per system, two
 systems). The [benchmark](../crates/retroflux-library/examples/catalog_bench/viewport.rs)
 now exercises the public API instead of creating its own dense order table.
-It closes and reopens the catalog, restores by identity, compares every card
-against XML, changes a favorite and inserts a ROM at the front.
+It closes and reopens the catalog, restores by identity and times a full
+All Games listing from the working catalog. It checks every card against a
+fresh in-memory import outside the timer, changes a favorite and inserts a
+ROM at the front.
 
-Single release runs with warm OS cache, milliseconds. First view includes
+Historical release runs with warm OS cache, milliseconds. First view includes
 opening the separate read-only connection, loading sparse anchors and reading
 16 rows plus overscan **after** working catalog open. Jump p95 is from 100
-alternating distant requests. XML is the full All Games read and sort.
+alternating distant requests. The XML column used the former direct
+reader for a full All Games read and sort.
 These numbers exclude thread delivery, rendering, artwork and player startup.
 
 | Machine / games | Catalog reopen | First view | 256 one-row moves, total | Jump to end | Jump p95 | XML full list |
@@ -411,8 +420,8 @@ The benchmark times **complete sorted pages** from before open, not a first
 row or a rendered frame. GB contains a visible Shelf subfolder. Full listing
 includes the other system and drains deferred writes. Warm means reopening
 after a successful flush. Changed means reopening after editing GB XML and
-adding a ROM. Use `mise run library:catalog -- 10000 working` or replace
-`working` with `xml` for separate processes.
+adding a ROM. Run `mise run library:catalog -- 10000`. The XML comparisons below
+are historical; the benchmark now measures only the persistent SQLite catalog.
 
 Historical **v1** release runs, warm OS cache, milliseconds. The Brick used its stock
 synchronous FAT microSD for everything. Before is the working catalog at
@@ -451,7 +460,7 @@ this work. Keep import and maintenance off the interactive path.
 
 ### Why warm browsing still costs more
 
-Both paths enumerate physical folders and sort the results. The working
+Both paths in the comparison enumerated physical folders and sorted the results. The working
 catalog also builds an ordered map of physical paths and compares it with
 stored presence. That presence is currently used for inventory maintenance,
 not to answer the next browse. SQLite uses the `(system, path, kind)` key,
@@ -478,31 +487,25 @@ fill check now seeks by entry ID using the partial `pending_fill` index.
 
 ## Sustained acquisition
 
-The measurements below are the v1 baseline. The commands exercise the
-current implementation.
-
-```sh
-mise run metadata:catalog -- empty 1000 working
-mise run metadata:catalog -- empty 1000 xml
-```
-
+Run `mise run metadata:catalog -- empty 1000` for the current SQLite path.
 Use `curated` instead of `empty` to measure a pass with no missing data.
 On a device, use the [same disposable setup](library.md#contracts-and-verification)
-with the release `metadata_sweep` built with `metadata-bench,sqlite-catalog`
-and arguments `--full empty 1000 working` or `--full empty 1000 xml`.
+with the release `metadata_sweep` built with `metadata-bench` and arguments
+`--full empty 1000`.
 
 The clock starts before opening the working database. It includes discovery,
 the local provider, selection after one quarter of discovery, a favorite and a
 play, 1,000 new descriptions and 1,000 synthetic WebPs (43,170 bytes each),
 worker drain, XML publication and database close. Fixture setup, checking
-every image byte and rereading the portable library without SQLite are outside
-the timer. WAL frames count appended pages, not distinct pages or physical
-writes. The benchmark hook preserves SQLite's passive auto-checkpoint
+every image byte and reimporting the published gamelists into a fresh
+in-memory catalog are outside the timer. WAL frames count appended pages,
+not distinct pages or physical writes. The benchmark hook preserves SQLite's passive auto-checkpoint
 threshold on the fresh, single-connection database. XML bytes count staged
 output, not filesystem traffic. No network or rendering.
 
-Single release runs on an empty system, including the final drain. “Before”
-is the original working catalog with the same benchmark instrumentation.
+**Historical v1 baseline.** These release runs on an empty system included
+the final drain. “Before” is the original working catalog with the same
+instrumentation. The direct XML writer is no longer available.
 The Brick used its stock synchronous FAT microSD for everything, including
 private state. MB are decimal.
 
@@ -510,10 +513,10 @@ private state. MB are decimal.
 | --- | --- | ---: | ---: | ---: | ---: |
 | Brick | Direct XML | 85.89 s | — | 66 / 32.15 | 290 / 500 ms |
 | Brick | Working before | 80.87 s | 1,197 / 5,257 | 64 / 31.66 | 209 / 491 ms |
-| Brick | Working now | 67.13 s | 132 / 1,813 | 31 / 16.04 | 215 / 540 ms |
+| Brick | Working after | 67.13 s | 132 / 1,813 | 31 / 16.04 | 215 / 540 ms |
 | Desktop | Direct XML | 21.35 s | — | 66 / 32.13 | 65 / 105 ms |
 | Desktop | Working before | 10.93 s | 1,197 / 5,330 | 64 / 31.66 | 30 / 72 ms |
-| Desktop | Working now | 10.26 s | 102 / 1,823 | 16 / 8.27 | 2 / 33 ms |
+| Desktop | Working after | 10.26 s | 102 / 1,823 | 16 / 8.27 | 2 / 33 ms |
 
 Grouping publication and receipt cleanup cut commits. Inserting inventory
 in path order also kept adjacent fills on fewer pages: without that change,
@@ -581,8 +584,11 @@ Clean, themed views, activity saves and the [metadata service](metadata-service.
 use the same catalog, not host-specific mirrors. Hosts supply trusted roots and
 lifecycle signals. No SQL, parsing, scanning or file replacement on the UI thread.
 
-Use a private database per physical library. Bind it to the ROM and ES-DE roots
-and verify the volume before resuming writes. A reused mount point is not proof
+Use a private database per physical library. Verify the ROM, ES-DE and private
+state directories before resuming writes. The platform adapter
+binds each path to its device and inode on Unix. On Windows it combines the
+canonical path with the volume serial number and file index from a directory
+handle, rejecting reparse points and zero file indexes. A reused mount point is not proof
 of identity. Don't silently start a new database over pending edits, discard an
 unreadable journal or move unflushed work to a different card. Make pending,
 failed and **portable** (flushed) states distinguishable to callers. Never treat
@@ -748,8 +754,8 @@ own threads.
    Commit foreground activity promptly. Batch ready acquisition work without
    waiting for a full batch. Notify readers after commit. No transaction spans
    HTTP, file staging or a UI wait. Enable foreign keys and `synchronous=EXTRA`
-   on each connection; test both WAL and rollback journaling on supported
-   local storage. Don't silently fall back to weaker durability.
+   on the persistent writer; verify WAL on supported local storage. Don't
+   silently fall back to weaker durability.
 3. **Coalesce per system.** On idle, a bounded dirty age, job checkpoints,
    explicit flush and orderly handoff, snapshot an immutable prefix through
    revision *N*. Work from the accepted file plus those operations, not the
@@ -763,13 +769,16 @@ own threads.
    the same-directory temporary replacement. Durably record *N* and the
    expected output hash before rename. Use `xml_hash` and `prepared_hash`
    for recovery only. Check our own session and generation, then replace atomically
-   and sync the directory, including newly created parent
-   links. Only after successful durability barriers, acknowledge in one SQL
+   and sync the directory on Unix, including newly created parent links.
+   Windows has no unprivileged directory sync. Validate directory handles
+   and use file sync plus `MoveFileExW` with `MOVEFILE_WRITE_THROUGH`;
+   request `MOVEFILE_REPLACE_EXISTING` only for replacements. Only after
+   successful durability barriers, acknowledge in one SQL
    transaction: install the verified output projection, stamps and membership,
    replay the remaining suffix onto it, retire the prefix and clear preparation.
    For a verified no-op retire directly against the unchanged base. A directory
    sync failure after rename means **visible, durability unconfirmed**. Keep the
-   receipt, unlike today's log-only directory sync. On SQL acknowledgement error,
+   prepared receipt. On SQL acknowledgement error,
    reread durable state before retrying. Never repeat an increment on error.
 
 ### Recovery and between-session changes
@@ -846,8 +855,8 @@ image write.
   during publication. Assert no lost or doubled activity. Exercise both menus,
   local-only use, shutdown and reopen. Verify that ordinary resume doesn't
   rescan unchanged storage and that old workers cannot write after a root switch.
-- On desktop and the stock Brick SD card, compare the complete path to the
-  buffered XML writer. Include cold and warm discovery, first usable page, single
+- On desktop and the stock Brick SD card, measure the complete path through
+  portable publication. Include cold and warm discovery, first usable page, single
   system refresh, foreground save tail latency during bulk work, search, realistic
   artwork, peak memory and disk use, bytes read/written, transactions, checkpoints
   and **time to portable flush and close**, not just time to local commit.

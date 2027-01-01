@@ -72,7 +72,7 @@ on workers. Both menus request [ordered windows](library-catalog.md#target-virtu
 from the same catalog, not directory walks or whole collections. Store each
 fact once and measure the cost of any derived index on handhelds. Keep XML
 names, defaults and preservation rules in the adapter, not in the application
-model. The Unix player uses these windows for default-order All Games.
+model. The player uses these windows for default-order All Games on Windows and Unix.
 
 ## Our emulators and yours
 

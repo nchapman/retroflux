@@ -172,8 +172,12 @@ fn benchmark(config: Config) -> io::Result<()> {
         let bytes = generate(home.path(), system, &config)?;
         println!("{system}: {bytes} XML bytes");
     }
-    let catalog = Catalog::new(home.path().join("ROMs"), Default::default());
-    let systems = measure("Root (no XML)", 10, || catalog.read_root(extensions))?;
+    let root = home.path().join("ROMs");
+    let state = tempfile::tempdir_in(home.path())?;
+    let catalog = measure("Open SQLite working catalog", 1, || {
+        Catalog::open_working(root.clone(), Default::default(), state.path())
+    })?;
+    let systems = measure("Root listing", 10, || catalog.read_root(extensions))?;
     assert_eq!(systems.len(), config.systems);
     let folder = |index: usize| {
         let Entry::Folder(folder) = &systems[index] else {
@@ -184,10 +188,10 @@ fn benchmark(config: Config) -> io::Result<()> {
     let first = || catalog.read_folder(folder(0), extensions);
     println!("First system: {}", folder(0).system.id);
     assert_eq!(
-        measure("Open + parse + sort", 1, first)?.len(),
+        measure("First listing + import", 1, first)?.len(),
         config.games
     );
-    let entries = measure("Reopen (cached XML)", 5, first)?;
+    let entries = measure("Repeat folder listing", 5, first)?;
     assert_eq!(entries.len(), config.games);
     let matches = measure("Filter visible listing", 100, || {
         Ok(entries
@@ -258,6 +262,13 @@ fn benchmark(config: Config) -> io::Result<()> {
     let recent = measure("Recent (all systems)", 1, || {
         catalog.recent_report(extensions, 50)
     })?;
+    assert_eq!(recent.games.first(), Some(&played));
+    let start = Instant::now();
+    catalog.flush_working()?;
+    drop(catalog);
+    println!("Publish XML + close: {:.3?}", start.elapsed());
+    let portable = Catalog::new(root, Default::default());
+    let recent = portable.recent_report(extensions, 1)?;
     assert_eq!(recent.games.first(), Some(&played));
     Ok(())
 }

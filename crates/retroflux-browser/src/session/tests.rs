@@ -1,5 +1,4 @@
 use super::*;
-#[cfg(all(feature = "sqlite-catalog", unix))]
 use std::fs;
 
 fn browser(base: &Path) -> Browser {
@@ -18,7 +17,6 @@ fn shutdown_reports_a_stalled_listing_instead_of_hanging() {
     assert_eq!(result.unwrap().unwrap_err().kind(), io::ErrorKind::TimedOut);
 }
 
-#[cfg(all(feature = "sqlite-catalog", unix))]
 fn managed(base: &Path, storage: &Path) -> Browser {
     let root = base.join("roms");
     fs::create_dir_all(root.join("gb")).unwrap();
@@ -28,7 +26,6 @@ fn managed(base: &Path, storage: &Path) -> Browser {
     browser
 }
 
-#[cfg(all(feature = "sqlite-catalog", unix))]
 fn settle(browser: &mut Browser) {
     let start = std::time::Instant::now();
     while browser.loading() {
@@ -38,7 +35,6 @@ fn settle(browser: &mut Browser) {
     }
 }
 
-#[cfg(all(feature = "sqlite-catalog", unix))]
 #[test]
 fn unsafe_private_directory_never_enables_a_second_writer() {
     let home = tempfile::tempdir().unwrap();
@@ -55,7 +51,6 @@ fn unsafe_private_directory_never_enables_a_second_writer() {
     assert!(!home.path().join("roms/.retroflux").exists());
 }
 
-#[cfg(all(feature = "sqlite-catalog", unix))]
 #[test]
 fn competing_open_fails_closed_and_retries_after_handoff() {
     let home = tempfile::tempdir().unwrap();
@@ -70,7 +65,6 @@ fn competing_open_fails_closed_and_retries_after_handoff() {
     next.shutdown().unwrap();
 }
 
-#[cfg(all(feature = "sqlite-catalog", unix))]
 #[test]
 fn a_stalled_reply_cannot_strand_the_owner_after_the_worker_released_its_catalog() {
     let home = tempfile::tempdir().unwrap();

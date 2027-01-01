@@ -46,7 +46,7 @@ where Retroflux looks; it doesn't move your files.
 ## Library layout
 
 Only `ROMs/` is required. The names inside it are system IDs. Retroflux
-uses the ES-DE layout directly, without an import or a separate switch.
+imports ES-DE gamelists automatically. No conversion or setup step is needed.
 For example, under the root:
 
 ```text
@@ -256,13 +256,14 @@ doesn't parse every system to count them.
 
 ## Saving library changes
 
-On Unix (including Android and the handhelds), the launcher saves edits to
-a private SQLite database in `.retroflux/catalog-…` under the preferences
+On Windows and Unix (including Android and the handhelds), the launcher
+saves edits to a private SQLite database in `.retroflux/catalog-…` under the preferences
 directory. **Quit normally before moving the card or opening ES-DE.** Keep
 that directory if publication fails: it can contain changes not yet in XML.
 The next open checks the library binding and attempts recovery. If private
-storage can't be created, browsing stays available without edits or automatic
-downloads. Windows and builds without `sqlite-catalog` use direct XML.
+storage can't be created, the launcher can still browse with an in-memory
+catalog, but disables edits and automatic downloads. An existing catalog
+that fails recovery or no longer matches the library blocks opening.
 
 The launcher queues updates to `ES-DE/gamelists/<system>/gamelist.xml`,
 including changes made from virtual pages. On a fresh library, only games
@@ -282,8 +283,8 @@ ambiguous edits, including two registered system directories like `gb/` and
 - **Replace once.** Retroflux verifies and syncs a temporary file in the
   same directory before replacing the original. It checks both the edited
   fields and a checksum of all bytes read back, including unrelated games.
-  The checksum is not stored in the library. The rename publishes the change.
-  A failed directory sync isn't a reason to repeat a play.
+  The rename publishes the change. If durability is uncertain, keep the
+  private database for recovery rather than repeating a play.
 - **Refresh from the commit.** The browser updates the game and its affected
   parent folder in retained pages. It waits for pending favorite toggles to
   settle before removing a row. Failed writes leave the last committed data
@@ -587,13 +588,11 @@ The [working catalog](library-catalog.md) keeps this layout and
 separates inventory from metadata. The [database design](catalog-schema.md)
 describes the [SQLite-only All Games worker](library-catalog.md#use-the-virtual-all-games-worker).
 Both menus share [indexed navigation](library-catalog.md#browse-the-index-in-either-menu).
-The private database is not part of the portable library. Try `mise run library:catalog -- 1000` for
-a disposable import, edit, flush and reopen comparison. For a full offline
-download through publication and close, compare
-`mise run metadata:catalog -- empty 1000 working` with the same command
-ending in `xml`. See the
+The private database is not part of the portable library. Try
+`mise run library:catalog -- 1000` for a disposable import, edit, flush and
+reopen. For a full offline download with synthetic artwork through publication
+and close, run `mise run metadata:catalog -- empty 1000`. See the
 [acquisition results](library-catalog.md#sustained-acquisition).
-This is separate from the flat storage benchmark below.
 
 For [strict XML validation](xml-contracts.md) and headless checks:
 
@@ -610,17 +609,20 @@ with multiline descriptions and 16 or more fields per game. Use `--compact`
 for the smaller baseline, `--games` for 1–50,000 games per system, `--systems`
 for 1–5 systems and `--media` for cover lookups. Timings exclude fixture
 generation and use a warm OS cache, not real device latency. They include
-iteration, committed favorite and play updates, and recent-game resolution. To measure peak
+SQLite import, iteration, favorite and play commits, recent-game resolution
+and a separate XML publication and close timing. To measure peak
 RSS on Linux, run `/usr/bin/time -v target/release/examples/library_bench`
 with the same flags after building, not around Cargo. RSS includes fixture
 generation but excludes the UI, artwork decoding and emulator.
 
 To benchmark acquisition **offline**, run `mise run metadata:sweep -- curated 10000`
 or `mise run metadata:sweep -- empty 10000` (100–10,000 games). Each run creates
-a disposable system, uses a local provider and verifies the resulting titles,
-descriptions, artwork count and activity. The timed job includes a selection,
-favorite and play save after a quarter of the games have been discovered.
-The sweep excludes fixture setup, final validation and cleanup. Selection
+a disposable SQLite catalog, uses a local provider with tiny images and
+verifies the resulting titles, descriptions, artwork count and activity.
+The timed job includes a selection, favorite and play save after a quarter
+of the games have been discovered.
+The sweep times database open through publication and close, excluding
+fixture setup, final validation and cleanup. Selection
 measures time to settle, including storage contention; for a new match the
 benchmark also reports when text and artwork reach the observer. XML passes
 and parsed bytes count completed parser walks. Output counts calls and bytes
@@ -643,42 +645,6 @@ Wall time and peak RSS include setup and verification. Creating and deleting
 10,000 separate files on FAT can take longer than the sweep. A disconnected
 shell can leave synthetic files behind; inspect only that run's scratch
 directory before cleanup.
-
-For a **storage comparison** on the same disposable fixture, build with the
-optional `sqlite-bench` feature. The launcher does not enable it.
-
-```sh
-mise run metadata:storage -- curated 10000 xml
-mise run metadata:storage -- curated 10000 wal
-mise run metadata:storage -- empty 1000 wal
-mise run metadata:storage -- empty 1000 delete
-mise run metadata:storage -- empty 1000 xml
-```
-
-`wal` and `delete` use bundled SQLite with a 2 MiB page cache target and
-`synchronous=EXTRA` (equivalent to `FULL` for WAL). Both import the fixture
-once, close and reopen the database, then run the same physical discovery,
-job scheduler, local provider, image installer and two separate activity saves
-as `xml`. All modes skip the UI's selection delay. The initial SQLite import
-uses one transaction. During the timed job each text batch commits its pending
-image paths and clears receipts for previously installed images together.
-Only the receipt cleanup is deferred: each image is still synced and installed
-individually. At most 64 completed receipts wait for a text batch; overflow
-and the final partial batch get their own transaction. The timer includes the
-last flush. Favorite and play each commit immediately, separately from bulk
-work. The reported write transaction count covers these timed database
-changes, not import, read transactions, checkpoints or filesystem writes.
-
-This prototype handles only the flat test system and its fields; it does
-**not** export XML, reconcile edits or test crash recovery.
-
-Compare sweep times separately from initial import and the final checkpoint;
-add those costs back for a first-run comparison. Automatic checkpoints during
-the sweep count toward its time. Verification reads back the catalog and
-checks SQLite integrity and pending images. Search timings are means of 25
-case-sensitive title counts, not UI latency: an in-memory scan after XML load
-versus SQL `GLOB` on an indexed title. A prefix can use an index range;
-a leading wildcard for a substring still requires a scan.
 
 To measure **live Retroflux DB** performance rather than disk access, run
 `mise run metadata:bench -- --live`. Without `--live` it prints usage

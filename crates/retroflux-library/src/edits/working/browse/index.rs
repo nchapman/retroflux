@@ -115,7 +115,7 @@ pub(in crate::edits::working) fn retitle(
     )?;
     let mut changes = Changes::default();
     for game in games {
-        let path = key(Catalog::game_path(game)?)?;
+        let path: &str = &key(Catalog::game_path(game)?)?;
         if let Some((id, old)) = query
             .query_row([system, path], |r| Ok((r.get(0)?, r.get::<_, Vec<u8>>(1)?)))
             .optional()?
@@ -151,7 +151,7 @@ impl Store {
             .lock()
             .map_err(|_| invalid("interrupted browse maintenance"))?;
         self.check(catalog)?;
-        let epoch = self.session.0.generation.load(Ordering::Acquire);
+        let epoch = self.session.owner.generation.load(Ordering::Acquire);
         let filter = policy(extensions);
         if scope.is_some()
             && (epoch != self.browse_epoch.load(Ordering::Acquire)
@@ -198,7 +198,7 @@ impl Store {
             let game = game?;
             if !game.metadata.flag("nogamecount") {
                 let path = game.path.strip_prefix(&system.root)?;
-                let sort = order_key(game.sort_title(), directory, key(path)?)?;
+                let sort = order_key(game.sort_title(), directory, &key(path)?)?;
                 visible.insert(path.to_owned(), sort);
             }
         }
@@ -305,11 +305,26 @@ impl Store {
             "UPDATE browse_state SET policy=?1,revision=revision+1 WHERE policy IS NOT ?1 OR ?2",
             params![filter, changed || count != 0],
         )?;
-        if self.session.0.generation.load(Ordering::Acquire) != epoch {
+        if self.session.owner.generation.load(Ordering::Acquire) != epoch {
             return Err(stale().into());
         }
         tx.commit()?;
         self.browse_epoch.store(epoch, Ordering::Release);
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equal_titles_sort_by_native_path_components() -> Result<()> {
+        let first = Path::new("S").join("one.gb");
+        let second = Path::new("S-").join("two.gb");
+        assert!(
+            order_key("Title", "gb", &key(&first)?)? < order_key("Title", "gb", &key(&second)?)?
+        );
+        Ok(())
     }
 }

@@ -185,8 +185,7 @@ impl Catalog {
         if !relative.as_os_str().is_empty() && !accessible(system, relative, &list)? {
             return Err(io::ErrorKind::NotFound.into());
         }
-        #[cfg(feature = "sqlite-catalog")]
-        let mut scan = if let Some(store) = &self.working {
+        let mut scan = if let Some(store) = self.persistent() {
             store.begin_scan(system, relative)?
         } else {
             None
@@ -198,7 +197,6 @@ impl Catalog {
         let mut games = Vec::new();
         let mut siblings = Vec::new();
         while let Some(dir) = pending.pop() {
-            #[cfg(feature = "sqlite-catalog")]
             if let Some(scan) = &mut scan {
                 scan.listed(dir.strip_prefix(&system.root).unwrap());
                 if dir == system.root {
@@ -214,7 +212,6 @@ impl Catalog {
                 let path = item.path();
                 let game = kind.is_file() && filter.accepts(&path);
                 let relative = path.strip_prefix(&system.root).unwrap();
-                #[cfg(feature = "sqlite-catalog")]
                 if let Some(scan) = &mut scan {
                     if kind.is_dir() {
                         scan.folder(relative);
@@ -236,7 +233,6 @@ impl Catalog {
                 if kind.is_file() {
                     siblings.push(Game::with_metadata(path, system.clone(), metadata));
                 } else if disabled(&path) {
-                    #[cfg(feature = "sqlite-catalog")]
                     if let Some(scan) = &mut scan {
                         scan.exclude(relative);
                     }
@@ -249,15 +245,13 @@ impl Catalog {
                 }
             }
             playlists::group(&mut siblings, |_playlist, _disc| {
-                #[cfg(feature = "sqlite-catalog")]
                 if let Some(scan) = &mut scan {
                     scan.disc(_playlist.path.strip_prefix(&system.root).unwrap(), _disc);
                 }
             });
             games.append(&mut siblings);
         }
-        #[cfg(feature = "sqlite-catalog")]
-        if let Some(store) = &self.working
+        if let Some(store) = self.persistent()
             && let Some(scan) = scan
         {
             store.observe(self, system, scan)?;

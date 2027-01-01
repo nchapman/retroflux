@@ -8,7 +8,7 @@ mod blocks;
 mod index;
 mod navigation;
 pub(super) use index::{dirty, retitle};
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
 
 /// Lightweight display data. Identity is the system ID and system-relative
@@ -62,7 +62,7 @@ fn stale() -> io::Error {
 
 impl Catalog {
     fn browse_store(&self) -> io::Result<&Arc<Store>> {
-        self.working.as_ref().ok_or_else(|| {
+        self.persistent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
                 "virtual lists require a working catalog",
@@ -78,7 +78,7 @@ impl Catalog {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let store = self.browse_store()?;
-        let epoch = store.session.0.generation.load(Ordering::Acquire);
+        let epoch = store.session.owner.generation.load(Ordering::Acquire);
         if epoch != store.browse_epoch.load(Ordering::Acquire) {
             return Err(io::ErrorKind::NotFound.into());
         }
@@ -164,7 +164,7 @@ impl AllGamesView {
 
     fn check(&self, db: &Connection) -> io::Result<()> {
         let store = self.catalog.browse_store()?;
-        if store.session.0.generation.load(Ordering::Acquire) != self.epoch
+        if store.session.owner.generation.load(Ordering::Acquire) != self.epoch
             || !db
                 .prepare_cached("SELECT 1 FROM browse_state WHERE revision=?")
                 .and_then(|mut q| q.exists([self.revision]))
@@ -180,7 +180,7 @@ impl AllGamesView {
         let current = writes(store);
         if current.is_some()
             && current == self.observed_writes
-            && store.session.0.generation.load(Ordering::Acquire) == self.epoch
+            && store.session.owner.generation.load(Ordering::Acquire) == self.epoch
         {
             return Ok(());
         }
@@ -272,7 +272,7 @@ impl AllGamesView {
                 "SELECT sort_key FROM entries JOIN browse_order USING(entry_id)
             WHERE system=? AND path=? AND kind='game'",
             )?
-            .query_row([system, key(path)?], |r| r.get::<_, Vec<u8>>(0))
+            .query_row([system, &key(path)?], |r| r.get::<_, Vec<u8>>(0))
             .optional()?;
         match key {
             Some(key) => Ok(self.blocks.position(&tx, &key)?),
@@ -289,7 +289,7 @@ impl AllGamesView {
     fn detail(&self, card: &GameCard) -> Result<Game> {
         let tx = self.db.unchecked_transaction()?;
         self.check(&tx)?;
-        let path = key(&card.path)?;
+        let path: &str = &key(&card.path)?;
         let directory: String = tx
             .prepare_cached(
                 "SELECT directory FROM entries JOIN browse_order USING(entry_id)

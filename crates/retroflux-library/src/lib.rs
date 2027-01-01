@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::{fs, time::SystemTime};
 
 pub use compression::{content_extension, content_stem, is_compressed};
-#[cfg(feature = "sqlite-catalog")]
 pub use edits::working::browse::{AllGamesView, GameCard};
 pub use edits::{Change, Committed, Enrichment, MetadataNeed};
 pub use media::Media;
@@ -173,41 +172,27 @@ pub struct ListingOptions {
     pub data_dir: Option<PathBuf>,
 }
 
-/// Clones share the last opened system's parsed metadata. Listings retain
-/// just their own entries, not all previously visited systems.
+/// A SQLite catalog. Clones share the connection and the latest system listing.
 #[derive(Clone)]
 pub struct Catalog {
     root: PathBuf,
     data: PathBuf,
-    cache: Arc<Mutex<Option<Cached>>>,
+    storage: Storage,
     eligibility: Arc<Mutex<Option<metadata::Eligibility>>>,
-    #[cfg(feature = "sqlite-bench")]
-    sweep: Option<Arc<edits::sqlite_sweep::Store>>,
-    #[cfg(feature = "sqlite-catalog")]
-    working: Option<Arc<edits::working::Store>>,
     owner: Arc<OnceLock<Arc<ownership::Ownership>>>,
     #[cfg(test)]
     on_save: fn(edits::SavePoint<'_>),
 }
 
-struct Cached {
-    generation: usize,
-    root: PathBuf,
-    modified: SystemTime,
-    len: u64,
-    list: Arc<Gamelist>,
-}
-
-impl Cached {
-    fn matches(&self, generation: usize, system: &System, meta: &fs::Metadata) -> bool {
-        self.generation == generation
-            && self.root == system.root
-            && Some(self.modified) == meta.modified().ok()
-            && self.len == meta.len()
-    }
+#[derive(Clone)]
+enum Storage {
+    Persistent(Arc<edits::working::Store>),
+    Memory(Arc<Mutex<Option<edits::working::Store>>>),
 }
 
 impl Catalog {
+    /// A lazy in-memory SQLite catalog for ad-hoc readers and tools.
+    /// Edits export synchronously. Use `open_working` for durable sessions.
     pub fn new(root: PathBuf, options: ListingOptions) -> Self {
         let data = options
             .data_dir
@@ -215,37 +200,30 @@ impl Catalog {
         Self {
             root,
             data,
-            cache: Arc::default(),
+            storage: Storage::Memory(Arc::default()),
             eligibility: Arc::default(),
-            #[cfg(feature = "sqlite-bench")]
-            sweep: None,
-            #[cfg(feature = "sqlite-catalog")]
-            working: None,
             owner: Arc::default(),
             #[cfg(test)]
             on_save: |_| {},
         }
     }
 
-    /// Does a local metadata commit need a later checkpoint before image
-    /// installation? The scheduler can group background work until then.
-    pub fn defers_publication(&self) -> bool {
-        #[cfg(feature = "sqlite-catalog")]
-        if self.working.is_some() {
-            return true;
+    fn persistent(&self) -> Option<&Arc<edits::working::Store>> {
+        match &self.storage {
+            Storage::Persistent(store) => Some(store),
+            Storage::Memory(_) => None,
         }
-        false
+    }
+
+    /// Should the scheduler batch local commits before installing images?
+    pub fn defers_publication(&self) -> bool {
+        self.persistent().is_some()
     }
 
     /// Publish the currently pending prefix, then persist deferred browse data.
-    /// A concurrent activity commit may still need a later checkpoint. Direct
-    /// XML writes are already portable.
     pub fn checkpoint(&self) -> io::Result<()> {
-        #[cfg(feature = "sqlite-catalog")]
-        if let Some(store) = &self.working {
-            store.checkpoint(self)?;
-        }
-        Ok(())
+        self.persistent()
+            .map_or(Ok(()), |store| store.checkpoint(self))
     }
 
     /// ROM root, using the original spelling supplied by the caller.
@@ -259,8 +237,7 @@ impl Catalog {
 
     /// Cheap shortcut availability check; never parse all systems to build the root page.
     pub fn has_activity(&self) -> bool {
-        #[cfg(feature = "sqlite-catalog")]
-        if let Some(store) = &self.working
+        if let Some(store) = self.persistent()
             && store.pending().unwrap_or(true)
         {
             return true;
@@ -279,53 +256,16 @@ impl Catalog {
     }
 
     fn gamelist(&self, system: &System) -> io::Result<Arc<Gamelist>> {
-        #[cfg(feature = "sqlite-bench")]
-        if let Some(store) = &self.sweep {
-            return store.list().map(Arc::new);
-        }
-        #[cfg(feature = "sqlite-catalog")]
-        if let Some(store) = &self.working {
-            return store.list(self, system);
-        }
-        // Tag the entire read, so a parse crossing invalidate() cannot populate
-        // the new generation with an old snapshot.
-        let owner = self.ownership()?;
-        let reader = self.lock_writer()?;
-        let generation = owner.generation.load(Ordering::Acquire);
-        let relative = Path::new("gamelists").join(&system.id).join("gamelist.xml");
-        let Some(meta) = regular(&self.data, &relative)? else {
-            return Ok(Arc::default());
-        };
-        let modified = meta.modified().ok();
-        let mut cache = self.cache.lock().unwrap();
-        if let Some(entry) = cache.as_ref()
-            && entry.matches(generation, system, &meta)
-        {
-            return Ok(entry.list.clone());
-        }
-        // Release the previous XML index before building another on small devices.
-        *cache = None;
-        // The XML is atomically replaced. Parse a snapshot without holding
-        // up edits and don't repopulate a newer or competing system's cache.
-        drop(cache);
-        drop(reader);
-        let list = Arc::new(Gamelist::load(&self.data.join(&relative), &system.root)?);
-        let _reader = self.lock_writer()?;
-        if let Some(modified) = modified
-            && generation == owner.generation.load(Ordering::Acquire)
-            && let Some(latest) = regular(&self.data, &relative)?
-            && latest.modified().ok() == Some(modified)
-            && latest.len() == meta.len()
-        {
-            self.cache.lock().unwrap().get_or_insert(Cached {
-                generation,
-                root: system.root.clone(),
-                modified,
-                len: meta.len(),
-                list: list.clone(),
-            });
-        }
-        Ok(list)
+        self.with_store(|store| {
+            if !self.defers_publication() {
+                // Untrusted links cannot supply metadata or hide physical ROMs.
+                let path = Path::new("gamelists").join(&system.id).join("gamelist.xml");
+                if regular(&self.data, &path)?.is_none() {
+                    return Ok(Arc::default());
+                }
+            }
+            store.list(self, system)
+        })
     }
 }
 

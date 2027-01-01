@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use super::*;
 use std::{env, process};
 
@@ -53,12 +51,38 @@ fn fill(catalog: &Catalog, game: &Game, state: &Path) -> io::Result<()> {
 }
 
 #[test]
+fn empty_gamelists_accept_a_first_edit_in_both_storage_modes() -> Result<()> {
+    for persistent in [false, true] {
+        let dir = fixture()?;
+        let home = dir.path();
+        let path = home.join(LIST);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(&path, [])?;
+        let catalog = if persistent {
+            open(home)?
+        } else {
+            Catalog::new(home.join("roms"), Default::default())
+        };
+        let game = first(&catalog)?;
+        assert!(catalog.needs_metadata(&game)?);
+        catalog.set_favorite(&game, true)?;
+        assert_eq!(catalog.publication_pending()?, persistent);
+        catalog.flush_working()?;
+        drop(catalog);
+        let xml = fs::read_to_string(path)?;
+        assert!(xml.contains("./sub/A.gb"));
+        assert!(first(&open(home)?)?.is_favorite());
+    }
+    Ok(())
+}
+
+#[test]
 fn fresh_browsing_precedes_index_writes_and_checkpoint_retries_them() -> Result<()> {
     let dir = fixture()?;
     let home = dir.path();
     external(home, "<name>Curated</name>")?;
     let catalog = open(home)?;
-    let store = catalog.working.as_ref().unwrap();
+    let store = catalog.persistent().unwrap();
     store.db()?.execute_batch(
         "CREATE TEMP TRIGGER reject_import BEFORE INSERT ON entries
         BEGIN SELECT RAISE(ABORT,'disk full'); END",
@@ -81,7 +105,7 @@ fn fresh_browsing_precedes_index_writes_and_checkpoint_retries_them() -> Result<
     assert_eq!(count, 2);
     drop(catalog);
     let reopened = open(home)?;
-    reopened.working.as_ref().unwrap().db()?.execute_batch(
+    reopened.persistent().unwrap().db()?.execute_batch(
         "CREATE TEMP TRIGGER reject_reimport BEFORE UPDATE ON entries
         BEGIN SELECT RAISE(ABORT,'unexpected update'); END",
     )?;
@@ -101,7 +125,7 @@ fn an_unrelated_index_failure_does_not_prevent_activity_or_publication() -> Resu
     let catalog = open(home)?;
     fs::create_dir(home.join("roms/gba"))?;
     fs::write(home.join("roms/gba/B.gba"), [])?;
-    let store = catalog.working.as_ref().unwrap();
+    let store = catalog.persistent().unwrap();
     store.db()?.execute_batch(
         "CREATE TEMP TRIGGER reject_gba BEFORE INSERT ON entries WHEN new.system='gba'
         BEGIN SELECT RAISE(ABORT,'index failed'); END",
@@ -132,7 +156,7 @@ fn failed_import_does_not_hide_another_system() -> Result<()> {
         fs::create_dir(home.join("roms/gba"))?;
         fs::write(home.join("roms/gba/B.gba"), [])?;
         let catalog = open(home)?;
-        let store = catalog.working.as_ref().unwrap();
+        let store = catalog.persistent().unwrap();
         store.db()?.execute_batch(
             "CREATE TEMP TRIGGER reject_gba BEFORE INSERT ON entries WHEN new.system='gba'
             BEGIN SELECT RAISE(ABORT,'index failed'); END",
@@ -165,7 +189,7 @@ fn late_inventory_cannot_undo_a_completed_scan_across_import() -> Result<()> {
             panic!("expected system")
         };
         let system = &folder.system;
-        let store = catalog.working.as_ref().unwrap();
+        let store = catalog.persistent().unwrap();
         store.list(&catalog, system)?;
         let scan = || -> io::Result<_> {
             let mut scan = store.begin_scan(system, Path::new("sub"))?.unwrap();
@@ -224,7 +248,7 @@ fn rollback_journal_reopens_after_failed_transaction() -> Result<()> {
     let catalog = open()?;
     let game = first(&catalog)?;
     catalog.set_favorite(&game, true)?;
-    catalog.working.as_ref().unwrap().db()?.execute_batch(
+    catalog.persistent().unwrap().db()?.execute_batch(
         "CREATE TEMP TRIGGER full_disk BEFORE INSERT ON edits
         WHEN (SELECT kind FROM entries WHERE entry_id=new.entry_id)='folder'
         BEGIN SELECT RAISE(ABORT,'write failed'); END",
@@ -254,7 +278,7 @@ fn deferred_play_survives_reopen_and_acknowledgement_failure() -> Result<()> {
     drop(catalog);
     let catalog = open(home)?;
     assert_eq!(first(&catalog)?.play_count(), 1);
-    catalog.working.as_ref().unwrap().db()?.execute_batch(
+    catalog.persistent().unwrap().db()?.execute_batch(
         "CREATE TEMP TRIGGER fail_ack BEFORE DELETE ON edits
         BEGIN SELECT RAISE(ABORT,'acknowledgement interrupted'); END",
     )?;
@@ -367,7 +391,7 @@ fn recovery_retries_when_a_new_activity_crosses_the_file_read() -> Result<()> {
     let catalog = open(home)?;
     let game = first(&catalog)?;
     catalog.record_play(&game, SystemTime::now())?;
-    let store = catalog.working.as_ref().unwrap();
+    let store = catalog.persistent().unwrap();
     store.db()?.execute_batch(
         "CREATE TEMP TRIGGER fail_ack BEFORE DELETE ON edits
         BEGIN SELECT RAISE(ABORT,'acknowledgement interrupted'); END",
@@ -393,7 +417,7 @@ fn activity_and_publication_leave_authored_metadata_untouched() -> Result<()> {
     let catalog = open(home)?;
     let game = first(&catalog)?;
     catalog.checkpoint()?;
-    catalog.working.as_ref().unwrap().db()?.execute_batch(
+    catalog.persistent().unwrap().db()?.execute_batch(
         "CREATE TEMP TRIGGER reject_insert BEFORE INSERT ON metadata
         BEGIN SELECT RAISE(ABORT,'unexpected metadata insert'); END;
         CREATE TEMP TRIGGER reject_update BEFORE UPDATE ON metadata
@@ -479,7 +503,7 @@ fn existing_media_disqualifies_pending_fill_even_without_xml_changes() -> Result
 }
 
 fn pending_images(catalog: &Catalog) -> Result<i64> {
-    Ok(catalog.working.as_ref().unwrap().db()?.query_row(
+    Ok(catalog.persistent().unwrap().db()?.query_row(
         "SELECT count(*) FROM pending_art",
         [],
         |r| r.get(0),
@@ -501,7 +525,7 @@ fn working_cleanup_survives_rollback_and_flushes_the_tail() -> Result<()> {
         assert!(catalog.publish_artwork(game, REMOTE, b"image", home)?);
     }
     assert_eq!(pending_images(&catalog)?, 2);
-    let store = catalog.working.as_ref().unwrap();
+    let store = catalog.persistent().unwrap();
     store.db()?.execute_batch(
         "CREATE TEMP TRIGGER fail_cleanup BEFORE DELETE ON pending_art
         BEGIN SELECT RAISE(ABORT,'cleanup interrupted'); END",
@@ -622,7 +646,7 @@ fn forced_refresh_fences_an_observation_of_the_replaced_snapshot() -> Result<()>
         panic!("expected system")
     };
     let system = &folder.system;
-    let store = catalog.working.as_ref().unwrap();
+    let store = catalog.persistent().unwrap();
     store.list(&catalog, system)?;
     let mut stale = store.begin_scan(system, Path::new("sub"))?.unwrap();
     stale.listed(Path::new("sub"));
@@ -647,7 +671,7 @@ fn forced_refresh_can_supersede_an_unindexable_clean_snapshot() -> Result<()> {
     external(home, "<name>Old</name>")?;
     let catalog = open(home)?;
     assert_eq!(first(&catalog)?.name, "Old");
-    let store = catalog.working.as_ref().unwrap();
+    let store = catalog.persistent().unwrap();
     store.db()?.execute_batch(
         "CREATE TEMP TRIGGER reject_old BEFORE INSERT ON metadata WHEN new.title='Old'
         BEGIN SELECT RAISE(ABORT,'stale row'); END",

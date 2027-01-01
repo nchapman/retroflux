@@ -277,9 +277,9 @@ description = "Test library, metadata, browser, frontend and XML validation cont
 run = [
     { task = "xml:check" },
     "cargo test --locked --release -p retroflux-library -p retroflux-metadata -p retroflux-browser -p retroflux-frontend",
-    "cargo test --locked --release -p retroflux-library --example library_bench",
+    "cargo test --locked --release -p retroflux-library --example library_bench --example catalog_bench",
     "cargo test --locked --release -p retroflux-frontend --features artwork-bench --example artwork_bench",
-    "cargo test --locked --release -p retroflux-library -p retroflux-metadata -p retroflux-browser -p retroflux-frontend --features sqlite-catalog --lib --example catalog_bench",
+    "cargo test --locked --release -p retroflux-metadata --features metadata-bench --example metadata_sweep",
     "cargo test --locked --release -p retroflux-metadata --features metadata-bench --lib --example metadata_bench client::",
 ]
 
@@ -292,20 +292,16 @@ description = "Benchmark a generated catalog with scraped metadata (10,000 games
 run = "cargo run --locked --release -p retroflux-library --example library_bench --"
 
 [tasks."library:catalog"]
-description = "Compare XML and working-catalog edits, flush and reopen (generated games per system)"
-run = "cargo run --locked --release -p retroflux-library --features sqlite-catalog --example catalog_bench --"
+description = "Measure SQLite working-catalog edits, publication and reopen (COUNT [viewport])"
+run = "cargo run --locked --release -p retroflux-library --example catalog_bench --"
 
 [tasks."metadata:sweep"]
-description = "Run an offline synthetic metadata job (curated|empty COUNT)"
+description = "Run an offline SQLite metadata job with tiny images (curated|empty COUNT)"
 run = "cargo run --locked --release -p retroflux-metadata --features metadata-bench --example metadata_sweep --"
 
-[tasks."metadata:storage"]
-description = "Compare disposable XML and SQLite metadata sweeps (curated|empty COUNT xml|wal|delete)"
-run = "cargo run --locked --release -p retroflux-metadata --features sqlite-bench --example metadata_sweep --"
-
 [tasks."metadata:catalog"]
-description = "Measure end-to-end acquisition through close (curated|empty COUNT xml|working)"
-run = "cargo run --locked --release -p retroflux-metadata --features metadata-bench,sqlite-catalog --example metadata_sweep -- --full"
+description = "Measure offline SQLite acquisition through close with synthetic artwork (curated|empty COUNT)"
+run = "cargo run --locked --release -p retroflux-metadata --features metadata-bench --example metadata_sweep -- --full"
 
 [tasks."metadata:bench"]
 description = "Time live Retroflux DB requests with the metadata client and ten fixed public titles"

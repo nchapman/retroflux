@@ -7,8 +7,9 @@ A new field or view shouldn't require an XML extension. A new XML spelling
 shouldn't require a database migration.
 
 The [working catalog](library-catalog.md) uses the [v2 relations](../schemas/es-de/catalog.sql)
-plus the [v3 browse index](../schemas/es-de/browse.sql). It's the default
-for the [Unix player](library.md#saving-library-changes).
+plus the [v3 browse index](../schemas/es-de/browse.sql). The [player](library.md#saving-library-changes)
+uses a persistent database on Windows and Unix. `Catalog::new` uses the same
+schema and edit journal in memory.
 
 ## What changed in v3
 
@@ -198,7 +199,7 @@ with the version that wrote it. Preserve pending edits, receipts and revision
 relationships transactionally or stop with the old state intact. Never treat
 an unknown version as a disposable cache. Rebuild derived indexes separately.
 
-Test old → new → flush → fresh import against the direct reader. Compare
+Test old → new → flush → fresh import against the published files. Compare
 identity, order, visibility, activity, membership and retained extensions, not
 row IDs. Include mixed kinds, missing ROMs, malformed values, concurrent edits
 during export and interrupted upgrades. Keep [field-coverage tests](../crates/retroflux-library/src/metadata/projection/tests.rs)

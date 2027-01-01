@@ -23,7 +23,6 @@ impl SurveySource {
         (Self(Arc::new(std::sync::Mutex::new(Some(lease)))), drained)
     }
 
-    #[cfg(feature = "sqlite-catalog")]
     pub(super) fn revoke(&self) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
@@ -33,7 +32,6 @@ pub struct Survey {
     source: SurveySource,
     extensions: Arc<[String]>,
     location: Location,
-    #[cfg(feature = "sqlite-catalog")]
     managed: Option<indexed::ManagedIndex>,
 }
 
@@ -52,7 +50,6 @@ pub struct Summary {
 
 impl Browser {
     fn survey_source(&self) -> SurveySource {
-        #[cfg(feature = "sqlite-catalog")]
         if let Some(session::Managed::Ready(source, _)) = &self.managed {
             return source.clone();
         }
@@ -74,7 +71,6 @@ impl Browser {
             source: self.survey_source(),
             extensions: self.extensions.clone(),
             location: location.clone(),
-            #[cfg(feature = "sqlite-catalog")]
             managed: self
                 .indexed
                 .as_ref()
@@ -97,7 +93,6 @@ impl Survey {
             .ok_or(io::ErrorKind::NotConnected)?;
         let catalog = &lease.catalog;
         let extensions: Vec<_> = self.extensions.iter().map(String::as_str).collect();
-        #[cfg(feature = "sqlite-catalog")]
         if self.location == Location::AllGames && catalog.defers_publication() {
             let read = || self.indexed_summary(catalog, &extensions, kinds, counts);
             let result = match read() {
@@ -224,7 +219,6 @@ impl Survey {
         Ok(summary)
     }
 
-    #[cfg(feature = "sqlite-catalog")]
     fn indexed_summary(
         &self,
         catalog: &Catalog,
@@ -297,7 +291,6 @@ fn all_games_probes_only_local_kinds_without_losing_counts_or_later_systems() {
             source: SurveySource::new(catalog.clone()).0,
             extensions: ["gb".to_owned(), "nes".to_owned(), "chd".to_owned()].into(),
             location: Location::AllGames,
-            #[cfg(feature = "sqlite-catalog")]
             managed: None,
         };
         let mut summary = survey.run(&kinds, counts).unwrap();

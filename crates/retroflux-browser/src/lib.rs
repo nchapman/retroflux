@@ -38,10 +38,8 @@ pub use summary::{Counts, Summary, Survey};
 mod history;
 use history::History;
 
-#[cfg(feature = "sqlite-catalog")]
 mod indexed;
 mod session;
-#[cfg(feature = "sqlite-catalog")]
 pub mod virtual_list;
 
 #[cfg(test)]
@@ -194,7 +192,6 @@ pub enum Listing {
 pub struct Window {
     total: usize,
     rows: std::collections::BTreeMap<usize, Entry>,
-    #[cfg(feature = "sqlite-catalog")]
     revision: i64,
 }
 
@@ -226,8 +223,7 @@ struct Page {
 }
 
 fn apply_activity(game: &mut Game, saved: &Game) {
-    // A first activity write materializes the fallback title in the XML.
-    // Keep that canonical snapshot when there are no existing fields to lose.
+    // Keep the committed snapshot when there are no existing fields to lose.
     if game.metadata == Default::default() && game.name == saved.name {
         game.metadata.clone_from(&saved.metadata);
     } else {
@@ -357,9 +353,7 @@ pub struct Browser {
     details: Option<Game>,
     pending: Option<Receiver<ReadResult>>,
     closing: Option<session::Closing>,
-    #[cfg(feature = "sqlite-catalog")]
     managed: Option<session::Managed>,
-    #[cfg(feature = "sqlite-catalog")]
     indexed: Option<indexed::Indexed>,
     base: PathBuf,
     root: PathBuf,
@@ -377,6 +371,9 @@ pub struct Browser {
 }
 
 impl Browser {
+    /// Browse with an in-memory SQLite catalog that publishes each edit immediately.
+    /// For persistent sessions and batched publication use [`Self::managed`].
+    ///
     /// Queue discovery of ES-DE systems under `root` and custom collections.
     /// Supply extensions without leading dots (e.g. `&["gb", "gbc"]`).
     /// They are copied and matched ASCII case-insensitively on every page.
@@ -409,12 +406,10 @@ impl Browser {
             page: Page::new(Location::Root),
             root: catalog.root().to_owned(),
             catalog,
-            #[cfg(feature = "sqlite-catalog")]
             indexed: None,
             details: None,
             pending: None,
             closing: None,
-            #[cfg(feature = "sqlite-catalog")]
             managed: None,
             base: local_base,
             extensions: extensions.iter().map(|s| (*s).to_owned()).collect(),
@@ -459,7 +454,6 @@ impl Browser {
 
     /// Whether discovery, artwork or a requested metadata lookup needs more updates.
     pub fn loading(&self) -> bool {
-        #[cfg(feature = "sqlite-catalog")]
         if self.indexed_loading() {
             return true;
         }
@@ -502,7 +496,6 @@ impl Browser {
             }
             return Some(Update::Listing);
         }
-        #[cfg(feature = "sqlite-catalog")]
         if let Some(update) = self.poll_indexed() {
             return Some(update);
         }
@@ -571,7 +564,6 @@ impl Browser {
             {
                 return false;
             }
-            #[cfg(feature = "sqlite-catalog")]
             if self.start_indexed() {
                 return false;
             }
@@ -637,26 +629,6 @@ impl Browser {
         }
     }
 
-    /// Request visible logical rows, including wrapped carousel tiles. Safe
-    /// to repeat every frame. Fully resident pages need no extra work.
-    pub fn request_rows(&mut self, indices: &[usize]) {
-        #[cfg(feature = "sqlite-catalog")]
-        self.prefetch(indices);
-        #[cfg(not(feature = "sqlite-catalog"))]
-        let _ = indices;
-    }
-
-    /// Request an asynchronous title jump on a windowed page.
-    pub fn window_group(&mut self, forward: bool) -> bool {
-        #[cfg(feature = "sqlite-catalog")]
-        return self.seek_group(forward);
-        #[cfg(not(feature = "sqlite-catalog"))]
-        {
-            let _ = forward;
-            false
-        }
-    }
-
     /// Change the logical selection without opening a game or folder. Returns
     /// true only if the index changed. Invalid rows and details mode are ignored.
     pub fn select(&mut self, index: usize) -> bool {
@@ -668,7 +640,6 @@ impl Browser {
             return false;
         }
         self.page.index = index;
-        #[cfg(feature = "sqlite-catalog")]
         self.moved();
         if self.page.selected().is_some() {
             self.remember();
@@ -690,7 +661,6 @@ impl Browser {
                 Entry::Folder(location) => self.enter(location.clone()),
             }
         }
-        #[cfg(feature = "sqlite-catalog")]
         self.moved();
         self.remember();
         launch
@@ -880,7 +850,6 @@ impl Browser {
             self.page.refresh_folder(folder);
         }
         self.page.refresh_game(&game, action);
-        #[cfg(feature = "sqlite-catalog")]
         self.refresh_indexed();
     }
 

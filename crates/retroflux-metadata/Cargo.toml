@@ -6,9 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-sqlite-catalog = ["retroflux-library/sqlite-catalog"]
 metadata-bench = ["retroflux-library/metadata-bench"]
-sqlite-bench = ["metadata-bench", "retroflux-library/sqlite-bench"]
 
 [[example]]
 name = "metadata_sweep"

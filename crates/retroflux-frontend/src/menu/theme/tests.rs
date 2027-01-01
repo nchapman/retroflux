@@ -717,7 +717,6 @@ fn grid_image_and_video_still_use_derived_folder_and_game_art() {
     }
 }
 
-#[cfg(all(feature = "sqlite-catalog", unix))]
 #[test]
 fn indexed_clean_grid_and_carousel_share_logical_targets_and_never_launch_placeholders() {
     use crate::environment::catalog::{Mode, Policy};

@@ -6,20 +6,22 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-metadata-bench = ["rusqlite?/hooks"]
-sqlite-catalog = ["dep:rusqlite"]
-sqlite-bench = ["metadata-bench", "dep:rusqlite"]
+metadata-bench = ["rusqlite/hooks"]
 
 [dependencies]
 blake3.workspace = true
 chrono.workspace = true
 quick-xml.workspace = true
-rusqlite = { version = "0.44", features = ["bundled"], optional = true }
+rusqlite = { version = "0.44", features = ["bundled"] }
 tempfile.workspace = true
 
-[[example]]
-name = "catalog_bench"
-required-features = ["sqlite-catalog"]
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1.11"
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
-[lints]
-workspace = true
+# Only the write-through Windows rename in edits/platform.rs opts in.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

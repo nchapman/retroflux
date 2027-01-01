@@ -171,10 +171,8 @@ impl Scan {
              WHERE present IS NOT 1 OR parent_id IS NOT excluded.parent_id",
         )?;
         let mut parent_id: Option<i64> = None;
-        let mut ancestor = PathBuf::new();
-        for component in Path::new(&self.prefix) {
-            ancestor.push(component);
-            let path = key(&ancestor)?;
+        for (end, _) in self.prefix.match_indices('/') {
+            let path = &self.prefix[..end];
             db.prepare_cached("UPDATE entries SET present=0 WHERE system=? AND path=? AND kind='game' AND present=1")?
                 .execute([system,path])?;
             mark.execute(params![system, path, "folder", parent_id])?;
@@ -190,13 +188,15 @@ impl Scan {
         // The BTreeMap visits a parent before its children. Resolve its ID
         // once per directory, not once per ROM.
         for (path, child) in self.children.iter().filter(|(_, c)| c.write) {
-            let Some(path) = path.to_str() else { continue };
+            let Some(path) = projection::path_key(path) else {
+                continue;
+            };
             let parent = if let Some((dir, _)) = path.rsplit_once('/') {
                 let id = match parents.get(dir) {
                     Some(&id) => id,
                     None => {
                         let id: i64 = lookup.query_row([system, dir], |r| r.get(0))?;
-                        parents.insert(dir, id);
+                        parents.insert(dir.to_owned(), id);
                         id
                     }
                 };
@@ -247,7 +247,7 @@ impl Scan {
             WHERE directories.excluded<>excluded.excluded",
         )?;
         for path in self.listed.iter().chain(&self.excluded) {
-            if let Some(name) = path.to_str() {
+            if let Some(name) = projection::path_key(path) {
                 record.execute(params![system, name, self.excluded.contains(path)])?;
             }
         }
@@ -258,7 +258,7 @@ impl Scan {
         // Reconcile only observed playlists, not every disc in the library.
         // The physical scan retires removed playlists via the presence trigger.
         for (playlist, discs) in &self.discs {
-            let Some(path) = playlist.to_str() else {
+            let Some(path) = projection::path_key(playlist) else {
                 continue;
             };
             let mut read = db.prepare_cached(
@@ -267,7 +267,7 @@ impl Scan {
                  JOIN entries d ON d.entry_id=j.disc_id
                  WHERE p.system=? AND p.path=? AND p.kind='game'",
             )?;
-            let mut rows = read.query([system, path])?;
+            let mut rows = read.query([system, path.as_ref()])?;
             let mut forget = Vec::new();
             while let Some(row) = rows.next()? {
                 if !discs.contains(Path::new(row.get_ref(2)?.as_str()?)) {
@@ -285,22 +285,26 @@ impl Scan {
                      WHERE p.system=? AND p.path=? AND p.kind='game' AND d.path=? AND d.kind='game'
                      ON CONFLICT DO NOTHING",
                 )?
-                .execute([system, path, key(disc)?])?;
+                .execute([system, path.as_ref(), &key(disc)?])?;
             }
         }
         Ok(())
     }
 }
 
+fn scan_prefix(relative: &Path) -> Option<String> {
+    let mut prefix = projection::path_key(relative)?.into_owned();
+    if !prefix.is_empty() {
+        prefix.push('/');
+    }
+    Some(prefix)
+}
+
 impl Store {
     pub(crate) fn begin_scan(&self, system: &System, relative: &Path) -> io::Result<Option<Scan>> {
-        let Some(dir) = relative.to_str() else {
+        let Some(prefix) = scan_prefix(relative) else {
             return Ok(None);
         };
-        let mut prefix = dir.to_owned();
-        if !prefix.is_empty() {
-            prefix.push(std::path::MAIN_SEPARATOR);
-        }
         let db = self.db().map_err(as_io)?;
         if let Some((generation, revision)) = self
             .listing
@@ -389,7 +393,64 @@ impl Store {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
+    #[test]
+    fn nested_inventory_and_edits_share_exact_xml_paths() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../../../../../schemas/es-de/catalog.sql"))?;
+        db.execute_batch(migration::BROWSE)?;
+        db.execute("INSERT INTO systems(system) VALUES ('gb')", [])?;
+        let xml = br#"<gameList>
+            <game><path>.\Set/Sub\A.gb</path><playcount>7</playcount></game>
+            <game><path>./Set/Sub/a.gb</path><playcount>3</playcount></game>
+        </gameList>"#;
+        let (list, _, _) = projection::parse(&xml[..], Path::new("gb"))?;
+        projection::replace(&db, "gb", &list)?;
+        let dir = Path::new("Set").join("Sub");
+        let game = dir.join("A.gb");
+        let playlist = dir.join("Both.m3u");
+        let mut scan = Scan {
+            prefix: scan_prefix(&dir).unwrap(),
+            ..Scan::default()
+        };
+        scan.listed(&dir);
+        scan.file(&game, true);
+        scan.file(&playlist, true);
+        scan.disc(&playlist, "A.gb");
+        scan.apply_import(&db, "gb")?;
+        let edit = Edit {
+            path: &game,
+            folder: false,
+            fields: vec![],
+            increment: Some(("playcount", 1)),
+        };
+        journal::append(&db, "gb", 1, &edit, false)?;
+        assert_eq!(journal::reduce(&db, "gb", 1)?[0].path, game);
+        assert_eq!(
+            projection::get(&db, "gb", "Set/Sub/A.gb", false)?.get("playcount"),
+            Some("8")
+        );
+        assert_eq!(
+            projection::get(&db, "gb", "Set/Sub/a.gb", false)?.get("playcount"),
+            Some("3")
+        );
+        assert!(
+            db.prepare(
+                "SELECT 1 FROM entries g JOIN entries p ON g.parent_id=p.entry_id
+             JOIN directories d ON d.system=p.system AND d.path=p.path
+             JOIN playlist_discs j ON j.disc_id=g.entry_id
+             JOIN entries l ON l.entry_id=j.playlist_id
+             WHERE g.present AND g.in_xml AND g.path='Set/Sub/A.gb'
+             AND p.path='Set/Sub' AND l.path='Set/Sub/Both.m3u'",
+            )?
+            .exists([])?
+        );
+        assert!(
+            db.prepare("SELECT 1 FROM entries WHERE path='Set/Sub/a.gb' AND present=0")?
+                .exists([])?
+        );
+        Ok(())
+    }
+
     #[test]
     fn inventory_precedes_visibility_and_launch_filters() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -416,7 +477,7 @@ mod tests {
                 .is_none()
         );
         catalog.checkpoint()?;
-        let store = catalog.working.as_ref().unwrap();
+        let store = catalog.persistent().unwrap();
         let count = || {
             store.db().unwrap().query_row(
                 "SELECT count(*) FROM entries WHERE present=1 AND kind='game'",
@@ -440,7 +501,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
     #[test]
     fn directory_and_playlist_observations_follow_complete_listings() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -457,7 +517,7 @@ mod tests {
         fs::write(set.join("Both.m3u"), "1.chd\n2.chd\n")?;
         let catalog =
             Catalog::open_working(home.join("ROMs"), Default::default(), &home.join("private"))?;
-        let store = catalog.working.as_ref().unwrap();
+        let store = catalog.persistent().unwrap();
         let listings = || -> Result<usize> {
             let games = catalog.all_games_report(&["m3u", "chd"])?;
             assert_eq!(games.skipped_systems, 0);

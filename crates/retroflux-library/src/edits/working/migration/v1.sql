@@ -1,4 +1,4 @@
--- Executable design for one library, not a migration or the sqlite-bench fixture.
+-- Original single-library schema, retained for migration tests.
 -- See docs/library-catalog.md. Enable foreign keys on EVERY connection.
 PRAGMA foreign_keys = ON;
 

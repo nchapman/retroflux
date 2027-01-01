@@ -14,7 +14,6 @@ thread_local! {
 }
 mod eligibility;
 pub(super) use eligibility::Eligibility;
-#[cfg(feature = "sqlite-catalog")]
 pub(crate) mod projection;
 mod stream;
 mod write;
@@ -87,15 +86,6 @@ struct Values {
 }
 
 impl Metadata {
-    #[cfg(feature = "sqlite-bench")]
-    pub(crate) fn sweep_fields(fields: &[(&str, &str)]) -> Self {
-        let mut record = stream::Record::default();
-        for &(key, value) in fields {
-            record.insert(field_index(key, false).unwrap(), value);
-        }
-        record.metadata(false)
-    }
-
     pub(super) fn empty(folder: bool) -> Self {
         Self {
             folder,
@@ -185,30 +175,21 @@ pub(crate) struct Gamelist {
 }
 
 impl Gamelist {
-    #[cfg(feature = "sqlite-bench")]
-    pub(crate) fn sweep_games(games: HashMap<PathBuf, Metadata>) -> Self {
-        Self {
-            games,
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn load(path: &Path, system_root: &Path) -> io::Result<Self> {
-        let info = match fs::symlink_metadata(path) {
-            Ok(info) => info,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(error),
-        };
-        if !info.is_file() || info.len() > MAX_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
+    /// A zero-length file, unlike a truncated XML document, has no records.
+    pub(crate) fn import<R: io::BufRead>(
+        meta: &fs::Metadata,
+        input: impl FnOnce() -> io::Result<R>,
+        root: &Path,
+    ) -> io::Result<(Self, Option<String>, Option<String>)> {
+        if !meta.is_file() || meta.len() > MAX_BYTES {
+            return Err(stream::invalid(
                 "expected a regular gamelist of at most 96 MiB",
             ));
         }
-        if info.len() == 0 {
-            return Ok(Self::default());
+        if meta.len() == 0 {
+            return Ok(Default::default());
         }
-        Self::parse(BufReader::new(fs::File::open(path)?), system_root)
+        projection::parse(input()?, root)
     }
 
     // Validate the entire replacement, but retain only changed records. This

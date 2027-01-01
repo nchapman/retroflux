@@ -7,7 +7,6 @@ publish.workspace = true
 
 [features]
 artwork-bench = []
-sqlite-catalog = ["retroflux-library/sqlite-catalog"]
 
 [dependencies]
 retroflux-library.workspace = true

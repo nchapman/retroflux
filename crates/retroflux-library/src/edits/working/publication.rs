@@ -157,7 +157,7 @@ fn snapshot(db: &Connection, id: &str) -> Result<Option<Snapshot>> {
 fn sync(path: &Path) -> io::Result<()> {
     // Also cover links created by a failed earlier attempt.
     for dir in path.ancestors().skip(1).take(3) {
-        fs::File::open(dir)?.sync_all()?;
+        platform::sync_directory(dir)?;
     }
     Ok(())
 }
@@ -216,10 +216,10 @@ impl Store {
             let mut db = self.db()?;
             Listing::evict(&mut self.listing.lock().unwrap(), &mut db);
         }
-        let (list, label, screen, hash) = if meta.is_some() {
+        let (list, label, screen, hash) = if let Some(info) = &meta {
             let mut input = Checked::new(fs::File::open(&path)?);
             let (list, label, screen) =
-                projection::parse(BufReader::new(&mut input), &system.root)?;
+                Gamelist::import(info, || Ok(BufReader::new(&mut input)), &system.root)?;
             (
                 list,
                 label,
@@ -230,7 +230,9 @@ impl Store {
             (Gamelist::default(), None, None, None)
         };
         #[cfg(test)]
-        (catalog.on_save)(SavePoint::Inspecting(&path));
+        if catalog.defers_publication() {
+            (catalog.on_save)(SavePoint::Inspecting(&path));
+        }
         let mut through = prior.published;
         let mut superseded = std::collections::HashSet::new();
         if let Some((n, expected)) = &prior.prepared {
@@ -240,7 +242,7 @@ impl Store {
                 )
                 .into());
             }
-            fs::File::open(&path)?.sync_all()?;
+            platform::sync_existing(&path)?;
             sync(&path)?;
             through = *n;
         } else if prior.revision > prior.published {
@@ -320,7 +322,7 @@ impl Store {
                 }
             }
             for path in superseded {
-                let entry_id = journal::entry_id(&tx, id, key(&path)?, false)?;
+                let entry_id = journal::entry_id(&tx, id, &key(&path)?, false)?;
                 tx.execute(
                     "DELETE FROM edits WHERE system=? AND entry_id=? AND operation='fill'",
                     params![id, entry_id],
@@ -371,16 +373,26 @@ impl Store {
                 .files
                 .lock()
                 .map_err(|_| invalid("interrupted publication"))?;
-            self.publish_prefix(catalog, system)?;
+            self.publish_prefix(catalog, system, None)?;
         }
         Ok(())
     }
 
-    fn publish_prefix(&self, catalog: &Catalog, system: &System) -> Result<()> {
+    pub(super) fn publish_prefix(
+        &self,
+        catalog: &Catalog,
+        system: &System,
+        artwork: Option<(NamedTempFile, PathBuf)>,
+    ) -> Result<()> {
         let id = system.id.as_str();
         let (prior, patches) = {
             let db = self.db()?;
             let prior = snapshot(&db, id)?.ok_or_else(|| invalid("unknown system"))?;
+            // Only a fresh synchronous fill can carry a one-shot image.
+            if artwork.is_some() && (prior.prepared.is_some() || prior.revision == prior.published)
+            {
+                return Err(invalid("artwork without a pending fill").into());
+            }
             if prior.prepared.is_some() {
                 drop(db);
                 return self.refresh(catalog, system, Refresh::Force);
@@ -388,6 +400,13 @@ impl Store {
             let patches = journal::reduce(&db, id, prior.revision)?;
             (prior, patches)
         };
+        if artwork.is_some()
+            && !patches
+                .iter()
+                .any(|patch| patch.fields.iter().any(|(field, _)| *field == "name"))
+        {
+            return Err(invalid("artwork without a pending title").into());
+        }
         let n = prior.revision;
         if n == prior.published {
             return Ok(());
@@ -425,8 +444,18 @@ impl Store {
             catalog.stage(&path, existing.as_ref(), &system.root, &mut edits)?;
         #[cfg(test)]
         (catalog.on_save)(SavePoint::Verified(temp.path()));
+        if !catalog.defers_publication() {
+            for edit in &edits {
+                if edit.fields.iter().any(|(name, _)| *name == "name")
+                    && catalog.excluded(system, edit.path)?
+                {
+                    return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+                }
+            }
+        }
         self.check(catalog)?;
-        let replace = prior.hash.as_deref() != Some(hash.as_bytes());
+        // A provider may supply an image for an unchanged default title.
+        let replace = artwork.is_some() || prior.hash.as_deref() != Some(hash.as_bytes());
         let mut generation = prior.generation;
         if replace {
             require_one(self.db()?.execute(
@@ -438,12 +467,21 @@ impl Store {
             *catalog.eligibility.lock().unwrap() = None;
             #[cfg(test)]
             (catalog.on_save)(SavePoint::Prepared);
-            temp.persist(&path).map_err(|e| e.error)?;
+            if let Some(image) = publish(temp, &path, existing.as_ref(), artwork)? {
+                sync_directory(image.parent().unwrap());
+            }
+            if !catalog.defers_publication() {
+                catalog.invalidate();
+            }
             #[cfg(feature = "metadata-bench")]
             crate::acquisition_stats::replaced();
             #[cfg(test)]
             (catalog.on_save)(SavePoint::Replaced);
-            sync(&path)?;
+            if catalog.defers_publication() {
+                sync(&path)?;
+            } else {
+                sync_directory(path.parent().unwrap());
+            }
         }
         let stamp = Stamp::read(&path.symlink_metadata()?);
         self.check(catalog)?;
@@ -469,7 +507,7 @@ impl Store {
         // Verification kept only edited records. All others are unchanged.
         for edit in edits {
             let found = changes.get(edit.path, edit.folder);
-            let path = key(edit.path)?;
+            let path: &str = &key(edit.path)?;
             let kind = if edit.folder { "folder" } else { "game" };
             let (entry_id, in_xml): (i64, bool) = tx
                 .prepare_cached(
@@ -505,7 +543,7 @@ impl Store {
 
 fn replay(db: &Connection, id: &str) -> Result<()> {
     for patch in journal::reduce(db, id, i64::MAX)? {
-        let path = key(&patch.path)?;
+        let path: &str = &key(&patch.path)?;
         let base = projection::get(db, id, path, patch.folder)?;
         journal::apply_fields(db, id, path, patch.folder, &base, &patch.fields)?;
     }

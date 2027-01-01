@@ -73,7 +73,6 @@ fn motion(
 
 // Measure the actual shared navigation, not just SQL reads. Include worker
 // completion, active writes and artwork, not the cursor idle timer or index build.
-#[cfg(feature = "sqlite-catalog")]
 fn indexed(
     managed: bool,
     theme: Option<&Path>,
@@ -151,12 +150,8 @@ fn indexed(
 }
 
 fn main() -> retroflux_frontend::AppResult<()> {
-    let mut args = std::env::args().skip(1);
-    #[cfg(feature = "sqlite-catalog")]
-    let mut args = args.by_ref().peekable();
-    #[cfg(feature = "sqlite-catalog")]
+    let mut args = std::env::args().skip(1).peekable();
     let managed = args.next_if(|s| s == "--managed").is_some();
-    #[cfg(feature = "sqlite-catalog")]
     let use_index = managed || args.next_if(|s| s == "--indexed").is_some();
     let dir = args
         .next()
@@ -176,7 +171,6 @@ fn main() -> retroflux_frontend::AppResult<()> {
     let w = args.next().map(|s| s.parse()).transpose()?.unwrap_or(640);
     let h = args.next().map(|s| s.parse()).transpose()?.unwrap_or(480);
     let viewport = Viewport::new(w, h, 480., 1.).ok_or("invalid viewport")?;
-    #[cfg(feature = "sqlite-catalog")]
     if use_index {
         return indexed(managed, (!stock).then_some(path), settings, viewport);
     }

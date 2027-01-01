@@ -36,41 +36,24 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let full = args.first().is_some_and(|arg| arg == "--full");
-    let (mode, size, backend) = match &args[usize::from(full)..] {
-        [mode, size, backend]
-            if full && backend == "working" && cfg!(feature = "sqlite-catalog") =>
-        {
-            (mode, size, "working")
-        }
-        [mode, size] => (mode, size, "xml"),
-        [mode, size, backend]
-            if backend == "xml" || (!full && matches!(backend.as_str(), "wal" | "delete")) =>
-        {
-            (mode, size, backend.as_str())
-        }
-        _ if full => {
-            return Err(
-                "expected (curated|empty) COUNT xml|working (working requires sqlite-catalog)"
-                    .into(),
-            );
-        }
-        _ => return Err("expected (curated|empty) COUNT [xml|wal|delete]".into()),
+    let [mode, size] = &args[usize::from(full)..] else {
+        return Err("expected [--full] (curated|empty) COUNT".into());
     };
-    let flat = matches!(backend, "wal" | "delete");
-    if flat && !cfg!(feature = "sqlite-bench") {
-        return Err("SQLite requires --features sqlite-bench".into());
-    }
     let count: usize = size.parse()?;
     if !(100..=10000).contains(&count) || !matches!(mode.as_str(), "curated" | "empty") {
         return Err("expected curated or empty and 100..10000 games".into());
     }
+    benchmark(mode, count, full)
+}
+
+fn benchmark(mode: &str, count: usize, full: bool) -> Result<()> {
     let setup = Instant::now();
     let home = tempfile::tempdir()?;
     let root = home.path().join("roms");
     let gb = root.join("gb");
     fs::create_dir_all(&gb)?;
-    let catalog = Catalog::new(root.clone(), Default::default());
-    let lists = catalog.data_dir().join("gamelists/gb");
+    let data = home.path().join("ES-DE");
+    let lists = data.join("gamelists/gb");
     fs::create_dir_all(&lists)?;
     let xml = lists.join("gamelist.xml");
     let mut fixture = io::BufWriter::new(fs::File::create(&xml)?);
@@ -90,7 +73,7 @@ fn main() -> Result<()> {
     drop(fixture);
     let mut bytes = Vec::new();
     // Deterministic high-entropy RGB gives the full path a real ~43 KiB
-    // WebP without a network fetch or a private asset. Preserve old sweeps.
+    // WebP without a network fetch or a private asset.
     let (w, h) = if full { (128, 112) } else { (1, 1) };
     let mut seed = 17u32;
     let pixels: Vec<_> = (0..w * h * 3)
@@ -101,29 +84,14 @@ fn main() -> Result<()> {
         .collect();
     image_webp::WebPEncoder::new(&mut bytes).encode(&pixels, w, h, image_webp::ColorType::Rgb8)?;
     let expected_art = bytes.clone();
-    let system = System::new(gb.clone(), catalog.data_dir().into());
+    let system = System::new(gb.clone(), data);
     let selected = Game::new(gb.join(format!("{:05}.gb", count - 1)), system.into());
+    let state = home.path().join("working");
+    fs::create_dir(&state)?;
     let setup = setup.elapsed();
-    #[cfg(feature = "sqlite-bench")]
-    let catalog = {
-        let mut catalog = catalog;
-        if flat {
-            let start = Instant::now();
-            catalog.import_sqlite_sweep(&home, backend)?;
-            println!("SQLite {backend} import + reopen={:.3?}", start.elapsed());
-        }
-        catalog
-    };
     let before = acquisition_stats::snapshot();
     let start = Instant::now();
-    #[cfg(feature = "sqlite-catalog")]
-    let catalog = if backend == "working" {
-        let state = home.path().join("working");
-        fs::create_dir(&state)?;
-        Catalog::open_working(root.clone(), Default::default(), &state)?
-    } else {
-        catalog
-    };
+    let catalog = Catalog::open_working(root.clone(), Default::default(), &state)?;
     let mut service = Service::with_provider(
         catalog.clone(),
         root.clone(),
@@ -193,52 +161,22 @@ fn main() -> Result<()> {
     }
     let drained = start.elapsed();
     service.finish_sweep()?;
-    #[cfg(feature = "sqlite-bench")]
-    let commits = flat.then(|| catalog.flush_sqlite_sweep()).transpose()?;
-    // Include all publication and the final WAL checkpoint. Verify the
-    // portable files through a fresh XML-only catalog after stopping the clock.
-    #[cfg(feature = "sqlite-catalog")]
-    if backend == "working" {
-        catalog.flush_working()?;
-    }
-    let catalog = if full {
-        drop(catalog);
-        Catalog::new(root, Default::default())
-    } else {
-        catalog
-    };
+    catalog.flush_working()?;
+    drop(catalog);
     let elapsed = start.elapsed();
-    if full {
-        println!(
-            "{backend} through close={elapsed:.3?}; final drain + close={:.3?}; artwork={} bytes/image",
-            elapsed - drained,
-            expected_art.len()
-        );
-        #[cfg(feature = "sqlite-catalog")]
-        if backend == "working" {
-            if home
-                .path()
-                .join("working/catalog.sqlite-wal")
-                .try_exists()?
-            {
-                return Err("working WAL still present after close".into());
-            }
-            let (commits, frames, checks) = acquisition_stats::wal_writes();
-            println!(
-                "WAL commits={commits}, frames={frames}, automatic checkpoints={checks}; closed database={} bytes",
-                home.path().join("working/catalog.sqlite").metadata()?.len()
-            );
-        }
+    println!(
+        "SQLite working catalog through close={elapsed:.3?}; final drain + close={:.3?}; artwork={} bytes/image",
+        elapsed - drained,
+        expected_art.len()
+    );
+    if state.join("catalog.sqlite-wal").try_exists()? {
+        return Err("working WAL still present after close".into());
     }
-    #[cfg(feature = "sqlite-bench")]
-    if let Some((text, cleanup, activity, cleared)) = commits {
-        assert_eq!(activity, 2);
-        assert_eq!(cleared, if mode == "empty" { count } else { 0 });
-        println!(
-            "SQLite write transactions={} (text={text}, cleanup-only={cleanup}, activity={activity}); artwork receipts cleared={cleared}",
-            text + cleanup + activity
-        );
-    }
+    let (commits, frames, checks) = acquisition_stats::wal_writes();
+    println!(
+        "WAL commits={commits}, frames={frames}, automatic checkpoints={checks}; closed database={} bytes",
+        state.join("catalog.sqlite").metadata()?.len()
+    );
     let (scans, bytes, writes, wait) = acquisition_stats::snapshot();
     let (scans, bytes) = (scans - before.0, bytes - before.1);
     let peak = PEAK_QUEUED.load(Ordering::Relaxed);
@@ -252,12 +190,8 @@ fn main() -> Result<()> {
     println!(
         "setup={setup:.3?}; XML output={calls} writes, {staged} bytes; coarse stamp hashing={digested} bytes"
     );
-    #[cfg(feature = "sqlite-bench")]
-    if flat {
-        assert_eq!((scans, writes), (0, 0), "unexpected XML fallback");
-        catalog.finish_sqlite_sweep(backend)?;
-    }
-    catalog.invalidate();
+    // Reimport only the published XML, outside all measurements.
+    let catalog = Catalog::new(root, Default::default());
     let games = catalog.games(&["gb"]).collect::<io::Result<Vec<_>>>()?;
     assert_eq!(games.len(), count);
     for g in &games {
@@ -271,18 +205,12 @@ fn main() -> Result<()> {
         && g.is_favorite()
         && g.play_count() == 1
         && g.last_played().is_some()));
-    #[cfg(feature = "sqlite-bench")]
-    if !full {
-        search(&catalog, &games, backend)?;
-    }
     let art = catalog.data_dir().join("downloaded_media/gb/miximages");
     if mode == "empty" {
         assert_eq!(fs::read_dir(&art)?.count(), count);
-        if full {
-            for i in 0..count {
-                if fs::read(art.join(format!("{i:05}.webp")))? != expected_art {
-                    return Err(format!("incorrect artwork {i}").into());
-                }
+        for i in 0..count {
+            if fs::read(art.join(format!("{i:05}.webp")))? != expected_art {
+                return Err(format!("incorrect artwork {i}").into());
             }
         }
     } else {
@@ -291,43 +219,8 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "sqlite-bench")]
-fn search(catalog: &Catalog, games: &[Game], backend: &str) -> Result<()> {
-    // Same case-sensitive matches. Give XML its best case: scan a resident
-    // list of titles, not a reload from disk per keystroke.
-    let prefix = format!("Title {:05}", games.len() - 1);
-    let prefix = &prefix[..prefix.len() - 1];
-    for (label, pattern, prefix_only) in [
-        ("prefix", format!("{prefix}*"), true),
-        ("substring", "*99*".to_owned(), false),
-    ] {
-        let scan = || {
-            games
-                .iter()
-                .filter(|g| {
-                    if prefix_only {
-                        g.name.starts_with(prefix)
-                    } else {
-                        g.name.contains("99")
-                    }
-                })
-                .count()
-        };
-        let expected = scan();
-        assert_ne!(expected, 0);
-        let start = Instant::now();
-        for _ in 0..25 {
-            let matches = if backend == "xml" {
-                std::hint::black_box(scan())
-            } else {
-                catalog.sqlite_sweep_matches(&pattern)?
-            };
-            assert_eq!(matches, expected);
-        }
-        println!(
-            "{backend} {label} count={expected}, mean={:.3?}",
-            start.elapsed() / 25
-        );
-    }
-    Ok(())
+#[test]
+fn publishes_activity_metadata_and_images() -> Result<()> {
+    benchmark("curated", 100, false)?;
+    benchmark("empty", 100, true)
 }

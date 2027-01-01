@@ -18,6 +18,7 @@ const EXTENSIONS: &[&str] = &["gb", "gbc", "gba", "nes", "sfc", "zip"];
 
 fn main() -> Result<(), Box<dyn Error>> {
     let root = std::env::args_os().nth(1).unwrap_or_else(|| ".".into());
+    // Share the in-memory SQLite catalog across pages; this viewer never commits edits.
     let catalog = Catalog::new(root.into(), Default::default());
     let entries = catalog.read_root(EXTENSIONS)?;
     let attributes = Window::default_attributes()

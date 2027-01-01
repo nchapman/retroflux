@@ -21,7 +21,6 @@ fn library(base: &std::path::Path, play: bool) -> Menu {
     )
 }
 
-#[cfg(all(feature = "sqlite-catalog", unix))]
 #[test]
 fn default_menu_switch_drains_activity_and_retires_queued_surveys() {
     let home = tempfile::tempdir().unwrap();

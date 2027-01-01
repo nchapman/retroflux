@@ -82,12 +82,13 @@ and the [recording format](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc
 | [retroflux-frontend](../crates/retroflux-frontend/src/lib.rs) | Application composition, library browsing, emulator selection, playback, input policy, settings and presentation |
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
 
-In the [target catalog design](catalog-schema.md), `retroflux-library` owns
-SQLite, import, reconciliation and portable export. `retroflux-browser` owns
+`retroflux-library` owns the [SQLite catalog](catalog-schema.md), import,
+reconciliation and portable export. SQLite is bundled in every build;
+ES-DE gamelists are interchange files, not a second backend. `retroflux-browser` owns
 selection and requests revisioned windows on workers. Clean and themed layouts
 supply the visible range, not separate queries or visibility rules. Hosts
 supply trusted roots and lifecycle facts. The [working catalog](library-catalog.md)
-is the Unix player default. All Games uses windowed queries in its default
+is the player default on Windows and Unix. All Games uses windowed queries in its default
 order; other pages still materialize listings on workers.
 
 `retroflux_core::Session` describes an **already initialized** machine. Its

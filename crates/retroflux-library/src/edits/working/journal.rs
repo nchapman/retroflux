@@ -7,16 +7,15 @@ pub(super) struct Patch {
     pub fields: Vec<(&'static str, String)>,
 }
 
-fn checked_path(path: &Path) -> Result<&str> {
-    let text = path.to_str().ok_or("non-UTF-8 journal path")?;
-    if !crate::visible(path)
+fn check_path(text: &str) -> Result<()> {
+    if !crate::visible(Path::new(text))
         || text.contains([':', '\\'])
         || text.chars().any(char::is_control)
         || text.split('/').any(|s| s.is_empty() || s == ".")
     {
         return Err("invalid journal path".into());
     }
-    Ok(text)
+    Ok(())
 }
 
 fn timestamp(value: &str) -> bool {
@@ -40,7 +39,7 @@ fn add(before: &str, delta: &str) -> Result<String> {
     Ok(before
         .parse::<u64>()?
         .checked_add(delta)
-        .ok_or("counter overflow")?
+        .ok_or_else(|| invalid("counter overflow"))?
         .to_string())
 }
 
@@ -54,7 +53,7 @@ fn valid_text(value: &str) -> bool {
 // contain values we could actually have authored.
 fn apply(folder: bool, field: &str, op: &str, before: &str, value: &str) -> Result<String> {
     if !valid_text(value) {
-        return Err("invalid journal text".into());
+        return Err(invalid("invalid journal text").into());
     }
     let valid = match (folder, op, field) {
         (false, "add", "playcount" | "playtime") => return add(before, value),
@@ -110,16 +109,8 @@ pub(super) fn append(
     edit: &Edit<'_>,
     fill: bool,
 ) -> Result<Metadata> {
-    #[cfg(windows)]
-    let normalized = edit
-        .path
-        .to_str()
-        .ok_or("non-UTF-8 journal path")?
-        .replace('\\', "/");
-    #[cfg(windows)]
-    let path = checked_path(Path::new(&normalized))?;
-    #[cfg(not(windows))]
-    let path = checked_path(edit.path)?;
+    let path: &str = &key(edit.path)?;
+    check_path(path)?;
     let folder = edit.folder;
     let base = projection::get(db, system, path, folder)?;
     let op = if fill { "fill" } else { "set" };
@@ -194,7 +185,7 @@ fn fold(db: &Connection, system: &str, through: i64, rebase: bool) -> Result<Vec
     while let Some(first) = row {
         let entry_id: i64 = first.get(7)?;
         let path: String = first.get(0)?;
-        checked_path(Path::new(&path))?;
+        check_path(&path)?;
         let kind: String = first.get(1)?;
         let folder = match kind.as_str() {
             "folder" => true,

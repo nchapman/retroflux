@@ -66,7 +66,7 @@ retroflux-browser = { path = "crates/retroflux-browser" }
 retroflux-metadata = { path = "crates/retroflux-metadata" }
 retroflux-theme = { path = "crates/retroflux-theme" }
 retroflux-ui = { path = "crates/retroflux-ui", default-features = false }
-retroflux-frontend = { path = "crates/retroflux-frontend", default-features = false, features = ["sqlite-catalog"] }
+retroflux-frontend = { path = "crates/retroflux-frontend", default-features = false }
 retroflux-window = { path = "crates/retroflux-window" }
 
 [workspace.lints.rust]
