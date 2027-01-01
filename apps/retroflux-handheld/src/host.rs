@@ -202,6 +202,7 @@ pub fn run(
         .transpose()?
         .flatten();
     let mut wait_release = standalone.is_some();
+    let mut sleep_redraw = false;
     let mut quitting = false;
     let granted = session
         .as_ref()
@@ -330,13 +331,37 @@ pub fn run(
                 // Keep dirty work for restoration without spinning on a past deadline.
                 1000
             } else if ready {
-                host.render_with(|app, _, before| screens.draw(pending.as_mut(), app, before))?
+                let inhibited = host.inhibited();
+                host.render_with(|app, _, before| {
+                    // Only resubmit a native Pause after a missed swap.
+                    if inhibited
+                        && let Some(launch) = &pending
+                        && launch.display.active() == Some(true)
+                    {
+                        if sleep_redraw {
+                            let result = launch.display.overlay_redraw();
+                            if result != Some(false) {
+                                return Ok(retroflux_frontend::Draw {
+                                    retry: result.is_none(),
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                        sleep_redraw = true;
+                    }
+                    let mut draw = screens.draw(pending.as_mut(), app, before)?;
+                    draw.retry |= sleep_redraw;
+                    Ok(draw)
+                })?
             } else {
                 // Also service requests when an SDL notice couldn't be queued.
                 16
             };
             // Native redraws are asynchronous and don't wake SDL on success.
-            let first = pump.wait_event_timeout(if wait_release {
+            let restoring = power
+                .as_ref()
+                .is_some_and(|client| client.waiting_for_release());
+            let first = pump.wait_event_timeout(if wait_release || restoring {
                 timeout.min(16)
             } else {
                 timeout
@@ -453,6 +478,7 @@ pub fn run(
                 break;
             }
             if inhibited != host.inhibited() {
+                sleep_redraw = false;
                 controls.reset();
             }
             if quitting && !host.inhibited() {

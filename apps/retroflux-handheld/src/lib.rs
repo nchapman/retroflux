@@ -101,6 +101,7 @@ pub struct Session<F> {
     pad: Pad,
     focused: bool,
     inhibited: bool,
+    sleep_pause: Option<Instant>,
     pub dirty: bool,
 }
 
@@ -123,6 +124,7 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
             pad: Pad::default(),
             focused: true,
             inhibited: false,
+            sleep_pause: None,
             dirty: true,
         }
     }
@@ -230,12 +232,18 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         }
         let reply = self.app.begin_durable_doze()?;
         self.inhibit();
+        // Checkpoint already opened Pause and cleared queued pad input.
+        // Leave that menu on the panel, not the last running game frame.
+        if self.app.game().is_some_and(|game| game.menu_open()) {
+            self.sleep_pause = Some(Instant::now());
+        }
         Some(reply)
     }
 
     /// After warm success and the host's grace interval, release audio too.
     pub fn deepen_doze(&mut self) -> Option<Barrier> {
-        if !self.inhibited {
+        // Do not suspend with a stale game frame still on the panel.
+        if !self.inhibited || self.sleep_pause.is_some() {
             return None;
         }
         self.app.deepen_doze()
@@ -245,6 +253,7 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
     pub fn wake_doze(&mut self) {
         if self.inhibited && self.app.wake_doze(Activity::window(self.focused, true)) {
             self.inhibited = false;
+            self.sleep_pause = None;
             self.dirty = true;
         }
     }
@@ -261,6 +270,7 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
     /// The event source has drained transition input and observed neutral.
     pub fn restore(&mut self) {
         self.inhibited = false;
+        self.sleep_pause = None;
         self.app.restore(self.activity());
         self.dirty = true;
     }
@@ -310,6 +320,13 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         render: impl FnOnce(&mut Application<Game>, (u32, u32), &mut dyn FnMut()) -> AppResult<Draw>,
     ) -> AppResult<u32> {
         if self.inhibited {
+            if let Some(start) = self.sleep_pause {
+                let frame = render(&mut self.app, self.size, &mut || {})?;
+                if !frame.retry {
+                    self.sleep_pause = None;
+                    eprintln!("Power: Pause ready before sleep in {:?}", start.elapsed());
+                }
+            }
             return Ok(self.timeout());
         }
         if self.dirty
@@ -332,7 +349,7 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
                 self.activity(),
                 WakeSources {
                     poll_pad: false,
-                    retry_draw: self.dirty && !self.inhibited,
+                    retry_draw: self.sleep_pause.is_some() || (self.dirty && !self.inhibited),
                 },
             )
             .map(|due| due.saturating_duration_since(now))

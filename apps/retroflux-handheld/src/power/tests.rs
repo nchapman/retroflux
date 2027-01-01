@@ -271,9 +271,11 @@ fn cancelled_busy_live_cycle_rearms_only_when_ready_and_neutral() {
     for (ready, neutral) in [(false, true), (true, false)] {
         assert!(Client::service(&mut client, &mut host, ready, || neutral).unwrap());
         assert_eq!(restored.try_recv(), Err(mpsc::TryRecvError::Empty));
+        assert!(client.as_ref().unwrap().waiting_for_release());
     }
     assert!(Client::service(&mut client, &mut host, true, || true).unwrap());
     assert_eq!(restored.try_recv(), Ok(()));
+    assert!(!client.as_ref().unwrap().waiting_for_release());
 }
 
 #[test]

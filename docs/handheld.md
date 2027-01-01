@@ -407,6 +407,14 @@ open, it stays on the same page. Sleeping in the library returns to the
 library. During the grace period the retained audio stream stays silent;
 after deep sleep the closed stream waits for Resume before reopening.
 
+At durable sleep entry the handheld draws Pause behind the dark backlight
+while input and gameplay remain blocked. It waits for a new native redraw
+(or a successful synchronous draw) before allowing deep sleep. This keeps
+the last running frame off the panel on wake. The host checks for released
+controls at 16 ms intervals during restore, not throughout standby. The RAM
+log times Pause presentation and the wait from restore to input readiness
+separately; neither measures physical panel latency.
+
 In a supervised standalone session, `watch-live` can request a durable
 checkpoint with `{"v":1,"op":"doze","id":1,"disk":true}`. Only a successful
 `quiet` reply adds `sleep_resume`: `library` when no game is open, otherwise

@@ -107,6 +107,10 @@ impl Client {
         })
     }
 
+    pub fn waiting_for_release(&self) -> bool {
+        self.restoring.is_some()
+    }
+
     pub fn interaction(&mut self) {
         self.last_input = Instant::now();
         let _ = self.input.try_send(());
@@ -285,12 +289,14 @@ fn live(
         if matches!(response, Response::Close) {
             return if disk { notify(Event::Close) } else { None };
         }
+        let start = Instant::now();
         let (ack, restored) = mpsc::sync_channel(1);
         notify(Event::RestoreLive {
             user_wake: matches!(response, Response::Wake),
             ack,
         })?;
         restored.recv_timeout(Duration::from_secs(33)).ok()?;
+        eprintln!("Power: input ready after restore in {:?}", start.elapsed());
     }
     None
 }

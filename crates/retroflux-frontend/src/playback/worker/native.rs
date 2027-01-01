@@ -1,6 +1,6 @@
 //! Same-device presentation. Only immutable UI snapshots cross to the
 //! owner thread; core images stay on its device even while the menu is open.
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use super::{Action, Controls, Event};
 use crate::{AppResult, Draw, Presentation};
@@ -26,6 +26,7 @@ struct State {
     deferred: Option<(Scale, NativeComposition)>,
     draws: usize,
     game_draws: usize,
+    last_overlay: Option<(Weak<NativeOverlay>, bool)>,
     frame: NativeFrame,
     effect_unavailable: bool,
 }
@@ -125,15 +126,22 @@ impl Changes {
         playing: bool,
     ) -> Result<(), String> {
         if let Some((scale, composition, redraw)) = self.take_redraw(playing) {
-            let cleared = composition.overlay.is_none();
+            let overlay = composition.overlay.as_ref().map(Arc::downgrade);
             session
                 .compose_native(scale, composition, redraw)
                 .map_err(|e| e.to_string())?;
             if redraw && let Some(activity) = session.take_native_presentation() {
-                self.record(controls, activity, false, cleared);
+                self.record(controls, activity, false, overlay.is_none());
+                if let Some(overlay) = overlay {
+                    self.record_overlay(overlay, activity.draws);
+                }
             }
         }
         Ok(())
+    }
+
+    fn record_overlay(&self, overlay: Weak<NativeOverlay>, draws: usize) {
+        self.0.lock().unwrap().last_overlay = Some((overlay, draws != 0));
     }
 
     // A core can repeat the last image without swapping, or pause before
@@ -221,6 +229,16 @@ impl NativeDisplay {
     /// Successful core-step presentations, excluding redraws and menu swaps.
     pub fn game_draws(&self) -> usize {
         self.changes.0.lock().unwrap().game_draws
+    }
+
+    /// Result of redrawing this exact overlay without stepping the core.
+    /// An older swap can finish after submission, so draw counts alone
+    /// cannot confirm a particular Pause screen.
+    pub fn overlay_redraw(&self) -> Option<bool> {
+        let current = self.composition.overlay.as_ref()?;
+        let state = self.changes.0.lock().unwrap();
+        let (attempted, swapped) = state.last_overlay.as_ref()?;
+        std::ptr::eq(attempted.as_ptr(), Arc::as_ptr(current)).then_some(*swapped)
     }
 
     pub fn redraws(&self) -> usize {
@@ -528,6 +546,30 @@ mod tests {
             ));
             assert!(state.queue.is_empty());
         }
+    }
+
+    #[test]
+    fn only_the_requested_overlay_swap_confirms_pause() {
+        let mut display = NativeDisplay::new(vec![]);
+        let changes = display.changes.clone();
+        let submit = |display: &mut NativeDisplay| {
+            display.submit(Some(
+                NativeOverlay::new((0, 0, 1, 1), vec![255; 4]).unwrap(),
+            ));
+            let (_, composition, redraw) = changes.take_redraw(false).unwrap();
+            assert!(redraw);
+            Arc::downgrade(composition.overlay.as_ref().unwrap())
+        };
+        let older = submit(&mut display);
+        let pause = submit(&mut display);
+        changes.record_overlay(older, 1);
+        assert_eq!(display.overlay_redraw(), None);
+        changes.record_overlay(pause, 0);
+        assert_eq!(display.overlay_redraw(), Some(false));
+        let retry = submit(&mut display);
+        assert_eq!(display.overlay_redraw(), None);
+        changes.record_overlay(retry, 1);
+        assert_eq!(display.overlay_redraw(), Some(true));
     }
 
     #[test]

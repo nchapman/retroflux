@@ -167,12 +167,65 @@ fn session_launches_pulse_and_round_trips_the_paused_frame() -> AppResult<()> {
         session.dirty = true;
         session.update(&mut surface)?;
     }
+    // The first visible frame on wake is the one we leave on the panel.
+    // Submit Pause while still inhibited, even when there is no dirty event.
+    session.app.require_resume_after_wake();
+    let barrier = loop {
+        if let Some((_, barrier)) = session.begin_durable_doze() {
+            break barrier;
+        }
+        assert!(Instant::now() < end, "launch did not settle");
+        let _ = wakes.recv_timeout(Duration::from_millis(10));
+    };
+    assert!(session.inhibited());
+    let playing_frames = surface.video;
     assert!(session.handle(Action::Menu));
+    barrier.recv_timeout(Duration::from_secs(2))??;
+    // An asynchronous swap is not yet a presented Pause.
+    let wait = session.render_with(|_, _, _| {
+        Ok(retroflux_frontend::Draw {
+            retry: true,
+            ..Default::default()
+        })
+    })?;
+    assert_eq!(wait, 16);
+    assert!(session.deepen_doze().is_none());
+    session.update(&mut surface)?;
+    assert_eq!(
+        surface.paused, 1,
+        "retained the last game frame instead of Pause"
+    );
+    session.dirty = true;
     session.update(&mut surface)?;
     assert_eq!(surface.paused, 1);
+    session
+        .deepen_doze()
+        .unwrap()
+        .recv_timeout(Duration::from_secs(2))??;
+    session.update(&mut surface)?;
+    assert_eq!(surface.video, playing_frames);
+    assert_eq!(surface.paused, 1);
+    session.wake_doze();
+    session.update(&mut surface)?;
+    assert_eq!(surface.paused, 2);
     let game = session.app.game().unwrap();
     assert!(!game.running());
-    verify_state(game, end, next_wake)?;
+    // A missed swap at the supervisor's prepare deadline gets a busy
+    // response and cancellation, not permission to sleep or resume play.
+    let (_, barrier) = session.begin_durable_doze().unwrap();
+    barrier.recv_timeout(Duration::from_secs(2))??;
+    assert!(session.deepen_doze().is_none());
+    session.restore();
+    assert!(!session.inhibited());
+    assert!(!session.app.game().unwrap().running());
+
+    // A normal Menu round trip is still independent of Power.
+    assert!(session.handle(Action::Menu));
+    assert!(session.app.game().unwrap().running());
+    assert!(session.handle(Action::Menu));
+    session.update(&mut surface)?;
+    assert_eq!(surface.paused, 3);
+    verify_state(session.app.game().unwrap(), end, next_wake)?;
     session.app.close()?;
     assert!(session.handle(Action::Menu));
     assert!(!session.app.playable());
