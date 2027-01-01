@@ -16,15 +16,7 @@ pub(super) fn entry_name(entry: &Entry) -> &str {
 }
 
 pub(super) fn location_name(location: &Location) -> &str {
-    match location {
-        Location::Root => "Library",
-        Location::Folder(folder) => &folder.name,
-        Location::AllGames => "All Games",
-        Location::Recent => "Recently Played",
-        Location::Favorites => "Favorites",
-        Location::Collections => "Collections",
-        Location::Playlist(list) => &list.name,
-    }
+    location.label()
 }
 
 // ES-DE 0b2897d RatingComponent::getRatingValue uses half-star increments.
@@ -55,21 +47,6 @@ fn notice_label(notice: Notice) -> &'static str {
         Notice::Publication => "Could not export library changes",
         Notice::ReadOnly => "Library storage unavailable — browsing only",
     }
-}
-
-// Folders and games are sorted independently. Adjacent non-letter initials
-// (including numbers) share a group within each section.
-fn group(entry: &Entry) -> (bool, Option<char>) {
-    let title = match entry {
-        Entry::Game(game) => game.sort_title(),
-        Entry::Folder(location) => location_name(location),
-    };
-    let letter = title
-        .chars()
-        .next()
-        .filter(|c| c.is_alphabetic())
-        .and_then(|c| c.to_lowercase().next());
-    (!matches!(entry, Entry::Game(_)), letter)
 }
 
 #[derive(Default)]
@@ -106,10 +83,7 @@ impl BrowserView {
             return false;
         };
         let cursor = self.cursor(browser);
-        let Some(index) = cursor.selected() else {
-            return false;
-        };
-        if count == 0 || browser.details().is_some() {
+        if cursor.selected().is_none() || count == 0 || browser.details().is_some() {
             return false;
         }
         match movement {
@@ -125,34 +99,8 @@ impl BrowserView {
             Movement::List(_) | Movement::Left | Movement::Right => {
                 movement.apply(cursor, repeat);
             }
-            Movement::PreviousGroup | Movement::NextGroup
-                if matches!(listing, Listing::Window(_)) =>
-            {
-                return browser.window_group(matches!(movement, Movement::NextGroup));
-            }
-            Movement::PreviousGroup if index > 0 => {
-                let Listing::Ready(entries) = listing else {
-                    return false;
-                };
-                // The previous row belongs to the group we want in both cases:
-                // inside a group and already at its first row.
-                let key = group(&entries[index - 1]);
-                let first = entries[..index]
-                    .iter()
-                    .rposition(|e| group(e) != key)
-                    .map_or(0, |i| i + 1);
-                cursor.select(first);
-            }
-            Movement::PreviousGroup => {}
-            Movement::NextGroup => {
-                let Listing::Ready(entries) = listing else {
-                    return false;
-                };
-                let key = group(&entries[index]);
-                if let Some(next) = (index + 1..entries.len()).find(|&i| group(&entries[i]) != key)
-                {
-                    cursor.select(next);
-                }
+            Movement::PreviousGroup | Movement::NextGroup => {
+                return browser.jump_group(matches!(movement, Movement::NextGroup));
             }
         }
         browser.select(cursor.selected().unwrap())

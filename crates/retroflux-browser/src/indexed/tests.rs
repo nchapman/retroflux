@@ -384,3 +384,256 @@ fn managed_partial_read_preserves_other_systems_and_recovers() {
     assert!(matches!(browser.listing(), Listing::Window(_)));
     assert_eq!(browser.listing().count(), Some(181));
 }
+
+#[test]
+fn arranged_queries_use_the_owner_index_without_rescanning() {
+    let (home, catalog) = setup();
+    catalog.index_all_games(&["gb"]).unwrap();
+    let mut browser = start(&home, &catalog);
+    all(&mut browser);
+    fs::rename(catalog.root().join("gb"), home.path().join("away")).unwrap();
+    for mode in [
+        Arrange::Search("b".into()),
+        Arrange::MostPlayed,
+        Arrange::Unplayed,
+    ] {
+        browser.arrange(mode.clone());
+        settle(&mut browser);
+        assert!(matches!(browser.listing(), Listing::Window(_)));
+        assert_eq!(
+            browser.listing().count(),
+            Some(if matches!(mode, Arrange::Search(_)) {
+                90
+            } else {
+                180
+            })
+        );
+        let distant = if browser.index() < 45 { 89 } else { 0 };
+        assert!(browser.listing().get(distant).is_none());
+        browser.select(distant);
+        settle(&mut browser);
+        assert!(browser.game_selected());
+    }
+}
+
+#[test]
+fn physical_windows_restore_nested_cursors_and_discard_child_work_on_back() {
+    let (home, catalog) = setup();
+    for i in 0..100 {
+        fs::create_dir(catalog.root().join(format!("gb/Folder{i:03}"))).unwrap();
+    }
+    let mut browser = start(&home, &catalog);
+    browser.open(0, false);
+    settle(&mut browser);
+    assert!(matches!(browser.listing(), Listing::Window(_)));
+    assert!(browser.window_group(true));
+    settle(&mut browser);
+    assert_eq!(browser.index(), 100);
+    browser.open(100, false);
+    settle(&mut browser);
+    assert!(browser.listing().get(120).is_none());
+    browser.select(120);
+    settle(&mut browser);
+    drop(browser);
+    let mut browser = start(&home, &catalog);
+    assert_eq!(browser.depth(), 2);
+    assert_eq!(browser.open(browser.index(), true).unwrap().name, "B120");
+    browser.request_rows(&[3]);
+    browser.back();
+    settle(&mut browser);
+    assert_eq!(browser.index(), 100);
+    assert_eq!(browser.listing().count(), Some(101));
+    browser.select(2);
+    settle(&mut browser);
+    assert!(
+        matches!(browser.listing().get(2), Some(Entry::Folder(Location::Folder(f))) if f.name == "Folder002")
+    );
+}
+
+fn shortcut(browser: &mut Browser, location: Location) {
+    let Listing::Ready(root) = browser.listing() else {
+        panic!()
+    };
+    let index = root
+        .iter()
+        .position(|e| *e == Entry::Folder(location.clone()))
+        .unwrap();
+    browser.open(index, false);
+    settle(browser);
+    assert_eq!(browser.location(), &location);
+}
+
+#[test]
+fn favorites_and_recent_requery_after_commits_and_preserve_details_by_identity() {
+    let (home, catalog) = setup();
+    let mut browser = managed(&home, &catalog);
+    all(&mut browser);
+    browser.toggle_favorite();
+    browser.played();
+    settle(&mut browser);
+    browser.select(1);
+    browser.toggle_favorite();
+    settle(&mut browser);
+    browser.back();
+    shortcut(&mut browser, Location::Recent);
+    assert!(matches!(browser.listing(), Listing::Window(_)));
+    assert_eq!(browser.listing().count(), Some(1));
+    assert_eq!(browser.open(0, true).unwrap().name, "A000");
+    browser.back();
+    shortcut(&mut browser, Location::Favorites);
+    assert!(matches!(browser.listing(), Listing::Window(_)));
+    assert_eq!(browser.listing().count(), Some(2));
+    browser.toggle_favorite();
+    browser.open(1, false);
+    settle(&mut browser);
+    assert_eq!(browser.details().unwrap().name, "A001");
+    assert_eq!(browser.index(), 0);
+    browser.back();
+    browser.toggle_favorite();
+    browser.toggle_favorite();
+    settle(&mut browser);
+    assert_eq!(browser.favorite_selected(), Some(true));
+    browser.toggle_favorite();
+    browser.open(0, false);
+    settle(&mut browser);
+    assert!(browser.details().is_none());
+    assert_eq!(browser.location(), &Location::Root);
+}
+
+#[test]
+fn large_system_and_collection_menus_restore_shortcuts_and_nested_history() {
+    let (home, catalog) = setup();
+    let collections = catalog.data_dir().join("collections");
+    fs::create_dir(&collections).unwrap();
+    for i in 0..90 {
+        let system = catalog.root().join(format!("system{i:02}"));
+        fs::create_dir(&system).unwrap();
+        fs::write(system.join("Title.gb"), []).unwrap();
+        fs::write(
+            collections.join(format!("custom-Set{i:02}.cfg")),
+            "%ROMPATH%/gb/Shelf/A000.gb\n",
+        )
+        .unwrap();
+    }
+    let mut browser = start(&home, &catalog);
+    assert!(matches!(browser.listing(), Listing::Window(_)));
+    assert!(browser.listing().get(80).is_none());
+    browser.select(80);
+    settle(&mut browser);
+    let selected = browser.page.selected().unwrap().path().unwrap().to_owned();
+    browser.open(80, false);
+    settle(&mut browser);
+    browser.back();
+    settle(&mut browser);
+    assert_eq!(
+        browser.page.selected().unwrap().path(),
+        Some(selected.as_path())
+    );
+    browser.select(0);
+    settle(&mut browser);
+    browser.open(0, false);
+    settle(&mut browser);
+    assert_eq!(browser.location(), &Location::Collections);
+    assert!(matches!(browser.listing(), Listing::Window(_)));
+    browser.select(70);
+    settle(&mut browser);
+    browser.open(70, false);
+    settle(&mut browser);
+    assert!(matches!(browser.location(), Location::Playlist(_)));
+    browser.shutdown().unwrap();
+    let mut restored = start(&home, &catalog);
+    assert!(matches!(restored.location(), Location::Playlist(_)));
+    restored.back();
+    settle(&mut restored);
+    assert_eq!(restored.index(), 70);
+    restored.back();
+    settle(&mut restored);
+    assert_eq!(restored.location(), &Location::Root);
+    assert!(matches!(
+        restored.page.selected(),
+        Some(Entry::Folder(Location::Collections))
+    ));
+}
+
+#[test]
+fn playlist_windows_filter_reorder_and_drop_played_games() {
+    let (home, catalog) = setup();
+    let collections = catalog.data_dir().join("collections");
+    fs::create_dir(&collections).unwrap();
+    let lines: String = (0..90)
+        .map(|n| format!("%ROMPATH%/gb/Shelf/A{n:03}.gb\n"))
+        .collect();
+    fs::write(collections.join("custom-Set.cfg"), lines).unwrap();
+    let mut browser = start(&home, &catalog);
+    shortcut(&mut browser, Location::Collections);
+    browser.open(0, false);
+    settle(&mut browser);
+    assert!(matches!(browser.listing(), Listing::Window(_)));
+    assert!(browser.listing().get(80).is_none());
+    browser.select(80);
+    settle(&mut browser);
+    browser.arrange(Arrange::FavoritesFirst);
+    settle(&mut browser);
+    assert_eq!(browser.index(), 80);
+    browser.toggle_favorite();
+    settle(&mut browser);
+    assert_eq!(browser.index(), 0);
+    assert_eq!(browser.open(0, true).unwrap().name, "A080");
+    browser.arrange(Arrange::Unplayed);
+    settle(&mut browser);
+    browser.played();
+    settle(&mut browser);
+    assert_eq!(browser.listing().count(), Some(89));
+    assert_ne!(browser.open(browser.index(), true).unwrap().name, "A080");
+    browser.back();
+    settle(&mut browser);
+    assert_eq!(browser.listing().count(), Some(90));
+}
+
+#[test]
+fn unplayed_removal_rebases_a_jump_to_a_still_unloaded_row() {
+    let (home, catalog) = setup();
+    let mut browser = managed(&home, &catalog);
+    all(&mut browser);
+    browser.arrange(Arrange::Unplayed);
+    settle(&mut browser);
+    browser.played();
+    browser.select(120);
+    settle(&mut browser);
+    assert_eq!(browser.listing().count(), Some(179));
+    assert_eq!(browser.open(browser.index(), true).unwrap().name, "B120");
+}
+
+#[test]
+fn system_window_keeps_validated_links_but_excludes_hidden_subtrees() {
+    let (home, catalog) = setup();
+    for i in 0..75 {
+        fs::write(catalog.root().join(format!("gb/Game{i:03}.gb")), []).unwrap();
+    }
+    fs::create_dir(catalog.root().join("gb/Secret")).unwrap();
+    fs::write(catalog.root().join("gb/Secret/Hidden.gb"), []).unwrap();
+    let xml = catalog.data_dir().join("gamelists/gb/gamelist.xml");
+    fs::create_dir_all(xml.parent().unwrap()).unwrap();
+    fs::write(xml, "<gameList><folder><path>./Shelf</path><folderlink>A000.gb</folderlink></folder><folder><path>./Secret</path><hidden>true</hidden></folder></gameList>").unwrap();
+    let mut browser = managed(&home, &catalog);
+    let Listing::Ready(root) = browser.listing() else {
+        panic!()
+    };
+    let system = root
+        .iter()
+        .position(|e| matches!(e, Entry::Folder(Location::Folder(_))))
+        .unwrap();
+    browser.open(system, false);
+    settle(&mut browser);
+    assert!(matches!(browser.listing(), Listing::Window(_)));
+    assert_eq!(browser.listing().count(), Some(76));
+    assert!(browser.linked_selected());
+    assert_eq!(browser.open(0, true).unwrap().name, "A000");
+    browser.open(0, false);
+    settle(&mut browser);
+    browser.played();
+    settle(&mut browser);
+    browser.back();
+    settle(&mut browser);
+    assert_eq!(browser.open(0, true).unwrap().play_count(), 1);
+}

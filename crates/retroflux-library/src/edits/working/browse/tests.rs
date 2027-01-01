@@ -71,6 +71,30 @@ fn warm_view_uses_no_portable_files_and_matches_visible_order_and_details() -> R
 }
 
 #[test]
+fn sparse_detail_reads_are_screen_bounded_and_revision_checked() -> Result<()> {
+    let home = fixture(&["gb/A.gb", "gb/B.gb", "gb/C.gb", "gb/D.gb"])?;
+    let catalog = open(home.path())?;
+    catalog.index_all_games(GB)?;
+    let mut view = catalog.all_games_view(GB, 3)?;
+    assert!(view.games_at(&[])?.is_empty());
+    let games = view.games_at(&[1, 3])?;
+    assert_eq!(games[0].name, "B");
+    assert_eq!(games[1].name, "D");
+    for indices in [&[0, 3], &[3, 2], &[3, 4]] {
+        assert_eq!(
+            view.games_at(indices).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    catalog.set_favorite(&games[1], true)?;
+    assert_eq!(
+        view.games_at(&[1, 3]).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}
+
+#[test]
 fn equivalent_extension_filters_reuse_the_same_order() -> Result<()> {
     let home = fixture(&["gb/A.gb"])?;
     let catalog = open(home.path())?;
@@ -260,5 +284,181 @@ fn bounded_deep_seeks_and_overlap_reuse_while_writer_is_busy() -> Result<()> {
         assert!(view.cards.len() <= 48);
     }
     assert!(view.decoded <= 512 + 48);
+
+    let mut derived = catalog
+        .all_games_view(GB, 16)?
+        .query(GameScope::All, GameOrder::MostPlayed)?;
+    assert_eq!(derived.window_stats(), (0, 0));
+    assert_eq!(derived.show(9984)?.last(), Some(&tail));
+    assert!(
+        steps(&derived) < initial * 3,
+        "derived seek walked the prefix"
+    );
+    assert_eq!(derived.position("gb", &tail.path)?, Some(9999));
+    assert_eq!(derived.window_stats(), (1, 48));
+    Ok(())
+}
+
+#[test]
+fn derived_windows_match_collections_and_stable_arrangements() -> Result<()> {
+    use GameOrder::*;
+    use std::cmp::Reverse;
+    let home = fixture(&[
+        "GB/S/one.gb",
+        "GB/S-/two.gb",
+        "GB/Fuß.gb.zst",
+        "GB/other.gb",
+        "GB/omit.gb",
+        "GB/bad.gb",
+        "GB/blank.gb",
+    ])?;
+    fs::write(home.path().join("ES-DE/gamelists/gb/gamelist.xml"), "<gameList>
+        <game><path>./S/one.gb</path><name>Straße</name><sortname>Zebra</sortname><playcount>007</playcount><playtime>18446744073709551615</playtime><lastplayed>202601</lastplayed><favorite>true</favorite><rating>0.7</rating></game>
+        <game><path>./S-/two.gb</path><name>Alpha</name><playcount>7</playcount><playtime>9223372036854775808</playtime><lastplayed>202601</lastplayed><completed>true</completed><rating>0.70</rating></game>
+        <game><path>./other.gb</path><playcount>18446744073709551615</playcount><favorite>true</favorite><rating>2</rating><completed>true</completed></game>
+        <game><path>./omit.gb</path><playcount>2</playcount><favorite>true</favorite><nogamecount>true</nogamecount></game>
+        <game><path>./bad.gb</path><sortname>Straße</sortname><playcount>invalid</playcount><playtime>000</playtime><lastplayed>2099</lastplayed><rating>NaN</rating></game>
+        <game><path>./blank.gb</path><playcount>000</playcount><favorite>true</favorite></game>
+    </gameList>")?;
+    let root = home.path().join("ROMs");
+    let reference = Catalog::new(root.clone(), ListingOptions::default());
+    let all = reference.all_games_report(GB)?.games;
+    assert_eq!(all.len(), 6);
+    let mut cases = Vec::new();
+    for scope in [
+        GameScope::All,
+        GameScope::Favorites,
+        GameScope::Recent(1),
+        GameScope::Recent(2),
+        GameScope::Recent(usize::MAX),
+        GameScope::Recent(0),
+    ] {
+        let base = match scope {
+            GameScope::All => all.clone(),
+            GameScope::Favorites => reference.favorites_report(GB)?.games,
+            GameScope::Recent(limit) => reference.recent_report(GB, limit)?.games,
+        };
+        cases.push((scope, base));
+    }
+    drop(reference);
+    let catalog = open(home.path())?;
+    catalog.index_all_games(GB)?;
+    let mut view = catalog.all_games_view(GB, 1)?;
+    let revision = view.revision();
+    for (scope, base) in cases {
+        for order in [
+            Default,
+            FavoritesFirst,
+            RecentlyPlayed,
+            MostPlayed,
+            PlayTime,
+            Rating,
+            Completed,
+            Unplayed,
+            Search("strasse".into()),
+            Search("fuss".into()),
+            Search(String::new()),
+        ] {
+            let mut expected = base.clone();
+            match &order {
+                Default => (),
+                FavoritesFirst => expected.sort_by_key(|g| !g.is_favorite()),
+                RecentlyPlayed => expected.sort_by(|a, b| a.recent_key().cmp(&b.recent_key())),
+                MostPlayed => expected.sort_by_key(|g| Reverse(g.play_count())),
+                PlayTime => expected.sort_by_key(|g| Reverse(g.play_time())),
+                Rating => expected.sort_by_key(|g| Reverse(g.metadata.rating().abs().to_bits())),
+                Completed => expected.retain(|g| g.metadata.flag("completed")),
+                Unplayed => expected.retain(|g| g.play_count() == 0),
+                Search(s) => expected.retain(|g| g.name.to_uppercase().contains(&s.to_uppercase())),
+            }
+            view = view.query(scope.clone(), order.clone())?;
+            assert_eq!(view.revision(), revision);
+            assert_eq!(view.len(), expected.len(), "{scope:?} {order:?}");
+            assert_eq!(
+                view.favorites()?,
+                expected.iter().filter(|g| g.is_favorite()).count()
+            );
+            assert!(view.show(expected.len())?.is_empty());
+            for game in &all {
+                let i = expected.iter().position(|g| g == game);
+                assert_eq!(
+                    view.position("gb", game.path.strip_prefix(&game.system.root)?)?,
+                    i,
+                    "{scope:?} {order:?}"
+                );
+                assert_eq!(view.find_path(|p| root.join(p) == game.path)?, i);
+                if let Some(i) = i {
+                    let card = view.show(i)?[0].clone();
+                    assert_eq!(view.game(&card)?, *game);
+                    let initial = |j: usize| {
+                        expected[j]
+                            .sort_title()
+                            .chars()
+                            .next()
+                            .unwrap()
+                            .to_lowercase()
+                            .next()
+                    };
+                    let next = (i + 1..expected.len())
+                        .find(|&j| initial(j) != initial(i))
+                        .unwrap_or(i);
+                    let prev = (1..i)
+                        .rev()
+                        .find(|&j| initial(j - 1) != initial(j))
+                        .unwrap_or(0);
+                    assert_eq!(view.title_group(i, true)?, next);
+                    assert_eq!(view.title_group(i, false)?, prev);
+                }
+            }
+        }
+    }
+    let mut restored = view.query(GameScope::All, Default)?;
+    assert_eq!(restored.len(), all.len());
+    assert_eq!(restored.show(0)?[0].title, all[0].name);
+    Ok(())
+}
+
+#[test]
+fn derived_membership_and_ranks_refresh_on_save_without_reindexing() -> Result<()> {
+    let home = fixture(&["gb/A.gb", "gb/B.gb"])?;
+    let catalog = open(home.path())?;
+    catalog.index_all_games(GB)?;
+    let open = |scope, order| catalog.all_games_view(GB, 1)?.query(scope, order);
+    let mut sorted = open(GameScope::All, GameOrder::MostPlayed)?;
+    let card = sorted.show(1)?[0].clone();
+    let game = sorted.game(&card)?;
+    let mut favorites = open(GameScope::Favorites, GameOrder::Default)?;
+    assert!(favorites.is_empty());
+    catalog.set_favorite(&game, true)?;
+    assert_eq!(
+        favorites.show(0).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        open(GameScope::Favorites, GameOrder::Default)?.show(0)?[0].title,
+        "B"
+    );
+    let mut recent = open(GameScope::Recent(1), GameOrder::Default)?;
+    assert!(recent.is_empty());
+    catalog.record_play(
+        &game,
+        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1700000000),
+    )?;
+    assert_eq!(
+        recent.show(0).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        open(GameScope::Recent(1), GameOrder::Default)?.show(0)?[0].title,
+        "B"
+    );
+    assert_eq!(
+        open(GameScope::All, GameOrder::MostPlayed)?.show(0)?[0].title,
+        "B"
+    );
+    assert_eq!(
+        open(GameScope::All, GameOrder::Unplayed)?.position("gb", &card.path)?,
+        None
+    );
     Ok(())
 }

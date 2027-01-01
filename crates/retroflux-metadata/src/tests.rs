@@ -180,6 +180,25 @@ fn shutdown_reports_coordinator_failure_and_releases_the_lease() {
 }
 
 #[test]
+fn foreground_commit_notifies_a_sleeping_owner_after_delivery() {
+    let f = Fixture::new(&["gb/A.gb"]);
+    let mut service = f.service(Mode::Scoped);
+    let (send, receive) = mpsc::sync_channel(1);
+    service.set_waker(move || {
+        let _ = send.try_send(());
+    });
+    service.viewport(f.games());
+    receive.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        service
+            .changes()
+            .iter()
+            .any(|change| change.descriptions.is_some())
+    );
+    service.shutdown().unwrap();
+}
+
+#[test]
 fn shutdown_publishes_pending_edits_and_allows_immediate_reopen() {
     let mut f = Fixture::new(&["gb/A.gb"]);
     let state = f.home.path().join("catalog");

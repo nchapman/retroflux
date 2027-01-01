@@ -13,12 +13,13 @@ mod scroll;
 mod sounds;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use retroflux_theme::{Element, Settings, Theme};
 use retroflux_ui::{Canvas, Color, Frame, ListState, Navigation, Rect, Ui, Viewport};
 
-use super::{Menu, Message, Movement, appearance};
+use super::{Menu, Message, Movement, Overlay, appearance};
 use assets::Assets;
 use data::Page;
 use scenes::Scenes;
@@ -27,6 +28,7 @@ pub(super) struct Runtime {
     pub options: appearance::Options,
     pub suspended: bool,
     scenes: Scenes,
+    host: Host,
     worker_poll: WorkerPoll,
     assets: Assets,
     navigation: NavigationMode,
@@ -39,6 +41,8 @@ pub(super) struct Runtime {
     scroll: Option<scroll::Scroll>,
     pub deadline: Option<Instant>,
 }
+
+use retroflux_browser::TaskWake as Wake;
 
 // Give quick reads a short first wake, then back off while a survey or
 // decode is stalled. Playback, input and motion keep their own deadlines.
@@ -82,6 +86,17 @@ impl NavigationList {
     }
 }
 
+struct Host {
+    wake: Wake,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        // Detached workers may outlive the window while a read finishes.
+        self.wake.disconnect();
+    }
+}
+
 impl Runtime {
     pub fn new(
         path: &Path,
@@ -90,22 +105,29 @@ impl Runtime {
     ) -> crate::AppResult<Self> {
         let theme = Theme::open(path)?;
         let options = appearance::Options::new(path, theme.capabilities(), &mut settings, storage);
+        let wake = Wake::default();
         Ok(Self {
             options,
             suspended: false,
-            scenes: Scenes::new(theme, settings)?,
-            assets: Assets::default(),
+            scenes: Scenes::new(theme, settings, wake.clone())?,
+            assets: Assets::new(wake.clone()),
             worker_poll: WorkerPoll::default(),
             navigation: NavigationMode::List,
             navigation_list: None,
             motion: motion::Motion::default(),
             presentation_origin: None,
-            playback: Default::default(),
+            playback: media::Playback::new(wake.clone()),
+            host: Host { wake },
             sounds: Default::default(),
             camera: Default::default(),
             scroll: None,
             deadline: None,
         })
+    }
+
+    /// Post a nonblocking notification to the host, never run layout here.
+    pub fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.host.wake.connect(wake);
     }
 
     pub fn choose(&mut self, option: usize, value: usize) -> crate::AppResult<()> {
@@ -117,7 +139,11 @@ impl Runtime {
             return Ok(());
         };
         // Keep the current scenes and preferences if reopening the theme fails.
-        self.scenes = Scenes::new(Theme::open(&self.options.path)?, settings.clone())?;
+        self.scenes = Scenes::new(
+            Theme::open(&self.options.path)?,
+            settings.clone(),
+            self.host.wake.clone(),
+        )?;
         self.stop();
         self.scroll = None;
         self.navigation = NavigationMode::List;
@@ -127,6 +153,7 @@ impl Runtime {
 
     pub fn metadata_changed(&mut self, paths: &[std::path::PathBuf]) {
         self.assets.retry_media(paths);
+        self.scenes.retry_media();
     }
 
     pub fn stop(&mut self) {
@@ -153,7 +180,7 @@ impl Runtime {
             .into_iter()
             .chain(self.playback.deadline())
             .chain(
-                self.work_pending()
+                (self.work_pending() && !self.host.wake.connected())
                     .then(|| Instant::now() + self.worker_poll.delay()),
             )
             .min()
@@ -168,6 +195,8 @@ impl Runtime {
     }
 
     pub fn update(&mut self) -> bool {
+        // Rearm before draining: concurrent replies can schedule another turn.
+        self.host.wake.rearm();
         let scenes = self.scenes.update();
         let assets = self.assets.update();
         self.worker_poll
@@ -247,10 +276,11 @@ impl Runtime {
         self.deadline = None;
         let previous = self.scroll.take();
         self.assets.begin_frame();
-        if menu.error.is_some() || menu.actions.is_some() {
-            return None;
-        }
-        let overlay = menu.sizes.is_some();
+        let overlay = match menu.overlay() {
+            Overlay::None => false,
+            Overlay::Sizes => true,
+            _ => return None,
+        };
         let can_back = menu.can_go_back();
         let play = menu.playable();
         let actions = menu.game_selected();

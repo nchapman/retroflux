@@ -2,6 +2,8 @@
 mod input;
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use android_activity::{AndroidApp, MainEvent, PollEvent, WindowManagerFlags};
@@ -83,6 +85,7 @@ struct Host {
     focused: bool,
     dirty: bool,
     keep_awake: bool,
+    playback_pending: Arc<AtomicBool>,
 }
 
 impl Host {
@@ -98,8 +101,11 @@ impl Host {
             shows_folders: false,
             describe: crate::storage::describe,
         };
+        let mut frontend = Application::installed(Platform::Android, installation);
+        let waker = app.create_waker();
+        frontend.set_waker(move || waker.wake());
         Ok(Self {
-            frontend: Application::installed(Platform::Android, installation),
+            frontend,
             shared,
             controls: Controls::default(),
             surface: None,
@@ -108,6 +114,7 @@ impl Host {
             focused: false,
             dirty: true,
             keep_awake: false,
+            playback_pending: Arc::default(),
         })
     }
 
@@ -144,6 +151,7 @@ impl Host {
     fn launch(&mut self, app: &AndroidApp, launch: Launch) {
         if let Some(resolver) = self.frontend.resolver() {
             let waker = app.create_waker();
+            let pending = self.playback_pending.clone();
             let game = resolver.plan(launch).and_then(|plan| {
                 plan.start(
                     move |path| {
@@ -152,7 +160,11 @@ impl Host {
                         // directory. It contains trusted, reusable cores only.
                         unsafe { LibretroCore::open_reusable(path) }.map_err(|e| e.to_string())
                     },
-                    move || waker.wake(),
+                    move || {
+                        if !pending.swap(true, Ordering::AcqRel) {
+                            waker.wake();
+                        }
+                    },
                 )
             });
             self.frontend.start(game);
@@ -284,10 +296,6 @@ pub fn run(app: AndroidApp) -> Result<()> {
         app.poll_events(timeout, |event| {
             use MainEvent::*;
             match event {
-                PollEvent::Wake => {
-                    host.dirty |= host.frontend.playing();
-                    return;
-                }
                 PollEvent::Main(event) => match event {
                     InitWindow { .. } => {
                         visible = true;
@@ -325,6 +333,11 @@ pub fn run(app: AndroidApp) -> Result<()> {
             host.release_surface();
             host.frontend.shutdown(Ok(()))?;
             break;
+        }
+        // ALooper can fold wakes into any event. Rearm before sampling the
+        // player; a UI-only wake just lets the usual update below run.
+        if host.playback_pending.swap(false, Ordering::AcqRel) {
+            host.dirty |= host.frontend.playing();
         }
         if resumed {
             host.answers(&app);

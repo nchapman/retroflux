@@ -25,13 +25,27 @@ struct Job {
 }
 
 impl Worker {
-    pub fn start() -> Option<Self> {
+    pub fn start(wake: super::Wake) -> Option<Self> {
         let (tx, jobs) = mpsc::sync_channel::<Job>(1);
         std::thread::Builder::new()
             .name("retroflux-media".into())
             .spawn(move || {
                 for job in jobs {
-                    job.run();
+                    // Only the first picture bypasses presentation deadlines.
+                    // On failure disconnect before waking the waiting lane.
+                    let mut first = true;
+                    job.run(|image, next| {
+                        let sent = job.send(image, next);
+                        if sent && first {
+                            first = false;
+                            wake.post();
+                        }
+                        sent
+                    });
+                    drop(job);
+                    if first {
+                        wake.post();
+                    }
                 }
             })
             .ok()?;
@@ -56,7 +70,7 @@ impl Worker {
 }
 
 impl Job {
-    fn run(self) {
+    fn run(&self, mut send: impl FnMut(Picture, Option<Duration>) -> bool) {
         // A queued selection can already have been replaced before the
         // previous decode finished. Don't open another stale file.
         if self.times.try_recv() == Err(mpsc::TryRecvError::Disconnected) {
@@ -83,7 +97,7 @@ impl Job {
                     else {
                         break;
                     };
-                    if !self.send(image, next) || next.is_none() {
+                    if !send(image, next) || next.is_none() {
                         break;
                     }
                 }
@@ -125,7 +139,7 @@ impl Job {
                             frame
                         }
                     };
-                    if !self.send(picture, time.checked_add(length)) {
+                    if !send(picture, time.checked_add(length)) {
                         break;
                     }
                 }

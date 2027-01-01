@@ -2873,6 +2873,7 @@ dependencies = [
  "retroflux-library",
  "retroflux-metadata",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

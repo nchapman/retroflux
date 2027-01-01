@@ -563,22 +563,118 @@ fn clean_metadata_matches_the_rows_built_and_skips_offscreen_repaints() {
         assert!(rows.len() > 1 && rows.len() < 40);
         assert_eq!(menu.visible_rows, rows);
         let browser = menu.browser.as_ref().unwrap();
-        let retroflux_browser::Listing::Ready(entries) = browser.listing() else {
-            panic!()
-        };
         for (index, expected) in [(1, true), (39, false)] {
-            let retroflux_browser::Entry::Game(game) = &entries[index] else {
-                panic!()
-            };
-            assert!(!metadata_visible(
-                browser,
-                &[],
-                std::slice::from_ref(&game.path)
-            ));
-            assert_eq!(
-                metadata_visible(browser, &rows, std::slice::from_ref(&game.path)),
-                expected
-            );
+            let paths = [system.join(format!("{index:02}.gb"))];
+            assert!(!metadata_visible(browser, &[], &paths));
+            assert_eq!(metadata_visible(browser, &rows, &paths), expected);
         }
     }
+}
+
+#[test]
+fn metadata_follows_demand_not_frame_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("roms/gb");
+    fs::create_dir_all(&root).unwrap();
+    for game in ["Alpha.gb", "Bravo.gb"] {
+        fs::write(root.join(game), []).unwrap();
+    }
+    let mut menu = library(dir.path(), false);
+    let mut ui = crate::ui::new();
+    menu.metadata_scope = MetadataScope::Library;
+    menu.request_metadata(true);
+    assert!(menu.last_metadata.take().is_some());
+    settle(&mut menu);
+    menu.request_metadata(true);
+    assert!(
+        menu.last_metadata.take().is_some(),
+        "retry after session open"
+    );
+    menu.apply(Message::Browse(0));
+    settle(&mut menu);
+    let active = |rows| Some((MetadataScope::Library, true, rows));
+    focused(&mut ui, &mut menu);
+    menu.request_metadata(true);
+    assert_eq!(menu.last_metadata.take(), active(vec![0, 1]));
+    for _ in 0..3 {
+        menu.update();
+        focused(&mut ui, &mut menu);
+        menu.request_metadata(true);
+        assert_eq!(menu.last_metadata.take(), None);
+    }
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    focused(&mut ui, &mut menu);
+    menu.request_metadata(true);
+    assert_eq!(menu.last_metadata.take(), active(vec![0, 1]));
+    menu.apply(Message::Actions);
+    assert_eq!(
+        menu.last_metadata.take(),
+        Some((MetadataScope::Library, false, vec![]))
+    );
+    menu.request_metadata(true);
+    assert_eq!(menu.last_metadata.take(), None);
+    menu.apply(Message::Back);
+    focused(&mut ui, &mut menu);
+    menu.request_metadata(true);
+    assert_eq!(menu.last_metadata.take(), active(vec![0, 1]));
+    menu.metadata_scope = MetadataScope::Nearby;
+    menu.request_metadata(true);
+    assert_eq!(
+        menu.last_metadata.take(),
+        Some((MetadataScope::Nearby, true, vec![]))
+    );
+}
+
+#[test]
+fn replacing_a_window_at_the_same_offsets_renews_metadata_demand() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("roms/gb");
+    fs::create_dir_all(&root).unwrap();
+    for i in 0..100 {
+        for name in ["Alpha", "Bravo"] {
+            fs::write(root.join(format!("{name}{i:02}.gb")), []).unwrap();
+        }
+    }
+    let mut menu = library(dir.path(), false);
+    let mut ui = crate::ui::new();
+    settle(&mut menu);
+    menu.apply(Message::Browse(0));
+    settle(&mut menu);
+    menu.metadata_scope = MetadataScope::Library;
+    for name in ["Alpha", "Bravo"] {
+        menu.browser
+            .as_mut()
+            .unwrap()
+            .arrange(retroflux_browser::Arrange::Search(name.into()));
+        settle(&mut menu);
+        assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(0)));
+        let listing = menu.browser.as_ref().unwrap().listing();
+        assert!(matches!(listing, Listing::Window(_)));
+        assert_eq!(
+            browser_view::entry_name(listing.get(0).unwrap()),
+            format!("{name}00")
+        );
+        menu.request_metadata(true);
+        assert_eq!(
+            menu.last_metadata.take(),
+            Some((MetadataScope::Library, true, menu.visible_rows.clone()))
+        );
+    }
+
+    // The logical target stays fixed when a placeholder resolves. Refresh
+    // demand without cancelling a press on another, already resident row.
+    assert!(menu.navigate(Movement::List(Navigation::Last), false));
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::PendingRow));
+    menu.request_metadata(true);
+    let pending = menu.last_metadata.take().unwrap();
+    let limit = Instant::now() + Duration::from_secs(5);
+    while !menu.game_selected() {
+        assert!(Instant::now() < limit);
+        let (_, structural) = menu.poll_updates();
+        assert!(!structural);
+        thread::yield_now();
+    }
+    menu.request_metadata(true);
+    assert_eq!(menu.last_metadata.take(), Some(pending));
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(99)));
 }

@@ -146,11 +146,12 @@ If local storage is unavailable or a write fails, the launcher displays a warnin
 Clean lists systems by display name, along with [Recently Played](#recently-played),
 [Favorites](#favorites) and [Collections](#collections) when available.
 Use Up/Down to choose a system, then Enter or A to open it. Back returns to
-the same system in the list. **All Games** is the last row. Opening it walks the visible
-systems, merges games (including those without XML records) and sorts by title.
-It respects playlist grouping, hidden folders and `nogamecount`. This can
-take longer and use more memory than opening a single folder. No persistent
-index is created.
+the same system in the list. **All Games** is the last row. The launcher
+indexes visible games (including those without XML records) by title in its
+[working catalog](library-catalog.md#browse-the-index-in-either-menu).
+It respects playlist grouping, hidden folders and `nogamecount`. The first
+library-wide view can take longer than opening a single folder. Subsequent
+scrolls and jumps read windows of the same order.
 
 Highlight a game and choose **Actions → Sort & filter**. Sort favorites first,
 by last played, play count, play time or rating. Show only completed or

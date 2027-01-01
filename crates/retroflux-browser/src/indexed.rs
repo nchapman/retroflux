@@ -1,14 +1,13 @@
-//! Default All Games is a leaf. Keep one worker per browser (not per visit),
-//! and only the visible rows and a small navigation halo on the UI side
-//! unless a failed reconciliation requires an ordinary partial listing.
+//! One worker per browser and one active order. The UI holds visible rows and
+//! a small navigation halo, never a full large directory or virtual collection.
 use super::*;
-use retroflux_library::{AllGamesView, System};
-use std::collections::BTreeMap;
+use retroflux_library::AllGamesView;
 use std::sync::Mutex;
 use virtual_list::Worker;
 
 #[cfg(test)]
 mod tests;
+mod view;
 
 const HALO: usize = 16;
 // The largest theme grid is 32x32 plus a partially clipped row.
@@ -17,18 +16,29 @@ const MAX_VISIBLE: usize = 32 * 33;
 #[derive(Clone)]
 enum Anchor {
     First,
-    Identity(String, PathBuf),
-    History(blake3::Hash),
+    Identity(PathBuf),
+    History(blake3::Hash, bool),
+    // An acknowledged membership change may move focus to the next row.
+    Removed(usize),
+}
+
+#[derive(Clone)]
+struct Open {
+    location: Location,
+    arrange: Arrange,
+    anchor: Anchor,
 }
 
 #[derive(Clone)]
 enum Target {
-    Open(Anchor),
+    Open(Box<Open>),
     Group { index: usize, forward: bool },
     Fill(Vec<usize>),
 }
 
 struct Batch {
+    local: Option<Local>,
+    descend: Option<blake3::Hash>,
     focus: Option<usize>,
     listing: Listing,
     partial: bool,
@@ -70,32 +80,12 @@ impl ManagedIndex {
     }
 }
 
-fn fallback(catalog: &Catalog, extensions: &[&str], anchor: &Anchor) -> io::Result<Batch> {
-    let report = catalog.all_games_report(extensions)?;
-    let focus = report.games.iter().position(|game| match anchor {
-        Anchor::First => true,
-        Anchor::Identity(system, path) => {
-            game.system.id == *system
-                && game.path.strip_prefix(&game.system.root).ok() == Some(path.as_path())
-        }
-        Anchor::History(key) => {
-            history::game_key(game.path.strip_prefix(catalog.root()).unwrap_or(&game.path)) == *key
-        }
-    });
-    let page = PageRead::games(report);
-    Ok(Batch {
-        focus: Some(focus.unwrap_or(0)),
-        listing: Listing::Ready(page.entries),
-        partial: page.partial,
-    })
-}
-
 pub(super) struct Indexed {
     worker: Worker<Target, Batch>,
     pub(super) managed: Option<ManagedIndex>,
     retries: usize,
     pending: Option<Target>,
-    last: Anchor,
+    last: Box<Open>,
     last_index: usize,
     pending_group: Option<bool>,
     visible: Vec<usize>,
@@ -105,50 +95,6 @@ fn halo(index: usize, total: usize, radius: usize) -> std::ops::Range<usize> {
     index.saturating_sub(radius)..(index + radius + 1).min(total)
 }
 
-fn read(view: &mut AllGamesView, target: Target) -> io::Result<Batch> {
-    let total = view.len();
-    let mut window = Window {
-        total,
-        revision: view.revision(),
-        rows: BTreeMap::new(),
-    };
-    let focus = match &target {
-        Target::Open(anchor) => Some(match anchor {
-            Anchor::First => 0,
-            Anchor::Identity(system, path) => view.position(system, path)?.unwrap_or(0),
-            Anchor::History(key) => view
-                .find_path(|path| history::game_key(path) == *key)?
-                .unwrap_or(0),
-        }),
-        Target::Group { index, forward } => Some(view.title_group(*index, *forward)?),
-        Target::Fill(_) => None,
-    };
-    let indices = match target {
-        Target::Fill(indices) => indices,
-        _ => halo(focus.unwrap(), total, HALO).collect(),
-    };
-    // Cards determine identity. Materialize only missing rows so that artwork,
-    // metadata, actions and launch all see the same exact game snapshot.
-    let mut remaining = indices.as_slice();
-    while let Some(&first) = remaining.first() {
-        let cards = view.show(first)?.to_vec();
-        if cards.is_empty() {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        while let Some(&index) = remaining.first()
-            && let Some(card) = cards.get(index - first)
-        {
-            window.rows.insert(index, Entry::Game(view.game(card)?));
-            remaining = &remaining[1..];
-        }
-    }
-    Ok(Batch {
-        focus,
-        listing: Listing::Window(window),
-        partial: false,
-    })
-}
-
 impl Indexed {
     fn new(worker: Worker<Target, Batch>, managed: Option<ManagedIndex>) -> Self {
         Self {
@@ -156,7 +102,11 @@ impl Indexed {
             managed,
             retries: 0,
             pending: None,
-            last: Anchor::First,
+            last: Box::new(Open {
+                location: Location::Root,
+                arrange: Arrange::Default,
+                anchor: Anchor::First,
+            }),
             last_index: 0,
             pending_group: None,
             visible: Vec::new(),
@@ -180,47 +130,28 @@ impl Indexed {
 }
 
 impl Browser {
-    /// Use an already open working catalog for every read and edit. Default
-    /// All Games requires a complete index for `extensions`; no implicit scan
+    /// Use an already open working catalog for every read and edit. All
+    /// Games, Favorites and Recent require a complete index for `extensions`; no implicit scan
     /// or XML fallback. The caller owns maintenance and final publication.
     pub fn indexed(catalog: Catalog, local_base: PathBuf, extensions: &[&str]) -> io::Result<Self> {
         if !catalog.defers_publication() {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        let worker = Worker::new(catalog.clone(), extensions, HALO, read)?;
         let mut browser = Self::with_catalog(catalog, local_base, extensions);
+        let worker = view::spawn(&browser, None)?;
         browser.indexed = Some(Indexed::new(worker, None));
         Ok(browser)
     }
 
     pub(super) fn enable_managed_index(&mut self) -> io::Result<()> {
-        let catalog = self.catalog.clone();
-        let extensions = self.extensions.clone();
         let managed = ManagedIndex::default();
-        let index = managed.clone();
-        let mut view = None;
-        let worker = Worker::spawn(move |target, _| {
-            if let Target::Open(anchor) = &target {
-                let extensions: Vec<_> = extensions.iter().map(String::as_str).collect();
-                view = index.open(&catalog, &extensions)?;
-                if view.is_none() {
-                    return fallback(&catalog, &extensions, anchor);
-                }
-            }
-            read(view.as_mut().ok_or(io::ErrorKind::WouldBlock)?, target)
-        })?;
+        let worker = view::spawn(self, Some(managed.clone()))?;
         self.indexed = Some(Indexed::new(worker, Some(managed)));
         Ok(())
     }
 
-    fn indexed_page(&self) -> bool {
-        self.indexed.is_some()
-            && self.page.location == Location::AllGames
-            && self.page.arrange == Arrange::Default
-    }
-
     pub(super) fn indexed_loading(&self) -> bool {
-        self.indexed_page()
+        matches!(self.page.listing, Listing::Reading | Listing::Window(_))
             && self
                 .indexed
                 .as_ref()
@@ -228,46 +159,64 @@ impl Browser {
     }
 
     pub(super) fn start_indexed(&mut self) -> bool {
-        if !self.indexed_page() {
+        if self.indexed.is_none() {
             return false;
         }
-        let key = history::location_key(&Location::AllGames);
-        let saved = self
-            .history
-            .as_mut()
-            .and_then(History::take_game_cursor)
-            .map(Anchor::History);
-        let anchor = saved
-            .or_else(|| {
-                let (_, path) = self.cursors.iter().find(|(k, _)| *k == key)?;
-                let mut parts = path.strip_prefix(&self.root).ok()?.components();
-                let system = System::new(
-                    self.root.join(parts.next()?),
-                    self.catalog.data_dir().to_owned(),
-                );
-                Some(Anchor::Identity(system.id, parts.as_path().to_owned()))
-            })
-            .unwrap_or(Anchor::First);
+        let anchor = if let Some(key) = self.page.location.cursor_key() {
+            self.history
+                .as_mut()
+                .and_then(History::take_step)
+                .map(|(key, descend)| Anchor::History(key, descend))
+                .or_else(|| {
+                    self.cursors
+                        .iter()
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, path)| Anchor::Identity(path.clone()))
+                })
+                .unwrap_or(Anchor::First)
+        } else {
+            self.root_cursor
+                .take()
+                .map_or(Anchor::First, |key| Anchor::History(key, false))
+        };
         let state = self.indexed.as_mut().unwrap();
         state.pending_group = None;
-        state.last = anchor.clone();
-        state.submit(Target::Open(anchor));
+        state.visible.clear();
+        state.last_index = 0;
+        *state.last = Open {
+            location: self.page.location.clone(),
+            arrange: self.page.arrange.clone(),
+            anchor,
+        };
+        state.submit(Target::Open(state.last.clone()));
         self.page.listing = Listing::Reading;
         true
     }
 
     fn anchor(&mut self) {
-        if let Some(Entry::Game(game)) = self.page.selected()
-            && let Some(state) = &mut self.indexed
-        {
+        let state = self.indexed.as_mut().unwrap();
+        // While crossing an unloaded gap, a commit can remove the last
+        // resolved row. Recheck that anchor rather than losing the jump.
+        if self.page.listing.count() == Some(0) {
+            state.last.anchor = Anchor::First;
+            return;
+        }
+        if self.page.selected().is_some() {
             state.last_index = self.page.index;
-            state.last = Anchor::Identity(
-                game.system.id.clone(),
-                game.path
-                    .strip_prefix(&game.system.root)
-                    .unwrap()
-                    .to_owned(),
-            );
+        }
+        if let Some(entry) = self.page.listing.get(state.last_index) {
+            state.last.anchor = match entry {
+                Entry::Game(game)
+                    if (self.page.location == Location::Favorites && !game.is_favorite())
+                        || (self.page.arrange == Arrange::Unplayed && game.play_count() > 0) =>
+                {
+                    Anchor::Removed(state.last_index)
+                }
+                _ => match entry.path() {
+                    Some(path) => Anchor::Identity(path.to_owned()),
+                    None => Anchor::History(History::key(&self.root, entry), false),
+                },
+            };
         }
     }
 
@@ -320,6 +269,16 @@ impl Browser {
         state.submit(Target::Fill(indices));
     }
 
+    /// Move to the next or previous contiguous title group. Windowed pages
+    /// resolve this asynchronously against the complete worker-owned order.
+    pub fn jump_group(&mut self, forward: bool) -> bool {
+        if let Listing::Ready(entries) = &self.page.listing {
+            return !entries.is_empty()
+                && self.select(view::title_group(entries, self.page.index, forward));
+        }
+        self.window_group(forward)
+    }
+
     /// Request an asynchronous title jump on a windowed page.
     pub fn window_group(&mut self, forward: bool) -> bool {
         let Listing::Window(window) = &self.page.listing else {
@@ -340,14 +299,27 @@ impl Browser {
 
     pub(super) fn refresh_indexed(&mut self) {
         if let Listing::Window(_) = self.page.listing {
+            self.anchor();
             let state = self.indexed.as_mut().unwrap();
             state.submit(Target::Open(state.last.clone()));
         }
     }
 
     pub(super) fn poll_indexed(&mut self) -> Option<Update> {
-        if !self.indexed_loading()
-            || !matches!(self.page.listing, Listing::Reading | Listing::Window(_))
+        if !self.indexed_loading() {
+            // A completion can wake us after Back or a cancelled group jump.
+            // Drain it now: otherwise the next job can sit behind an already
+            // delivered reply without a future notification to dispatch it.
+            let _ = self.indexed.as_mut()?.worker.poll();
+            return None;
+        }
+        // Only membership-changing edits must settle before interpreting a
+        // missing identity. A later toggle can still restore the last favorite.
+        if (self.page.location == Location::Favorites || self.page.arrange == Arrange::Unplayed)
+            && self
+                .saves
+                .as_ref()
+                .is_some_and(|s| s.affects(&self.page.location))
         {
             return None;
         }
@@ -369,28 +341,51 @@ impl Browser {
                 return Some(Update::Listing);
             }
         };
+        if let Some(local) = batch.local {
+            self.install_local(local);
+        }
         if let Some(index) = batch.focus {
+            let state = self.indexed.as_mut().unwrap();
             let initial = matches!(self.page.listing, Listing::Reading);
             // A missing cursor on entry can fall back to the first row.
             // A live selection, possibly behind a details or action overlay,
             // must never silently retarget another game.
-            if !initial
-                && let Target::Open(Anchor::Identity(system, path)) = &target
-                && !matches!(batch.listing.get(index), Some(Entry::Game(g))
-                    if g.system.id == *system && g.path == g.system.root.join(path))
-            {
-                self.details = None;
-                self.failed(io::ErrorKind::NotFound);
-                return Some(Update::Listing);
+            if let Target::Open(open) = &target {
+                if !initial
+                    && let Anchor::Identity(path) = &open.anchor
+                    && batch.listing.get(index).and_then(Entry::path) != Some(path)
+                {
+                    self.details = None;
+                    self.failed(io::ErrorKind::NotFound);
+                    return Some(Update::Listing);
+                }
+                if let Anchor::Removed(_) = open.anchor {
+                    self.details = None;
+                }
+                if !initial
+                    && self.page.location == Location::Favorites
+                    && self.page.listing.count() != Some(0)
+                    && batch.listing.count() == Some(0)
+                {
+                    self.details = None;
+                    let warning = self.notice;
+                    self.back();
+                    self.notice = warning;
+                    return Some(Update::Listing);
+                }
             }
             // A jump to an unloaded row has no identity yet. Replay the
             // movement from the restored game, not from its obsolete offset.
             let mut focus = index;
-            if !initial && matches!(target, Target::Open(_)) {
+            if !initial && let Target::Open(open) = &target {
                 let movement = self.page.index as isize - state.last_index as isize;
                 state.last_index = index;
                 let end = batch.listing.count().unwrap().saturating_sub(1);
-                focus = index.saturating_add_signed(movement).min(end);
+                focus = match open.anchor {
+                    Anchor::Removed(row) => self.page.index - usize::from(row < self.page.index),
+                    _ => index.saturating_add_signed(movement),
+                }
+                .min(end);
             }
             self.restoring = false;
             self.page.index = focus;
@@ -398,10 +393,23 @@ impl Browser {
             if batch.partial {
                 self.notice = Some(Notice::PartialRead);
             }
+            if initial && let Some(key) = batch.descend {
+                if let Some(entry @ Entry::Folder(location)) = self.page.selected()
+                    && History::key(&self.root, entry) == key
+                {
+                    self.restoring = true;
+                    self.enter(location.clone());
+                    return Some(Update::Listing);
+                }
+                if let Some(history) = &mut self.history {
+                    history.cancel();
+                }
+            }
             // Continue on the new view without resetting the stale-read
             // retry budget. A newer direct move cancels either continuation.
             if matches!(self.page.listing, Listing::Window(_))
                 && matches!(target, Target::Open(_))
+                && self.page.listing.count() != Some(0)
                 && let Some(forward) = state.pending_group
             {
                 state.send(Target::Group {
@@ -422,9 +430,12 @@ impl Browser {
                     self.remember();
                 }
             }
-            self.anchor();
+            if matches!(self.page.listing, Listing::Window(_)) {
+                self.anchor();
+            }
             return Some(Update::Listing);
         }
+        let state = self.indexed.as_mut().unwrap();
         let Listing::Window(window) = &mut self.page.listing else {
             return None;
         };

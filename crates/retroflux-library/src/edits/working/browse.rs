@@ -7,7 +7,9 @@ use rusqlite::OpenFlags;
 mod blocks;
 mod index;
 mod navigation;
+mod query;
 pub(super) use index::{dirty, retitle};
+pub use query::{GameOrder, GameScope};
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +34,7 @@ pub struct AllGamesView {
     revision: i64,
     epoch: usize,
     blocks: blocks::Blocks,
+    derived_len: Option<usize>,
     screen: usize,
     start: usize,
     cards: Vec<GameCard>,
@@ -115,6 +118,7 @@ impl Catalog {
             revision,
             epoch,
             blocks,
+            derived_len: None,
             screen,
             start: 0,
             cards: Vec::new(),
@@ -148,7 +152,7 @@ fn writes(store: &Store) -> Option<u64> {
 
 impl AllGamesView {
     pub fn len(&self) -> usize {
-        self.blocks.len()
+        self.derived_len.unwrap_or_else(|| self.blocks.len())
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -226,10 +230,7 @@ impl AllGamesView {
     fn read(&self, first: usize, count: usize) -> Result<Vec<GameCard>> {
         let tx = self.db.unchecked_transaction()?;
         self.check(&tx)?;
-        let (key, skip) = self
-            .blocks
-            .seek(first)
-            .ok_or_else(|| invalid("missing browse block"))?;
+        let (key, skip) = self.seek(first)?;
         let mut query = tx.prepare_cached(RANGE)?;
         let cards = query
             .query_map(params![key, count as i64, skip as i64], |row| {
@@ -267,28 +268,54 @@ impl AllGamesView {
     fn locate(&self, system: &str, path: &Path) -> Result<Option<usize>> {
         let tx = self.db.unchecked_transaction()?;
         self.check(&tx)?;
-        let key = tx
-            .prepare_cached(
-                "SELECT sort_key FROM entries JOIN browse_order USING(entry_id)
+        let mut query = tx.prepare_cached(
+            "SELECT sort_key FROM entries JOIN browse_order USING(entry_id)
             WHERE system=? AND path=? AND kind='game'",
-            )?
-            .query_row([system, &key(path)?], |r| r.get::<_, Vec<u8>>(0))
-            .optional()?;
-        match key {
-            Some(key) => Ok(self.blocks.position(&tx, &key)?),
-            None => Ok(None),
+        )?;
+        let mut rows = query.query([system, &key(path)?])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        if self.derived_len.is_some() {
+            Ok(Some(row.get::<_, i64>(0)? as usize - 1))
+        } else {
+            Ok(self.blocks.position(&tx, row.get_ref(0)?.as_blob()?)?)
         }
     }
 
     /// Fetch full selected metadata, including exact source spellings. The
     /// caller must still revalidate the physical target before launch or edit.
     pub fn game(&mut self, card: &GameCard) -> io::Result<Game> {
-        self.detail(card).map_err(as_io)
+        let tx = self.db.unchecked_transaction().map_err(io::Error::other)?;
+        self.check(&tx)?;
+        self.detail(&tx, card).map_err(as_io)
     }
 
-    fn detail(&self, card: &GameCard) -> Result<Game> {
-        let tx = self.db.unchecked_transaction()?;
+    /// Resolve an ordered subset of one screen in a single read snapshot.
+    /// The card cache and the details transaction must agree on the revision.
+    pub fn games_at(&mut self, indices: &[usize]) -> io::Result<Vec<Game>> {
+        let Some(&first) = indices.first() else {
+            return Ok(Vec::new());
+        };
+        if indices.len() > self.screen || !indices.is_sorted() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let count = self.show(first)?.len();
+        if indices.last().unwrap() - first >= count {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let tx = self.db.unchecked_transaction().map_err(io::Error::other)?;
         self.check(&tx)?;
+        indices
+            .iter()
+            .map(|&index| {
+                self.detail(&tx, &self.cards[index - self.start])
+                    .map_err(as_io)
+            })
+            .collect()
+    }
+
+    fn detail(&self, tx: &Connection, card: &GameCard) -> Result<Game> {
         let path: &str = &key(&card.path)?;
         let directory: String = tx
             .prepare_cached(
@@ -303,7 +330,7 @@ impl AllGamesView {
             self.catalog.root.join(directory),
             self.catalog.data.clone(),
         ));
-        let metadata = projection::get(&tx, &card.system, path, false)?;
+        let metadata = projection::get(tx, &card.system, path, false)?;
         Ok(Game::with_metadata(
             system.root.join(path),
             system,

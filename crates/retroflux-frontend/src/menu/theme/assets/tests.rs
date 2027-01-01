@@ -314,7 +314,7 @@ fn animated_layout_retries_overflow_only_when_space_opens() {
         assert!(assets.lookup(key(n)).is_some());
     }
     assert!(assets.pending());
-    assert!(!assets.update());
+    assets.end_frame();
     assert!(*rx.try_recv().unwrap().upgrade().unwrap() == key(count));
     tx.send(Some(image)).unwrap();
     assert!(assets.update());
@@ -528,4 +528,32 @@ fn download_invalidates_only_the_physical_games_hits_and_misses() {
     for request in [theme.clone(), image(&b, "image"), image(&b, "marquee")] {
         assert!(assets.cache.iter().any(|entry| entry.request == request));
     }
+}
+
+#[test]
+fn draining_a_full_batch_of_misses_dispatches_visible_overflow() {
+    let (requests, rx) = mpsc::sync_channel(PIPELINE);
+    let (tx, results) = mpsc::sync_channel(PIPELINE);
+    let mut assets = Assets {
+        worker: Some(Worker { requests, results }),
+        ..Default::default()
+    };
+    let retry = request(Path::new("retry"));
+    assets.overflow.push(Overflow {
+        request: retry.clone(),
+        bytes: 1,
+        last_frame: 0,
+    });
+    assets.begin_frame();
+    assets.lookup(retry.clone());
+    for i in 0..PIPELINE {
+        assets.lookup(request(Path::new(&i.to_string())));
+    }
+    assets.end_frame();
+    for _ in 0..PIPELINE {
+        rx.try_recv().unwrap();
+        tx.send(None).unwrap();
+    }
+    assert!(!assets.update());
+    assert!(*rx.try_recv().unwrap().upgrade().unwrap() == retry);
 }

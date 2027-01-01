@@ -28,9 +28,9 @@ The physical files still matter at import, launch, media read and export.
 The [virtual All Games reader](#use-the-virtual-all-games-worker) implements
 this boundary. [Clean](../crates/retroflux-frontend/src/menu/browser_view.rs)
 and [themed views](../crates/retroflux-frontend/src/menu/theme/data.rs) now
-share an [indexed browser](#browse-the-index-in-either-menu). Other
-pages, including temporary sorts and searches, still wait for a full
-`Vec<Entry>`. The design goals for the remaining work:
+share an [indexed browser](#browse-the-index-in-either-menu). Windowing
+bounds what crosses to the UI, not the storage cost of every view. The
+following goals also apply to the remaining discovery and ordering work:
 
 - A list has an order, revision, length and selected identity. The layout
   requests a range, not every `Game`. Give it titles and card fields first;
@@ -104,11 +104,25 @@ cannot exclude other applications editing the portable files.
 The shared `Menu::catalog` path uses `Browser::managed` by default on
 Windows and Unix. If private storage is unavailable, the managed session can
 browse with a read-only in-memory catalog, not a second writer.
-All Games reconciles on its first visit or theme survey, not on every
-scroll or at startup. If a complete index can't be built, the worker can
-still assemble a partial report from readable systems. Searches, alternate
-orders and other pages still load full lists. Close via `Application::shutdown`
-or, for a standalone menu, `Menu::shutdown` off the UI thread.
+The first library-wide view or All Games survey reconciles the index.
+If a complete index can't be built, the worker can still assemble a partial
+report from readable systems. Close via `Application::shutdown` or, for a
+standalone menu, `Menu::shutdown` off the UI thread.
+
+- All Games uses the sparse title index. Favorites, Recent, temporary
+  filters, searches and alternate sorts use [`AllGamesView::query`](../crates/retroflux-library/src/edits/working/browse/query.rs)
+  with a `GameScope` and `GameOrder`. The active reader builds a temporary
+  rank-to-ID table proportional to matching entries. Search streams display
+  titles for Unicode case conversion. Recent applies its limit **before**
+  filtering or sorting. A commit that changes the revision requires a fresh
+  view; the browser restores by identity rather than reusing stale offsets.
+- Systems, folders, collection menus, playlists and partial reports keep
+  [one ordered discovery snapshot](../crates/retroflux-browser/src/indexed/view.rs)
+  on the worker. Up to 64 rows (256 for a partial report) fit in a resident
+  page. Larger parents keep only the selected breadcrumb on the UI and are
+  rediscovered on Back. This still costs a full read on open or refresh,
+  not on each scroll. The read-only fallback and `Browser::new` still use
+  resident lists.
 
 For **caller-owned** sessions use the same
 [policy](../crates/retroflux-frontend/src/environment/catalog.rs) for index
@@ -127,8 +141,10 @@ For a UI-independent embedder, use
 [`Browser::indexed`](../crates/retroflux-browser/src/indexed.rs).
 `Listing::count()` includes nonresident rows. Draw `Listing::get(index)`
 when present, otherwise an inert placeholder. Report visible logical indices
-with `request_rows` after layout, including wrapped tiles. Keep polling while
-loading. `Update::Rows` fills gaps without changing offsets. `Update::Listing`
+with `request_rows` after layout, including wrapped tiles. Poll while
+loading or register [a wake callback](architecture.md#application-tasks-and-wakes)
+and poll after input, on notification, at history/metadata deadlines and
+while `needs_tick()` is true. `Update::Rows` fills gaps without changing offsets. `Update::Listing`
 can change identities: discard old targets. A missing row cannot be opened;
 the host must still validate the actual file and authorize launch.
 
@@ -149,7 +165,8 @@ cargo run --locked --release -p retroflux-frontend --no-default-features --examp
 
 Replace `--indexed` with `--managed` to include startup and the first
 All Games reconciliation in separate timings. Replace `--clean` with a
-trusted theme directory to exercise its primary.
+trusted theme directory to exercise its primary. The probe parks between
+notifications and deadlines rather than spinning while a worker is busy.
 
 On a fresh 2,000-game library on the Brick's synchronous FAT SD card,
 `--managed` at 640×480 measured the following (milliseconds, no artwork).
@@ -161,6 +178,25 @@ measure 100 inputs each, not rendering or display latency.
 |---|---:|---:|---:|---:|
 | Clean | 317 | 924 | 0.79 / 3.17 | 4.32 / 5.47 |
 | Four-column grid | 344 | 804 | 2.24 / 3.78 | 3.66 / 4.93 |
+
+The wake-driven probe on the same mount, two fresh runs per menu (ms):
+
+| Menu | Root | First All Games | Scroll median / p95 | Jump median / p95 |
+|---|---:|---:|---:|---:|
+| Clean | 323 | 910 | 0.92 / 2.92 | 4.14 / 5.78 |
+| Clean repeat | 287 | 855 | 1.08 / 3.46 | 4.47 / 6.43 |
+| Four-column grid | 314 | 836 | 1.93 / 3.51 | 3.01 / 3.77 |
+| Grid repeat | 309 | 787 | 2.10 / 3.64 | 3.17 / 4.68 |
+
+At `09f8cfc` the busy-polling probe measured 0.84–0.85 ms median Clean
+scroll and 2.18–2.72 ms grid scroll. Parking trades some Clean latency
+for not spinning. With per-row transactions the first wake-driven run
+measured 5.94 / 5.34 ms median jumps (Clean / grid). Resolving each
+screen's missing rows in one revision-checked transaction brought both
+below the previous busy-polling medians (4.63–4.76 / 3.74–4.41 ms).
+Peak RSS stayed below 48 MiB; the ARM64 musl probe grew from 17.69 to
+18.23 MiB. These short runs include scheduler and storage variation,
+not an idle power measurement or a test of gameplay frame pacing.
 
 For comparison, an earlier **prebuilt** index run on that mount gave:
 

@@ -13,6 +13,7 @@ retroflux-library.workspace = true
 retroflux-metadata.workspace = true
 blake3.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 image-webp.workspace = true

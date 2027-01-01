@@ -36,6 +36,78 @@ fn slow_worker_backs_off_without_delaying_motion_or_the_next_request() {
     assert_eq!(runtime.worker_poll.delay(), Duration::from_millis(5));
 }
 
+#[test]
+fn replacing_the_host_replays_pending_work_and_survives_a_variant_change() {
+    let dir = fixture(r#"<view name="system"><grid name="systems"/></view>"#);
+    fs::write(
+        dir.path().join("capabilities.xml"),
+        r#"<themeCapabilities>
+        <variant name="first"/><variant name="second"/></themeCapabilities>"#,
+    )
+    .unwrap();
+    let mut runtime = Runtime::new(dir.path(), Settings::default(), None).unwrap();
+    let page = Page::Demo(None, &Default::default());
+    let key = page.key(0);
+    let submit = |runtime: &mut Runtime| {
+        runtime.scenes.begin(1., 0);
+        assert!(runtime.scenes.get(&key).is_none());
+        runtime.scenes.submit(&page, &key, None);
+        assert!(runtime.pending());
+    };
+    let connect = |runtime: &mut Runtime| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        runtime.set_waker(Arc::new(move || {
+            let _ = tx.send(());
+        }));
+        rx
+    };
+    submit(&mut runtime);
+    assert!(runtime.deadline().is_some());
+    let old = connect(&mut runtime);
+    let timeout = Duration::from_secs(5);
+    old.recv_timeout(timeout).unwrap();
+    let current = connect(&mut runtime);
+    current.recv_timeout(timeout).unwrap();
+    assert_eq!(runtime.deadline(), None);
+    assert!(runtime.update());
+    runtime.choose(0, 1).unwrap();
+    submit(&mut runtime);
+    assert_eq!(runtime.deadline(), None);
+    current.recv_timeout(timeout).unwrap();
+    assert!(runtime.update());
+    assert!(!runtime.pending());
+    assert!(old.try_recv().is_err());
+    let worker = runtime.host.wake.clone();
+    drop(runtime);
+    assert!(!worker.connected());
+}
+
+#[test]
+fn failed_image_decodes_wake_and_drain_without_a_timer_or_redraw() {
+    let dir = fixture("");
+    let mut runtime = Runtime::new(dir.path(), Settings::default(), None).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    runtime.set_waker(Arc::new(move || {
+        let _ = tx.send(());
+    }));
+    runtime.assets.begin_frame();
+    for i in 0..12 {
+        runtime.assets.get(
+            &dir.path().join(format!("missing{i}.png")),
+            [10, 10],
+            u32::MAX,
+            false,
+        );
+    }
+    runtime.assets.end_frame();
+    assert!(runtime.pending());
+    while runtime.pending() {
+        assert_eq!(runtime.deadline(), None);
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!runtime.update());
+    }
+}
+
 fn viewport() -> Viewport {
     Viewport::new(640, 480, 480., 1.).unwrap()
 }
@@ -565,6 +637,18 @@ fn media_override_ignores_orphans_and_games_outside_the_collection() {
         Some(&Message::Browse(0)),
         "not in list"
     );
+    fs::write(media.join("A.png"), []).unwrap();
+    menu.theme
+        .as_mut()
+        .unwrap()
+        .metadata_changed(&[root.join("gb/A.gb")]);
+    let frame = settle(&mut menu, &mut ui);
+    assert_eq!(
+        frame.hit_test(10., 60.),
+        None,
+        "new artwork changes the variant"
+    );
+    assert_eq!(frame.hit_test(500., 10.), Some(&Message::Browse(0)));
 }
 
 #[test]

@@ -155,6 +155,12 @@ impl<B: Backend> Application<B> {
         app
     }
 
+    /// Register a nonblocking native event-loop notification. A wake asks
+    /// the host to run update, not to draw or to change application state.
+    pub fn set_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.menu.set_waker(std::sync::Arc::new(wake));
+    }
+
     fn open_library(&mut self, opened: crate::environment::location::Opened) {
         let setup = self.setup.as_ref().expect("a library was chosen in setup");
         self.menu
@@ -382,7 +388,7 @@ impl<B: Backend> Application<B> {
             .into_iter()
             .chain(
                 self.menu
-                    .loading()
+                    .needs_tick()
                     .then(|| Instant::now() + Duration::from_millis(30)),
             )
             .chain(

@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
+#[cfg(test)]
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{fs, io};
@@ -63,7 +64,7 @@ pub(super) struct History {
     cursor: Option<Hash>,
     pub zoom: Option<u16>,
     writes: Arc<Mutex<Writes>>,
-    wake: Option<mpsc::SyncSender<()>>,
+    wake: Option<tokio::sync::mpsc::Sender<()>>,
     finished: mpsc::Receiver<()>,
 }
 
@@ -131,13 +132,13 @@ fn indexed_paths_match_existing_native_game_cursors() {
 }
 
 impl History {
-    pub(super) fn take_game_cursor(&mut self) -> Option<Hash> {
-        let key = self.restore.is_empty().then_some(self.cursor).flatten();
-        self.cancel();
-        key
+    pub(super) fn take_step(&mut self) -> Option<(Hash, bool)> {
+        let descend = !self.restore.is_empty();
+        let key = self.restore.pop_front().or_else(|| self.cursor.take())?;
+        Some((key, descend))
     }
 
-    pub fn load(root: &Path, local: &LocalDir) -> io::Result<Self> {
+    pub fn load(root: &Path, local: &LocalDir, tasks: super::Wake) -> io::Result<Self> {
         let dir = local.dir.clone();
         let navigation = local.path("library");
         let scale = local.path("zoom");
@@ -147,46 +148,50 @@ impl History {
             .filter(|n| (75..=125).contains(n) && n.is_multiple_of(5));
         let writes = Arc::new(Mutex::new(Writes::default()));
         let pending = writes.clone();
-        let (wake, rx) = mpsc::sync_channel(1);
+        let (wake, mut rx) = tokio::sync::mpsc::channel(1);
         let (done, finished) = mpsc::channel();
-        thread::Builder::new()
-            .name("retroflux-history".into())
-            .spawn(move || {
-                loop {
+        tasks.handle()?.clone().spawn(async move {
+            loop {
+                let (ready, deadline) = {
                     let mut writes = pending.lock().unwrap();
-                    let Some((file, text)) = writes.take_ready(Instant::now()) else {
-                        let deadline = writes.deadline();
-                        drop(writes);
-                        // Zoom, suspension and shutdown can interrupt the idle wait.
-                        let disconnected = match deadline {
-                            Some(due) => matches!(
-                                rx.recv_timeout(due.saturating_duration_since(Instant::now())),
-                                Err(mpsc::RecvTimeoutError::Disconnected)
-                            ),
-                            None => rx.recv().is_err(),
-                        };
-                        if disconnected {
-                            break;
-                        }
-                        continue;
+                    let ready = writes.take_ready(Instant::now());
+                    writes.active = ready.is_some();
+                    (ready, writes.deadline())
+                };
+                let Some((file, text)) = ready else {
+                    // Zoom, suspension and shutdown interrupt the idle wait.
+                    let closed = match deadline {
+                        Some(due) => matches!(
+                            tokio::time::timeout_at(due.into(), rx.recv()).await,
+                            Ok(None)
+                        ),
+                        None => rx.recv().await.is_none(),
                     };
-                    writes.active = true;
-                    drop(writes);
-                    let path = match file {
-                        File::Navigation => &navigation,
-                        File::Zoom => &scale,
-                    };
-                    let result = write(&dir, path, &text).inspect_err(|error| {
-                        eprintln!("Could not save launcher history: {}", error.kind());
-                    });
+                    if closed {
+                        break;
+                    }
+                    continue;
+                };
+                let dir = dir.clone();
+                let path = match file {
+                    File::Navigation => navigation.clone(),
+                    File::Zoom => scale.clone(),
+                };
+                let result = tokio::task::spawn_blocking(move || write(&dir, &path, &text))
+                    .await
+                    .unwrap_or_else(|error| Err(io::Error::other(error)));
+                {
                     let mut writes = pending.lock().unwrap();
                     writes.active = false;
-                    if result.is_err() {
+                    if let Err(error) = result {
+                        eprintln!("Could not save launcher history: {}", error.kind());
                         writes.failure = Some(file);
                     }
                 }
-                let _ = done.send(());
-            })?;
+                tasks.post();
+            }
+            let _ = done.send(());
+        });
         Ok(Self {
             root: root.to_owned(),
             restore,
@@ -198,21 +203,20 @@ impl History {
         })
     }
 
-    fn key(&self, entry: &Entry) -> Hash {
+    pub(super) fn key(root: &Path, entry: &Entry) -> Hash {
         match entry {
             Entry::Folder(location) => location_key(location),
             Entry::Game(game) => {
-                let path = game.path.strip_prefix(&self.root).unwrap_or(&game.path);
+                let path = game.path.strip_prefix(root).unwrap_or(&game.path);
                 game_key(path)
             }
         }
     }
 
     pub fn next(&mut self, entries: &[Entry]) -> Option<(usize, bool)> {
-        let descend = !self.restore.is_empty();
-        let key = self.restore.pop_front().or_else(|| self.cursor.take())?;
+        let (key, descend) = self.take_step()?;
         let index = entries.iter().position(|entry| {
-            (!descend || !matches!(entry, Entry::Game(_))) && self.key(entry) == key
+            (!descend || !matches!(entry, Entry::Game(_))) && Self::key(&self.root, entry) == key
         });
         if index.is_none() {
             self.cancel();
@@ -235,7 +239,7 @@ impl History {
             state.push('\n');
         }
         match page.selected() {
-            Some(entry) => state.push_str(&self.key(entry).to_hex()),
+            Some(entry) => state.push_str(&Self::key(&self.root, entry).to_hex()),
             None => state.push('-'),
         }
         let mut writes = self.writes.lock().unwrap();
@@ -332,7 +336,7 @@ fn explicit_shutdown_bounds_the_wait_for_history_storage() {
     let (block, wait) = mpsc::channel::<()>();
     let (done, completed) = mpsc::channel();
     thread::spawn(move || {
-        let (wake, _rx) = mpsc::sync_channel(1);
+        let (wake, _rx) = tokio::sync::mpsc::channel(1);
         let history = History {
             root: PathBuf::new(),
             restore: VecDeque::new(),
@@ -359,7 +363,7 @@ fn shutdown_does_not_wait_forever_for_history_storage() {
     let (block, wait) = mpsc::channel::<()>();
     let (done, completed) = mpsc::channel();
     thread::spawn(move || {
-        let (wake, _rx) = mpsc::sync_channel(1);
+        let (wake, _rx) = tokio::sync::mpsc::channel(1);
         drop(History {
             root: PathBuf::new(),
             restore: VecDeque::new(),

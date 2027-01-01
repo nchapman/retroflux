@@ -45,11 +45,7 @@ impl AllGamesView {
         } else {
             index.saturating_sub(1)
         };
-        let (key, skip) = self
-            .blocks
-            .seek(start)
-            .ok_or(io::ErrorKind::InvalidInput)
-            .map_err(io::Error::from)?;
+        let (key, skip) = self.seek(start)?;
         // Original case matters (an uppercase expansion may begin with a
         // different letter). Nonletters form a single contiguous group.
         let (op, order) = if forward {

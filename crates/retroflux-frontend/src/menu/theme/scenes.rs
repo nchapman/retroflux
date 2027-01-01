@@ -28,6 +28,7 @@ pub(super) struct Scene {
     pub transitions: retroflux_theme::Profile,
     pub counts: Option<Counts>,
     needs_counts: bool,
+    media_fallback: bool,
 }
 
 fn depth(e: &Element) -> f32 {
@@ -58,6 +59,7 @@ fn compile(
         &key.theme
     };
     let compiled = theme.compile(folder, &key.name, &settings, aspect)?;
+    let media_fallback = compiled.selection.variant != compiled.selection.gamelist_variant;
     let transitions = compiled.transitions.clone();
     let sounds = compiled
         .view("all")
@@ -79,6 +81,7 @@ fn compile(
         .position(Element::is_primary)
         .map(|primary| Scene {
             counts: None,
+            media_fallback,
             sounds,
             needs_counts: layers.iter().any(|e| {
                 e.kind == "gamelistinfo"
@@ -117,6 +120,7 @@ pub(super) struct Scenes {
     aspect: f32,
     revision: u64,
     probe_media: bool,
+    stale_probe: bool,
     requests: mpsc::SyncSender<Batch>,
     replies: mpsc::Receiver<Replies>,
     pub pending: bool,
@@ -124,7 +128,7 @@ pub(super) struct Scenes {
 }
 
 impl Scenes {
-    pub fn new(mut theme: Theme, settings: Settings) -> std::io::Result<Self> {
+    pub fn new(mut theme: Theme, settings: Settings, wake: super::Wake) -> std::io::Result<Self> {
         // Only the selected variant can trigger a scan. An explicit host
         // override bypasses filesystem detection.
         let variants = &theme.capabilities().variants;
@@ -198,6 +202,7 @@ impl Scenes {
                     if tx.send((aspect, revision, batch)).is_err() {
                         break;
                     }
+                    wake.post();
                 }
             })?;
         Ok(Self {
@@ -207,11 +212,23 @@ impl Scenes {
             aspect: 0.,
             revision: 0,
             probe_media,
+            stale_probe: false,
             requests,
             replies,
             pending: false,
             failed: false,
         })
+    }
+
+    // Metadata binds at paint time. Only media fallback variants depend on
+    // a negative library survey, which may still be in flight.
+    pub fn retry_media(&mut self) {
+        if self.probe_media {
+            self.cache.retain(|(key, scene)| {
+                key.systems || scene.as_ref().is_some_and(|s| !s.media_fallback)
+            });
+            self.stale_probe = self.pending;
+        }
     }
 
     pub fn update(&mut self) -> bool {
@@ -246,6 +263,9 @@ impl Scenes {
             Err(mpsc::TryRecvError::Disconnected) => self.failed = true,
         }
         self.pending = false;
+        if self.stale_probe {
+            self.retry_media();
+        }
         true
     }
 
@@ -352,7 +372,12 @@ fn counts_pass_preserves_the_first_media_survey() {
     wait(&mut browser);
     let page = Page::library(&browser).unwrap();
     let key = page.key(0);
-    let mut scenes = Scenes::new(Theme::open(base).unwrap(), Settings::default()).unwrap();
+    let mut scenes = Scenes::new(
+        Theme::open(base).unwrap(),
+        Settings::default(),
+        Default::default(),
+    )
+    .unwrap();
     let mut load = || {
         scenes.begin(1., 0);
         let scene = scenes.get(&key);

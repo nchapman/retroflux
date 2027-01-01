@@ -1,6 +1,52 @@
 use super::*;
 use std::fs;
 
+#[test]
+fn host_can_sleep_between_catalog_page_and_commit_completions() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("roms/gb");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir(home.path().join("ES-DE")).unwrap();
+    for i in 0..180 {
+        fs::write(root.join(format!("title{i:03}.gb")), []).unwrap();
+    }
+    let mut browser = Browser::managed(
+        home.path().join("roms"),
+        home.path().into(),
+        &["gb"],
+        Default::default(),
+    );
+    let (send, notices) = mpsc::sync_channel(1);
+    browser.set_waker(move || {
+        let _ = send.try_send(());
+    });
+    let drain = |browser: &mut Browser| {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            browser.poll();
+            if !browser.loading() && !browser.saves.as_ref().is_some_and(Saves::busy) {
+                break;
+            }
+            assert!(!browser.needs_tick());
+            notices
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .unwrap();
+        }
+    };
+    drain(&mut browser);
+    browser.open(browser.listing().count().unwrap() - 1, false);
+    drain(&mut browser);
+    assert_eq!(browser.location(), &Location::AllGames);
+    assert!(browser.select(145));
+    assert!(browser.select(90));
+    drain(&mut browser);
+    assert_eq!(browser.favorite_selected(), Some(false));
+    browser.toggle_favorite();
+    drain(&mut browser);
+    assert_eq!(browser.favorite_selected(), Some(true));
+    browser.shutdown().unwrap();
+}
+
 fn browser(base: &Path) -> Browser {
     Browser::new(base.join("roms"), base.into(), &["gb"], Default::default())
 }

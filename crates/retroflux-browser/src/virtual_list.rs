@@ -10,8 +10,8 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
 
 use retroflux_library::{AllGamesView, Catalog, Game, GameCard};
 
@@ -78,9 +78,9 @@ struct Job<Q> {
 pub struct VirtualList(Worker<Request, Reply>);
 
 pub(super) struct Worker<Q, R> {
-    requests: SyncSender<Job<Q>>,
+    requests: tokio::sync::mpsc::Sender<Job<Q>>,
     results: Receiver<io::Result<R>>,
-    worker: JoinHandle<()>,
+    worker: Receiver<thread::Result<()>>,
     active: bool,
     pending: Option<Job<Q>>,
 }
@@ -132,7 +132,7 @@ impl<Q: Send + 'static, R: Send + 'static> Worker<Q, R> {
     ) -> io::Result<Self> {
         let extensions: Vec<String> = extensions.iter().map(|s| s.to_string()).collect();
         let mut view = None;
-        Self::spawn(move |request, reopen| {
+        Self::spawn(super::Wake::default(), move |request, reopen| {
             if reopen {
                 view = None;
             }
@@ -148,22 +148,45 @@ impl<Q: Send + 'static, R: Send + 'static> Worker<Q, R> {
     }
 
     pub(super) fn spawn(
+        wake: super::Wake,
         mut run: impl FnMut(Q, bool) -> io::Result<R> + Send + 'static,
     ) -> io::Result<Self> {
-        let (requests, jobs) = mpsc::sync_channel::<Job<Q>>(1);
-        let (results_tx, results) = mpsc::sync_channel(1);
-        let worker = thread::Builder::new()
-            .name("retroflux-all-games".into())
-            .spawn(move || {
-                while let Ok(job) = jobs.recv() {
+        let (requests, mut jobs) = tokio::sync::mpsc::channel::<Job<Q>>(1);
+        let (results_tx, results) = mpsc::channel();
+        let (done, worker) = mpsc::channel();
+        // Move the sole view owner onto the blocking pool only while reading.
+        // While idle a list holds neither a thread nor a pool permit.
+        wake.handle()?.clone().spawn(async move {
+            while let Some(job) = jobs.recv().await {
+                match tokio::task::spawn_blocking(move || {
                     let result = run(job.request, job.reopen);
-                    if results_tx.send(result).is_err() {
-                        break;
+                    (run, result)
+                })
+                .await
+                {
+                    Ok((owner, result)) => {
+                        run = owner;
+                        if results_tx.send(result).is_err() {
+                            break;
+                        }
+                        wake.post();
+                    }
+                    Err(error) => {
+                        drop(results_tx);
+                        wake.post();
+                        let _ =
+                            done.send(Err(error.try_into_panic().unwrap_or_else(|e| Box::new(e))));
+                        return;
                     }
                 }
-                drop(run);
-                drop(results_tx);
-            })?;
+            }
+            // Releasing the view may close SQLite on slow storage. Signal
+            // disconnection only after that work has finished.
+            let closed = tokio::task::spawn_blocking(move || drop(run)).await;
+            drop(results_tx);
+            let _ =
+                done.send(closed.map_err(|e| e.try_into_panic().unwrap_or_else(|e| Box::new(e))));
+        });
         Ok(Self {
             requests,
             results,
@@ -233,7 +256,9 @@ impl<Q: Send + 'static, R: Send + 'static> Worker<Q, R> {
     pub(super) fn shutdown(self) -> thread::Result<()> {
         drop(self.requests);
         drop(self.results);
-        self.worker.join()
+        self.worker
+            .recv()
+            .unwrap_or_else(|error| Err(Box::new(error)))
     }
 }
 

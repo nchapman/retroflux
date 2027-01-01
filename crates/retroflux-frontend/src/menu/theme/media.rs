@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use retroflux_library::Media;
 use retroflux_theme::Element;
 
+use super::Wake;
 use super::assets::Raster;
 use super::data::Page;
 use crate::cadence::Cadence;
@@ -49,6 +50,7 @@ struct Spec {
 // animation. Fixed limits bound both worker stacks and the working set.
 #[derive(Default)]
 pub(super) struct Playback {
+    wake: Wake,
     video: Lane,
     animations: [Lane; 2],
     // Coalesce independent decoder clocks into at most one presentation per
@@ -85,6 +87,13 @@ pub(super) enum Display {
 }
 
 impl Playback {
+    pub fn new(wake: Wake) -> Self {
+        Self {
+            wake,
+            ..Default::default()
+        }
+    }
+
     pub fn begin(&mut self) {
         self.fade_end = None;
         for lane in self.lanes() {
@@ -113,11 +122,7 @@ impl Playback {
     pub fn pending(&self) -> bool {
         std::iter::once(&self.video)
             .chain(&self.animations)
-            .any(|lane| {
-                lane.track
-                    .as_ref()
-                    .is_some_and(|t| t.start.is_none() && t.session.is_some())
-            })
+            .any(|lane| lane.track.as_ref().is_some_and(Track::awaiting_first))
     }
 
     pub fn presented(&mut self, next_frame: Instant) {
@@ -127,7 +132,9 @@ impl Playback {
     pub fn deadline(&self) -> Option<Instant> {
         std::iter::once(&self.video)
             .chain(&self.animations)
-            .filter_map(|lane| lane.track.as_ref()?.wake(self.not_before))
+            .filter_map(|lane| lane.track.as_ref())
+            .filter(|track| !track.awaiting_first() || !self.wake.connected())
+            .filter_map(|track| track.wake(self.not_before))
             .min()
     }
 
@@ -135,11 +142,13 @@ impl Playback {
         let mut changed = false;
         let not_before = self.not_before;
         let cadence = self.cadence;
+        let wake = self.wake.clone();
         for lane in self.lanes() {
             if let Some(track) = &mut lane.track
-                && track.wake(not_before).is_some_and(|due| now >= due)
+                && (track.wake(not_before).is_some_and(|due| now >= due)
+                    || track.awaiting_first() && wake.connected())
             {
-                changed |= track.advance(&mut lane.worker, now, cadence);
+                changed |= track.advance(&mut lane.worker, now, cadence, &wake);
             }
         }
         changed
@@ -212,7 +221,7 @@ impl Playback {
         }
         let track = lane.track.as_mut().unwrap();
         if track.session.is_none() && track.due.is_some_and(|due| now >= due) {
-            track.open(&mut lane.worker, now);
+            track.open(&mut lane.worker, now, &self.wake);
         }
         let Some(picture) = &track.picture else {
             return if track.ended && e.string("onIterationsDone") != Some("image") {
@@ -252,6 +261,10 @@ impl Track {
         self.retry = (self.retry * 2).min(Duration::from_millis(32));
     }
 
+    fn awaiting_first(&self) -> bool {
+        self.start.is_none() && self.session.is_some()
+    }
+
     fn wake(&self, not_before: Option<Instant>) -> Option<Instant> {
         let due = self.due?;
         Some(if self.start.is_some() {
@@ -274,9 +287,9 @@ impl Track {
         }
     }
 
-    fn open(&mut self, worker: &mut Option<Worker>, now: Instant) {
+    fn open(&mut self, worker: &mut Option<Worker>, now: Instant, wake: &Wake) {
         if worker.is_none() {
-            *worker = Worker::start();
+            *worker = Worker::start(wake.clone());
         }
         let Some(owner) = worker else {
             self.due = None;
@@ -295,9 +308,15 @@ impl Track {
         }
     }
 
-    fn advance(&mut self, worker: &mut Option<Worker>, now: Instant, cadence: Cadence) -> bool {
+    fn advance(
+        &mut self,
+        worker: &mut Option<Worker>,
+        now: Instant,
+        cadence: Cadence,
+        wake: &Wake,
+    ) -> bool {
         if self.session.is_none() {
-            self.open(worker, now);
+            self.open(worker, now, wake);
         }
         let Some(session) = &self.session else {
             return self.due.is_none();

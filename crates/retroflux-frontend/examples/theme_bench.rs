@@ -7,6 +7,11 @@ use retroflux_frontend::menu::{Menu, Message, Movement, ThemeSettings};
 use retroflux_theme::Theme;
 use retroflux_ui::{Frame, Navigation, SoftwareRenderer, Ui, Viewport};
 
+fn connect(menu: &mut Menu) {
+    let owner = std::thread::current();
+    menu.set_waker(std::sync::Arc::new(move || owner.unpark()));
+}
+
 fn settle(menu: &mut Menu, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
     let start = Instant::now();
     let mut frame = menu.layout(ui, viewport);
@@ -17,8 +22,15 @@ fn settle(menu: &mut Menu, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
         );
         if menu.update() {
             frame = menu.layout(ui, viewport);
-        } else {
-            std::thread::yield_now();
+        } else if menu.loading() {
+            // Use the native-host contract rather than busy-polling a core
+            // against the worker whose latency we're trying to measure.
+            let end = start + Duration::from_secs(15);
+            let mut due = menu.deadline().unwrap_or(end).min(end);
+            if menu.needs_tick() {
+                due = due.min(Instant::now() + Duration::from_millis(30));
+            }
+            std::thread::park_timeout(due.saturating_duration_since(Instant::now()));
         }
     }
     frame
@@ -54,9 +66,7 @@ fn motion(
             renderer.draw(ui, &frame, pixels, width)?;
             costs.push(before.elapsed());
         }
-        let Some(deadline) = menu.deadline().filter(|d| *d < end) else {
-            break;
-        };
+        let deadline = menu.deadline().unwrap_or(end).min(end);
         std::thread::park_timeout(deadline.saturating_duration_since(Instant::now()));
     }
     costs.sort_unstable();
@@ -106,6 +116,7 @@ fn indexed(
     if let Some(path) = theme {
         menu.set_theme(path, settings)?;
     }
+    connect(&mut menu);
     let mut ui = retroflux_frontend::ui::new();
     let start = Instant::now();
     settle(&mut menu, &mut ui, viewport);
@@ -203,6 +214,7 @@ fn main() -> retroflux_frontend::AppResult<()> {
 
         menu.set_theme(path, settings)?;
     }
+    connect(&mut menu);
     let mut ui = retroflux_frontend::ui::new();
     let mut renderer = SoftwareRenderer::default();
     let mut pixels = vec![0; w as usize * h as usize];

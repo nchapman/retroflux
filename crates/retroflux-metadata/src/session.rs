@@ -312,6 +312,11 @@ impl Session<'_> {
 
     fn changed(&self, path: &Path, descriptions: Option<Game>) {
         let mut state = self.shared.lock().unwrap();
+        let notify = if state.changes.is_empty() {
+            state.notify.clone()
+        } else {
+            None
+        };
         let artwork = descriptions.is_none();
         if let Some(old) = state.changes.iter_mut().find(|g| g.path == path) {
             old.artwork |= artwork;
@@ -326,6 +331,10 @@ impl Session<'_> {
             });
         } else {
             state.overflow = true;
+        }
+        drop(state);
+        if let Some(wake) = notify {
+            wake();
         }
     }
 

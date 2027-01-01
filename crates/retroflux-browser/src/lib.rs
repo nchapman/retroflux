@@ -40,6 +40,9 @@ use history::History;
 
 mod indexed;
 mod session;
+mod tasks;
+use tasks::Wake;
+pub use tasks::Wake as TaskWake;
 pub mod virtual_list;
 
 #[cfg(test)]
@@ -101,13 +104,37 @@ struct Local {
 }
 
 impl Location {
-    fn read(self, root: &Path, base: &Path, extensions: &[&str], catalog: &Catalog) -> ReadResult {
+    /// Display title, also used to group non-game rows for shoulder jumps.
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Root => "Library",
+            Self::Folder(folder) => &folder.name,
+            Self::AllGames => "All Games",
+            Self::Recent => "Recently Played",
+            Self::Favorites => "Favorites",
+            Self::Collections => "Collections",
+            Self::Playlist(list) => &list.name,
+        }
+    }
+
+    fn read(
+        self,
+        root: &Path,
+        preferences: Option<(&Path, &Wake)>,
+        extensions: &[&str],
+        catalog: &Catalog,
+    ) -> ReadResult {
         let mut local = None;
         let entries = match self {
             Self::Root => {
                 let files = catalog.read_root(extensions)?;
-                let dir = history::LocalDir::new(root, base, catalog.data_dir()).ok();
-                let history = dir.as_ref().and_then(|dir| History::load(root, dir).ok());
+                local = preferences.map(|(base, tasks)| {
+                    let dir = history::LocalDir::new(root, base, catalog.data_dir()).ok();
+                    let history = dir
+                        .as_ref()
+                        .and_then(|dir| History::load(root, dir, tasks.clone()).ok());
+                    Local { history }
+                });
                 let activity = catalog.has_activity();
                 let mut entries = Vec::new();
                 if activity {
@@ -127,7 +154,6 @@ impl Location {
                 if has_systems {
                     entries.push(Entry::Folder(Location::AllGames));
                 }
-                local = Some(Local { history });
                 entries
             }
             Self::Folder(folder) => catalog
@@ -280,7 +306,12 @@ impl Page {
         }
         if let Listing::Window(window) = &mut self.listing {
             for entry in window.rows.values_mut() {
-                if let Entry::Game(row) = entry
+                let row = match entry {
+                    Entry::Game(row) => Some(row),
+                    Entry::Folder(Location::Folder(folder)) => folder.linked_game.as_deref_mut(),
+                    _ => None,
+                };
+                if let Some(row) = row
                     && row.path == game.path
                 {
                     apply_activity(row, game);
@@ -349,6 +380,8 @@ pub enum Notice {
 
 /// A library navigation session with asynchronous discovery and best-effort persistence.
 pub struct Browser {
+    wake: Wake,
+    root_cursor: Option<blake3::Hash>,
     parents: Vec<Page>,
     cursors: std::collections::VecDeque<(blake3::Hash, PathBuf)>,
     page: Page,
@@ -402,7 +435,10 @@ impl Browser {
     }
 
     fn with_catalog(catalog: Catalog, local_base: PathBuf, extensions: &[&str]) -> Self {
+        let wake = Wake::default();
         Self {
+            wake: wake.clone(),
+            root_cursor: None,
             parents: vec![],
             cursors: Default::default(),
             page: Page::new(Location::Root),
@@ -421,7 +457,7 @@ impl Browser {
             saves: None,
             playing: None,
             notice: None,
-            artwork: Artwork::default(),
+            artwork: Artwork::new(wake),
             metadata: Default::default(),
             revision: 0,
         }
@@ -444,7 +480,11 @@ impl Browser {
     /// Wake after a navigation burst and while saves or notices are pending.
     /// The writer runs independently even if the menu is asleep.
     pub fn history_deadline(&self) -> Option<std::time::Instant> {
-        self.history.as_ref().and_then(History::deadline)
+        if self.wake.connected() {
+            None
+        } else {
+            self.history.as_ref().and_then(History::deadline)
+        }
     }
 
     /// Whether history, activity or deferred publication still needs polling.
@@ -479,8 +519,24 @@ impl Browser {
     /// [`Update::Metadata`] includes off-screen cache invalidations; check
     /// [`Self::metadata_changes`] against the current layout before repainting.
     pub fn poll(&mut self) -> Option<Update> {
+        self.wake.rearm();
+        let update = self.poll_one();
+        // Public poll returns one event, but several completions may have
+        // shared a single host notification.
+        if update.is_some() {
+            self.wake.post();
+        }
+        update
+    }
+
+    fn poll_one(&mut self) -> Option<Update> {
         if self.opening_catalog() {
-            return self.poll_session().then_some(Update::Listing);
+            if self.poll_session() {
+                return Some(Update::Listing);
+            }
+            if self.opening_catalog() {
+                return None;
+            }
         }
         if self.artwork.update() {
             return Some(Update::Artwork);
@@ -538,14 +594,7 @@ impl Browser {
                             self.notice = Some(Notice::PartialRead);
                         }
                         if let Some(local) = page.local {
-                            self.history = local.history;
-                            if let Some(history) = &mut self.history {
-                                if let Some(percent) = self.pending_zoom.take() {
-                                    history.set_zoom(percent);
-                                }
-                            } else {
-                                self.notice = Some(Notice::HistoryUnavailable);
-                            }
+                            self.install_local(local);
                         }
                         self.loaded(page.entries);
                     }
@@ -576,27 +625,40 @@ impl Browser {
             if self.start_indexed() {
                 return false;
             }
-            let (tx, rx) = mpsc::channel();
             let request = self.page.location.clone();
             let arrange = self.page.arrange.clone();
             let base = self.base.clone();
             let root = self.root.clone();
             let catalog = self.catalog.clone();
             let extensions = self.extensions.clone();
-            let worker = thread::Builder::new().spawn(move || {
+            let tasks = self.wake.clone();
+            let worker = self.wake.read(move || {
                 let extensions: Vec<_> = extensions.iter().map(String::as_str).collect();
-                let result = request.read(&root, &base, &extensions, &catalog);
-                drop(catalog);
-                let _ = tx.send(result.map(|read| read.arranged(&arrange)));
+                request
+                    .read(&root, Some((&base, &tasks)), &extensions, &catalog)
+                    .map(|read| read.arranged(&arrange))
             });
-            if let Err(error) = worker {
-                self.failed(error.kind());
-                return true;
+            match worker {
+                Ok(rx) => self.pending = Some(rx),
+                Err(error) => {
+                    self.failed(error.kind());
+                    return true;
+                }
             }
-            self.pending = Some(rx);
             self.page.listing = Listing::Reading;
         }
         false
+    }
+
+    fn install_local(&mut self, local: Local) {
+        self.history = local.history;
+        if let Some(history) = &mut self.history {
+            if let Some(percent) = self.pending_zoom.take() {
+                history.set_zoom(percent);
+            }
+        } else {
+            self.notice = Some(Notice::HistoryUnavailable);
+        }
     }
 
     fn loaded(&mut self, entries: Vec<Entry>) {
@@ -628,6 +690,10 @@ impl Browser {
     }
 
     fn enter(&mut self, location: Location) {
+        if let Listing::Window(window) = &mut self.page.listing {
+            // Only the breadcrumb survives; the worker owns one active order.
+            window.rows.retain(|&i, _| i == self.page.index);
+        }
         let next = Page::new(location);
         self.parents.push(std::mem::replace(&mut self.page, next));
     }
@@ -681,6 +747,7 @@ impl Browser {
         // An explicit indexed embedder owns maintenance. Managed sessions
         // reconcile on demand, never as part of the input handler.
         self.retry_session();
+        self.root_cursor = None;
         if !self.catalog.defers_publication() || self.manages_catalog() {
             self.catalog.invalidate();
         }
@@ -719,6 +786,16 @@ impl Browser {
             }
             self.page = page;
             self.remember();
+            if matches!(self.page.listing, Listing::Window(_)) {
+                if self.page.location == Location::Root {
+                    self.root_cursor = self
+                        .page
+                        .selected()
+                        .map(|entry| History::key(&self.root, entry));
+                }
+                self.remember_cursor();
+                self.page.listing = Listing::Queued;
+            }
         }
     }
 
@@ -758,7 +835,12 @@ impl Browser {
             return;
         }
         if self.saves.is_none() {
-            self.saves = Saves::new(self.catalog.clone(), self.manages_catalog()).ok();
+            self.saves = Saves::new(
+                self.catalog.clone(),
+                self.manages_catalog(),
+                self.wake.clone(),
+            )
+            .ok();
         }
         if !self
             .saves

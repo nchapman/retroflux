@@ -105,6 +105,7 @@ struct Overflow {
 
 #[derive(Default)]
 pub(super) struct Assets {
+    wake: super::Wake,
     overflow: Vec<Overflow>,
     cache: Vec<Entry>,
     frame: u64,
@@ -118,6 +119,13 @@ pub(super) struct Assets {
 }
 
 impl Assets {
+    pub fn new(wake: super::Wake) -> Self {
+        Self {
+            wake,
+            ..Default::default()
+        }
+    }
+
     pub fn retry_media(&mut self, paths: &[PathBuf]) {
         let changed = |request: &Request| matches!(&request.source, Source::Media(path, _) if paths.contains(path));
         // An existing fallback may have been superseded by a higher priority
@@ -163,6 +171,7 @@ impl Assets {
             }
         }
         self.dispatch();
+        self.retry_overflow();
     }
 
     pub fn get(
@@ -273,7 +282,7 @@ impl Assets {
         {
             let request = Arc::new(request);
             if self.worker.is_none() {
-                self.worker = Worker::start();
+                self.worker = Worker::start(self.wake.clone());
             }
             if self
                 .worker
@@ -289,20 +298,28 @@ impl Assets {
         }
     }
 
+    // Layout can free space without any worker in flight. Likewise, the last
+    // reply in a full batch may be our last wake. Start one retry when idle
+    // so multiple images never claim the same space.
+    fn retry_overflow(&mut self) {
+        if self.active.is_empty()
+            && let Some(index) = self.retry_index()
+        {
+            self.waiting
+                .push_back(self.overflow.swap_remove(index).request);
+            self.dispatch();
+        }
+    }
+
     pub fn update(&mut self) -> bool {
         let mut changed = false;
         for _ in 0..PIPELINE {
             if self.active.is_empty() {
-                // Retry one at a time so multiple images don't claim the same space.
-                if let Some(index) = self.retry_index() {
-                    self.waiting
-                        .push_back(self.overflow.swap_remove(index).request);
-                    self.dispatch();
-                }
                 break;
             }
             changed |= self.receive();
         }
+        self.retry_overflow();
         // Even an entirely negative batch can uncover later artwork. Refill
         // from a fresh layout once drained, but only while we can remember
         // the result (including images that exceed the visible byte budget).
@@ -381,7 +398,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn start() -> Option<Self> {
+    fn start(wake: super::Wake) -> Option<Self> {
         let (requests, rx) = mpsc::sync_channel::<Weak<Request>>(PIPELINE);
         let (tx, results) = mpsc::sync_channel(PIPELINE);
         thread::Builder::new()
@@ -392,6 +409,7 @@ impl Worker {
                     if tx.send(asset).is_err() {
                         break;
                     }
+                    wake.post();
                 }
             })
             .ok()?;

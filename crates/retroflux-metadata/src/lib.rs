@@ -120,6 +120,7 @@ enum Command {
 // Only mailboxes and snapshots cross this lock. Never hold it across I/O.
 #[derive(Default)]
 struct Mailbox {
+    notify: Option<Arc<dyn Fn() + Send + Sync>>,
     initialized: bool,
     closed: bool,
     active: bool,
@@ -208,6 +209,11 @@ impl Service {
                     state.closed = true;
                     state.pending = false;
                     state.deadline = None;
+                    let notify = state.notify.clone();
+                    drop(state);
+                    if let Some(wake) = notify {
+                        wake();
+                    }
                 }
                 let _ = finished.send(result);
             })?;
@@ -293,6 +299,18 @@ impl Service {
     fn wake(&self) {
         // A full channel already guarantees the coordinator will check its inbox.
         let _ = self.send.try_send(Event::Wake);
+    }
+
+    /// Notify the UI when a batch or terminal error is ready to drain.
+    /// The callback must be nonblocking; it never runs under the mailbox lock.
+    pub fn set_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        let wake = Arc::new(wake);
+        let mut state = self.shared.lock().unwrap();
+        state.notify = Some(wake.clone());
+        if !state.changes.is_empty() || state.error.is_some() {
+            drop(state);
+            wake();
+        }
     }
 
     pub fn pending(&self) -> bool {

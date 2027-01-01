@@ -88,8 +88,10 @@ ES-DE gamelists are interchange files, not a second backend. `retroflux-browser`
 selection and requests revisioned windows on workers. Clean and themed layouts
 supply the visible range, not separate queries or visibility rules. Hosts
 supply trusted roots and lifecycle facts. The [working catalog](library-catalog.md)
-is the player default on Windows and Unix. All Games uses windowed queries in its default
-order; other pages still materialize listings on workers.
+is the player default on Windows and Unix. Large lists share [one window
+protocol](library-catalog.md#browse-the-index-in-either-menu), including
+search results, physical directories and custom collections. Only the
+library-wide views use SQL ranks.
 
 `retroflux_core::Session` describes an **already initialized** machine. Its
 only operation is `step(&mut Host)`. Loading, reset and teardown are adapter
@@ -120,6 +122,37 @@ output. Neither `gles` nor `gpu` selects device audio. Theme sounds and game
 playback use the same device negotiation but own different callbacks.
 A platform can supply a battery reader, but the frontend schedules
 polls and decides how to present the result.
+
+### Application tasks and wakes
+
+Each browser session starts one lazy [Tokio coordinator](../crates/retroflux-browser/src/tasks.rs).
+The coordinator schedules catalog open, list requests, ordered edits,
+publication and history. It owns no window. Filesystem and SQLite operations
+use at most four blocking threads; each list has one active request and
+one replaceable successor. The session keeps its lock until the last user
+releases it. A timeout is a failed handoff, not cancellation of a write.
+Metadata acquisition, media decoders and sound retain their bounded workers.
+Emulation, audio callbacks, input sampling and presentation don't run on Tokio.
+
+Hosts register a nonblocking `Application::set_waker` callback. It posts to
+winit, the Android looper, SDL2 or the Mini's bounded wake channel, separately
+from playback. As in [RetroArch 4e43908's task queue](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/libretro-common/queues/task_queue.c#L1276-L1314),
+workers publish results before the owner applies them. A wake means **update**,
+not **draw**. Rearm before draining so a concurrent completion schedules another
+turn. Input repeat, animations and playback still use presentation deadlines.
+A poll-only embedder can continue using the same browser without installing a
+callback or running its own executor.
+
+Clean and themed menus derive demand from visibility, selection, viewport
+and row version. Unchanged frames don't reissue requests. Fills and media
+repaint without replacing hit targets; an order change invalidates them.
+Settings and suspension withdraw hidden work. The menu remains the sole
+writer of presentation state. Tokio's latest-value channel suits a pending
+checkpoint; comparing borrowed state on the owner thread suits layout.
+Neither needs a second scheduler or reentrant subscriptions, so the frontend
+doesn't add rxRust for these effects.
+
+### Presentation
 
 Screens pass layouts, video and [scaling preferences](frontend-scaling.md) to a host-owned
 [`Presentation`](../crates/retroflux-frontend/src/ui/graphics.rs). Desktop

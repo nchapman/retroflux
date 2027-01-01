@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use super::Library;
 pub use crate::power::Battery;
 use browser_view::BrowserView;
-use retroflux_browser::Browser;
+use retroflux_browser::{Browser, Listing, Update};
 use retroflux_ui::clean::{
     Header, Hint, Icon, Row as CleanRow, Screen, Style, Trailing, Transition,
 };
@@ -171,10 +171,68 @@ pub(super) enum MetadataScope {
     Library,
 }
 
+// Actions keep the Clean list underneath; the standalone size picker can
+// borrow themed chrome. Neither authorizes background work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Overlay {
+    None,
+    Actions,
+    Settings,
+    Sizes,
+    Error,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Selection {
+    depth: usize,
+    index: usize,
+    // Opening a writable catalog advances Queued to Reading without a repaint.
+    queued: bool,
+    // Listing replacements and window fills can change the physical games
+    // at the same offsets without changing Browser::revision().
+    rows_version: u64,
+}
+
+impl Selection {
+    fn new(browser: &Browser, rows_version: u64) -> Self {
+        Self {
+            depth: browser.depth(),
+            index: browser.index(),
+            queued: matches!(browser.listing(), Listing::Queued),
+            rows_version,
+        }
+    }
+}
+
+// Compare the borrowed visible range before copying it. Animated frames
+// usually have exactly the same demand as the preceding frame.
+#[derive(Default)]
+struct Demand<K> {
+    key: Option<K>,
+    rows: Vec<usize>,
+}
+
+impl<K: PartialEq> Demand<K> {
+    fn changed(&mut self, key: K, rows: &[usize]) -> bool {
+        if self.key.as_ref() == Some(&key) && self.rows == rows {
+            return false;
+        }
+        self.key = Some(key);
+        rows.clone_into(&mut self.rows);
+        true
+    }
+}
+
+type HostWake = std::sync::Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Default)]
 pub struct Menu {
+    wake: Option<HostWake>,
     pub(super) metadata_scope: MetadataScope,
     pub(super) visible_rows: Vec<usize>,
+    rows_version: u64,
+    row_demand: Demand<Selection>,
+    metadata_demand: Demand<(MetadataScope, Option<Selection>)>,
     #[cfg(test)]
     pub(super) last_metadata: Option<(MetadataScope, bool, Vec<usize>)>,
     pub(super) cadence: crate::cadence::Cadence,
@@ -332,6 +390,9 @@ impl Menu {
         if let (Some(browser), Some(previous)) = (&mut self.browser, previous) {
             browser.follow(previous);
         }
+        if let Some(wake) = old.wake {
+            self.set_waker(wake);
+        }
         self.set_active(!old.suspended);
     }
 
@@ -352,6 +413,9 @@ impl Menu {
         let mut theme =
             theme::Runtime::new(&path.canonicalize()?, settings, self.storage.as_ref())?;
         theme.suspended = self.suspended;
+        if let Some(wake) = &self.wake {
+            theme.set_waker(wake.clone());
+        }
         self.theme = Some(theme);
         self.hide_artwork();
         self.picker = None;
@@ -421,13 +485,23 @@ impl Menu {
             || self.browser.as_ref().is_some_and(Browser::can_go_back)
     }
 
+    fn overlay(&self) -> Overlay {
+        if self.error.is_some() {
+            Overlay::Error
+        } else if self.picker.is_some() {
+            Overlay::Settings
+        } else if self.sizes.is_some() {
+            Overlay::Sizes
+        } else if self.actions.is_some() {
+            // Emulator and organizer panels are children of Actions.
+            Overlay::Actions
+        } else {
+            Overlay::None
+        }
+    }
+
     pub fn playable(&self) -> bool {
-        self.play
-            && self.picker.is_none()
-            && self.sizes.is_none()
-            && self.error.is_none()
-            && self.actions.is_none()
-            && self.game_selected()
+        self.play && self.overlay() == Overlay::None && self.game_selected()
     }
 
     fn game_selected(&self) -> bool {
@@ -437,22 +511,25 @@ impl Menu {
     }
 
     pub(super) fn request_metadata(&mut self, visible: bool) {
-        if self.metadata_scope == MetadataScope::Local || self.browser.is_none() {
+        if self.metadata_scope == MetadataScope::Local {
             return;
         }
-        let visible = visible
-            && !self.suspended
-            && self.error.is_none()
-            && self.actions.is_none()
-            && self.emulator.is_none()
-            && self.organizer.is_none()
-            && self.picker.is_none()
-            && self.sizes.is_none();
+        let visible = visible && !self.suspended && self.overlay() == Overlay::None;
+        let Some(browser) = &mut self.browser else {
+            return;
+        };
+        let selection = visible.then(|| Selection::new(browser, self.rows_version));
         let rows = if visible && self.metadata_scope == MetadataScope::Library {
             self.visible_rows.as_slice()
         } else {
             &[]
         };
+        if !self
+            .metadata_demand
+            .changed((self.metadata_scope, selection), rows)
+        {
+            return;
+        }
         // Replace the external boundary in unit tests: even a background pass
         // on a disposable library must never send its filenames to a provider.
         #[cfg(test)]
@@ -460,21 +537,17 @@ impl Menu {
             self.last_metadata = Some((self.metadata_scope, visible, rows.to_vec()));
         }
         #[cfg(not(test))]
-        if let Some(browser) = &mut self.browser {
-            match self.metadata_scope {
-                MetadataScope::Nearby => browser.request_nearby_metadata(visible),
-                MetadataScope::Library => browser.request_library_metadata(visible, rows),
-                MetadataScope::Local => unreachable!(),
-            }
+        match self.metadata_scope {
+            MetadataScope::Nearby => browser.request_nearby_metadata(visible),
+            MetadataScope::Library => browser.request_library_metadata(visible, rows),
+            MetadataScope::Local => unreachable!(),
         }
     }
 
     fn artwork_visible(&self) -> bool {
         !self.suspended
             && self.theme.is_none()
-            && self.error.is_none()
-            && self.picker.is_none()
-            && self.sizes.is_none()
+            && matches!(self.overlay(), Overlay::None | Overlay::Actions)
             && !self.starting()
     }
 
@@ -505,6 +578,24 @@ impl Menu {
         true
     }
 
+    /// Wake the owner for background completions. Call update after every
+    /// notification and input, and continue honoring deadline and needs_tick.
+    pub fn set_waker(&mut self, wake: HostWake) {
+        self.wake = Some(wake.clone());
+        if let Some(theme) = &mut self.theme {
+            theme.set_waker(wake.clone());
+        }
+        if let Some(browser) = &mut self.browser {
+            browser.set_waker(move || wake());
+        }
+    }
+
+    /// Whether pending work needs a fallback tick in addition to deadline.
+    pub fn needs_tick(&self) -> bool {
+        (self.wake.is_none() && self.theme.as_ref().is_some_and(theme::Runtime::pending))
+            || self.browser.as_ref().is_some_and(Browser::needs_tick)
+    }
+
     pub fn loading(&self) -> bool {
         self.theme.as_ref().is_some_and(theme::Runtime::pending)
             || self
@@ -524,19 +615,27 @@ impl Menu {
         let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
         let battery = self.browser.is_some() && self.power.update(now);
         let update = self.browser.as_mut().and_then(Browser::poll);
-        let mut repaint = update.is_some();
-        if update == Some(retroflux_browser::Update::Metadata)
-            && let Some(browser) = &self.browser
-        {
-            let paths = browser.metadata_changes();
-            if let Some(theme) = &mut self.theme {
-                theme.metadata_changed(paths);
+        let repaint = match update {
+            Some(Update::Listing | Update::Rows) => {
+                self.rows_version = self.rows_version.wrapping_add(1);
+                true
             }
-            repaint = !self.suspended && metadata_visible(browser, &self.visible_rows, paths);
-        }
+            Some(Update::Metadata) => {
+                let browser = self.browser.as_ref().unwrap();
+                let paths = browser.metadata_changes();
+                // Evict even offscreen misses, without repainting a hidden row.
+                if let Some(theme) = &mut self.theme {
+                    theme.metadata_changed(paths);
+                }
+                !self.suspended && metadata_visible(browser, &self.visible_rows, paths)
+            }
+            Some(Update::Artwork) => self.artwork_visible(),
+            Some(Update::Notice) => true,
+            None => false,
+        };
         (
             animation || battery || repaint,
-            update == Some(retroflux_browser::Update::Listing),
+            update == Some(Update::Listing),
         )
     }
 
@@ -550,7 +649,7 @@ impl Menu {
             .chain(
                 self.browser
                     .as_ref()
-                    .filter(|b| b.artwork_pending())
+                    .filter(|b| self.wake.is_none() && b.artwork_pending())
                     .map(|_| std::time::Instant::now() + std::time::Duration::from_millis(5)),
             )
             .min()
@@ -708,7 +807,7 @@ impl Menu {
     /// Resolve `Confirm` and `Fresh` to the focused row action in the host before calling this.
     pub fn apply(&mut self, message: Message) -> Option<retroflux_library::Game> {
         let launch = self.dispatch(message);
-        if launch.is_some() {
+        if launch.is_some() || self.overlay() != Overlay::None {
             self.request_metadata(false);
         }
         if launch.is_some() || !self.artwork_visible() {
@@ -1031,7 +1130,13 @@ impl Menu {
     /// Lay out a browser frame, including the optional absolute theme layer.
     pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
         let frame = self.layout_frame(ui, viewport);
-        if let Some(browser) = &mut self.browser {
+        if let Some(browser) = &mut self.browser
+            && matches!(browser.listing(), Listing::Window(_))
+            && self.row_demand.changed(
+                Selection::new(browser, self.rows_version),
+                &self.visible_rows,
+            )
+        {
             browser.request_rows(&self.visible_rows);
         }
         frame
@@ -1039,7 +1144,7 @@ impl Menu {
 
     fn layout_frame(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
         self.visible_rows.clear();
-        if self.picker.is_none()
+        if self.overlay() != Overlay::Settings
             && let Some(mut theme) = self.theme.take()
         {
             let themed = theme.layout(self, ui, viewport);

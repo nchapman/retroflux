@@ -32,9 +32,17 @@ pub(super) struct Artwork {
     recent: Vec<Slot>,
     active: Option<Arc<Media>>,
     worker: Option<Worker>,
+    wake: super::Wake,
 }
 
 impl Artwork {
+    pub fn new(wake: super::Wake) -> Self {
+        Self {
+            wake,
+            ..Self::default()
+        }
+    }
+
     pub fn clear(&mut self) {
         self.slots.clear();
         self.recent.clear();
@@ -177,7 +185,7 @@ impl Artwork {
             return;
         };
         if self.worker.is_none() {
-            self.worker = Worker::start();
+            self.worker = Worker::start(self.wake.clone());
         }
         if self
             .worker
@@ -202,7 +210,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn start() -> Option<Self> {
+    fn start(wake: super::Wake) -> Option<Self> {
         let (requests, rx) = mpsc::sync_channel::<Arc<Media>>(1);
         let (tx, results) = mpsc::sync_channel(1);
         // Dropping the channels lets the worker exit without joining on I/O.
@@ -221,6 +229,7 @@ impl Worker {
                     if tx.send(image).is_err() {
                         break;
                     }
+                    wake.post();
                 }
             })
             .ok()?;

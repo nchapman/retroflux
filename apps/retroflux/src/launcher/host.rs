@@ -32,6 +32,11 @@ use std::sync::mpsc;
 
 const TITLE: &str = "Retroflux · Library";
 
+enum Notice {
+    Host,
+    Update,
+}
+
 /// Requests from outside the window to exit.
 pub struct Quit {
     requested: Arc<AtomicBool>,
@@ -49,13 +54,13 @@ impl Quit {
         })
     }
 
-    fn connect(self, proxy: EventLoopProxy<()>) -> std::io::Result<Arc<AtomicBool>> {
+    fn connect(self, proxy: EventLoopProxy<Notice>) -> std::io::Result<Arc<AtomicBool>> {
         #[cfg(unix)]
         let requested = self.requested.clone();
         #[cfg(unix)]
         self.signals.on_quit(move || {
             requested.store(true, Ordering::Release);
-            let _ = proxy.send_event(());
+            let _ = proxy.send_event(Notice::Host);
         })?;
         #[cfg(not(unix))]
         drop(proxy);
@@ -69,14 +74,23 @@ pub fn run(
     fullscreen: bool,
     shader: Option<PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
+    let events = EventLoop::<Notice>::with_user_event().build()?;
+    let proxy = events.create_proxy();
+    let updates = Arc::new(PendingFrame::default());
+    let pending = updates.clone();
+    frontend.set_waker(move || {
+        if pending.try_queue_notice() {
+            let _ = proxy.send_event(Notice::Update);
+        }
+    });
     frontend.configure_ui_base(None);
     frontend.enable_library_metadata();
-    let events = EventLoop::<()>::with_user_event().build()?;
     let mut app = App {
         frontend: Some(frontend),
         fullscreen,
         shader,
         proxy: events.create_proxy(),
+        updates,
         quit: quit.connect(events.create_proxy())?,
         launcher: None,
         error: None,
@@ -105,7 +119,8 @@ fn input_active(focused: bool, occluded: bool) -> bool {
 }
 
 struct App {
-    proxy: EventLoopProxy<()>,
+    updates: Arc<PendingFrame>,
+    proxy: EventLoopProxy<Notice>,
     quit: Arc<AtomicBool>,
     frontend: Option<Application<Game>>,
     fullscreen: bool,
@@ -143,7 +158,7 @@ struct NativeLaunch {
 }
 
 struct Launcher {
-    proxy: EventLoopProxy<()>,
+    proxy: EventLoopProxy<Notice>,
     // Drop pending window requests before the worker, including on unwind.
     #[cfg(target_os = "linux")]
     native: Option<NativeLaunch>,
@@ -237,7 +252,7 @@ fn opening_size(screen: Option<LogicalSize<f64>>) -> LogicalSize<f64> {
 impl Launcher {
     fn new(
         events: &ActiveEventLoop,
-        proxy: EventLoopProxy<()>,
+        proxy: EventLoopProxy<Notice>,
         mut frontend: Application<Game>,
         fullscreen: bool,
         shader: Option<PathBuf>,
@@ -352,7 +367,7 @@ impl Launcher {
         std::thread::spawn(move || {
             let folder = pollster::block_on(panel).map(|folder| folder.path().to_owned());
             if send.send(folder).is_ok() {
-                let _ = proxy.send_event(());
+                let _ = proxy.send_event(Notice::Host);
             }
         });
     }
@@ -385,7 +400,7 @@ impl Launcher {
                         fallback
                             .send(NativeRequest::Gpu(reply))
                             .map_err(|e| e.to_string())?;
-                        proxy.send_event(()).map_err(|e| e.to_string())?;
+                        proxy.send_event(Notice::Host).map_err(|e| e.to_string())?;
                         // A dedicated wake (not a coalesced frame notice) serves
                         // each synchronous request. Closing the host drops the
                         // receiver before join; also bound a stalled handoff.
@@ -418,7 +433,7 @@ impl Launcher {
                                 core.request_native_window(move || {
                                     let (reply, window) = mpsc::channel();
                                     request.send(NativeRequest::Window(reply)).ok()?;
-                                    proxy.send_event(()).ok()?;
+                                    proxy.send_event(Notice::Host).ok()?;
                                     super::wayland::native_window(window.recv().ok()?).ok()
                                 });
                             }
@@ -427,7 +442,7 @@ impl Launcher {
                     },
                     move || {
                         if pending.try_queue_notice() {
-                            let _ = proxy.send_event(());
+                            let _ = proxy.send_event(Notice::Host);
                         }
                     },
                 )
@@ -550,7 +565,7 @@ impl Launcher {
     }
 }
 
-impl ApplicationHandler<()> for App {
+impl ApplicationHandler<Notice> for App {
     /// The last chance to save on macOS: Command-Q, the Dock and logging out
     /// end the process without returning from the event loop.
     fn exiting(&mut self, events: &ActiveEventLoop) {
@@ -564,13 +579,20 @@ impl ApplicationHandler<()> for App {
         }
     }
 
-    fn user_event(&mut self, events: &ActiveEventLoop, (): ()) {
+    fn user_event(&mut self, events: &ActiveEventLoop, notice: Notice) {
         if self.quit.load(Ordering::Acquire) {
             events.exit();
             return;
         }
-        if let Some(app) = &mut self.launcher {
-            app.notice();
+        // Rearm before about_to_wait drains completions. A library update
+        // is not a frame, even if a launch raced with the notification.
+        match notice {
+            Notice::Update => self.updates.notice_received(),
+            Notice::Host => {
+                if let Some(app) = &mut self.launcher {
+                    app.notice();
+                }
+            }
         }
     }
 

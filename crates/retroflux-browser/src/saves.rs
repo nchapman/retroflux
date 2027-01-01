@@ -22,7 +22,8 @@ pub(super) struct Completion {
 
 #[derive(Default)]
 struct Publication {
-    outstanding: usize,
+    committed: u64,
+    published: u64,
     failed: bool,
     changed: bool,
 }
@@ -35,85 +36,92 @@ impl Publication {
 }
 
 pub(super) struct Saves {
-    send: Option<mpsc::Sender<(Game, Action)>>,
+    send: Option<tokio::sync::mpsc::Sender<(Game, Action)>>,
     pending: VecDeque<(PathBuf, String, Action)>,
     results: Receiver<io::Result<Committed>>,
     workers: Vec<Receiver<()>>,
     publication: Arc<Mutex<Publication>>,
 }
 
-// A slow portable write must not hold up the next local commit. One queued
-// timestamp covers all commits arriving while a checkpoint is in progress.
-fn publish(catalog: Catalog, changes: Receiver<Instant>, publication: Arc<Mutex<Publication>>) {
-    while let Ok(first) = changes.recv() {
-        let mut batch = 1;
-        let deadline = first + Duration::from_millis(500);
-        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            match changes.recv_timeout(left) {
-                Ok(_) => batch += 1,
-                Err(mpsc::RecvTimeoutError::Timeout) => break,
-                // The owner flushes the final batch after all producers stop.
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+// Local commits run in order. Publication observes only the newest revision,
+// with a fixed deadline so continuous edits cannot postpone a checkpoint.
+// Closing the input interrupts the timer: the owner drains and flushes.
+async fn publish(
+    catalog: Catalog,
+    mut changes: tokio::sync::watch::Receiver<u64>,
+    status: Arc<Mutex<Publication>>,
+    wake: Wake,
+) {
+    while changes.changed().await.is_ok() {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout_at(deadline, changes.changed()).await {
+                Ok(Ok(())) => (),
+                Ok(Err(_)) => return,
+                Err(_) => break,
             }
         }
-        let failed = catalog.checkpoint().is_err();
-        let mut status = publication.lock().unwrap();
-        status.outstanding -= batch;
-        status.report(failed);
+        let through = *changes.borrow_and_update();
+        let store = catalog.clone();
+        let failed = !matches!(
+            tokio::task::spawn_blocking(move || store.checkpoint()).await,
+            Ok(Ok(()))
+        );
+        {
+            let mut state = status.lock().unwrap();
+            state.published = through;
+            state.report(failed);
+        }
+        wake.post();
     }
 }
 
 impl Saves {
-    pub fn new(catalog: Catalog, managed: bool) -> io::Result<Self> {
+    pub fn new(catalog: Catalog, managed: bool, wake: Wake) -> io::Result<Self> {
         let mut workers = Vec::new();
         let publication = Arc::new(Mutex::new(Publication::default()));
+        let runtime = wake.handle()?.clone();
         let notify = if managed && catalog.defers_publication() {
-            let (notify, changes) = mpsc::sync_channel(1);
-            let publisher = catalog.clone();
-            let status = publication.clone();
+            let (notify, changes) = tokio::sync::watch::channel(0);
+            let publisher = publish(catalog.clone(), changes, publication.clone(), wake.clone());
             let (done, finished) = mpsc::channel();
-            thread::Builder::new()
-                .name("retroflux-publication".into())
-                .spawn(move || {
-                    publish(publisher, changes, status);
-                    let _ = done.send(());
-                })?;
+            runtime.spawn(async move {
+                publisher.await;
+                let _ = done.send(());
+            });
             workers.push(finished);
             Some(notify)
         } else {
             None
         };
-        let (send, jobs) = mpsc::channel::<(Game, Action)>();
+        let (send, mut jobs) = tokio::sync::mpsc::channel::<(Game, Action)>(8);
         let (done, results) = mpsc::channel();
         let status = publication.clone();
         let (stopped, finished) = mpsc::channel();
-        thread::Builder::new()
-            .name("retroflux-library".into())
-            .spawn(move || {
-                for (game, action) in jobs {
-                    let result = catalog.commit(&game, action);
-                    // Account for the checkpoint before the UI can consume the
-                    // last commit. A full channel already covers this edit.
-                    if result.is_ok()
-                        && let Some(notify) = &notify
-                    {
-                        let mut status = status.lock().unwrap();
-                        match notify.try_send(Instant::now()) {
-                            Ok(()) => status.outstanding += 1,
-                            Err(mpsc::TrySendError::Full(_)) => (),
-                            Err(mpsc::TrySendError::Disconnected(_)) => {
-                                status.outstanding = 0;
-                                status.report(true);
-                            }
-                        }
+        runtime.spawn(async move {
+            while let Some((game, action)) = jobs.recv().await {
+                let store = catalog.clone();
+                let result = tokio::task::spawn_blocking(move || store.commit(&game, action))
+                    .await
+                    .unwrap_or_else(|error| Err(io::Error::other(error)));
+                if result.is_ok()
+                    && let Some(notify) = &notify
+                {
+                    let mut state = status.lock().unwrap();
+                    state.committed = state.committed.wrapping_add(1);
+                    if notify.send(state.committed).is_err() {
+                        state.published = state.committed;
+                        state.report(true);
                     }
-                    // Even after a timeout, finish every accepted edit.
-                    let _ = done.send(result);
                 }
-                drop(notify);
-                drop(catalog);
-                let _ = stopped.send(());
-            })?;
+                // Even after a timeout, finish every accepted edit.
+                let _ = done.send(result);
+                wake.post();
+            }
+            drop(notify);
+            drop(catalog);
+            let _ = stopped.send(());
+        });
         workers.push(finished);
         Ok(Self {
             send: Some(send),
@@ -130,7 +138,7 @@ impl Saves {
 
     pub fn needs_poll(&self) -> bool {
         let status = self.publication.lock().unwrap();
-        self.busy() || status.outstanding != 0 || status.changed
+        self.busy() || status.committed != status.published || status.changed
     }
 
     pub fn take_publication_change(&mut self) -> bool {
@@ -173,7 +181,7 @@ impl Saves {
         self.send
             .as_ref()
             .unwrap()
-            .send((game, action))
+            .try_send((game, action))
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
         self.pending.push_back(key);
         Ok(())
@@ -224,7 +232,7 @@ fn shutdown_stops_waiting_when_a_write_is_stuck() {
     let (result, results) = mpsc::channel();
     let (done, completed) = mpsc::channel();
     thread::spawn(move || {
-        let (send, _jobs) = mpsc::channel();
+        let (send, _jobs) = tokio::sync::mpsc::channel(8);
         drop(Saves {
             send: Some(send),
             pending: [(PathBuf::from("A.gb"), "gb".into(), Action::Favorite(true))].into(),
@@ -305,7 +313,7 @@ mod tests {
     #[test]
     fn managed_commits_complete_in_order_before_automatic_publication() -> io::Result<()> {
         let (home, catalog, game) = setup()?;
-        let mut saves = Saves::new(catalog.clone(), true)?;
+        let mut saves = Saves::new(catalog.clone(), true, Wake::default())?;
         saves.push(game.clone(), Action::Favorite(true))?;
         saves.push(game, Action::Started(SystemTime::now()))?;
         let first = completion(&mut saves)?;
@@ -326,7 +334,7 @@ mod tests {
     #[test]
     fn failed_checkpoint_is_visible_until_a_later_batch_succeeds() -> io::Result<()> {
         let (home, catalog, game) = setup()?;
-        let mut saves = Saves::new(catalog.clone(), true)?;
+        let mut saves = Saves::new(catalog.clone(), true, Wake::default())?;
         saves.push(game.clone(), Action::Favorite(true))?;
         completion(&mut saves)?;
         let obstacle = home.path().join("ES-DE/gamelists");
@@ -343,7 +351,7 @@ mod tests {
     #[test]
     fn shutdown_reports_unpolled_errors_but_drains_and_releases_the_session() -> io::Result<()> {
         let (home, catalog, game) = setup()?;
-        let mut saves = Saves::new(catalog, true)?;
+        let mut saves = Saves::new(catalog, true, Wake::default())?;
         let mut invalid = game.clone();
         invalid.path = home.path().join("outside.gb");
         saves.push(invalid, Action::Favorite(true))?;
@@ -361,7 +369,7 @@ mod tests {
     #[test]
     fn manual_session_leaves_publication_to_its_owner() -> io::Result<()> {
         let (home, catalog, game) = setup()?;
-        let mut saves = Saves::new(catalog.clone(), false)?;
+        let mut saves = Saves::new(catalog.clone(), false, Wake::default())?;
         saves.push(game.clone(), Action::Favorite(true))?;
         completion(&mut saves)?;
         thread::sleep(Duration::from_millis(700));

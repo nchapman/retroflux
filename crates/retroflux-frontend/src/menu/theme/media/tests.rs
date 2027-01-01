@@ -208,3 +208,37 @@ fn stalled_decoder_backs_off_and_resets_after_a_picture() {
     assert!(!player.update(next));
     assert_eq!(player.deadline(), Some(next + Duration::from_millis(4)));
 }
+
+#[test]
+fn first_picture_or_failure_wakes_without_polling_then_uses_source_timing() {
+    let dir = tempfile::tempdir().unwrap();
+    for valid in [false, true] {
+        let bytes = if valid {
+            two_frame_gif(20)
+        } else {
+            b"GIF".to_vec()
+        };
+        fs::write(dir.path().join("clip.gif"), bytes).unwrap();
+        let clip = layer(
+            dir.path(),
+            r#"<animation name="clip"><path>./clip.gif</path></animation>"#,
+        );
+        let mut player = Playback::default();
+        let (tx, rx) = mpsc::channel();
+        player.wake.connect(Arc::new(move || {
+            let _ = tx.send(());
+        }));
+        let now = Instant::now();
+        display(&mut player, &clip, now);
+        assert!(player.pending());
+        assert_eq!(player.deadline(), None);
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        player.wake.rearm();
+        assert!(player.update(now));
+        assert!(!player.pending());
+        assert_eq!(
+            player.deadline(),
+            valid.then_some(now + Duration::from_millis(200))
+        );
+    }
+}

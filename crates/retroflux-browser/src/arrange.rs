@@ -18,6 +18,22 @@ pub enum Arrange {
     Search(String),
 }
 
+impl From<&Arrange> for retroflux_library::GameOrder {
+    fn from(mode: &Arrange) -> Self {
+        match mode {
+            Arrange::Default => Self::Default,
+            Arrange::FavoritesFirst => Self::FavoritesFirst,
+            Arrange::RecentlyPlayed => Self::RecentlyPlayed,
+            Arrange::MostPlayed => Self::MostPlayed,
+            Arrange::PlayTime => Self::PlayTime,
+            Arrange::Rating => Self::Rating,
+            Arrange::Completed => Self::Completed,
+            Arrange::Unplayed => Self::Unplayed,
+            Arrange::Search(term) => Self::Search(term.clone()),
+        }
+    }
+}
+
 impl Arrange {
     pub fn label(&self) -> &str {
         match self {

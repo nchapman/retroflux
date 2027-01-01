@@ -34,7 +34,14 @@ impl Downloads {
             .is_some_and(|service| service.pending() || (self.active && service.error().is_some()))
     }
 
-    fn start(&mut self, catalog: &Catalog, root: &Path, base: &Path, extensions: &Arc<[String]>) {
+    fn start(
+        &mut self,
+        catalog: &Catalog,
+        root: &Path,
+        base: &Path,
+        extensions: &Arc<[String]>,
+        wake: Wake,
+    ) {
         match Service::new(
             catalog.clone(),
             root.to_owned(),
@@ -46,7 +53,8 @@ impl Downloads {
                 Mode::Scoped
             },
         ) {
-            Ok(service) => {
+            Ok(mut service) => {
+                service.set_waker(move || wake.post());
                 self.retry_start = None;
                 self.error = None;
                 self.service = Some(service);
@@ -188,7 +196,13 @@ impl Browser {
             && downloads.active
             && downloads.retry_start.is_none_or(|at| at <= Instant::now())
         {
-            downloads.start(&self.catalog, &self.root, &self.base, &self.extensions);
+            downloads.start(
+                &self.catalog,
+                &self.root,
+                &self.base,
+                &self.extensions,
+                self.wake.clone(),
+            );
         }
         if let Some(service) = &mut downloads.service {
             if changed || starting {
@@ -221,9 +235,15 @@ impl Browser {
         {
             return None;
         }
-        self.metadata
-            .retry_start
-            .or_else(|| self.metadata.service.as_ref()?.deadline())
+        if self.wake.connected() {
+            // The service runs its own retry timer. Only startup retries
+            // require the owner to act without a completion.
+            self.metadata.retry_start
+        } else {
+            self.metadata
+                .retry_start
+                .or_else(|| self.metadata.service.as_ref()?.deadline())
+        }
     }
 
     /// Physical game paths to invalidate after [`Update::Metadata`], including
@@ -258,7 +278,13 @@ impl Browser {
         }
         let downloads = &mut self.metadata;
         if downloads.active && downloads.retry_start.is_some_and(|at| at <= Instant::now()) {
-            downloads.start(&self.catalog, &self.root, &self.base, &self.extensions);
+            downloads.start(
+                &self.catalog,
+                &self.root,
+                &self.base,
+                &self.extensions,
+                self.wake.clone(),
+            );
             if let Some(service) = &mut downloads.service {
                 service.viewport(self.page.retry_games(&downloads.paths));
             }

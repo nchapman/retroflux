@@ -87,15 +87,10 @@ impl Browser {
         }
         let result = match &self.managed {
             Some(Managed::Queued) => {
-                let (send, receive) = mpsc::channel();
                 let catalog = self.catalog.clone();
                 let base = self.base.clone();
-                match thread::Builder::new()
-                    .name("retroflux-open".into())
-                    .spawn(move || {
-                        let _ = send.send(open(catalog, base));
-                    }) {
-                    Ok(_) => {
+                match self.wake.read(move || open(catalog, base)) {
+                    Ok(receive) => {
                         self.managed = Some(Managed::Opening(receive));
                         return false;
                     }
@@ -155,6 +150,7 @@ impl Browser {
     // One deadline covers opening, reads, writes, joins and SQLite close.
     // A blocked filesystem call may outlive us; its worker retains the lock.
     fn begin_shutdown(self) -> Closing {
+        self.wake.disconnect();
         let (send, finished) = mpsc::channel();
         let started = std::time::Instant::now();
         thread::spawn(move || {
