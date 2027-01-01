@@ -254,3 +254,38 @@ fn capped_theme_discovery_preserves_choices_and_preferences_in_reverse_order() {
         assert_eq!(themes.label(Some(2)), "theme-255");
     }
 }
+
+#[test]
+fn inline_theme_replacement_keeps_library_demand_hidden_and_focus_stable() {
+    use crate::menu::{Action, MetadataScope};
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    theme(&base.join("Themes/Alpha"));
+    theme(&base.join("Themes/Bravo"));
+    let mut menu = library(base);
+    let mut ui = crate::ui::new();
+    menu.transition_view(Action::Authorize(MetadataScope::Library));
+    menu.apply(Message::Settings);
+    assert_eq!(
+        menu.last_metadata.take(),
+        Some((MetadataScope::Library, false, vec![]))
+    );
+    assert!(menu.navigate(Movement::Right, false));
+    assert_eq!(menu.last_metadata.take(), None);
+    menu.apply(Message::Step(0, true));
+    assert_eq!(menu.last_metadata.take(), None);
+    menu.apply(Message::Themes);
+    assert_eq!(focused(&mut menu, &mut ui), Message::SelectTheme(2));
+    assert!(menu.navigate(Movement::Left, false));
+    menu.set_active(false);
+    menu.set_active(true);
+    assert_eq!(focused(&mut menu, &mut ui), Message::SelectTheme(1));
+    assert_eq!(menu.last_metadata.take(), None);
+    menu.set_theme(&base.join("Themes/Alpha"), Settings::default())
+        .unwrap();
+    assert_eq!(
+        menu.last_metadata.take(),
+        Some((MetadataScope::Library, true, vec![]))
+    );
+}

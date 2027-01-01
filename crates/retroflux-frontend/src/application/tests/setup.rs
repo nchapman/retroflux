@@ -75,12 +75,15 @@ impl Host {
     }
 }
 
+fn selected(app: &mut App, size: (u32, u32)) -> Message {
+    app.draw(&mut Surface::default(), size, || {}).unwrap();
+    *app.frame.as_ref().unwrap().confirm().unwrap()
+}
+
 /// Press the row with this action, wherever it is in the list.
 fn choose(app: &mut App, action: crate::setup::Action) -> Option<Request> {
     for _ in 0..8 {
-        app.draw(&mut Surface::default(), (640, 480), || {})
-            .unwrap();
-        if app.frame.as_ref().unwrap().confirm() == Some(&Message::Setup(action)) {
+        if selected(app, (640, 480)) == Message::Setup(action) {
             return app.input(Event::Button(Button::A, false));
         }
         app.input(Event::Button(Button::Down, false));
@@ -476,4 +479,87 @@ fn setup_pages_fit_supported_screens() {
         choose(&mut app, Action::Create);
         check(&mut app);
     }
+}
+
+#[test]
+fn cancelling_a_picker_resets_selection_but_unrelated_answers_do_not() {
+    let host = Host::new(true);
+    let mut app = host.start();
+    choose(&mut app, EXISTING);
+    choose(&mut app, Action::Allow);
+    app.input(Event::Back);
+    assert!(app.input(Event::StorageAccess(true)).is_none());
+    app.input(Event::Back);
+    // The late grant updates the host fact but cannot resume the old action.
+    assert!(matches!(
+        choose(&mut app, EXISTING),
+        Some(Request::ChooseFolder)
+    ));
+    app.input(Event::StorageAccess(true));
+    assert_eq!(selected(&mut app, (640, 480)), Message::Back);
+    app.input(Event::Folder(Ok(None)));
+    assert_eq!(selected(&mut app, (640, 480)), Message::Setup(Action::New));
+    app.input(Event::Button(Button::Down, false));
+    app.input(Event::Folder(Err("Late".into())));
+    assert_eq!(selected(&mut app, (640, 480)), Message::Setup(EXISTING));
+}
+
+#[test]
+fn storage_changes_refresh_welcome_rows_without_restarting_selection() {
+    let host = Host::new(false);
+    let mut app = host.start();
+    assert_eq!(selected(&mut app, (640, 480)), Message::Setup(Action::New));
+    app.input(Event::Button(Button::Down, false));
+    host.games("Retroflux/ROMs");
+    assert_eq!(selected(&mut app, (720, 720)), Message::Setup(EXISTING));
+    app.input(Event::Button(Button::Up, false));
+    assert_eq!(
+        selected(&mut app, (720, 720)),
+        Message::Setup(Action::Found)
+    );
+    fs::rename(host.path("Retroflux"), host.path("Away")).unwrap();
+    assert_eq!(selected(&mut app, (640, 480)), Message::Setup(Action::New));
+}
+
+#[test]
+fn ignored_host_answers_keep_the_library_press_and_viewport() {
+    for android in [false, true] {
+        let host = Host::new(android);
+        host.games("Mine/ROMs");
+        let mut app = host.start();
+        pick(&mut app, &host.path("Mine"));
+        settle(&mut app);
+        app.enable_library_metadata();
+        selected(&mut app, (640, 480));
+        if !app.playable() {
+            open_first_system(&mut app);
+        }
+        let target = selected(&mut app, (640, 480));
+        assert!(!app.menu.last_metadata.take().unwrap().2.is_empty());
+        let y = (0..480)
+            .find(|&y| app.frame.as_ref().unwrap().hit_test(320., y as f32) == Some(&target))
+            .unwrap() as f32;
+        let tap = |down| Event::Pointer { down, x: 320., y };
+        app.input(tap(true));
+        assert!(app.press.is_some());
+        for event in [Event::Folder(Ok(None)), Event::StorageAccess(true)] {
+            assert!(app.input(event).is_none());
+            assert_eq!(app.menu.last_metadata.take(), None);
+        }
+        assert!(matches!(app.input(tap(false)), Some(Request::Launch(_))));
+    }
+}
+
+#[test]
+fn only_a_matching_answer_invalidates_the_waiting_page() {
+    let host = Host::new(false);
+    let mut app = host.start();
+    choose(&mut app, EXISTING);
+    assert_eq!(selected(&mut app, (640, 480)), Message::Back);
+    app.input(Event::StorageAccess(true));
+    assert_eq!(app.menu.damage(), Damage::None);
+    app.input(Event::Folder(Ok(None)));
+    assert_eq!(app.menu.damage(), Damage::Targets);
+    app.input(Event::Button(Button::A, false));
+    assert_eq!(selected(&mut app, (640, 480)), Message::Setup(NEW));
 }

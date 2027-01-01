@@ -35,12 +35,32 @@ fn key(index: usize) -> (&'static str, Message) {
 #[derive(Default)]
 pub(super) struct Organizer {
     cursor: ListState,
-    pub system: String,
+    system: String,
     query: String,
     searching: bool,
 }
 
+fn active_choice(current: &Arrange) -> Option<usize> {
+    CHOICES
+        .iter()
+        .position(|mode| std::mem::discriminant(mode) == std::mem::discriminant(current))
+}
+
 impl Organizer {
+    pub fn new(system: &str, current: &Arrange) -> Self {
+        let mut cursor = ListState::new(active_choice(current).unwrap_or_default());
+        cursor.fit(CHOICES.len(), CHOICES.len());
+        Self {
+            cursor,
+            system: system.into(),
+            query: match current {
+                Arrange::Search(term) => term.clone(),
+                _ => String::new(),
+            },
+            searching: false,
+        }
+    }
+
     pub fn searching(&self) -> bool {
         self.searching
     }
@@ -160,15 +180,7 @@ impl Organizer {
                 Message::Confirm,
             );
         } else {
-            let active = CHOICES
-                .iter()
-                .position(|mode| std::mem::discriminant(mode) == std::mem::discriminant(current));
-            if self.cursor.selected().is_none() {
-                self.cursor = ListState::new(active.unwrap_or_default());
-                if let Arrange::Search(term) = current {
-                    self.query.clone_from(term);
-                }
-            }
+            let active = active_choice(current);
             let rows = CHOICES.iter().enumerate().map(|(i, mode)| PanelRow {
                 label: mode.label(),
                 icon: None,
@@ -231,7 +243,7 @@ mod tests {
         let mut ui = ui();
         let view = Viewport::new(640, 480, 480., 1.).unwrap();
         for current in [Arrange::Default, Arrange::Search("A".into())] {
-            let mut organizer = Organizer::default();
+            let mut organizer = Organizer::new("", &current);
             for _ in 0..2 {
                 let mut screen = Screen::new(&mut ui, view, Style::Library);
                 organizer.draw(&mut screen, &current);
@@ -246,7 +258,7 @@ mod tests {
 
     #[test]
     fn active_search_reopens_for_editing_and_pointer_selection_tracks_the_key() {
-        let mut organizer = Organizer::default();
+        let mut organizer = Organizer::new("", &Arrange::Search("A".into()));
         let mut ui = ui();
         let view = Viewport::new(320, 240, 480., 1.).unwrap();
         let mut draw = |org: &mut Organizer| {

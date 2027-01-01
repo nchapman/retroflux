@@ -388,8 +388,8 @@ impl AppSetting {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Panel {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Panel {
     Themes,
     ThemeOption(usize),
     App(AppSetting),
@@ -538,9 +538,33 @@ impl Picker {
         matches!(self.panel, Some((Panel::Themes, _)))
     }
 
-    pub fn open_themes(&mut self, themes: &Themes, options: Option<&Options>) {
-        let current = themes.active(options).unwrap_or_default();
-        self.panel = Some((Panel::Themes, ListState::new(current)));
+    pub fn panel(&self) -> Option<Panel> {
+        self.panel.as_ref().map(|(panel, _)| *panel)
+    }
+
+    // Resolve each new panel against the committed settings, once per
+    // opening. Unrelated notifications must not reset an in-progress choice.
+    pub fn focus_choice(
+        &mut self,
+        themes: &Themes,
+        options: Option<&Options>,
+        prefs: &Preferences,
+    ) {
+        let Some((panel, cursor)) = &mut self.panel else {
+            return;
+        };
+        let rows = options.map_or(&[][..], |o| o.rows.as_slice());
+        let current = match *panel {
+            Panel::Themes => themes.active(options).unwrap_or_default(),
+            Panel::ThemeOption(i) => rows[i].current.unwrap_or_default(),
+            Panel::App(setting) => prefs.current(setting),
+        };
+        *cursor = ListState::new(current);
+        cursor.fit(panel.count(themes, rows), 1);
+    }
+
+    pub fn show(&mut self, panel: Panel) {
+        self.panel = Some((panel, ListState::default()));
     }
 
     pub fn open(&mut self, index: usize, options: &Options) -> Option<usize> {
@@ -548,15 +572,8 @@ impl Picker {
         if row.field.is_none() {
             return Some(usize::from(row.current == Some(0)));
         }
-        self.panel = Some((
-            Panel::ThemeOption(index),
-            ListState::new(row.current.unwrap_or_default()),
-        ));
+        self.show(Panel::ThemeOption(index));
         None
-    }
-
-    pub fn open_app(&mut self, setting: AppSetting, prefs: &Preferences) {
-        self.panel = Some((Panel::App(setting), ListState::new(prefs.current(setting))));
     }
 
     pub fn apply_app(&mut self, prefs: &mut Preferences, index: usize) {
@@ -800,7 +817,12 @@ impl Menu {
                 // keep the menu open and refresh the available theme options.
                 match self.switch_theme(next) {
                     Ok(()) => self.open_settings(),
-                    Err(error) => self.error = Some(("Could not load theme", error.to_string())),
+                    Err(error) => {
+                        self.dialog = Some(super::Dialog::notice(
+                            "Could not load theme",
+                            error.to_string(),
+                        ))
+                    }
                 }
             }
             Message::ThemeOption(index) => {

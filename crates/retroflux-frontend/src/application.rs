@@ -391,7 +391,7 @@ impl<B: Backend> Application<B> {
 
     // Derive coverage at session/setup boundaries, never from the fact that
     // a host requested a frame (the launch portal also paints the library).
-    fn sync_surface(&mut self) {
+    fn sync_surface(&mut self) -> Damage {
         let surface = if self.playing() || !matches!(self.session, LibrarySession::Idle) {
             Layer::Game
         } else if self.setup_visible() {
@@ -399,7 +399,7 @@ impl<B: Backend> Application<B> {
         } else {
             Layer::Library
         };
-        self.menu.transition_view(ViewAction::Surface(surface));
+        self.menu.transition_view(ViewAction::Surface(surface))
     }
 
     fn discard_stale_targets(&mut self) {
@@ -551,6 +551,7 @@ impl<B: Backend> Application<B> {
     /// Finish a setup step, whichever input or host answer caused it.
     fn set_up(&mut self, step: impl FnOnce(&mut Setup) -> Outcome) -> Option<Request> {
         let request = match step(self.setup.as_mut()?) {
+            Outcome::Ignored => return None,
             Outcome::None | Outcome::Close => None,
             Outcome::Request(request) => Some(request),
             Outcome::Open(opened) => {
@@ -558,7 +559,10 @@ impl<B: Backend> Application<B> {
                 None
             }
         };
-        self.sync_surface();
+        if self.sync_surface() == Damage::None {
+            // A new setup page can replace every target on the same surface.
+            self.menu.transition_view(ViewAction::Input);
+        }
         request
     }
 

@@ -2,7 +2,7 @@
 //! state, then lends it to independent effect subscribers. No subscriber
 //! captures the owner or posts back into this graph. Worker replies enter on
 //! a later turn, through the normal host wake path.
-use super::{Listing, Menu, MetadataScope, Overlay, Update, metadata_visible};
+use super::{Listing, Menu, MetadataScope, Overlay, Update, browser_view, metadata_visible};
 use rxrust::prelude::{Observable, ObservableFactory, Observer, Shared, SharedSubjectMutRef};
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -32,7 +32,6 @@ pub(crate) enum Action {
     Authorize(MetadataScope),
     Input,
     Geometry,
-    Theme,
     LaidOut,
 }
 
@@ -71,6 +70,12 @@ struct Selection {
     queued: bool,
 }
 
+impl Presentation {
+    pub(super) fn theme_changed(&mut self) {
+        self.theme_version = self.theme_version.wrapping_add(1);
+    }
+}
+
 impl Menu {
     pub(crate) fn damage(&self) -> Damage {
         self.presentation.pending
@@ -92,16 +97,15 @@ impl Menu {
                 Targets
             }
             Action::Surface(surface) => {
+                if self.presentation.lifecycle.surface == surface {
+                    return Clean;
+                }
                 self.presentation.lifecycle.surface = surface;
                 Targets
             }
             Action::Authorize(scope) => {
                 self.presentation.lifecycle.scope = scope;
                 Clean
-            }
-            Action::Theme => {
-                self.presentation.theme_version = self.presentation.theme_version.wrapping_add(1);
-                Targets
             }
             Action::Geometry => {
                 // Coordinates are obsolete, but row identities remain valid
@@ -140,8 +144,6 @@ impl Menu {
                             && actions.target.as_deref() != super::action_target(browser)
                         {
                             self.actions = None;
-                            self.emulator = None;
-                            self.organizer = None;
                         }
                         Targets
                     }
@@ -272,6 +274,52 @@ impl OfflineRequests<'_> {
 impl Default for Presentation {
     fn default() -> Self {
         let source: SharedSubjectMutRef<'static, Menu, Infallible> = Shared::subject_mut_ref();
+        // A tap can enter a child without first selecting its parent row.
+        // Keep focus by action identity when capabilities or labels change.
+        source
+            .clone()
+            .distinct_until_key_changed(|m| {
+                let actions = m.actions.as_ref()?;
+                let browser = m.browser.as_ref()?;
+                let child = actions.panel.parent_row(browser);
+                Some((
+                    child,
+                    browser.linked_selected(),
+                    browser.favorite_selected(),
+                    m.resolver.is_some(),
+                ))
+            })
+            .subscribe(|m| {
+                let (Some(actions), Some(browser)) = (&mut m.actions, &m.browser) else {
+                    return;
+                };
+                let focus = actions.panel.parent_row(browser).or_else(|| {
+                    actions
+                        .cursor
+                        .selected()
+                        .and_then(|i| actions.rows.get(i))
+                        .map(|r| r.2)
+                });
+                actions.rows = browser_view::action_rows(browser, m.play, m.resolver.is_some());
+                actions.cursor.fit(actions.rows.len(), actions.rows.len());
+                if let Some(index) = actions.rows.iter().position(|row| Some(row.2) == focus) {
+                    actions.cursor.select(index);
+                }
+            });
+        source
+            .clone()
+            .distinct_until_key_changed(|m| {
+                m.picker.as_ref().and_then(super::appearance::Picker::panel)
+            })
+            .subscribe(|m| {
+                if let Some(picker) = &mut m.picker {
+                    picker.focus_choice(
+                        &m.themes,
+                        m.theme.as_ref().map(|theme| &theme.options),
+                        &m.preferences,
+                    );
+                }
+            });
         // A fresh library owns a fresh graph. Rebind only the producer that
         // changed: reconnecting the browser itself posts a notification.
         source
@@ -377,6 +425,31 @@ mod tests {
     use super::*;
     use rxrust::Context;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    #[test]
+    fn inline_theme_changes_publish_only_the_hidden_media_state() {
+        use crate::menu::{Message, Movement};
+        let dir = tempfile::tempdir().unwrap();
+        let theme = dir.path().join("Themes/Test");
+        std::fs::create_dir_all(&theme).unwrap();
+        std::fs::write(theme.join("capabilities.xml"), "<themeCapabilities/>").unwrap();
+        std::fs::write(theme.join("theme.xml"), "<theme/>").unwrap();
+        let mut menu = Menu::default();
+        menu.load_optional_theme(&dir.path().join("Theme"));
+        menu.apply(Message::Settings);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        menu.presentation.source.clone().subscribe(move |m| {
+            assert!(!m.artwork_visible());
+            assert!(m.picker.is_some(), "theme previews must remain hidden");
+            seen.fetch_add(1, Relaxed);
+        });
+        for i in 1..=4 {
+            assert!(menu.navigate(Movement::Right, false));
+            assert_eq!(menu.theme.is_some(), i % 2 == 1);
+            assert_eq!(calls.load(Relaxed), i);
+        }
+    }
 
     #[test]
     fn idle_turns_and_repeated_layouts_do_not_publish() {

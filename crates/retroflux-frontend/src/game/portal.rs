@@ -28,7 +28,7 @@ impl<C: Control> super::GameScreen<C> {
                 // Do not resurrect Pause while the host joins the worker.
                 return Ok(super::Draw::default());
             }
-            return self.present(presenter, size, before_present, now);
+            return self.present(presenter, size, before_present);
         };
         let (ui, library) = library();
         let overlay = effect

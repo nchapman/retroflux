@@ -452,6 +452,44 @@ fn cancel_search_returns_through_each_action_without_applying_the_query() {
     assert!(menu.playable());
 }
 
+#[test]
+fn replacing_save_consent_retires_the_previous_answer() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut menu, _) = emulator_library(temp.path(), true);
+    let mut ui = crate::ui::new();
+    let game = menu
+        .browser
+        .as_ref()
+        .unwrap()
+        .selected_game()
+        .unwrap()
+        .clone();
+    menu.offer_saves(game);
+    focused(&mut ui, &mut menu);
+    menu.navigate(Movement::List(Navigation::Down), false);
+    menu.shader_error("bad shader".into());
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Back));
+    assert!(menu.apply(Message::UseSaves).is_none());
+}
+
+#[test]
+fn opening_the_organizer_seeds_search_before_the_first_draw() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut menu, _) = emulator_library(temp.path(), true);
+    let search = retroflux_browser::Arrange::Search("A".into());
+    menu.browser.as_mut().unwrap().arrange(search.clone());
+    settle(&mut menu);
+    for message in [
+        Message::Actions,
+        Message::Organize,
+        Message::Arrange(1),
+        Message::Arrange(0),
+    ] {
+        menu.apply(message);
+    }
+    assert_eq!(menu.browser.as_ref().unwrap().arrangement(), &search);
+}
+
 fn emulator_library(base: &Path, play: bool) -> (Menu, crate::emulators::Resolver) {
     let roms = base.join("roms/gb");
     fs::create_dir_all(&roms).unwrap();
