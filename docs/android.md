@@ -10,6 +10,28 @@ It works offline. The Internet permission lets the launcher
 from Retroflux DB for the whole library as you browse. It asks for file access when you
 [set up your Retroflux folder](#set-up-your-retroflux-folder).
 
+## Sideload and update
+
+When a [stable release](https://github.com/nchapman/retroflux/releases)
+includes an APK, use an ARM64 device running Android 8.0 or later. Choose
+one of these paths:
+
+- **[Obtainium](https://github.com/ImranR98/Obtainium):** choose **Add App**,
+  enter `https://github.com/nchapman/retroflux` and use the GitHub source.
+  Leave prereleases off. Install the ARM64 APK and let Obtainium check for
+  future releases. Android may ask you to confirm updates.
+- **Manual:** download `Retroflux-X.Y.Z-arm64-v8a.apk` from the release,
+  not a core ZIP. Compare its SHA-256 with the adjacent `.apk.sha256` file.
+  Open the APK, allow installation from the app you used if prompted, and
+  follow [folder setup](#set-up-your-retroflux-folder). To update, open the
+  newer APK and choose **Update**. Don't uninstall first.
+
+Both methods use the same app ID and release signing certificate. If Android
+rejects an update, check the signer and version before removing anything.
+Local development builds use a different key and **cannot** update in place
+to a public build. Back up your Retroflux folder and settings before switching;
+uninstalling deletes private app data.
+
 ## Build and install
 
 Use Linux or macOS with Rust, mise and an ARM64 Android device (API 26 or
@@ -35,6 +57,46 @@ protect the file itself and never use this key to sign releases.
 Enable USB debugging and authorize this computer on **one** USB device.
 `mise run android:run` builds, installs with `adb -d install -r` and launches
 `org.retroflux.handheld`. You can also open **Retroflux** from the app drawer.
+
+## Prepare a release APK
+
+This is a **local signing step**, not a publishing command. Use the build
+prerequisites above with Build Tools 36.0.0 (including `zipalign -P 16`),
+a trusted checkout of the intended release revision and its reviewed pins.
+Run `mise run check` and `mise run android:check` first. The existing GitHub
+release workflow does **not** sign or upload APKs.
+
+1. For the first release, create a dedicated long-lived Android signing key
+   outside the checkout. Keep secure offline backups of the keystore and
+   password. Record its certificate SHA-256 independently, for example from
+   `keytool -list -v -keystore /secure/retroflux.p12 -alias retroflux`.
+   Keep that fingerprint fixed for subsequent releases.
+2. Use the intended stable GitHub tag. For example, for a first APK:
+
+   ```sh
+   mise run android:release -- v0.3.0 --first \
+     --keystore /secure/retroflux.p12 --alias retroflux \
+     --certificate "$RETROFLUX_CERT_SHA256"
+   ```
+
+   Enter the password at the signer prompt. On later releases replace
+   `--first` with `--previous /path/to/last-published.apk`. The tool verifies
+   the old and new signatures, package, ABI and versions. Tag `vX.Y.Z` sets
+   versionName `X.Y.Z` and versionCode `X × 1000000 + Y × 1000 + Z`; each
+   component is 0–999. The code must increase. No local core overrides or
+   fallback to the development key are allowed. Release builds require
+   16 KB ELF alignment for every bundled library.
+3. Inspect the APK and checksum under `target/android/releases/<tag>/`.
+   Test a fresh install and an update over the previous release on hardware;
+   check that the library, preferences and saves survive. Verify the
+   [notices and corresponding sources](releases.md#emulator-catalog)
+   against what shipped, including third-party components.
+4. After approval, attach the **one APK** and its checksum to the matching
+   stable GitHub release. Include the signing certificate fingerprint and
+   corresponding source downloads in the release notes. Never move a tag or
+   replace a published APK. Confirm discovery and upgrade in Obtainium.
+   Its [GitHub source at 6d104b8](https://github.com/ImranR98/Obtainium/blob/6d104b8a485e03a9c6d9ef8b6986f55b5291cc2e/lib/app_sources/github.dart#L685-L750)
+   filters release assets and reads the tag by default.
 
 ## Bundled emulators
 

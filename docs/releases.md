@@ -41,8 +41,9 @@ and its components (subject to the system exception). Preserve the notices,
 including Musashi, Z80 and Blip Buffer.
 
 Keep each core's library, metadata and notices together. Android downloads
-are ARM64 libretro libraries, **not APKs**. The [Android frontend](android.md)
-uses a local development key and isn't a distribution build. macOS packages
+are ARM64 libretro libraries, **not APKs**. The default Android build uses
+a local development key. [Signing an APK for Obtainium](android.md#prepare-a-release-apk)
+is a separate local step, not part of the release workflow. macOS packages
 use ad hoc signing, not Developer ID or notarization.
 
 For each product the matching `-source-vendored.tar.gz` contains the exact

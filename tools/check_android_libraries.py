@@ -1,4 +1,4 @@
-"""Check the actual ARM64 libraries staged for an Android development APK."""
+"""Check the actual ARM64 libraries staged for an Android APK."""
 
 import argparse
 from pathlib import Path

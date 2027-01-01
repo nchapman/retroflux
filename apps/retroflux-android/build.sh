@@ -56,7 +56,15 @@ add_core() {
     check_libraries "$libs/$name"
 }
 strict=false
-if [ "${1:-}" = --require-16k ]; then
+unsigned=
+if [ "${1:-}" = --unsigned-release ]; then
+    [ "$#" -eq 4 ] && [ -n "$4" ] || { echo 'Use mise run android:release' >&2; exit 1; }
+    strict=true
+    version=$2
+    code=$3
+    unsigned=$4
+    shift 4
+elif [ "${1:-}" = --require-16k ]; then
     strict=true
     shift
 fi
@@ -70,15 +78,23 @@ for lib in libretroflux_android.so libretroflux_pulse_libretro.so; do
     "$bin/llvm-strip" -o "$libs/$lib" "${CARGO_TARGET_DIR:-target}/$target/release/$lib"
 done
 check_libraries "$libs/libretroflux_android.so" "$libs/libretroflux_pulse_libretro.so"
-aapt2 compile --dir "$app/res" -o "$out/resources.zip"
-aapt2 link --manifest "$app/AndroidManifest.xml" -I "$platform" \
-    -o "$out/base.apk" "$out/resources.zip"
+aapt2 compile --dir "$app/res" -o "$stage/resources.zip"
+set --
+if [ -n "$unsigned" ]; then
+    set -- --replace-version --version-name "$version" --version-code "$code"
+fi
+aapt2 link --manifest "$app/AndroidManifest.xml" -I "$platform" "$@" \
+    -o "$stage/base.apk" "$stage/resources.zip"
 mkdir "$stage/classes"
 javac -Xlint:-options --release 8 -d "$stage/classes" -classpath "$platform" \
     "$app"/java/org/retroflux/handheld/*.java
 d8 --release --min-api 26 --lib "$platform" --output "$stage" "$stage"/classes/org/retroflux/handheld/*.class
-jar uf "$out/base.apk" -C "$stage" lib -C "$stage" classes.dex
-zipalign -f 4 "$out/base.apk" "$out/aligned.apk"
+jar uf "$stage/base.apk" -C "$stage" lib -C "$stage" classes.dex
+if [ -n "$unsigned" ]; then
+    zipalign -P 16 4 "$stage/base.apk" "$unsigned"
+    exit 0
+fi
+zipalign -f 4 "$stage/base.apk" "$stage/aligned.apk"
 
 # Local development only. Keep a stable signing identity across cargo clean.
 keys=${XDG_DATA_HOME:-$HOME/.local/share}/retroflux
@@ -88,6 +104,6 @@ if [ ! -f "$key" ]; then
         -alias androiddebugkey -storepass android -keyalg RSA -keysize 2048 \
         -validity 10000 -dname 'CN=Retroflux Local Development')
 fi
-apksigner sign --ks "$key" --ks-pass pass:android --out "$out/retroflux.apk" "$out/aligned.apk"
+apksigner sign --ks "$key" --ks-pass pass:android --out "$out/retroflux.apk" "$stage/aligned.apk"
 apksigner verify "$out/retroflux.apk"
 echo "$out/retroflux.apk"

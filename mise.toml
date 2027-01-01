@@ -221,6 +221,11 @@ description = "Build a locally signed ARM64 Android APK with the bundled emulato
 tools = { android-sdk = "9.0", java = "temurin-11" }
 run = "sh apps/retroflux-android/build.sh"
 
+[tasks."android:release"]
+description = "Build, sign and verify a stable ARM64 APK locally without publishing"
+tools = { android-sdk = "9.0", java = "temurin-11" }
+run = "python3 -B tools/release_android.py"
+
 [tasks."android:check"]
 description = "Lint the ARM64 Android host and shared dependencies"
 tools = { android-sdk = "9.0", java = "temurin-11" }
