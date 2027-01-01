@@ -121,6 +121,12 @@ impl Application<crate::playback::Game> {
                 .is_some_and(|game| game.transitioning() || game.finished())
     }
 
+    /// Keep the checkpoint's Pause menu on wake, even for a quick second tap.
+    /// Select before the first doze; this does not affect ordinary focus changes.
+    pub fn require_resume_after_wake(&mut self) {
+        self.pause_on_wake = true;
+    }
+
     /// Inhibit the UI but pause through the menu, leaving healthy audio open
     /// and silent. This save barrier is NOT permission for kernel suspend.
     pub fn begin_doze(&mut self) -> Option<Receiver<Result<(), String>>> {
@@ -128,7 +134,7 @@ impl Application<crate::playback::Game> {
         if self.sleep_busy() || self.game().is_some_and(|game| game.resume_pending()) {
             return None;
         }
-        let resume = self.game().is_some_and(|game| game.running());
+        let entered_pause = self.game().is_some_and(|game| game.running());
         self.inactive = true;
         self.reset_input();
         if !self.playing() {
@@ -136,13 +142,13 @@ impl Application<crate::playback::Game> {
         }
         let ready = Arc::default();
         self.doze = Some(Doze {
-            resume,
+            resume: entered_pause && !self.pause_on_wake,
             deep: false,
             ready: Arc::clone(&ready),
         });
         Some(self.checkpoint(Checkpoint::Warm {
             ready,
-            entered_pause: resume,
+            entered_pause,
         }))
     }
 

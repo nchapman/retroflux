@@ -124,6 +124,8 @@ pub struct Application<B> {
     inactive: bool,
     #[cfg(feature = "playback")]
     doze: Option<activity::Doze>,
+    #[cfg(feature = "playback")]
+    pause_on_wake: bool,
     held: Option<Held<Button>>,
     wait_release: bool,
     game: Option<B>,
@@ -149,6 +151,8 @@ impl<B: Backend> Application<B> {
             inactive: false,
             #[cfg(feature = "playback")]
             doze: None,
+            #[cfg(feature = "playback")]
+            pause_on_wake: false,
             held: None,
             wait_release: false,
             game: None,

@@ -400,6 +400,13 @@ close. The warning itself never resumes a game or prevents standby.
 
 ### Standalone Power shutdown and paused boot
 
+On the standalone card, waking the handheld never resumes play. A second
+tap during the five-second grace period and a wake after suspend both
+return to **Pause**. Choose **Resume** to continue. If Pause was already
+open, it stays on the same page. Sleeping in the library returns to the
+library. During the grace period the retained audio stream stays silent;
+after deep sleep the closed stream waits for Resume before reopening.
+
 In `watch-live`, holding Power while awake can answer the current
 `listening` ticket with `{"v":1,"op":"close","id":1}` (use the current ID).
 The supervisor sends close at the hold threshold without waiting for

@@ -191,6 +191,9 @@ pub fn run(
         .map(|stream| crate::power::Client::start(stream, wakes.sender(&events)))
         .transpose()?;
     let standalone = standalone::directory(power.is_some());
+    if standalone.is_some() {
+        app.require_resume_after_wake();
+    }
     let mut hint = standalone
         .as_deref()
         .map(standalone::prepare)

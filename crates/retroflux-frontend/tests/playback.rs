@@ -266,6 +266,53 @@ fn sleep_waits_for_stream_release_and_preserves_pause_until_explicit_resume() {
 }
 
 #[test]
+fn doze_wakes_to_pause_until_explicit_resume_after_quick_and_deep_sleep() {
+    use retroflux_frontend::Activity;
+
+    let (_guard, dir) = fixture();
+    let (opened, devices) = mpsc::channel();
+    let (mut app, wakes) = power_game(&dir.0, opened);
+    app.require_resume_after_wake();
+    let active = Activity::window(true, true);
+    app.set_activity(active);
+    let (closed, mut reader) = devices.recv_timeout(TIMEOUT).unwrap();
+    next(app.game().unwrap(), &wakes);
+    for deep in [false, true] {
+        assert!(app.game().unwrap().running());
+        app.begin_doze()
+            .unwrap()
+            .recv_timeout(TIMEOUT)
+            .unwrap()
+            .unwrap();
+        if deep {
+            app.deepen_doze()
+                .unwrap()
+                .recv_timeout(TIMEOUT)
+                .unwrap()
+                .unwrap();
+            assert_eq!(closed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        }
+        assert!(app.wake_doze(active));
+        let game = app.game().unwrap();
+        assert!(game.menu_open() && !game.running());
+        if !deep {
+            let mut samples = [1; 1024];
+            reader.render(&mut samples);
+            reader.render(&mut samples);
+            assert!(samples.iter().all(|sample| *sample == 0));
+        }
+        assert!(matches!(devices.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        game.pad(Pad::default());
+        assert!(game.pad(buttons(&[Button::A])));
+        assert!(game.running());
+        if deep {
+            let (_closed, _reader) = devices.recv_timeout(TIMEOUT).unwrap();
+        }
+    }
+    app.close().unwrap();
+}
+
+#[test]
 fn doze_retains_audio_until_deepened_and_resumes_only_its_own_pause() {
     use retroflux_frontend::{Activity, pause::Key};
 

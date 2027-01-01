@@ -244,6 +244,10 @@ diagnostic core, not external games or a paired RetroArch run.
   [Desktop](../apps/retroflux/src/launcher/host.rs) ignores inactive keyboard
   events; [SDL](../apps/retroflux-handheld/src/host.rs) rechecks keyboard
   focus on restore without requiring mouse focus on a handheld.
+  Unlike the focus-based toggle in [pause and step][step], waking the
+  [standalone handheld](handheld.md#standalone-power-shutdown-and-paused-boot)
+  restores input without dismissing Pause. This is player policy, not a
+  libretro requirement.
 - **Audio.** `audio/drivers/coreaudio.c:97–112` supplies silence on a
   shortfall. Our [queue tests](../crates/retroflux-audio/src/queue.rs)
   distinguish a transient request from a sustained period outside the
