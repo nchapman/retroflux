@@ -4,6 +4,12 @@ use crate::menu::{EXTENSIONS, Library};
 use retroflux_ui::SoftwareRenderer;
 use std::fs;
 
+impl Page<'_> {
+    pub(super) fn key(&self, index: usize) -> data::Key {
+        self.scene_key(index).expect("fixture row is loaded")
+    }
+}
+
 fn fixture(xml: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("capabilities.xml"), "<themeCapabilities/>").unwrap();
@@ -134,6 +140,7 @@ mod carousel;
 mod compatibility;
 mod motion_and_media;
 mod rendering;
+mod windowed_root;
 
 #[test]
 fn implicit_primary_keeps_themes_with_only_secondary_layers_navigable() {
@@ -581,8 +588,7 @@ fn named_playlist_uses_its_own_view_and_refreshes_counts_after_a_save() {
     }
 }
 
-#[test]
-fn media_override_ignores_orphans_and_games_outside_the_collection() {
+fn media_variant() -> tempfile::TempDir {
     let dir = fixture(
         r#"<view name="system"><textlist name="systems"/></view>
         <variant name="art"><view name="gamelist"><textlist name="games">
@@ -597,6 +603,54 @@ fn media_override_ignores_orphans_and_games_outside_the_collection() {
         </themeCapabilities>"#,
     )
     .unwrap();
+    dir
+}
+
+#[test]
+fn offscreen_artwork_replaces_the_visible_no_media_variant_without_input() {
+    let dir = media_variant();
+    let root = dir.path().join("roms");
+    let media = dir.path().join("ES-DE/downloaded_media/gb/covers");
+    fs::create_dir_all(root.join("gb")).unwrap();
+    fs::create_dir_all(&media).unwrap();
+    for i in 0..50 {
+        fs::write(root.join(format!("gb/{i:02}.gb")), []).unwrap();
+    }
+    let mut menu = Menu::with_storage(
+        Library {
+            root: root.clone(),
+            options: Default::default(),
+        },
+        dir.path().into(),
+        true,
+        EXTENSIONS,
+    );
+    let mut ui = crate::ui::new();
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    menu.set_waker(std::sync::Arc::new(|| {}));
+    settle(&mut menu, &mut ui);
+    menu.apply(Message::Browse(0));
+    let frame = settle(&mut menu, &mut ui);
+    assert!(frame.hit_test(10., 60.).is_some());
+    assert!(!menu.visible_rows.contains(&49));
+
+    fs::write(media.join("49.png"), []).unwrap();
+    menu.theme
+        .as_mut()
+        .unwrap()
+        .metadata_changed(&[root.join("gb/49.gb")]);
+    assert!(
+        menu.update(),
+        "must request a redraw before the next layout"
+    );
+    let frame = settle(&mut menu, &mut ui);
+    assert_eq!(frame.hit_test(10., 60.), None);
+    assert!(frame.hit_test(500., 60.).is_some());
+}
+
+#[test]
+fn media_override_ignores_orphans_and_games_outside_the_collection() {
+    let dir = media_variant();
     let root = dir.path().join("roms");
     let media = dir.path().join("ES-DE/downloaded_media/gb/covers");
     let lists = dir.path().join("ES-DE/collections");

@@ -311,6 +311,13 @@ fn derived_windows_match_collections_and_stable_arrangements() -> Result<()> {
         "GB/omit.gb",
         "GB/bad.gb",
         "GB/blank.gb",
+        "PSX/S/A.chd",
+        "PSX/S/B.chd",
+        "PSX/S/C.chd",
+        "PSX/S/Set.m3u",
+        "PSX/S/Other.m3u",
+        "PSX/S-/D.chd",
+        "PSX/Hidden.chd",
     ])?;
     fs::write(home.path().join("ES-DE/gamelists/gb/gamelist.xml"), "<gameList>
         <game><path>./S/one.gb</path><name>Straße</name><sortname>Zebra</sortname><playcount>007</playcount><playtime>18446744073709551615</playtime><lastplayed>202601</lastplayed><favorite>true</favorite><rating>0.7</rating></game>
@@ -320,30 +327,59 @@ fn derived_windows_match_collections_and_stable_arrangements() -> Result<()> {
         <game><path>./bad.gb</path><sortname>Straße</sortname><playcount>invalid</playcount><playtime>000</playtime><lastplayed>2099</lastplayed><rating>NaN</rating></game>
         <game><path>./blank.gb</path><playcount>000</playcount><favorite>true</favorite></game>
     </gameList>")?;
+    // Two non-counting playlists cover the same discs. Only explicit activity
+    // should restore them, with the same Unicode and component tie breaks.
     let root = home.path().join("ROMs");
+    for name in ["Set.m3u", "Other.m3u"] {
+        fs::write(root.join("PSX/S").join(name), "A.chd\nB.chd\nC.chd\n")?;
+    }
+    let lists = home.path().join("ES-DE/gamelists/psx");
+    fs::create_dir_all(&lists)?;
+    fs::write(lists.join("gamelist.xml"), "<gameList>
+        <game><path>./S/A.chd</path><sortname>Straße</sortname><favorite>true</favorite><playcount>007</playcount><lastplayed>202602</lastplayed></game>
+        <game><path>./S/B.chd</path><name>Bonus</name><favorite>true</favorite><completed>true</completed></game>
+        <game><path>./S/C.chd</path><favorite>true</favorite><playcount>8</playcount><lastplayed>2099</lastplayed><nogamecount>true</nogamecount></game>
+        <game><path>./S/Set.m3u</path><nogamecount>true</nogamecount></game>
+        <game><path>./S/Other.m3u</path><nogamecount>true</nogamecount></game>
+        <game><path>./S-/D.chd</path><name>STRASSE</name><favorite>true</favorite><playcount>2</playcount><lastplayed>202602</lastplayed></game>
+        <game><path>./Hidden.chd</path><hidden>true</hidden><favorite>true</favorite><playcount>1</playcount></game>
+    </gameList>")?;
+    let filters = &["gb", "chd", "m3u"];
     let reference = Catalog::new(root.clone(), ListingOptions::default());
-    let all = reference.all_games_report(GB)?.games;
-    assert_eq!(all.len(), 6);
+    let all = reference.all_games_report(filters)?.games;
+    assert_eq!(all.len(), 7);
+    let mut candidates = all.clone();
+    candidates.extend(reference.resolve(
+        &["PSX/S/A.chd".into(), "PSX/S/B.chd".into()],
+        filters,
+        false,
+    )?);
     let mut cases = Vec::new();
     for scope in [
         GameScope::All,
         GameScope::Favorites,
         GameScope::Recent(1),
         GameScope::Recent(2),
+        GameScope::Recent(3),
         GameScope::Recent(usize::MAX),
         GameScope::Recent(0),
     ] {
         let base = match scope {
             GameScope::All => all.clone(),
-            GameScope::Favorites => reference.favorites_report(GB)?.games,
-            GameScope::Recent(limit) => reference.recent_report(GB, limit)?.games,
+            GameScope::Favorites => reference.favorites_report(filters)?.games,
+            GameScope::Recent(limit) => reference.recent_report(filters, limit)?.games,
         };
         cases.push((scope, base));
     }
     drop(reference);
     let catalog = open(home.path())?;
-    catalog.index_all_games(GB)?;
-    let mut view = catalog.all_games_view(GB, 1)?;
+    catalog.index_all_games(filters)?;
+    fs::rename(&root, home.path().join("away"))?;
+    fs::rename(
+        home.path().join("ES-DE/gamelists"),
+        home.path().join("away-xml"),
+    )?;
+    let mut view = catalog.all_games_view(filters, 1)?;
     let revision = view.revision();
     for (scope, base) in cases {
         for order in [
@@ -379,10 +415,10 @@ fn derived_windows_match_collections_and_stable_arrangements() -> Result<()> {
                 expected.iter().filter(|g| g.is_favorite()).count()
             );
             assert!(view.show(expected.len())?.is_empty());
-            for game in &all {
+            for game in &candidates {
                 let i = expected.iter().position(|g| g == game);
                 assert_eq!(
-                    view.position("gb", game.path.strip_prefix(&game.system.root)?)?,
+                    view.position(&game.system.id, game.path.strip_prefix(&game.system.root)?)?,
                     i,
                     "{scope:?} {order:?}"
                 );
@@ -415,6 +451,55 @@ fn derived_windows_match_collections_and_stable_arrangements() -> Result<()> {
     let mut restored = view.query(GameScope::All, Default)?;
     assert_eq!(restored.len(), all.len());
     assert_eq!(restored.show(0)?[0].title, all[0].name);
+    Ok(())
+}
+
+#[test]
+fn grouped_activity_rechecks_visibility_and_filters_on_maintenance() -> Result<()> {
+    let home = fixture(&[
+        "psx/Top/Sub/A.chd",
+        "psx/Top/Sub/B.chd",
+        "psx/Top/Sub/Set.m3u",
+    ])?;
+    let root = home.path().join("ROMs/psx");
+    fs::write(root.join("Top/Sub/Set.m3u"), "A.chd\nB.chd\n")?;
+    let lists = home.path().join("ES-DE/gamelists/psx");
+    fs::create_dir_all(&lists)?;
+    let xml = lists.join("gamelist.xml");
+    let game = "<game><path>./Top/Sub/A.chd</path><favorite>true</favorite><playcount>1</playcount></game>";
+    fs::write(&xml, format!("<gameList>{game}</gameList>"))?;
+    let catalog = open(home.path())?;
+    let check = |filters: &[&str], expected| -> Result<()> {
+        catalog.index_all_games(filters)?;
+        for scope in [GameScope::Favorites, GameScope::Recent(1)] {
+            let view = catalog
+                .all_games_view(filters, 1)?
+                .query(scope, GameOrder::Default)?;
+            assert_eq!(view.len(), expected);
+        }
+        Ok(())
+    };
+    let filters = &["chd", "m3u"];
+    check(filters, 1)?;
+    check(&["m3u"], 0)?;
+    check(&["chd"], 1)?;
+    check(filters, 1)?;
+    fs::remove_file(root.join("Top/Sub/A.chd"))?;
+    check(filters, 0)?;
+    fs::write(root.join("Top/Sub/A.chd"), [])?;
+    check(filters, 1)?;
+    fs::write(root.join("Top/noload.txt"), [])?;
+    check(filters, 0)?;
+    fs::remove_file(root.join("Top/noload.txt"))?;
+    check(filters, 1)?;
+    fs::write(
+        xml,
+        format!(
+            "<gameList>{game}<folder><path>./Top</path><hidden>true</hidden></folder></gameList>"
+        ),
+    )?;
+    catalog.invalidate();
+    check(filters, 0)?;
     Ok(())
 }
 

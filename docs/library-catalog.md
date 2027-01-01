@@ -114,8 +114,12 @@ standalone menu, `Menu::shutdown` off the UI thread.
   with a `GameScope` and `GameOrder`. The active reader builds a temporary
   rank-to-ID table proportional to matching entries. Search streams display
   titles for Unicode case conversion. Recent applies its limit **before**
-  filtering or sorting. A commit that changes the revision requires a fresh
-  view; the browser restores by identity rather than reusing stale offsets.
+  filtering or sorting. Grouping discs under a playlist in All Games does
+  not redirect activity: Favorites and Recent keep the nominated disc when
+  it is still present and visible. A commit that changes the revision
+  requires a fresh view; the browser restores by identity rather than reusing
+  stale offsets. If a title edit removes a search match, focus can advance,
+  but an open Actions menu cannot follow it to another game.
 - Systems, folders, collection menus, playlists and partial reports keep
   [one ordered discovery snapshot](../crates/retroflux-browser/src/indexed/view.rs)
   on the worker. Up to 64 rows (256 for a partial report) fit in a resident

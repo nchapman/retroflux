@@ -308,20 +308,28 @@ impl Runtime {
             .navigation_list
             .as_ref()
             .is_some_and(|list| list.matches(&page));
-        let key = page.key(index);
+        // While the browser fills a missing system or its scene compiles,
+        // keep the visible primary's navigation but never its old targets.
+        let mut waiting = || {
+            if overlay {
+                return None;
+            }
+            let frame = self.motion.waiting(viewport)?;
+            if same_list {
+                self.navigation = navigation;
+            }
+            Some(frame)
+        };
+        let Some(key) = page.scene_key(index) else {
+            return waiting();
+        };
         let (width, height) = viewport.logical_size();
         self.scenes.begin(width / height, page.revision());
         let scene = self.scenes.get(&key);
         let Some(scene) = scene else {
             self.scenes.submit(&page, &key, None);
-            if self.scenes.pending && !overlay {
-                let frame = self.motion.waiting(viewport)?;
-                // The visible primary still defines direction keys while a new
-                // card compiles, but not after entering or leaving a list.
-                if same_list {
-                    self.navigation = navigation;
-                }
-                return Some(frame);
+            if self.scenes.pending {
+                return waiting();
             }
             return None;
         };

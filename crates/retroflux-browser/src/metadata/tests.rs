@@ -50,6 +50,18 @@ fn games(
         fs::write(root.join("gb").join(name), []).unwrap();
     }
     let mut browser = Browser::new(root, home.path().into(), &["gb"], ListingOptions::default());
+    install_provider(&mut browser, lookup);
+    drain(&mut browser);
+    browser.open(0, false);
+    drain(&mut browser);
+    assert!(browser.game_selected());
+    (home, browser)
+}
+
+fn install_provider(
+    browser: &mut Browser,
+    lookup: impl FnMut(&str, &str) -> Lookup + Send + 'static,
+) {
     browser.metadata.service = Some(
         Service::with_provider(
             browser.catalog.clone(),
@@ -63,11 +75,6 @@ fn games(
         )
         .unwrap(),
     );
-    drain(&mut browser);
-    browser.open(0, false);
-    drain(&mut browser);
-    assert!(browser.game_selected());
-    (home, browser)
 }
 
 fn drain(browser: &mut Browser) -> Vec<Update> {
@@ -208,6 +215,103 @@ fn matched() -> Enrichment {
         artwork: Some(bytes),
         ..Default::default()
     }
+}
+
+fn indexed_titles() -> (tempfile::TempDir, Browser) {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("roms");
+    fs::create_dir_all(root.join("gb")).unwrap();
+    for name in ["Match One.gb", "Match Two.gb"] {
+        fs::write(root.join("gb").join(name), []).unwrap();
+    }
+    let mut b = Browser::managed(root, home.path().into(), &["gb"], ListingOptions::default());
+    drain(&mut b);
+    install_provider(&mut b, |_, _| {
+        Ok(Some(Enrichment {
+            name: "Renamed".into(),
+            ..Default::default()
+        }))
+    });
+    b.open(b.listing().count().unwrap() - 1, false);
+    drain(&mut b);
+    (home, b)
+}
+
+#[test]
+fn losing_the_last_title_match_does_not_leave_a_favorites_search() {
+    let (_home, mut b) = indexed_titles();
+    b.toggle_favorite();
+    drain(&mut b);
+    b.back();
+    b.enter(Location::Favorites);
+    b.arrange(Arrange::Search("match".into()));
+    drain(&mut b);
+    assert_eq!(b.listing().count(), Some(1));
+    b.request_metadata(true);
+    drain(&mut b);
+    assert_eq!(b.arrangement(), &Arrange::Search("match".into()));
+    assert_eq!(b.listing().count(), Some(0));
+}
+
+#[test]
+fn title_search_losing_a_match_closes_details_and_reports_a_listing_change() {
+    let (_home, mut b) = indexed_titles();
+    b.arrange(Arrange::Search("mAtCh".into()));
+    drain(&mut b);
+    assert!(matches!(b.listing(), Listing::Window(_)));
+    assert_eq!(b.listing().count(), Some(2));
+    for remaining in [1, 0] {
+        b.open(0, false);
+        assert!(b.details().is_some());
+        if remaining == 0 {
+            // A refresh can see the committed title before the UI drains the
+            // notification. Have both results ready before polling either.
+            b.flush_navigation();
+            drain(&mut b);
+            let (send, commit) = mpsc::channel();
+            b.metadata.service.as_mut().unwrap().set_waker(move || {
+                let _ = send.send(());
+            });
+            b.request_metadata(true);
+            commit.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (send, refresh) = mpsc::channel();
+            b.wake.rearm();
+            b.wake.connect(Arc::new(move || {
+                let _ = send.send(());
+            }));
+            b.refresh_indexed();
+            refresh.recv_timeout(Duration::from_secs(5)).unwrap();
+        } else {
+            b.request_metadata(true);
+        }
+        let updates = drain(&mut b);
+        assert!(updates.contains(&Update::Metadata));
+        assert!(updates.contains(&Update::Listing));
+        assert_eq!(b.listing().count(), Some(remaining), "{:?}", b.listing());
+        assert!(b.details().is_none());
+        assert_eq!(b.arrangement(), &Arrange::Search("mAtCh".into()));
+        if remaining == 1 {
+            assert_eq!(b.open(b.index(), true).unwrap().name, "Match Two");
+        }
+    }
+    assert!(!b.game_selected());
+}
+
+#[test]
+fn resident_title_search_keeps_the_selected_game_when_an_earlier_match_leaves() {
+    let (_home, mut b) = games(&["Match One.gb", "Match Two.gb"], |_, stem| {
+        Ok((stem == "Match One").then(matched))
+    });
+    b.arrange(Arrange::Search("MATCH".into()));
+    drain(&mut b);
+    b.open(1, false);
+    b.request_nearby_metadata(true);
+    let updates = drain(&mut b);
+    assert!(updates.contains(&Update::Metadata));
+    assert!(updates.contains(&Update::Listing));
+    assert_eq!(b.listing().count(), Some(1));
+    assert_eq!(b.index(), 0);
+    assert_eq!(b.details().unwrap().name, "Match Two");
 }
 
 #[test]

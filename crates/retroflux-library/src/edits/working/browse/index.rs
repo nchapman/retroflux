@@ -44,7 +44,7 @@ pub(in crate::edits::working) fn dirty(db: &Connection, system: &str) -> Result<
 
 // Match sort_games: Unicode uppercase, then *components* of the physical
 // path (not slash-delimited byte order). Neither XML nor paths contain NUL.
-fn order_key(title: &str, directory: &str, path: &str) -> Result<Vec<u8>> {
+pub(super) fn order_key(title: &str, directory: &str, path: &str) -> Result<Vec<u8>> {
     if title.contains('\0') {
         return Err(invalid("NUL in sort title").into());
     }

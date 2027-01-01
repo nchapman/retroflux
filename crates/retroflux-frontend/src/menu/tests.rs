@@ -225,6 +225,12 @@ fn hidden_clean_previews_stop_requesting_artwork_until_visible_again() {
     assert!(loading(&menu));
     assert!(menu.apply(Message::Browse(0)).is_some());
     assert!(!loading(&menu));
+    // A launch transition may still paint the library, but must not start
+    // work until the standalone embedder presents it again.
+    menu.layout_for(&mut ui, Viewport::new(640, 480, 480., 1.).unwrap(), false);
+    assert!(!loading(&menu));
+    focused(&mut ui, &mut menu);
+    assert!(loading(&menu));
 }
 
 #[test]
@@ -364,6 +370,29 @@ fn retry_recovers_an_invalid_library_and_browse_only_details_restore_the_row() {
     menu.apply(Message::Back);
     assert!(!menu.can_go_back());
     assert_eq!(menu.browser.as_ref().unwrap().depth(), 0);
+}
+
+#[test]
+fn actions_hold_the_displayed_game_across_a_pending_jump() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("roms/gb");
+    fs::create_dir_all(&root).unwrap();
+    for i in 0..100 {
+        let group = if i < 30 { 'A' } else { 'B' };
+        fs::write(root.join(format!("{group}{i:03}.gb")), []).unwrap();
+    }
+    let mut menu = library(temp.path(), true);
+    let mut ui = crate::ui::new();
+    settle(&mut menu);
+    menu.apply(Message::Browse(0));
+    settle(&mut menu);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(0)));
+    assert!(menu.navigate(Movement::NextGroup, false));
+    menu.apply(Message::Actions);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Details));
+    settle(&mut menu);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Details));
+    assert_eq!(menu.apply(Message::StartFresh).unwrap().name, "A000");
 }
 
 #[test]
@@ -582,10 +611,10 @@ fn metadata_follows_demand_not_frame_rate() {
     let mut menu = library(dir.path(), false);
     let mut ui = crate::ui::new();
     menu.metadata_scope = MetadataScope::Library;
-    menu.request_metadata(true);
+    menu.present(true);
     assert!(menu.last_metadata.take().is_some());
     settle(&mut menu);
-    menu.request_metadata(true);
+    menu.present(true);
     assert!(
         menu.last_metadata.take().is_some(),
         "retry after session open"
@@ -594,31 +623,31 @@ fn metadata_follows_demand_not_frame_rate() {
     settle(&mut menu);
     let active = |rows| Some((MetadataScope::Library, true, rows));
     focused(&mut ui, &mut menu);
-    menu.request_metadata(true);
+    menu.present(true);
     assert_eq!(menu.last_metadata.take(), active(vec![0, 1]));
     for _ in 0..3 {
         menu.update();
         focused(&mut ui, &mut menu);
-        menu.request_metadata(true);
+        menu.present(true);
         assert_eq!(menu.last_metadata.take(), None);
     }
     assert!(menu.navigate(Movement::List(Navigation::Down), false));
     focused(&mut ui, &mut menu);
-    menu.request_metadata(true);
+    menu.present(true);
     assert_eq!(menu.last_metadata.take(), active(vec![0, 1]));
     menu.apply(Message::Actions);
     assert_eq!(
         menu.last_metadata.take(),
         Some((MetadataScope::Library, false, vec![]))
     );
-    menu.request_metadata(true);
+    menu.present(true);
     assert_eq!(menu.last_metadata.take(), None);
     menu.apply(Message::Back);
     focused(&mut ui, &mut menu);
-    menu.request_metadata(true);
+    menu.present(true);
     assert_eq!(menu.last_metadata.take(), active(vec![0, 1]));
     menu.metadata_scope = MetadataScope::Nearby;
-    menu.request_metadata(true);
+    menu.present(true);
     assert_eq!(
         menu.last_metadata.take(),
         Some((MetadataScope::Nearby, true, vec![]))
@@ -654,7 +683,7 @@ fn replacing_a_window_at_the_same_offsets_renews_metadata_demand() {
             browser_view::entry_name(listing.get(0).unwrap()),
             format!("{name}00")
         );
-        menu.request_metadata(true);
+        menu.present(true);
         assert_eq!(
             menu.last_metadata.take(),
             Some((MetadataScope::Library, true, menu.visible_rows.clone()))
@@ -665,7 +694,7 @@ fn replacing_a_window_at_the_same_offsets_renews_metadata_demand() {
     // demand without cancelling a press on another, already resident row.
     assert!(menu.navigate(Movement::List(Navigation::Last), false));
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::PendingRow));
-    menu.request_metadata(true);
+    menu.present(true);
     let pending = menu.last_metadata.take().unwrap();
     let limit = Instant::now() + Duration::from_secs(5);
     while !menu.game_selected() {
@@ -674,7 +703,7 @@ fn replacing_a_window_at_the_same_offsets_renews_metadata_demand() {
         assert!(!structural);
         thread::yield_now();
     }
-    menu.request_metadata(true);
+    menu.present(true);
     assert_eq!(menu.last_metadata.take(), Some(pending));
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(99)));
 }

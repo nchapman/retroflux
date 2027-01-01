@@ -38,13 +38,15 @@ impl<'a> Page<'a> {
         }
     }
 
-    pub fn key(&self, index: usize) -> Key {
+    // Only the root needs the row itself to identify the scene. A windowed
+    // gamelist can keep using its containing system while a game loads.
+    pub fn scene_key(&self, index: usize) -> Option<Key> {
         let systems = self.systems();
         let (id, theme, name, collection) = match self {
             Self::Library(browser, entries) => {
                 let location = if systems {
-                    let Some(Entry::Folder(place)) = entries.get(index) else {
-                        unreachable!("library root contains only systems and shortcuts")
+                    let Entry::Folder(place) = entries.get(index)? else {
+                        return None;
                     };
                     place
                 } else {
@@ -79,7 +81,7 @@ impl<'a> Page<'a> {
                 (id, id, name, Collection::None)
             }
         };
-        Key {
+        Some(Key {
             id: id.into(),
             theme: if collection == Collection::Custom {
                 theme.to_lowercase()
@@ -89,7 +91,7 @@ impl<'a> Page<'a> {
             name: name.into(),
             collection,
             systems,
-        }
+        })
     }
 
     pub fn revision(&self) -> u64 {

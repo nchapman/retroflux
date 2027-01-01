@@ -3,14 +3,18 @@ use std::fs;
 use std::time::Instant;
 
 fn setup() -> (tempfile::TempDir, Catalog) {
+    shelf(180, 90)
+}
+
+fn shelf(total: usize, split: usize) -> (tempfile::TempDir, Catalog) {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("roms");
     let state = home.path().join("state");
     fs::create_dir(&state).unwrap();
     fs::create_dir(home.path().join("ES-DE")).unwrap();
     fs::create_dir_all(root.join("gb/Shelf")).unwrap();
-    for i in 0..180 {
-        let group = if i < 90 { 'A' } else { 'B' };
+    for i in 0..total {
+        let group = if i < split { 'A' } else { 'B' };
         fs::write(root.join(format!("gb/Shelf/{group}{i:03}.gb")), []).unwrap();
     }
     let catalog = Catalog::open_working(root, Default::default(), &state).unwrap();
@@ -147,6 +151,63 @@ fn favorite_completion_preserves_unloaded_jump() {
 fn favorite_completion_preserves_title_jump() {
     favorite_during_jump(true, false);
     favorite_during_jump(true, true);
+}
+
+#[test]
+fn cancel_group_jump_preserves_fills_and_later_requests() {
+    let (home, catalog) = setup();
+    catalog.index_all_games(&["gb"]).unwrap();
+    let mut browser = start(&home, &catalog);
+    all(&mut browser);
+    browser.request_rows(&[179]);
+    assert!(browser.jump_group(true));
+    browser.cancel_group_jump();
+    settle(&mut browser);
+    assert_eq!(browser.index(), 0);
+    assert!(browser.listing().get(179).is_some());
+
+    assert!(browser.jump_group(true));
+    browser.request_rows(&[100]);
+    browser.cancel_group_jump();
+    settle(&mut browser);
+    assert_eq!(browser.index(), 0);
+    assert!(browser.listing().get(100).is_some());
+
+    assert!(browser.select(120));
+    assert!(!browser.game_selected());
+    assert!(browser.jump_group(false));
+    browser.cancel_group_jump();
+    settle(&mut browser);
+    assert_eq!(browser.open(browser.index(), true).unwrap().name, "B120");
+    assert!(browser.jump_group(false));
+    settle(&mut browser);
+    assert_eq!(browser.index(), 90);
+}
+
+#[test]
+fn cancel_group_jump_during_or_after_refresh_preserves_the_restored_identity() {
+    let (home, catalog) = setup();
+    catalog.index_all_games(&["gb"]).unwrap();
+    let mut browser = start(&home, &catalog);
+    all(&mut browser);
+    for inserted in 1..=2 {
+        fs::write(catalog.root().join(format!("gb/{inserted}.gb")), []).unwrap();
+        catalog.index_game_system("gb", &["gb"]).unwrap();
+        assert!(browser.jump_group(true));
+        browser.refresh_indexed();
+        if inserted == 2 {
+            // Install the refreshed order, but not its group continuation.
+            let end = Instant::now() + Duration::from_secs(5);
+            while browser.poll() != Some(Update::Listing) {
+                assert!(Instant::now() < end);
+                thread::yield_now();
+            }
+        }
+        browser.cancel_group_jump();
+        settle(&mut browser);
+        assert_eq!(browser.index(), inserted);
+        assert_eq!(browser.open(browser.index(), true).unwrap().name, "A000");
+    }
 }
 
 #[test]
@@ -290,6 +351,63 @@ fn survey_games(browser: &Browser) -> usize {
     thread::spawn(move || survey.run(&[], true).unwrap().counts.unwrap().games)
         .join()
         .unwrap()
+}
+
+#[test]
+fn abandoned_reconciliation_does_not_block_healthy_folder_navigation() {
+    let (home, catalog) = setup();
+    let mut browser = managed(&home, &catalog);
+    // Hold the maintenance gate, not a catalog lock. The first All Games
+    // request cannot return until after the physical folder has loaded.
+    let managed = browser.indexed.as_ref().unwrap().managed.clone().unwrap();
+    let gate = managed.0.lock().unwrap();
+    let last = browser.listing().count().unwrap() - 1;
+    browser.open(last, false);
+    browser.poll();
+    assert_eq!(browser.location(), &Location::AllGames);
+    assert!(matches!(browser.listing(), Listing::Reading));
+    browser.back();
+    // A revisit must not start another blocked worker, even when repeatedly
+    // switching lanes without waiting for an obsolete result.
+    for _ in 0..8 {
+        browser.open(0, false);
+        settle(&mut browser);
+        browser.back();
+        browser.open(last, false);
+        browser.poll();
+        assert!(matches!(browser.listing(), Listing::Queued));
+        browser.back();
+    }
+    browser.open(0, false);
+    settle(&mut browser);
+    browser.open(0, false);
+    settle(&mut browser);
+    assert!(browser.select(120));
+    settle(&mut browser);
+    assert_eq!(browser.open(120, true).unwrap().name, "B120");
+    drop(gate);
+    browser.back();
+    browser.back();
+    all(&mut browser);
+    assert_eq!(browser.listing().count(), Some(180));
+}
+
+#[test]
+fn shutdown_accounts_for_a_scan_abandoned_on_a_cached_parent() {
+    let (home, catalog) = setup();
+    let mut browser = managed(&home, &catalog);
+    let managed = browser.indexed.as_ref().unwrap().managed.clone().unwrap();
+    let gate = managed.0.lock().unwrap();
+    browser.open(browser.listing().count().unwrap() - 1, false);
+    browser.poll();
+    assert!(matches!(browser.listing(), Listing::Reading));
+    browser.back();
+    browser.poll();
+    assert!(!browser.loading());
+    let index = browser.indexed.take().unwrap();
+    let error = index.shutdown(Instant::now()).unwrap_err();
+    drop(gate);
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
 }
 
 #[test]
@@ -588,6 +706,43 @@ fn playlist_windows_filter_reorder_and_drop_played_games() {
     browser.back();
     settle(&mut browser);
     assert_eq!(browser.listing().count(), Some(90));
+}
+
+fn unplayed_shelf(home: &tempfile::TempDir, catalog: &Catalog) -> Browser {
+    let mut browser = start(home, catalog);
+    for _ in 0..2 {
+        browser.open(0, false);
+        settle(&mut browser);
+    }
+    browser.arrange(Arrange::Unplayed);
+    settle(&mut browser);
+    browser
+}
+
+#[test]
+fn title_jump_survives_an_unplayed_refresh_that_makes_the_folder_resident() {
+    let (home, catalog) = shelf(65, 30);
+    let mut browser = unplayed_shelf(&home, &catalog);
+    assert!(matches!(browser.listing(), Listing::Window(_)));
+    assert_eq!(browser.open(0, true).unwrap().name, "A000");
+    browser.played();
+    browser.finished_playing(Duration::from_secs(1));
+    assert!(browser.jump_group(true));
+    settle(&mut browser);
+    assert!(matches!(browser.listing(), Listing::Ready(entries) if entries.len() == 64));
+    assert_eq!(browser.open(browser.index(), true).unwrap().name, "B030");
+}
+
+#[test]
+fn unplayed_removal_in_a_resident_folder_cannot_retarget_details() {
+    let (home, catalog) = shelf(2, 1);
+    let mut browser = unplayed_shelf(&home, &catalog);
+    browser.played();
+    browser.open(0, false);
+    assert_eq!(browser.details().unwrap().name, "A000");
+    settle(&mut browser);
+    assert!(browser.details().is_none());
+    assert_eq!(browser.open(browser.index(), true).unwrap().name, "B001");
 }
 
 #[test]

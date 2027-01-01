@@ -173,9 +173,9 @@ impl<Q: Send + 'static, R: Send + 'static> Worker<Q, R> {
                     }
                     Err(error) => {
                         drop(results_tx);
-                        wake.post();
                         let _ =
                             done.send(Err(error.try_into_panic().unwrap_or_else(|e| Box::new(e))));
+                        wake.post();
                         return;
                     }
                 }
@@ -186,6 +186,7 @@ impl<Q: Send + 'static, R: Send + 'static> Worker<Q, R> {
             drop(results_tx);
             let _ =
                 done.send(closed.map_err(|e| e.try_into_panic().unwrap_or_else(|e| Box::new(e))));
+            wake.post();
         });
         Ok(Self {
             requests,
@@ -212,6 +213,12 @@ impl<Q: Send + 'static, R: Send + 'static> Worker<Q, R> {
         let _ = self.requests.try_send(self.pending.take().unwrap());
     }
 
+    // Drain a superseded reply without dispatching an obsolete successor.
+    pub(super) fn discard(&mut self) {
+        self.pending = None;
+        let _ = self.poll();
+    }
+
     pub(super) fn poll(&mut self) -> Option<io::Result<R>> {
         if !self.active {
             return None;
@@ -235,28 +242,16 @@ impl<Q: Send + 'static, R: Send + 'static> Worker<Q, R> {
         Some(result)
     }
 
-    pub(super) fn stop_until(self, deadline: std::time::Instant) -> io::Result<()> {
-        drop(self.requests);
-        // Disconnection follows release of the catalog, even if the last
-        // result hadn't been polled yet.
-        loop {
-            match self
-                .results
-                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-            {
-                Ok(_) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    return Err(io::Error::new(io::ErrorKind::TimedOut, "index shutdown"));
-                }
-            }
-        }
-    }
-
-    pub(super) fn shutdown(self) -> thread::Result<()> {
+    // Disconnect both channels now. An active job may still finish, but no
+    // queued successor will run. The owner can await release off the UI thread.
+    pub(super) fn detach(self) -> Receiver<thread::Result<()>> {
         drop(self.requests);
         drop(self.results);
         self.worker
+    }
+
+    pub(super) fn shutdown(self) -> thread::Result<()> {
+        self.detach()
             .recv()
             .unwrap_or_else(|error| Err(Box::new(error)))
     }

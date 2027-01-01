@@ -298,13 +298,14 @@ impl Painter<'_> {
                 }
             }
         }
-        let neighbor = (page.systems() && index != items.selected)
-            .then(|| scenes.get(&page.key(index)))
-            .flatten();
-        let source = neighbor
-            .as_ref()
-            .map(|s| &s.layers[s.primary])
-            .or_else(|| (!page.systems() || index == items.selected).then_some(e));
+        let neighbor;
+        let source = if page.systems() && !active {
+            // Never borrow the selected system's artwork for a pending tile.
+            neighbor = page.scene_key(index).and_then(|key| scenes.get(&key));
+            neighbor.as_ref().map(|s| &s.layers[s.primary])
+        } else {
+            Some(e)
+        };
         let area = scaled(
             tile,
             e.float("imageRelativeScale").unwrap_or(1.).clamp(0.2, 1.),

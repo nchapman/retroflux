@@ -521,6 +521,14 @@ impl Browser {
     pub fn poll(&mut self) -> Option<Update> {
         self.wake.rearm();
         let update = self.poll_one();
+        // Play from details acts on the selected row. A filter may remove
+        // that game without changing the numerical selection.
+        if update == Some(Update::Listing)
+            && let Some(game) = &self.details
+            && self.page.selected().and_then(Entry::path) != Some(&game.path)
+        {
+            self.details = None;
+        }
         // Public poll returns one event, but several completions may have
         // shared a single host notification.
         if update.is_some() {
@@ -561,13 +569,14 @@ impl Browser {
         {
             return Some(Update::Notice);
         }
-        if let Some(update) = self.poll_indexed() {
-            return Some(update);
-        }
-        if let Some(update) = self.poll_metadata() {
-            return Some(update);
-        }
-        self.update_listing().then_some(Update::Listing)
+        // A refreshed search may already exclude a newly renamed game.
+        // Merge the commit before interpreting a missing identity.
+        let update = if matches!(self.page.arrange, Arrange::Search(_)) {
+            self.poll_metadata().or_else(|| self.poll_indexed())
+        } else {
+            self.poll_indexed().or_else(|| self.poll_metadata())
+        };
+        update.or_else(|| self.update_listing().then_some(Update::Listing))
     }
 
     fn update_listing(&mut self) -> bool {
@@ -973,7 +982,12 @@ impl Browser {
 
     /// Whether the current row has a game launch target, including a folder link.
     pub fn game_selected(&self) -> bool {
-        self.page.selected().and_then(Entry::play_target).is_some()
+        self.selected_game().is_some()
+    }
+
+    /// Physical target of the highlighted game or validated folder link.
+    pub fn selected_game(&self) -> Option<&Game> {
+        self.page.selected().and_then(Entry::play_target)
     }
 
     pub fn linked_selected(&self) -> bool {
@@ -1060,6 +1074,11 @@ impl Browser {
         } else {
             self.artwork.clear();
         }
+        self.artwork.image()
+    }
+
+    /// Read the last requested cover without changing decode demand.
+    pub fn selected_artwork(&self) -> Option<Image> {
         self.artwork.image()
     }
 

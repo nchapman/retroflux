@@ -178,6 +178,52 @@ fn a_direct_disc_favorite_still_opens_the_image_after_adding_a_playlist() {
 }
 
 #[test]
+fn managed_favorites_and_recent_keep_the_disc_after_adding_a_playlist() {
+    let home = tempfile::tempdir().unwrap();
+    let base = home.path();
+    let system = games(base, "psx", &["A.chd", "B.chd"]);
+    let start = || {
+        let mut browser = Browser::managed(
+            base.join("roms"),
+            base.into(),
+            EXTENSIONS,
+            Default::default(),
+        );
+        wait_for_page(&mut browser);
+        assert!(browser.manages_catalog());
+        browser
+    };
+    let mut browser = start();
+    enter(&mut browser, 0);
+    let disc = browser.open(0, true).unwrap();
+    assert_eq!(disc.path, system.join("A.chd"));
+    browser.toggle_favorite();
+    browser.played();
+    browser.back();
+    browser.shutdown().unwrap();
+
+    std::fs::write(system.join("Set.m3u"), "A.chd\nB.chd\n").unwrap();
+    let mut browser = start();
+    for (index, location, name) in [
+        (3, Location::AllGames, "Set.m3u"),
+        (2, Location::Favorites, "A.chd"),
+        (0, Location::Recent, "A.chd"),
+    ] {
+        browser.open(index, false);
+        wait_for_page(&mut browser);
+        assert_eq!(browser.location(), &location);
+        assert!(matches!(browser.listing(), Listing::Window(_)));
+        assert_eq!(browser.listing().count(), Some(1), "{location:?}");
+        let game = browser.open(0, true).unwrap();
+        assert_eq!(game.path, system.join(name));
+        assert_eq!(game.is_favorite(), game.path == disc.path);
+        assert_eq!(game.play_count(), u64::from(game.path == disc.path));
+        browser.back();
+    }
+    browser.shutdown().unwrap();
+}
+
+#[test]
 fn startup_unavailable_storage_warns_about_history_without_blocking_browsing() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();

@@ -4,6 +4,7 @@ mod demo;
 mod emulator;
 mod organize;
 mod panels;
+mod signals;
 mod theme;
 pub use retroflux_theme::Settings as ThemeSettings;
 use retroflux_ui::{Frame, Ui, Viewport};
@@ -182,45 +183,13 @@ enum Overlay {
     Error,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct Selection {
-    depth: usize,
-    index: usize,
-    // Opening a writable catalog advances Queued to Reading without a repaint.
-    queued: bool,
-    // Listing replacements and window fills can change the physical games
-    // at the same offsets without changing Browser::revision().
-    rows_version: u64,
+struct Actions {
+    cursor: ListState,
+    target: Option<PathBuf>,
 }
 
-impl Selection {
-    fn new(browser: &Browser, rows_version: u64) -> Self {
-        Self {
-            depth: browser.depth(),
-            index: browser.index(),
-            queued: matches!(browser.listing(), Listing::Queued),
-            rows_version,
-        }
-    }
-}
-
-// Compare the borrowed visible range before copying it. Animated frames
-// usually have exactly the same demand as the preceding frame.
-#[derive(Default)]
-struct Demand<K> {
-    key: Option<K>,
-    rows: Vec<usize>,
-}
-
-impl<K: PartialEq> Demand<K> {
-    fn changed(&mut self, key: K, rows: &[usize]) -> bool {
-        if self.key.as_ref() == Some(&key) && self.rows == rows {
-            return false;
-        }
-        self.key = Some(key);
-        rows.clone_into(&mut self.rows);
-        true
-    }
+fn action_target(browser: &Browser) -> Option<&Path> {
+    browser.selected_game().map(|game| game.path.as_path())
 }
 
 type HostWake = std::sync::Arc<dyn Fn() + Send + Sync>;
@@ -230,9 +199,9 @@ pub struct Menu {
     wake: Option<HostWake>,
     pub(super) metadata_scope: MetadataScope,
     pub(super) visible_rows: Vec<usize>,
+    signals: signals::Signals,
     rows_version: u64,
-    row_demand: Demand<Selection>,
-    metadata_demand: Demand<(MetadataScope, Option<Selection>)>,
+    obscured: bool,
     #[cfg(test)]
     pub(super) last_metadata: Option<(MetadataScope, bool, Vec<usize>)>,
     pub(super) cadence: crate::cadence::Cadence,
@@ -254,7 +223,7 @@ pub struct Menu {
     games: [ListState; SYSTEMS.len()],
     system: Option<usize>,
     favorites: HashSet<(usize, usize)>,
-    actions: Option<ListState>,
+    actions: Option<Actions>,
     resolver: Option<crate::emulators::Resolver>,
     emulator: Option<emulator::Panel>,
     organizer: Option<organize::Organizer>,
@@ -412,13 +381,13 @@ impl Menu {
     pub fn set_theme(&mut self, path: &Path, settings: ThemeSettings) -> crate::AppResult<()> {
         let mut theme =
             theme::Runtime::new(&path.canonicalize()?, settings, self.storage.as_ref())?;
-        theme.suspended = self.suspended;
+        theme.suspended = self.suspended || self.obscured;
         if let Some(wake) = &self.wake {
             theme.set_waker(wake.clone());
         }
         self.theme = Some(theme);
-        self.hide_artwork();
         self.picker = None;
+        self.publish_focus();
         Ok(())
     }
 
@@ -510,51 +479,28 @@ impl Menu {
             .is_some_and(|b| b.game_selected() && b.details().is_none())
     }
 
-    pub(super) fn request_metadata(&mut self, visible: bool) {
-        if self.metadata_scope == MetadataScope::Local {
-            return;
-        }
-        let visible = visible && !self.suspended && self.overlay() == Overlay::None;
-        let Some(browser) = &mut self.browser else {
-            return;
-        };
-        let selection = visible.then(|| Selection::new(browser, self.rows_version));
-        let rows = if visible && self.metadata_scope == MetadataScope::Library {
-            self.visible_rows.as_slice()
-        } else {
-            &[]
-        };
-        if !self
-            .metadata_demand
-            .changed((self.metadata_scope, selection), rows)
+    pub(super) fn present(&mut self, visible: bool) {
+        self.obscured = !visible;
+        self.publish_focus();
+        self.publish_viewport();
+    }
+
+    fn validate_actions(&mut self) {
+        if let Some(actions) = &self.actions
+            && actions.target.as_deref() != self.browser.as_ref().and_then(action_target)
         {
-            return;
-        }
-        // Replace the external boundary in unit tests: even a background pass
-        // on a disposable library must never send its filenames to a provider.
-        #[cfg(test)]
-        {
-            self.last_metadata = Some((self.metadata_scope, visible, rows.to_vec()));
-        }
-        #[cfg(not(test))]
-        match self.metadata_scope {
-            MetadataScope::Nearby => browser.request_nearby_metadata(visible),
-            MetadataScope::Library => browser.request_library_metadata(visible, rows),
-            MetadataScope::Local => unreachable!(),
+            self.actions = None;
+            self.emulator = None;
+            self.organizer = None;
         }
     }
 
     fn artwork_visible(&self) -> bool {
         !self.suspended
+            && !self.obscured
             && self.theme.is_none()
             && matches!(self.overlay(), Overlay::None | Overlay::Actions)
             && !self.starting()
-    }
-
-    fn hide_artwork(&mut self) {
-        if let Some(browser) = &mut self.browser {
-            browser.artwork(false);
-        }
     }
 
     pub(super) fn set_active(&mut self, active: bool) -> bool {
@@ -562,19 +508,11 @@ impl Menu {
             return false;
         }
         self.suspended = !active;
-        if !active {
-            if let Some(browser) = &self.browser {
-                browser.flush_navigation();
-            }
-            self.request_metadata(false);
-            self.hide_artwork();
+        if !active && let Some(browser) = &self.browser {
+            browser.flush_navigation();
         }
-        if let Some(theme) = &mut self.theme {
-            theme.suspended = self.suspended;
-            if !active {
-                theme.stop();
-            }
-        }
+        self.publish_focus();
+        self.publish_viewport();
         true
     }
 
@@ -612,27 +550,36 @@ impl Menu {
     // a tap. Structural browser changes can reuse indices for different rows.
     pub(super) fn poll_updates(&mut self) -> (bool, bool) {
         let now = std::time::Instant::now();
-        let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
         let battery = self.browser.is_some() && self.power.update(now);
         let update = self.browser.as_mut().and_then(Browser::poll);
         let repaint = match update {
             Some(Update::Listing | Update::Rows) => {
                 self.rows_version = self.rows_version.wrapping_add(1);
+                if update == Some(Update::Listing) {
+                    self.validate_actions();
+                }
                 true
             }
             Some(Update::Metadata) => {
                 let browser = self.browser.as_ref().unwrap();
                 let paths = browser.metadata_changes();
-                // Evict even offscreen misses, without repainting a hidden row.
                 if let Some(theme) = &mut self.theme {
                     theme.metadata_changed(paths);
                 }
-                !self.suspended && metadata_visible(browser, &self.visible_rows, paths)
+                if !self.suspended && metadata_visible(browser, &self.visible_rows, paths) {
+                    self.rows_version = self.rows_version.wrapping_add(1);
+                    true
+                } else {
+                    false
+                }
             }
             Some(Update::Artwork) => self.artwork_visible(),
             Some(Update::Notice) => true,
             None => false,
         };
+        // An artwork notification can invalidate the visible theme variant,
+        // even if its own row is offscreen. Drain that change in this turn.
+        let animation = self.theme.as_mut().is_some_and(theme::Runtime::update);
         (
             animation || battery || repaint,
             update == Some(Update::Listing),
@@ -751,7 +698,7 @@ impl Menu {
             return organizer.navigate(movement, repeat);
         }
         if let Some(actions) = &mut self.actions {
-            return movement.apply(actions, repeat);
+            return movement.apply(&mut actions.cursor, repeat);
         }
         if self.picker.is_some() {
             return self.navigate_settings(movement, repeat);
@@ -807,25 +754,20 @@ impl Menu {
     /// Resolve `Confirm` and `Fresh` to the focused row action in the host before calling this.
     pub fn apply(&mut self, message: Message) -> Option<retroflux_library::Game> {
         let launch = self.dispatch(message);
-        if launch.is_some() || self.overlay() != Overlay::None {
-            self.request_metadata(false);
+        self.visible_rows.clear();
+        if launch.is_some() {
+            self.obscured = true;
         }
-        if launch.is_some() || !self.artwork_visible() {
-            self.hide_artwork();
-        }
-        if let Some(theme) = &mut self.theme {
-            if launch.is_some() {
-                theme.stop();
-            } else {
-                if self.picker.is_some() {
-                    theme.hide();
-                }
-                theme.sound(match message {
-                    Message::Favorite(..) | Message::ToggleFavorite => "favorite",
-                    Message::Back => "back",
-                    _ => "select",
-                });
-            }
+        self.publish_focus();
+        self.publish_viewport();
+        if launch.is_none()
+            && let Some(theme) = &mut self.theme
+        {
+            theme.sound(match message {
+                Message::Favorite(..) | Message::ToggleFavorite => "favorite",
+                Message::Back => "back",
+                _ => "select",
+            });
         }
         launch
     }
@@ -919,7 +861,9 @@ impl Menu {
                     let browser = self.browser.as_ref()?;
                     let rows =
                         browser_view::action_rows(browser, self.play, self.resolver.is_some());
-                    actions.select(rows.iter().position(|row| row.2 == message)?);
+                    actions
+                        .cursor
+                        .select(rows.iter().position(|row| row.2 == message)?);
                     if message == Message::Emulator {
                         self.emulator =
                             Some(emulator::Panel::open(browser, self.resolver.as_ref()?)?);
@@ -939,7 +883,7 @@ impl Menu {
                     if self.browser.as_ref().is_some_and(Browser::linked_selected) {
                         self.actions = None;
                     } else {
-                        actions.select(0);
+                        actions.cursor.select(0);
                     }
                 }
                 Message::ToggleFavorite
@@ -1035,7 +979,17 @@ impl Menu {
             | Message::Arrange(_) => (),
             Message::Actions => {
                 if self.game_selected() || self.stock_demo_game() {
-                    self.actions = Some(ListState::default());
+                    if let Some(browser) = &mut self.browser {
+                        browser.cancel_group_jump();
+                    }
+                    self.actions = Some(Actions {
+                        cursor: ListState::default(),
+                        target: self
+                            .browser
+                            .as_ref()
+                            .and_then(action_target)
+                            .map(Path::to_owned),
+                    });
                 }
             }
             Message::Demo(index) if self.stock_demo_game() => self.open_demo(index),
@@ -1129,16 +1083,21 @@ impl Menu {
 
     /// Lay out a browser frame, including the optional absolute theme layer.
     pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
+        self.layout_for(ui, viewport, true)
+    }
+
+    // A launch transition can borrow a library frame without making the
+    // library active again.
+    pub(super) fn layout_for(
+        &mut self,
+        ui: &mut Ui,
+        viewport: Viewport,
+        visible: bool,
+    ) -> Frame<Message> {
+        self.obscured = !visible;
+        self.publish_focus();
         let frame = self.layout_frame(ui, viewport);
-        if let Some(browser) = &mut self.browser
-            && matches!(browser.listing(), Listing::Window(_))
-            && self.row_demand.changed(
-                Selection::new(browser, self.rows_version),
-                &self.visible_rows,
-            )
-        {
-            browser.request_rows(&self.visible_rows);
-        }
+        self.publish_viewport();
         frame
     }
 
@@ -1155,8 +1114,7 @@ impl Menu {
             // A rejected primary may have reported rows before falling back.
             self.visible_rows.clear();
         }
-        let visible = self.artwork_visible();
-        let image = self.browser.as_mut().and_then(|b| b.artwork(visible));
+        let image = self.browser.as_ref().and_then(Browser::selected_artwork);
         self.stock_layout(ui, viewport, true, image)
     }
 
@@ -1241,7 +1199,7 @@ impl Menu {
                 let (title, system) = browser_view::action_title(browser);
                 panels::actions(
                     &mut screen,
-                    actions,
+                    &mut actions.cursor,
                     title,
                     system,
                     &browser_view::action_rows(browser, self.play, self.resolver.is_some()),

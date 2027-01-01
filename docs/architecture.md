@@ -128,9 +128,13 @@ polls and decides how to present the result.
 Each browser session starts one lazy [Tokio coordinator](../crates/retroflux-browser/src/tasks.rs).
 The coordinator schedules catalog open, list requests, ordered edits,
 publication and history. It owns no window. Filesystem and SQLite operations
-use at most four blocking threads; each list has one active request and
-one replaceable successor. The session keeps its lock until the last user
-releases it. A timeout is a failed handoff, not cancellation of a write.
+use at most four blocking threads. Each list has one active request and
+one replaceable successor. Managed library-wide queries can reconcile the
+whole catalog, so they retire separately from folder discovery. After Back,
+a slow scan needn't block opening an unrelated folder. Each lane waits for
+its own previous worker to release its view; a shared catalog lock can still
+delay both. The session keeps its lock until the last user releases it.
+A timeout is a failed handoff, not cancellation of a write.
 Metadata acquisition, media decoders and sound retain their bounded workers.
 Emulation, audio callbacks, input sampling and presentation don't run on Tokio.
 
@@ -143,14 +147,19 @@ turn. Input repeat, animations and playback still use presentation deadlines.
 A poll-only embedder can continue using the same browser without installing a
 callback or running its own executor.
 
-Clean and themed menus derive demand from visibility, selection, viewport
-and row version. Unchanged frames don't reissue requests. Fills and media
-repaint without replacing hit targets; an order change invalidates them.
-Settings and suspension withdraw hidden work. The menu remains the sole
-writer of presentation state. Tokio's latest-value channel suits a pending
-checkpoint; comparing borrowed state on the owner thread suits layout.
-Neither needs a second scheduler or reentrant subscriptions, so the frontend
-doesn't add rxRust for these effects.
+Clean and themed menus share a [per-library rxRust graph](../crates/retroflux-frontend/src/menu/signals.rs).
+Before paint, focus and visibility drive cover selection and theme playback.
+After layout, the actual visible rows drive window fills and authorized
+metadata work. Each subscription compares its own key: an animation frame
+doesn't restart work, but a new row at the same offset does. Launch, setup
+and suspension withdraw hidden demand even when no frame is drawn.
+
+Only the menu owner publishes. The [rxRust subjects](https://github.com/rxRust/rxRust/blob/0079e2ce711a90b4f3f8fe9389fd268c574d3afe/src/subject/subject_core.rs)
+lend the menu synchronously to subscribers; no observer retains it or
+publishes recursively. Replacing the menu drops the graph. Workers return
+completions through the host wake path, not through a second event loop.
+Window fills and media repaint without replacing hit targets. Order changes
+invalidate them, and Actions closes if its physical target no longer matches.
 
 ### Presentation
 

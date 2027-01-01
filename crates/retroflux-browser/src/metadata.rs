@@ -21,6 +21,7 @@ pub(super) struct Downloads {
     paths: Vec<PathBuf>,
     visible: usize,
     changes: Vec<PathBuf>,
+    refilter: bool,
 }
 
 impl Downloads {
@@ -29,9 +30,10 @@ impl Downloads {
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.service
-            .as_ref()
-            .is_some_and(|service| service.pending() || (self.active && service.error().is_some()))
+        self.refilter
+            || self.service.as_ref().is_some_and(|service| {
+                service.pending() || (self.active && service.error().is_some())
+            })
     }
 
     fn start(
@@ -261,6 +263,11 @@ impl Browser {
 
     pub(super) fn poll_metadata(&mut self) -> Option<Update> {
         self.metadata.changes.clear();
+        // Deliver cache invalidations as Metadata first. Only a Listing
+        // update may move focus or replace the game underneath an overlay.
+        if std::mem::take(&mut self.metadata.refilter) && self.refilter_search() {
+            return Some(Update::Listing);
+        }
         // Install a delayed listing before merging notifications that could
         // have committed after the read took its snapshot.
         if matches!(self.page.listing, Listing::Reading) {
@@ -337,9 +344,11 @@ impl Browser {
             return;
         }
         let merge = |game: &mut Game| {
-            if let Some(saved) = by_path.get(&game.path) {
-                game.merge_descriptions(saved);
-            }
+            let Some(saved) = by_path.get(&game.path) else {
+                return false;
+            };
+            game.merge_descriptions(saved);
+            true
         };
         let link = |location: &mut Location| {
             if let Location::Folder(folder) = location
@@ -353,6 +362,8 @@ impl Browser {
         }
         for page in self.parents.iter_mut().chain([&mut self.page]) {
             link(&mut page.location);
+            let resident_search = matches!(page.listing, Listing::Ready(_))
+                && matches!(page.arrange, Arrange::Search(_));
             let entries: &mut dyn Iterator<Item = &mut Entry> = match &mut page.listing {
                 Listing::Ready(entries) => &mut entries.iter_mut(),
                 Listing::Window(window) => &mut window.rows.values_mut(),
@@ -360,7 +371,11 @@ impl Browser {
             };
             for entry in entries {
                 match entry {
-                    Entry::Game(game) => merge(game),
+                    Entry::Game(game) => {
+                        if merge(game) && resident_search && page.arrange.excludes(game) {
+                            self.metadata.refilter = true;
+                        }
+                    }
                     Entry::Folder(location) => link(location),
                 }
             }

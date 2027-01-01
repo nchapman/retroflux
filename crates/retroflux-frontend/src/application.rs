@@ -198,7 +198,7 @@ impl<B: Backend> Application<B> {
     pub fn start(&mut self, result: Result<B, String>) {
         match result {
             Ok(game) => {
-                self.menu.request_metadata(false);
+                self.menu.present(false);
                 self.game = Some(game);
                 self.wait_release = true;
                 self.held = None;
@@ -351,12 +351,8 @@ impl<B: Backend> Application<B> {
         self.menu.metadata_scope = MetadataScope::Library;
     }
 
-    fn request_metadata(&mut self) {
-        self.menu.request_metadata(
-            !self.setup_visible()
-                && !self.playing()
-                && matches!(self.session, LibrarySession::Idle),
-        );
+    fn library_visible(&self) -> bool {
+        !self.setup_visible() && !self.playing() && matches!(self.session, LibrarySession::Idle)
     }
 
     pub fn update(&mut self) -> bool {
@@ -370,7 +366,7 @@ impl<B: Backend> Application<B> {
             // Keep the visible hit targets live until the host draws again.
             self.repaint = true;
         }
-        self.request_metadata();
+        self.menu.present(self.library_visible());
         changed
     }
 
@@ -421,6 +417,7 @@ impl<B: Backend> Application<B> {
     fn layout(&mut self) {
         if self.repaint || self.frame.is_none() {
             self.repaint = false;
+            let visible = self.library_visible();
             let zoom = self.ui_scale.zoom(self.size, self.menu.layout_percent());
             self.frame =
                 Viewport::new(self.size.0, self.size.1, 480.0, zoom).map(
@@ -430,10 +427,9 @@ impl<B: Backend> Application<B> {
                             let header = ui::status(self.menu.power.battery, &clock);
                             setup.layout(&mut self.ui, viewport, self.menu.accent(), header)
                         }
-                        _ => self.menu.layout(&mut self.ui, viewport),
+                        _ => self.menu.layout_for(&mut self.ui, viewport, visible),
                     },
                 );
-            self.request_metadata();
         }
     }
 
@@ -492,7 +488,7 @@ impl<B: Backend> Application<B> {
                     let zoom = self.ui_scale.zoom(size, self.menu.layout_percent());
                     let viewport = Viewport::new(size.0, size.1, 480., zoom)
                         .expect("nonempty portal viewport");
-                    self.menu.layout(&mut self.ui, viewport)
+                    self.menu.layout_for(&mut self.ui, viewport, false)
                 });
                 (&mut self.ui, &*frame)
             })?;
@@ -561,7 +557,7 @@ impl<B: Backend> Application<B> {
     fn set_up(&mut self, step: impl FnOnce(&mut Setup) -> Outcome) -> Option<Request> {
         let outcome = step(self.setup.as_mut()?);
         if self.setup_visible() {
-            self.menu.request_metadata(false);
+            self.menu.present(false);
         }
         self.invalidate();
         match outcome {
@@ -666,7 +662,7 @@ impl<B: Backend> Application<B> {
             && let Some(setup) = &mut self.setup
         {
             setup.show();
-            self.menu.request_metadata(false);
+            self.menu.present(false);
         }
         let game = game?;
         self.system = Some(game.system.name.clone());

@@ -34,6 +34,10 @@ impl From<&Arrange> for retroflux_library::GameOrder {
     }
 }
 
+fn title_matches(game: &Game, query: &str) -> bool {
+    game.name.to_uppercase().contains(query)
+}
+
 impl Arrange {
     pub fn label(&self) -> &str {
         match self {
@@ -63,19 +67,23 @@ impl Arrange {
     fn apply(&self, entries: &mut Vec<Entry>) {
         match self {
             Self::Default => (),
-            Self::Completed => {
-                entries.retain(|e| matches!(e, Entry::Game(g) if g.metadata.flag("completed")))
-            }
-            Self::Unplayed => {
-                entries.retain(|e| matches!(e, Entry::Game(g) if g.play_count() == 0))
+            Self::Completed | Self::Unplayed => {
+                entries.retain(|e| matches!(e, Entry::Game(g) if !self.excludes(g)))
             }
             Self::Search(term) => {
                 let query = term.to_uppercase();
-                entries.retain(
-                    |e| matches!(e, Entry::Game(g) if g.name.to_uppercase().contains(&query)),
-                );
+                entries.retain(|e| matches!(e, Entry::Game(g) if title_matches(g, &query)));
             }
             _ => self.sort(entries),
+        }
+    }
+
+    pub(super) fn excludes(&self, game: &Game) -> bool {
+        match self {
+            Self::Completed => !game.metadata.flag("completed"),
+            Self::Unplayed => game.play_count() > 0,
+            Self::Search(term) => !title_matches(game, &term.to_uppercase()),
+            _ => false,
         }
     }
 
@@ -136,6 +144,33 @@ impl Browser {
         self.remember_cursor();
         self.page = Page::new(self.page.location.clone());
         self.page.arrange = mode;
+    }
+
+    // A resident search has no worker order to refresh. Keep the selected
+    // game when earlier matches leave, otherwise prefer the following row.
+    pub(super) fn refilter_search(&mut self) -> bool {
+        let (Arrange::Search(term), Listing::Ready(entries)) =
+            (&self.page.arrange, &mut self.page.listing)
+        else {
+            return false;
+        };
+        let query = term.to_uppercase();
+        let before = entries.len();
+        let mut row = 0;
+        entries.retain(|entry| {
+            if matches!(entry, Entry::Game(game) if title_matches(game, &query)) {
+                row += 1;
+                return true;
+            }
+            self.page.index -= usize::from(row < self.page.index);
+            false
+        });
+        if entries.len() == before {
+            return false;
+        }
+        self.page.index = self.page.index.min(entries.len().saturating_sub(1));
+        self.remember();
+        true
     }
 
     pub(super) fn remember_cursor(&mut self) {

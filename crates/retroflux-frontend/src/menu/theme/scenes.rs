@@ -121,6 +121,8 @@ pub(super) struct Scenes {
     revision: u64,
     probe_media: bool,
     stale_probe: bool,
+    active_fallback: bool,
+    repaint: bool,
     requests: mpsc::SyncSender<Batch>,
     replies: mpsc::Receiver<Replies>,
     pub pending: bool,
@@ -213,6 +215,8 @@ impl Scenes {
             revision: 0,
             probe_media,
             stale_probe: false,
+            active_fallback: false,
+            repaint: false,
             requests,
             replies,
             pending: false,
@@ -224,6 +228,8 @@ impl Scenes {
     // a negative library survey, which may still be in flight.
     pub fn retry_media(&mut self) {
         if self.probe_media {
+            // An offscreen download can change the variant for the entire page.
+            self.repaint |= std::mem::take(&mut self.active_fallback);
             self.cache.retain(|(key, scene)| {
                 key.systems || scene.as_ref().is_some_and(|s| !s.media_fallback)
             });
@@ -232,8 +238,9 @@ impl Scenes {
     }
 
     pub fn update(&mut self) -> bool {
+        let repaint = std::mem::take(&mut self.repaint);
         if !self.pending {
-            return false;
+            return repaint;
         }
         match self.replies.try_recv() {
             Ok((aspect, revision, scenes)) => {
@@ -259,7 +266,7 @@ impl Scenes {
                     self.cache.truncate(CAPACITY);
                 }
             }
-            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Empty) => return repaint,
             Err(mpsc::TryRecvError::Disconnected) => self.failed = true,
         }
         self.pending = false;
@@ -304,6 +311,7 @@ impl Scenes {
     }
 
     pub fn submit(&mut self, page: &Page<'_>, active: &Key, scene: Option<&Scene>) {
+        self.active_fallback = !page.systems() && scene.is_some_and(|s| s.media_fallback);
         if self.failed || self.pending {
             return;
         }

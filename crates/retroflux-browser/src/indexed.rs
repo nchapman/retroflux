@@ -1,4 +1,4 @@
-//! One worker per browser and one active order. The UI holds visible rows and
+//! One active order across two serial lanes. The UI holds visible rows and
 //! a small navigation halo, never a full large directory or virtual collection.
 use super::*;
 use retroflux_library::AllGamesView;
@@ -81,7 +81,10 @@ impl ManagedIndex {
 }
 
 pub(super) struct Indexed {
-    worker: Worker<Target, Batch>,
+    worker: Option<Worker<Target, Batch>>,
+    // Only an in-flight read or close can outlive its page. Keep its release
+    // fence so repeated Back/Open cannot accumulate abandoned workers.
+    closing: [Option<Receiver<thread::Result<()>>>; 2],
     pub(super) managed: Option<ManagedIndex>,
     retries: usize,
     pending: Option<Target>,
@@ -98,7 +101,8 @@ fn halo(index: usize, total: usize, radius: usize) -> std::ops::Range<usize> {
 impl Indexed {
     fn new(worker: Worker<Target, Batch>, managed: Option<ManagedIndex>) -> Self {
         Self {
-            worker,
+            worker: Some(worker),
+            closing: [None, None],
             managed,
             retries: 0,
             pending: None,
@@ -113,8 +117,44 @@ impl Indexed {
         }
     }
 
-    pub(super) fn shutdown(self, deadline: std::time::Instant) -> io::Result<()> {
-        self.worker.stop_until(deadline)
+    fn lane(&self, location: &Location) -> usize {
+        // Only managed global queries can reconcile the entire library.
+        usize::from(
+            self.managed.is_some()
+                && matches!(
+                    location,
+                    Location::AllGames | Location::Favorites | Location::Recent
+                ),
+        )
+    }
+
+    fn retire(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            let lane = self.lane(&self.last.location);
+            debug_assert!(self.closing[lane].is_none());
+            self.closing[lane] = Some(worker.detach());
+            self.pending = None;
+        }
+    }
+
+    pub(super) fn shutdown(mut self, deadline: std::time::Instant) -> io::Result<()> {
+        self.retire();
+        for done in self.closing.into_iter().flatten() {
+            session::wait(&done, deadline, "index shutdown")?
+                .map_err(|_| io::Error::other("index worker panicked"))?;
+        }
+        Ok(())
+    }
+
+    // Drop only the jump. An Open may be restoring a stale order, even
+    // when originally triggered by the jump itself.
+    fn cancel_group(&mut self) -> bool {
+        self.pending_group = None;
+        if matches!(self.pending, Some(Target::Group { .. })) {
+            self.pending = None;
+            return true;
+        }
+        false
     }
 
     fn submit(&mut self, target: Target) {
@@ -124,7 +164,7 @@ impl Indexed {
 
     fn send(&mut self, target: Target) {
         let reopen = matches!(target, Target::Open(_));
-        self.worker.submit(target.clone(), reopen);
+        self.worker.as_mut().unwrap().submit(target.clone(), reopen);
         self.pending = Some(target);
     }
 }
@@ -159,8 +199,26 @@ impl Browser {
     }
 
     pub(super) fn start_indexed(&mut self) -> bool {
-        if self.indexed.is_none() {
+        let Some(state) = &mut self.indexed else {
             return false;
+        };
+        let lane = state.lane(&self.page.location);
+        if lane != state.lane(&state.last.location) {
+            state.retire();
+        }
+        if state.worker.is_none() {
+            // Leave the latest page queued, including its history step, until
+            // this lane is free. The other lane never waits for that release.
+            if state.closing[lane]
+                .as_ref()
+                .is_some_and(|done| matches!(done.try_recv(), Err(TryRecvError::Empty)))
+            {
+                return true;
+            }
+            state.closing[lane] = None;
+            let managed = state.managed.clone();
+            let worker = view::spawn(self, managed).expect("indexed runtime already started");
+            self.indexed.as_mut().unwrap().worker = Some(worker);
         }
         let anchor = if let Some(key) = self.page.location.cursor_key() {
             self.history
@@ -208,7 +266,7 @@ impl Browser {
             state.last.anchor = match entry {
                 Entry::Game(game)
                     if (self.page.location == Location::Favorites && !game.is_favorite())
-                        || (self.page.arrange == Arrange::Unplayed && game.play_count() > 0) =>
+                        || self.page.arrange.excludes(game) =>
                 {
                     Anchor::Removed(state.last_index)
                 }
@@ -227,11 +285,9 @@ impl Browser {
         self.anchor();
         // A direct move supersedes a group jump. A fill never moves focus.
         let state = self.indexed.as_mut().unwrap();
-        state.pending_group = None;
-        match state.pending {
-            Some(Target::Group { .. }) => state.pending = None,
-            Some(Target::Open(_)) => state.submit(Target::Open(state.last.clone())),
-            _ => (),
+        state.cancel_group();
+        if matches!(state.pending, Some(Target::Open(_))) {
+            state.submit(Target::Open(state.last.clone()));
         }
         self.request_rows(&[]);
     }
@@ -251,15 +307,18 @@ impl Browser {
             return;
         }
         match &state.pending {
+            None | Some(Target::Group { .. }) => (),
             Some(Target::Fill(indices))
                 if missing(&self.page.index)
                     && indices.binary_search(&self.page.index).is_err() => {}
             Some(_) => return,
-            None => (),
         }
-        state.visible.clear();
-        state.visible.extend_from_slice(visible);
+        visible.clone_into(&mut state.visible);
         state.visible.sort_unstable();
+        // Layout may not repeat its demand if the jump is cancelled.
+        if matches!(state.pending, Some(Target::Group { .. })) {
+            return;
+        }
         let mut indices: Vec<_> = halo(self.page.index, window.total, HALO)
             .chain(visible.iter().copied())
             .filter(missing)
@@ -277,6 +336,18 @@ impl Browser {
                 && self.select(view::title_group(entries, self.page.index, forward));
         }
         self.window_group(forward)
+    }
+
+    /// Keep the current selection when opening an action overlay. Cancel
+    /// even a jump waiting on a refresh, without cancelling the refresh.
+    pub fn cancel_group_jump(&mut self) {
+        if let Some(state) = &mut self.indexed
+            && state.cancel_group()
+        {
+            // A jump can supersede a fill, including one for the selection.
+            let visible = std::mem::take(&mut state.visible);
+            self.request_rows(&visible);
+        }
     }
 
     /// Request an asynchronous title jump on a windowed page.
@@ -307,10 +378,14 @@ impl Browser {
 
     pub(super) fn poll_indexed(&mut self) -> Option<Update> {
         if !self.indexed_loading() {
-            // A completion can wake us after Back or a cancelled group jump.
-            // Drain it now: otherwise the next job can sit behind an already
-            // delivered reply without a future notification to dispatch it.
-            let _ = self.indexed.as_mut()?.worker.poll();
+            let state = self.indexed.as_mut()?;
+            match self.page.listing {
+                // Drain a cancelled jump or abandoned read before a new job
+                // can queue behind a reply whose wake we've already consumed.
+                Listing::Window(_) | Listing::Queued => state.worker.as_mut()?.discard(),
+                // Back to a cached parent needs neither the view nor its reply.
+                _ => state.retire(),
+            }
             return None;
         }
         // Only membership-changing edits must settle before interpreting a
@@ -324,7 +399,7 @@ impl Browser {
             return None;
         }
         let state = self.indexed.as_mut().unwrap();
-        let reply = state.worker.poll()?;
+        let reply = state.worker.as_mut()?.poll()?;
         let target = state.pending.take()?;
         let batch = match reply {
             Ok(batch) => batch,
@@ -362,10 +437,13 @@ impl Browser {
                 if let Anchor::Removed(_) = open.anchor {
                     self.details = None;
                 }
+                // Back out after unfavoriting the last game, not when a
+                // title change simply leaves the filter with no matches.
                 if !initial
                     && self.page.location == Location::Favorites
-                    && self.page.listing.count() != Some(0)
                     && batch.listing.count() == Some(0)
+                    && let Some(Entry::Game(game)) = self.page.listing.get(state.last_index)
+                    && !game.is_favorite()
                 {
                     self.details = None;
                     let warning = self.notice;
@@ -386,6 +464,14 @@ impl Browser {
                     _ => index.saturating_add_signed(movement),
                 }
                 .min(end);
+                // A shrinking snapshot can move the whole order onto the UI.
+                // Continue from the rebased focus here, not on the empty worker.
+                if let Listing::Ready(entries) = &batch.listing
+                    && !entries.is_empty()
+                    && let Some(forward) = state.pending_group
+                {
+                    focus = view::title_group(entries, focus, forward);
+                }
             }
             self.restoring = false;
             self.page.index = focus;
