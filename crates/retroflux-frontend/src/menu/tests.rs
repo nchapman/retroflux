@@ -162,7 +162,7 @@ fn ui_size_is_scoped_to_the_storage_directory_for_the_same_library() {
 }
 
 #[test]
-fn clean_opens_a_system_list_and_returns_to_the_selected_system() {
+fn clean_opens_a_system_grid_and_returns_to_the_selected_system() {
     let temp = tempfile::tempdir().unwrap();
     for system in ["gb", "gba"] {
         let root = temp.path().join("roms").join(system);
@@ -175,6 +175,11 @@ fn clean_opens_a_system_list_and_returns_to_the_selected_system() {
     assert!(!menu.playable());
     assert!(!menu.can_go_back());
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Browse(0)));
+    settle(&mut menu);
+    let browser = menu.browser.as_ref().unwrap();
+    assert_eq!(browser.root_game_count(0), Some(1));
+    assert_eq!(browser.root_game_count(1), Some(1));
+    assert_eq!(browser.root_game_count(2), Some(2));
     assert!(menu.navigate(Movement::List(Navigation::Down), false));
     let open = focused(&mut ui, &mut menu).unwrap();
     assert_eq!(open, Message::Browse(1));

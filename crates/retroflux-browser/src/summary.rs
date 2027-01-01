@@ -1,7 +1,10 @@
-//! Deferred theme bindings. A request owns only a catalog handle and a
-//! location, never a copy of the visible rows or a second persistent index.
+//! Deferred theme bindings and stock root counts. A survey owns a catalog
+//! handle and location, never a copy of the visible rows or a second index.
 use super::*;
 use retroflux_library::Entry as Physical;
+
+mod root_counts;
+pub(super) use root_counts::RootCounts;
 
 // A queued survey owns no lease. Revoke queued requests without holding a
 // lock across a walk; the last active request signals release by disconnect.
@@ -21,6 +24,14 @@ impl SurveySource {
             _alive: alive,
         });
         (Self(Arc::new(std::sync::Mutex::new(Some(lease)))), drained)
+    }
+
+    fn acquire(&self) -> io::Result<Arc<Lease>> {
+        self.0
+            .lock()
+            .map_err(|_| io::ErrorKind::Other)?
+            .clone()
+            .ok_or(io::ErrorKind::NotConnected.into())
     }
 
     pub(super) fn revoke(&self) {
@@ -67,7 +78,11 @@ impl Browser {
             Location::Folder(_) => self.system()?,
             location => location,
         };
-        Some(Survey {
+        Some(self.survey_for(location))
+    }
+
+    fn survey_for(&self, location: &Location) -> Survey {
+        Survey {
             source: self.survey_source(),
             extensions: self.extensions.clone(),
             location: location.clone(),
@@ -75,7 +90,7 @@ impl Browser {
                 .indexed
                 .as_ref()
                 .and_then(|index| index.managed.clone()),
-        })
+        }
     }
 }
 
@@ -84,13 +99,7 @@ impl Survey {
     /// ViewController::getGamelistView (0b2897d), including folder artwork.
     /// Media-only walks can stop once all requested types have been found.
     pub fn run(self, kinds: &[String], counts: bool) -> io::Result<Summary> {
-        let lease = self
-            .source
-            .0
-            .lock()
-            .map_err(|_| io::ErrorKind::Other)?
-            .clone()
-            .ok_or(io::ErrorKind::NotConnected)?;
+        let lease = self.source.acquire()?;
         let catalog = &lease.catalog;
         let extensions: Vec<_> = self.extensions.iter().map(String::as_str).collect();
         if self.location == Location::AllGames && catalog.defers_publication() {

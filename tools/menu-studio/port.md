@@ -150,7 +150,7 @@ Verify by resizing continuously through and beyond the presets, including
 narrow and ultrawide windows. Try long labels and both UI Size extremes. Check
 that focus stays visible and that help, controls and toasts don't overlap.
 
-### Systems grid (Studio only)
+### Systems grid
 
 Open `/?preview=library`. Use the D-pad or arrow keys to move between
 systems and L/R or Q/E to change pages. Select a tile to open its game list.
@@ -166,7 +166,12 @@ The shell inherits the theme tint through SVG fill; buttons use a lighter
 tone through `currentColor`. Clean marks the selection with a translucent tint
 and an accent outline. Retro and Friendly use a solid accent and dark ink.
 Game Boy, Game Boy Advance, PICO-8 and All Games use original Studio icons.
-The native library still uses a list.
+The [native Clean grid](../../crates/retroflux-ui/src/clean/grid.rs) uses
+the same SVGs. It caches the icon and its drop shadow separately from the
+tile's white glaze, inset edges and two focus shadows. Selection changes
+the tile, never the artwork. The [frontend](../../crates/retroflux-frontend/src/menu/systems.rs)
+uses the grid dimensions from the last layout, not a fixed column count.
+Real libraries retain discovery order and fill in counts asynchronously.
 
 ### Game previews
 

@@ -303,7 +303,7 @@ fn vertical_wheel_raises_the_selected_card_above_overlapping_neighbors() {
     let frame = settle(&mut menu, &mut ui);
     let pixels = draw(&mut ui, &frame);
     // Neighbors orbit 160px left of center, so their centers move 80px up/down and 21px left.
-    for (y, index) in [(160, 9), (320, 1)] {
+    for (y, index) in [(160, crate::menu::SYSTEMS.len() - 1), (320, 1)] {
         assert_eq!(frame.hit_test(310., y as f32), Some(&Message::Open(index)));
         assert_eq!(pixels[y * 640 + 310], 0x07e0);
         assert_eq!(frame.hit_test(390., y as f32), None);

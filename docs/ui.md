@@ -12,9 +12,10 @@ Use a trusted root: it can contain executable cores. Add `--browse-only`
 to disable playback. Browsing can still
 [download missing game information and artwork](library.md#automatic-game-information).
 
-**Clean** is the stock library, pause menu and settings UI. The library lists
-systems by name alongside collections and shortcuts. Choose a system to see
-its games. Press **Back** to return to the same row. Press **S**
+**Clean** is the stock library, pause menu and settings UI. Move around the
+[systems grid](library.md#all-games-and-browsing) with the D-pad or arrow
+keys. Use **Q / E** or **L / R** to change pages. Choose a tile to see
+its games. Press **Back** to return to the same tile. Press **S**
 (controller **Start**) to open **App Settings**. Choose an **Accent Color**
 or **Game Transition**; these two choices last for this session. Mint and
 Reveal are the defaults. Reveal opens the game over the library; Iris,
@@ -40,7 +41,7 @@ carousel, left and right move between entries rather than paging.
 | --- | --- | --- |
 | Move | Up / Down | D-pad up / down |
 | Page through a list | Left / Right or Page Up / Page Down | D-pad left / right or L2 / R2 |
-| Jump by initial | Q / E | L / R |
+| Change systems page or jump by initial in a game list | Q / E | L / R |
 | Switch settings tab | Q / E | L / R |
 | Adjust setting | Left / Right | D-pad left / right |
 | First / last | Home / End | — |

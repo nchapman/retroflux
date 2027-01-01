@@ -176,15 +176,16 @@ fn carousel_grid_and_stock_picker_share_focus_and_navigation() {
     assert_eq!(frame.hit_test(480., 240.), Some(&Message::Open(1)));
     assert!(menu.navigate(Movement::Left, false));
     let open = *settle(&mut menu, &mut ui).confirm().unwrap();
-    assert_eq!(open, Message::Open(9));
+    let last = crate::menu::SYSTEMS.len() - 1;
+    assert_eq!(open, Message::Open(last));
     menu.apply(open);
     let grid = settle(&mut menu, &mut ui);
-    assert_eq!(grid.hit_test(161., 125.), Some(&Message::Favorite(9, 5)));
+    assert_eq!(grid.hit_test(161., 125.), Some(&Message::Favorite(last, 5)));
     assert!(menu.navigate(Movement::List(Navigation::Down), false));
     assert!(menu.navigate(Movement::Right, false));
     assert_eq!(
         settle(&mut menu, &mut ui).confirm(),
-        Some(&Message::Favorite(9, 5))
+        Some(&Message::Favorite(last, 5))
     );
     menu.apply(Message::Sizes);
     assert_eq!(
@@ -194,7 +195,7 @@ fn carousel_grid_and_stock_picker_share_focus_and_navigation() {
     menu.apply(Message::Back);
     assert_eq!(
         settle(&mut menu, &mut ui).confirm(),
-        Some(&Message::Favorite(9, 5))
+        Some(&Message::Favorite(last, 5))
     );
     menu.apply(Message::Back);
     assert_eq!(settle(&mut menu, &mut ui).confirm(), Some(&open));
@@ -458,7 +459,7 @@ fn broken_theme_leaves_stock_browser_usable() {
     assert!(menu.navigate(Movement::List(Navigation::Down), false));
     assert_eq!(
         settle(&mut menu, &mut ui).confirm(),
-        Some(&Message::Open(1))
+        Some(&Message::Open(3))
     );
 }
 

@@ -149,10 +149,17 @@ Ignored actions, such as pressing Back at the root, leave the warning visible.
 
 ## All Games and browsing
 
-Clean lists systems by display name, along with [Recently Played](#recently-played),
+Clean shows a grid of systems, along with [Recently Played](#recently-played),
 [Favorites](#favorites) and [Collections](#collections) when available.
-Use Up/Down to choose a system, then Enter or A to open it. Back returns to
-the same system in the list. **All Games** is the last row. The launcher
+Short names like **GBA** don't change the discovery order. Move with the
+D-pad or arrow keys, change pages with L/R or Q/E and press Enter or A
+to open a system. Back returns to that tile. Resizing keeps it selected.
+
+Game counts appear as the library reads each visible tile in the background.
+A missing count doesn't mean zero. System totals include games in subfolders;
+Collections counts playlist entries, so a game in two lists counts twice.
+
+**All Games** is the last tile. The launcher
 indexes visible games (including those without XML records) by title in its
 [working catalog](library-catalog.md#browse-the-index-in-either-menu).
 It respects playlist grouping, hidden folders and `nogamecount`. The first

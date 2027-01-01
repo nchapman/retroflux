@@ -32,6 +32,98 @@ fn clean_body_matches_studio_ink_without_widening_rows() {
     assert!((201.0..=207.0).contains(&width), "width: {width}");
 }
 
+#[cfg(feature = "software")]
+fn system_page(
+    ui: &mut crate::Ui,
+    width: u32,
+    height: u32,
+    zoom: f32,
+    index: usize,
+) -> crate::Frame<usize> {
+    use SystemIcon::*;
+    let view = Viewport::new(width, height, 480., zoom).unwrap();
+    let mut screen = Screen::new(ui, view, Style::Library);
+    screen.header(Header {
+        title: "Library",
+        ..Default::default()
+    });
+    screen.footer(
+        "",
+        [Hint::new("+", "Settings", 14), Hint::new("A", "Open", 15)],
+    );
+    let icons = [
+        GameBoy,
+        GameBoyAdvance,
+        GameCube,
+        N64,
+        Nes,
+        Snes,
+        Pico8,
+        Dreamcast,
+        Genesis,
+    ];
+    screen.systems(&mut ListState::new(index), 12, [12, 13], |i| SystemTile {
+        icon: icons[i % icons.len()],
+        name: "Game Boy".into(),
+        games: Some(3),
+        action: i,
+    });
+    screen.finish()
+}
+
+#[cfg(feature = "software")]
+#[test]
+fn nine_distinct_systems_fit_the_software_image_budget_at_high_dpi() {
+    let mut ui = ui();
+    let frame = system_page(&mut ui, 2400, 2900, 1.25, 0);
+    assert_eq!(frame.targets.iter().filter(|t| t.action < 12).count(), 9);
+    crate::SoftwareRenderer::default()
+        .draw_overlay(&mut ui, &frame)
+        .unwrap();
+}
+
+#[cfg(feature = "software")]
+#[test]
+fn clean_focus_changes_the_tile_and_shadows_but_not_the_pad() {
+    let mut ui = ui();
+    let mut render = |index| {
+        let frame = system_page(&mut ui, 852, 639, 1., index);
+        crate::SoftwareRenderer::default()
+            .draw_overlay(&mut ui, &frame)
+            .unwrap()
+    };
+    let first = render(0);
+    let second = render(1);
+    let pixel = |frame: &[u8], x: usize, y: usize| -> [u8; 3] {
+        let start = 4 * (y * 852 + x);
+        frame[start..start + 3].try_into().unwrap()
+    };
+    // Mint Studio samples at 4:3, including the ring, outer glow and
+    // raised pad. Allow rounding and Gaussian approximation differences.
+    for (x, y, expected) in [
+        (60, 173, [105, 238, 209]),
+        (53, 173, [25, 32, 39]),
+        (78, 319, [23, 33, 41]),
+        (164, 211, [47, 72, 72]),
+        (164, 225, [51, 78, 77]),
+    ] {
+        let color = pixel(&first, x, y);
+        assert!(
+            color.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3),
+            "{x},{y}: {color:?}"
+        );
+    }
+    assert_ne!(pixel(&first, 60, 173), pixel(&second, 60, 173));
+    for y in 110..200 {
+        for x in 146..205 {
+            // Compare the opaque shell and controls, not its screen cutout.
+            if pixel(&first, x, y)[1] > 100 {
+                assert_eq!(pixel(&first, x, y), pixel(&second, x, y));
+            }
+        }
+    }
+}
+
 #[test]
 fn modal_replaces_the_lower_targets_and_focus() {
     let mut ui = ui();

@@ -5,6 +5,7 @@ mod emulator;
 mod organize;
 mod panels;
 mod signals;
+mod systems;
 pub(crate) use signals::{Action, Damage, Surface};
 mod theme;
 pub use retroflux_theme::Settings as ThemeSettings;
@@ -27,17 +28,18 @@ use retroflux_ui::{ListState, Navigation};
 use crate::environment::catalog::EXTENSIONS;
 use crate::environment::catalog::{Mode, Policy};
 
-const SYSTEMS: [(&str, &str); 10] = [
-    ("gb", "Game Boy"),
-    ("gba", "Game Boy Advance"),
-    ("gbc", "Game Boy Color"),
-    ("genesis", "Genesis"),
-    ("neogeo", "Neo Geo"),
+const SYSTEMS: [(&str, &str); 11] = [
+    ("gb", "Nintendo Game Boy"),
+    ("gba", "Nintendo Game Boy Advance"),
+    ("gc", "Nintendo GameCube"),
+    ("n64", "Nintendo 64"),
     ("nes", "Nintendo Entertainment System"),
-    ("psx", "PlayStation"),
-    ("snes", "Super Nintendo"),
-    ("tg16", "TurboGrafx-16"),
-    ("wonderswan", "WonderSwan"),
+    ("snes", "Super Nintendo Entertainment System"),
+    ("pico8", "PICO-8 Fantasy Console"),
+    ("dreamcast", "Sega Dreamcast"),
+    ("genesis", "Sega Genesis"),
+    ("saturn", "Sega Saturn"),
+    ("psx", "Sony PlayStation"),
 ];
 
 fn demo_name(index: usize) -> String {
@@ -88,6 +90,7 @@ pub enum Message {
     /// Inert even if the row arrives between pointer down and release.
     PendingRow,
     Browse(usize),
+    SystemPage(bool),
     Retry,
     Open(usize),
     Favorite(usize, usize),
@@ -243,6 +246,7 @@ pub struct Menu {
     pub(super) cadence: crate::cadence::Cadence,
     browser: Option<Browser>,
     browser_view: BrowserView,
+    grid: Option<retroflux_ui::clean::SystemGrid>,
     theme: Option<theme::Runtime>,
     themes: appearance::Themes,
     storage: Option<appearance::Storage>,
@@ -649,6 +653,9 @@ impl Menu {
                 picker.active_list(&self.themes, self.theme.as_ref().map(|t| &t.options));
             return swipe_list(cursor, count, forward);
         }
+        if let Some(moved) = self.move_grid(systems::page(forward), true) {
+            return moved;
+        }
         if self.theme.is_some() {
             return false;
         }
@@ -682,6 +689,9 @@ impl Menu {
         }
         if self.picker.is_some() {
             return self.navigate_settings(movement, repeat);
+        }
+        if let Some(moved) = self.move_grid(movement, repeat) {
+            return moved;
         }
         if self.sizes.is_none()
             && let Some(theme) = &mut self.theme
@@ -999,6 +1009,11 @@ impl Menu {
                         .open(browser.index(), self.play && message == Message::StartFresh),
                 });
             }
+            Message::SystemPage(forward) => {
+                if !self.move_grid(systems::page(forward), false)? {
+                    return None;
+                }
+            }
             Message::PendingRow => return None,
             Message::Browse(index) => {
                 let browser = self.browser.as_mut()?;
@@ -1109,6 +1124,7 @@ impl Menu {
 
     fn layout_frame(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
         self.visible_rows.clear();
+        self.grid = None;
         if self.overlay() != Overlay::Settings
             && let Some(mut theme) = self.theme.take()
         {
@@ -1183,7 +1199,7 @@ impl Menu {
                 appearance::picker_controls().into_iter().filter(|_| hints),
             );
         } else if let Some(browser) = &self.browser {
-            self.browser_view.draw(
+            self.grid = self.browser_view.draw(
                 &mut screen,
                 browser,
                 self.play,

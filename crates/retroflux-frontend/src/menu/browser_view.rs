@@ -1,5 +1,5 @@
 //! Launcher-specific labels, shoulder jumps and scroll positions.
-use super::{Message, Movement};
+use super::{Message, Movement, systems};
 use retroflux_browser::{Arrange, Browser, Entry, Listing, Location, Notice};
 use retroflux_ui::ListState;
 use std::borrow::Cow;
@@ -114,9 +114,18 @@ impl BrowserView {
         header: Header<'_>,
         image: Option<retroflux_browser::Image>,
         visible: &mut Vec<usize>,
-    ) {
+    ) -> Option<retroflux_ui::clean::SystemGrid> {
+        let title = match browser.location() {
+            Location::Folder(folder)
+                if browser.depth() == 1
+                    && matches!(folder.system.id.as_str(), "snes" | "snesna") =>
+            {
+                "Super Nintendo Entertainment System"
+            }
+            location => location_name(location),
+        };
         screen.header(Header {
-            title: location_name(browser.location()),
+            title,
             context: "Retroflux",
             icon: Icon::Layers,
             ..header
@@ -162,8 +171,19 @@ impl BrowserView {
                     }
                 });
             }
+            entries if browser.location() == &Location::Root => {
+                return Some(screen.systems(
+                    self.cursor(browser),
+                    entries.count().unwrap(),
+                    systems::PAGES,
+                    |i| {
+                        visible.push(i);
+                        systems::tile(entries.get(i), i, browser.root_game_count(i))
+                    },
+                ));
+            }
             entries => {
-                if !matches!(browser.location(), Location::Root | Location::Collections)
+                if !matches!(browser.location(), Location::Collections)
                     && let Some(selected) = entries.get(browser.index())
                 {
                     #[cfg(feature = "artwork-bench")]
@@ -184,6 +204,7 @@ impl BrowserView {
                 });
             }
         }
+        None
     }
 }
 
@@ -208,12 +229,8 @@ fn system_label(system: &retroflux_library::System, compact: bool) -> Cow<'_, st
     if !compact || system.id == system.name {
         return system.name.as_str().into();
     }
-    match system.id.as_str() {
-        "gb" => "Game Boy".into(),
-        "psx" => "PS1".into(),
-        "pico8" => "PICO-8".into(),
-        id => id.to_ascii_uppercase().into(),
-    }
+    systems::compact(&system.id)
+        .map_or_else(|| system.id.to_ascii_uppercase().into(), Cow::Borrowed)
 }
 
 fn entry_row<'a>(
@@ -235,9 +252,6 @@ fn entry_row<'a>(
                 "".into()
             };
             (Icon::Cartridge, Trailing::Game { system, favorite })
-        }
-        Entry::Folder(Location::Folder(_)) if browser.depth() == 0 => {
-            (Icon::Controller, Trailing::Chevron)
         }
         Entry::Folder(Location::Folder(folder)) if folder.linked_game.is_some() => {
             (Icon::Folder, Trailing::Value("Play link".into()))

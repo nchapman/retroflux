@@ -58,7 +58,7 @@ pub enum Update {
     /// A warning appeared or cleared without moving rows.
     Notice,
     Artwork,
-    /// More rows arrived in the same logical order.
+    /// More rows or tile counts arrived in the same logical order.
     Rows,
     /// Descriptive fields and possibly media changed without moving rows.
     Metadata,
@@ -429,6 +429,7 @@ pub struct Browser {
     saves: Option<Saves>,
     playing: Option<Game>,
     notice: Option<Notice>,
+    root_counts: summary::RootCounts,
     artwork: Artwork,
     metadata: metadata::Downloads,
     commits: Box<commits::Commits>,
@@ -487,6 +488,7 @@ impl Browser {
             saves: None,
             playing: None,
             notice: None,
+            root_counts: Default::default(),
             artwork: Artwork::new(wake),
             metadata: Default::default(),
             commits: Default::default(),
@@ -525,12 +527,13 @@ impl Browser {
             || self.history.as_ref().is_some_and(History::needs_poll)
     }
 
-    /// Whether discovery, artwork or a requested metadata lookup needs more updates.
+    /// Whether discovery, visible counts, artwork or a metadata lookup needs more updates.
     pub fn loading(&self) -> bool {
         if self.indexed_loading() {
             return true;
         }
         self.artwork.pending()
+            || self.root_counts.loading()
             || self.page.refilter.is_some()
             || self.metadata.pending()
             || matches!(self.page.listing, Listing::Queued | Listing::Reading)
@@ -577,6 +580,9 @@ impl Browser {
             {
                 self.details = None;
             }
+            if matches!(update, Update::Listing | Update::Rows) {
+                self.start_root_count();
+            }
             visit(self, update);
         }
         // Several completions can share one notification. Never strand the
@@ -609,7 +615,9 @@ impl Browser {
         }
         // Foreground reads take precedence over a stream of downloads.
         let update = self.poll_indexed().or_else(|| self.poll_metadata());
-        update.or_else(|| self.update_listing().then_some(Update::Listing))
+        update
+            .or_else(|| self.update_listing().then_some(Update::Listing))
+            .or_else(|| self.poll_root_counts())
     }
 
     fn update_listing(&mut self) -> bool {
@@ -745,6 +753,7 @@ impl Browser {
     }
 
     fn enter(&mut self, location: Location) {
+        self.request_root_counts(&[]);
         if let Listing::Window(window) = &mut self.page.listing {
             // Only the breadcrumb survives; the worker owns one active order.
             window.rows.retain(|&i, _| i == self.page.index);
@@ -802,6 +811,7 @@ impl Browser {
         // An explicit indexed embedder owns maintenance. Managed sessions
         // reconcile on demand, never as part of the input handler.
         self.retry_session();
+        self.root_counts.invalidate();
         self.root_cursor = None;
         if !self.catalog.defers_publication() || self.manages_catalog() {
             self.catalog.invalidate();

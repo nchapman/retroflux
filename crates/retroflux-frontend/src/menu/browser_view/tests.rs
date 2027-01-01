@@ -131,7 +131,15 @@ fn root_footer_offers_settings_and_open_without_game_actions_or_back() {
         .filter_map(|x| frame.hit_test(x as f32, y))
         .collect::<Vec<_>>();
     footer.dedup();
-    assert_eq!(footer, [&Message::Settings, &Message::Confirm]);
+    assert_eq!(
+        footer,
+        [
+            &Message::SystemPage(false),
+            &Message::SystemPage(true),
+            &Message::Settings,
+            &Message::Confirm
+        ]
+    );
 }
 
 #[test]
@@ -831,7 +839,7 @@ fn clean_artwork_is_a_visual_update_that_preserves_row_targets() {
 }
 
 #[test]
-fn system_rows_use_display_names_and_open_from_a_vertical_list() {
+fn system_tiles_preserve_display_names_and_open_from_a_grid() {
     let temp = tempfile::tempdir().unwrap();
     for name in ["gb", "gba", "My games"] {
         let dir = temp.path().join("roms").join(name);
@@ -860,7 +868,9 @@ fn system_rows_use_display_names_and_open_from_a_vertical_list() {
         let viewport = Viewport::new(width, height, 480., 1.).unwrap();
         let frame = menu.layout(&mut ui, viewport);
         let (x, y) = target(&frame, Message::Browse(2));
-        assert!(target(&frame, Message::Browse(1)).1 < y);
+        let (previous, top) = target(&frame, Message::Browse(1));
+        assert!(previous < x);
+        assert_eq!(top, y);
         let tap = frame.press(x, y).unwrap().release(&frame, x, y).unwrap();
         assert!(menu.apply(tap).is_none());
         wait_for_page(menu.browser.as_mut().unwrap());
@@ -875,6 +885,55 @@ fn system_rows_use_display_names_and_open_from_a_vertical_list() {
         menu.apply(frame.press(x, y).unwrap().release(&frame, x, y).unwrap());
         assert_eq!(menu.layout(&mut ui, viewport).confirm(), Some(&tap));
     }
+}
+
+#[test]
+fn grid_tracks_the_same_system_across_layouts_and_short_pages() {
+    let mut menu = Menu::default();
+    let mut ui = crate::ui::new();
+    let view = |w, h| Viewport::new(w, h, 480., 1.).unwrap();
+    let normal = view(640, 480);
+    let frame = menu.layout(&mut ui, normal);
+    assert_eq!(frame.confirm(), Some(&Message::Open(0)));
+    assert!(menu.navigate(Movement::Right, false));
+    assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    assert_eq!(
+        menu.layout(&mut ui, normal).confirm(),
+        Some(&Message::Open(4))
+    );
+    assert!(menu.navigate(Movement::List(Navigation::Up), false));
+    assert!(menu.navigate(Movement::NextGroup, false));
+    assert_eq!(
+        menu.layout(&mut ui, normal).confirm(),
+        Some(&Message::Open(7))
+    );
+    for (viewport, columns) in [
+        (view(480, 854), 2),
+        (view(480, 565), 3),
+        (view(1280, 720), 4),
+    ] {
+        assert_eq!(
+            menu.layout(&mut ui, viewport).confirm(),
+            Some(&Message::Open(7))
+        );
+        assert!(menu.navigate(Movement::List(Navigation::Up), false));
+        assert_eq!(
+            menu.layout(&mut ui, viewport).confirm(),
+            Some(&Message::Open(7 - columns))
+        );
+        assert!(menu.navigate(Movement::List(Navigation::Down), false));
+    }
+    assert!(menu.navigate(Movement::NextGroup, false));
+    assert_eq!(
+        menu.layout(&mut ui, normal).confirm(),
+        Some(&Message::Open(10))
+    );
+    assert!(!menu.navigate(Movement::Right, true));
+    assert!(menu.navigate(Movement::Right, false));
+    assert_eq!(
+        menu.layout(&mut ui, normal).confirm(),
+        Some(&Message::Open(0))
+    );
 }
 
 #[test]

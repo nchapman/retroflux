@@ -13,7 +13,7 @@ use demand::{Change, Demand};
 
 const HALO: usize = 16;
 // The largest theme grid is 32x32 plus a partially clipped row.
-const MAX_VISIBLE: usize = 32 * 33;
+pub(super) const MAX_VISIBLE: usize = 32 * 33;
 
 #[derive(Clone, PartialEq)]
 enum Anchor {
@@ -60,6 +60,21 @@ struct Batch {
 pub(super) struct ManagedIndex(Arc<Mutex<bool>>);
 
 impl ManagedIndex {
+    // A stock tile must not initiate full index maintenance at startup.
+    pub(super) fn current(
+        &self,
+        catalog: &Catalog,
+        extensions: &[&str],
+    ) -> io::Result<Option<AllGamesView>> {
+        if !*self.0.lock().map_err(|_| io::ErrorKind::Other)? {
+            return Ok(None);
+        }
+        match catalog.all_games_view(extensions, HALO) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
     pub(super) fn open(
         &self,
         catalog: &Catalog,

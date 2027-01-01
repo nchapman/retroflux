@@ -952,3 +952,70 @@ fn a_missing_rom_in_a_live_search_is_not_a_rename() {
     ));
     assert!(browser.open(browser.index(), true).is_none());
 }
+
+#[test]
+fn root_shortcut_counts_use_the_explicit_index_without_portable_reads() {
+    let (home, catalog) = shelf(53, 53);
+    let xml = catalog.data_dir().join("gamelists/gb/gamelist.xml");
+    fs::create_dir_all(xml.parent().unwrap()).unwrap();
+    let games: String = (0..53).map(|i| format!("<game><path>./Shelf/A{i:03}.gb</path><favorite>true</favorite><playcount>1</playcount></game>")).collect();
+    fs::write(xml, format!("<gameList>{games}</gameList>")).unwrap();
+    catalog.index_all_games(&["gb"]).unwrap();
+    let mut browser = start(&home, &catalog);
+    fs::rename(catalog.root().join("gb"), home.path().join("away")).unwrap();
+    browser.request_root_counts(&[0, 2, 3]);
+    settle(&mut browser);
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| browser.root_game_count(i)),
+        [Some(RECENT_LIMIT), None, Some(53), Some(53)]
+    );
+}
+
+#[test]
+fn managed_tile_counts_do_not_start_maintenance_or_hold_the_catalog_after_handoff() {
+    let (home, catalog) = shelf(3, 3);
+    let root = catalog.root().to_owned();
+    drop(catalog);
+    let start = || {
+        Browser::managed(
+            root.clone(),
+            home.path().into(),
+            &["gb"],
+            Default::default(),
+        )
+    };
+    let mut browser = start();
+    settle(&mut browser);
+    browser.request_root_counts(&[1, 0]);
+    settle(&mut browser);
+    assert_eq!(browser.root_game_count(0), Some(3));
+    assert_eq!(browser.root_game_count(1), Some(3));
+    assert!(browser.catalog.all_games_view(&["gb"], 16).is_err());
+    browser.reload();
+    settle(&mut browser);
+    browser.request_root_counts(&[0, 1]);
+    let mut next = start();
+    next.follow(browser);
+    settle(&mut next);
+    assert!(next.manages_catalog());
+    next.shutdown().unwrap();
+}
+
+#[test]
+fn nonresident_root_tiles_wait_for_rows_and_use_the_latest_viewport_only() {
+    let (home, catalog) = shelf(1, 1);
+    for i in 0..90 {
+        let system = catalog.root().join(format!("system{i:02}"));
+        fs::create_dir(&system).unwrap();
+        fs::write(system.join("Title.gb"), []).unwrap();
+    }
+    let mut browser = start(&home, &catalog);
+    assert!(browser.listing().get(80).is_none());
+    browser.request_rows(&[79, 80]);
+    browser.request_root_counts(&[79, 80]);
+    browser.request_root_counts(&[80]);
+    settle(&mut browser);
+    assert_eq!(browser.root_game_count(79), None);
+    assert_eq!(browser.root_game_count(80), Some(1));
+    assert!(browser.listing().get(40).is_none());
+}

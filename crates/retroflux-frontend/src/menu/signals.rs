@@ -404,6 +404,22 @@ impl Default for Presentation {
             });
         source
             .clone()
+            .distinct_until_key_changed(|m| {
+                (m.presentation.lifecycle.visible()
+                    && m.grid.is_some()
+                    && m.overlay() == Overlay::None)
+                    .then(|| m.presentation.rows.clone())
+            })
+            .subscribe(|m| {
+                let visible = m.presentation.lifecycle.visible()
+                    && m.grid.is_some()
+                    && m.overlay() == Overlay::None;
+                if let Some(browser) = &mut m.browser {
+                    browser.request_root_counts(if visible { &m.presentation.rows } else { &[] });
+                }
+            });
+        source
+            .clone()
             .filter(|m| {
                 m.presentation.lifecycle.scope != MetadataScope::Local && m.browser.is_some()
             })

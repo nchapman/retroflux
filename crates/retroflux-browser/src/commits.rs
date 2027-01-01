@@ -147,6 +147,7 @@ impl Browser {
     fn project_activity(&mut self) {
         let (saved, action) = self.commits.saved().unwrap();
         self.revision = self.revision.wrapping_add(1);
+        self.root_counts.activity_changed(action);
         if let Some(game) = &mut self.details
             && game.path == saved.game.path
         {

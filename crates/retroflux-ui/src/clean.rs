@@ -8,6 +8,7 @@
 mod background;
 mod chrome;
 mod game;
+mod grid;
 mod icons;
 mod motion;
 mod overlays;
@@ -21,6 +22,7 @@ mod tests;
 
 pub use chrome::{Header, Hint};
 pub use game::GamePreview;
+pub use grid::{SystemGrid, SystemIcon, SystemTile};
 pub use icons::Icon;
 pub use panels::PanelRow;
 pub use rows::{Row, Trailing};
