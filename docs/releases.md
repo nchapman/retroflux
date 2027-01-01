@@ -57,6 +57,58 @@ libretro API and snapshot version independently. Don't bump snapshot formats
 for packaging changes. See [core releases](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/releases.md) for emulator
 builds, conformance, licensing and offline rebuilds.
 
+## Emulator catalog
+
+[core-catalog.json](../tools/core-catalog.json) records core IDs, display names,
+upstream license labels, repositories, app defaults and published targets. To
+expand the per-target filenames into URLs, run these offline queries at the
+repository root (Python 3.8+):
+
+```sh
+python3 -B tools/core_catalog.py mgba
+python3 -B tools/core_catalog.py --target android-arm64
+python3 -B tools/core_catalog.py --defaults
+```
+
+With no filters, the query includes entries without builds. A target filter returns only
+downloads for that OS and CPU, so it omits Pulse, which both apps build
+from the SDK. The same `default` flag selects downloads for both ARM64 apps.
+Availability elsewhere doesn't mean Retroflux can package or launch the core.
+The catalog isn't a runtime plugin directory or permission to redistribute.
+Check actual terms, notices and corresponding source for each build; a
+repository link doesn't identify the exact source of a nightly.
+
+**Changing the bundle:** Review the metadata and native code first. Set
+`default` in the catalog, [refresh the pins](#app-emulator-pins) and review
+both files together. The build refuses missing, extra or duplicate pins.
+Managed hosts use the IDs in the compiled-in lock, plus Pulse and the two
+historical release names, not every catalog ID. A new default also needs a
+frontend mapping; `mise run check` tests this. System/extension matching and
+ES-DE ordering are still frontend policy.
+
+**Snapshot and refresh:** The initial catalog covers every Emulator, Computer
+and Virtual machine in [libretro-super at d2c3eae](https://github.com/libretro/libretro-super/tree/d2c3eae849ce39a6182dbe865ed08ba5fe2f1fbd/dist/info),
+plus selected engines, fantasy consoles, legacy build IDs and Retroflux cores.
+It isn't a registry of every private fork or standalone game. Preserve the
+[metadata license](../tools/LICENSE-libretro-super). For new entries, match
+the exact case-sensitive `*_libretro.info` stem to the build rules, recipes
+or core's CI. Use the port's repository (not necessarily GitHub), or `null`
+if unknown. Don't infer the URL from the ID.
+
+- **Buildbot:** The 2027-01-01 snapshot uses each target's `buildbot` directory
+  and `.index-extended`, not a cross product. To refresh, check each directory's
+  listing for `<id><suffix>.zip`; record only matching targets. Record unusual
+  published filenames in `archives` (see Azahar). Some legacy builds are years
+  old. Linux `armv7` nightlies are specifically NEON hard-float. Like
+  [RetroArch 64abd1eb](https://github.com/libretro/RetroArch/blob/64abd1eb007a9cf95311737dbd20ef3aa77438c6/core_updater_list.c),
+  read the listing as date, CRC and filename. Neither the date nor CRC pins
+  the download.
+- **GitHub:** Check each repository's release assets for the listed `tag`
+  and `targets`. Keep historical `asset_ids` for renamed releases. The catalog
+  query uses this snapshot; builds use the lock's tag instead, and an explicit
+  pin update queries the latest release. Update snapshot tags and target lists
+  separately when refreshing the catalog.
+
 ## App emulator pins
 
 The [Android](android.md#bundled-emulators) and [macOS](macos.md#build) builds

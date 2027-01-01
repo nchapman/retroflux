@@ -43,7 +43,8 @@ Android and macOS [fetch](../tools/fetch-bundled-cores.sh) the same
 network connection unless all the ZIPs are cached. The build stops if any
 checksum differs. Retroflux's own emulators come first, then
 [ES-DE's order](library.md) decides among
-[the others](../crates/retroflux-frontend/src/emulators/third_party.txt).
+[the other defaults](releases.md#emulator-catalog). A core with an Android
+download in the catalog isn't necessarily included or runnable in the app.
 
 To try your own build of one, pass its **Android ARM64** shared object. It replaces
 the bundled one with the same name:

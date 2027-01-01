@@ -11,6 +11,14 @@ from unittest.mock import patch
 import zipfile
 
 import bundled_cores as bundle
+from core_catalog import Catalog
+
+
+SUFFIX = {'android-arm64': '_libretro_android.so', 'macos-arm64': '_libretro.dylib'}
+NIGHTLY = {
+    'android-arm64': 'https://buildbot.libretro.com/nightly/android/latest/arm64-v8a',
+    'macos-arm64': 'https://buildbot.libretro.com/nightly/apple/osx/arm64/latest',
+}
 
 
 def archive(name, data):
@@ -24,9 +32,9 @@ def archive(name, data):
 class LockTests(unittest.TestCase):
     def test_checked_in_lock_covers_both_targets(self):
         pins = bundle.read_lock(bundle.LOCK.read_text())
-        for target in bundle.SUFFIX:
+        for target in SUFFIX:
             names = {p.name for p in pins if p.target == target}
-            self.assertEqual(len(names), len(bundle.cores()))
+            self.assertEqual(len(names), len(bundle.catalog().defaults()))
 
     def test_rejects_incomplete_duplicate_unknown_or_invalid_pins(self):
         text = bundle.LOCK.read_text()
@@ -42,24 +50,30 @@ class FetchTests(unittest.TestCase):
         self.addCleanup(stack.close)
         stack.enter_context(redirect_stdout(io.StringIO()))
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        third = root / 'third_party.txt'
-        third.write_text('example\n')
+        catalog = bundle.catalog()
+        entries = {
+            'example': dict(catalog.cores['stella'], default=True),
+            'retroflux_p8': dict(catalog.cores['retroflux_p8'], default=True),
+            'retroflux_md': dict(catalog.cores['retroflux_md'], default=False),
+            'sameboy': dict(catalog.cores['sameboy'], default=False),
+        }
+        fixture = Catalog({'targets': catalog.targets, 'cores': entries})
         stack.enter_context(patch.multiple(bundle, LOCK=root / 'lock', CACHE=root / 'cache',
-                                           THIRD_PARTY=third, OWN=('retroflux_p8',)))
+                                           catalog=lambda: fixture))
         stack.enter_context(patch.dict(os.environ, RETROFLUX_BUNDLED_MIRROR=''))
         self.out = root / 'out'
         self.urls = {'https://api.github.com/repos/nchapman/retroflux-p8/releases/latest': b'{"tag_name":"v0.1.1"}'}
         release = 'https://github.com/nchapman/retroflux-p8/releases/download/v0.1.1'
         self.sums = release + '/SHA256SUMS'
         self.urls[self.sums] = b''
-        for target, suffix in bundle.SUFFIX.items():
+        for target, suffix in SUFFIX.items():
             name = 'retroflux_pico' + suffix
             data = archive(name, name.encode())
             filename = f'retroflux-pico-0.1.1-{target}.zip'
             self.urls[f'{release}/{filename}'] = data
             self.urls[self.sums] += f'{bundle.digest(data)}  {filename}\n'.encode()
             name = 'example' + suffix
-            base = bundle.NIGHTLY[target]
+            base = NIGHTLY[target]
             self.urls[f'{base}/{name}.zip'] = archive(name, name.encode())
             crc = binascii.crc32(name.encode())
             self.urls[f'{base}/.index-extended'] = f'2026-01-05 {crc:08x} {name}.zip\n'.encode()
@@ -68,7 +82,7 @@ class FetchTests(unittest.TestCase):
     def test_update_then_reproduce_offline_with_legacy_release_name(self):
         bundle.update()
         self.get.reset_mock()
-        for target, suffix in bundle.SUFFIX.items():
+        for target, suffix in SUFFIX.items():
             dest = self.out.with_name(target)
             bundle.fetch(target, dest)
             self.assertEqual({f.name: f.read_bytes() for f in dest.iterdir()},
@@ -86,7 +100,7 @@ class FetchTests(unittest.TestCase):
         urls = {call.args[0] for call in self.get.call_args_list}
         self.assertEqual(urls, {
             'https://github.com/nchapman/retroflux-p8/releases/download/v0.1.1/retroflux-pico-0.1.1-android-arm64.zip',
-            bundle.NIGHTLY['android-arm64'] + '/example_libretro_android.so.zip',
+            NIGHTLY['android-arm64'] + '/example_libretro_android.so.zip',
         })
 
     def test_md_keeps_the_published_genesis_names_only_for_v0_3_0(self):
@@ -95,15 +109,22 @@ class FetchTests(unittest.TestCase):
                                     ('v0.4.0', 'retroflux-md', 'retroflux_md')]:
             asset = bundle.Asset('macos-arm64', 'retroflux_md', version)
             self.assertEqual(asset.name, name + '_libretro.dylib')
-            with patch.object(bundle, 'OWN', ('retroflux_md',)):
-                url = asset.url
-            self.assertEqual(url, f'{release}{version}/{repo}-{version[1:]}-macos-arm64.zip')
+            self.assertEqual(asset.url, f'{release}{version}/{repo}-{version[1:]}-macos-arm64.zip')
+
+    def test_changing_defaults_requires_new_pins_before_fetch(self):
+        bundle.update()
+        self.get.reset_mock()
+        bundle.catalog().cores['sameboy']['default'] = True
+        with self.assertRaisesRegex(ValueError, 'missing pins.*sameboy'):
+            bundle.fetch('android-arm64', self.out)
+        self.get.assert_not_called()
+        self.assertFalse(self.out.exists())
 
     def test_bad_release_or_nightly_rollover_preserves_lock(self):
         bundle.LOCK.write_text('previous')
         for url, value, message in [
             (self.sums, b'0' * 64 + self.urls[self.sums][64:], 'SHA-256 mismatch'),
-            (bundle.NIGHTLY['macos-arm64'] + '/example_libretro.dylib.zip',
+            (NIGHTLY['macos-arm64'] + '/example_libretro.dylib.zip',
              archive('example_libretro.dylib', b'changed'), 'CRC mismatch'),
         ]:
             with patch.dict(self.urls, {url: value}), self.assertRaisesRegex(ValueError, message):

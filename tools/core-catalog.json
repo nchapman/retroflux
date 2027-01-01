@@ -1,0 +1,2768 @@
+{
+  "targets": {
+    "android-arm64": {
+      "buildbot": "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a",
+      "suffix": "_libretro_android.so"
+    },
+    "android-armv7": {
+      "buildbot": "https://buildbot.libretro.com/nightly/android/latest/armeabi-v7a",
+      "suffix": "_libretro_android.so"
+    },
+    "android-x86": {
+      "buildbot": "https://buildbot.libretro.com/nightly/android/latest/x86",
+      "suffix": "_libretro_android.so"
+    },
+    "android-x86_64": {
+      "buildbot": "https://buildbot.libretro.com/nightly/android/latest/x86_64",
+      "suffix": "_libretro_android.so"
+    },
+    "linux-arm64": {
+      "buildbot": "https://buildbot.libretro.com/nightly/linux/aarch64/latest",
+      "suffix": "_libretro.so"
+    },
+    "linux-armhf": {
+      "buildbot": "https://buildbot.libretro.com/nightly/linux/armhf/latest",
+      "suffix": "_libretro.so"
+    },
+    "linux-armv7": {
+      "buildbot": "https://buildbot.libretro.com/nightly/linux/armv7-neon-hf/latest",
+      "suffix": "_libretro.so"
+    },
+    "linux-x86": {
+      "buildbot": "https://buildbot.libretro.com/nightly/linux/x86/latest",
+      "suffix": "_libretro.so"
+    },
+    "linux-x86_64": {
+      "buildbot": "https://buildbot.libretro.com/nightly/linux/x86_64/latest",
+      "suffix": "_libretro.so"
+    },
+    "macos-arm64": {
+      "buildbot": "https://buildbot.libretro.com/nightly/apple/osx/arm64/latest",
+      "suffix": "_libretro.dylib"
+    },
+    "macos-ppc": {
+      "buildbot": "https://buildbot.libretro.com/nightly/apple/osx/ppc/latest",
+      "suffix": "_libretro.dylib"
+    },
+    "macos-x86_64": {
+      "buildbot": "https://buildbot.libretro.com/nightly/apple/osx/x86_64/latest",
+      "suffix": "_libretro.dylib"
+    },
+    "windows-x86": {
+      "buildbot": "https://buildbot.libretro.com/nightly/windows/x86/latest",
+      "suffix": "_libretro.dll"
+    },
+    "windows-x86_64": {
+      "buildbot": "https://buildbot.libretro.com/nightly/windows/x86_64/latest",
+      "suffix": "_libretro.dll"
+    }
+  },
+  "cores": {
+    "retroflux_dc": {
+      "name": "Sega Dreamcast (retroflux-dc)",
+      "license": "GPL-2.0-only",
+      "repository": "https://github.com/nchapman/retroflux-dc",
+      "provider": "github",
+      "default": false,
+      "tag": "v0.1.0",
+      "targets": ["android-arm64", "linux-armv7", "linux-x86_64", "macos-arm64", "windows-x86_64"]
+    },
+    "retroflux_gb": {
+      "name": "Nintendo - Game Boy / Color (Retroflux GB)",
+      "license": "GPL-2.0-only",
+      "repository": "https://github.com/nchapman/retroflux-gb",
+      "provider": "github",
+      "default": true,
+      "tag": "v0.3.0",
+      "targets": ["android-arm64", "linux-armv7", "linux-x86_64", "macos-arm64", "windows-x86_64"]
+    },
+    "retroflux_gba": {
+      "name": "Nintendo - Game Boy Advance (Retroflux GBA)",
+      "license": "GPL-2.0-only",
+      "repository": "https://github.com/nchapman/retroflux-gba",
+      "provider": "github",
+      "default": true,
+      "tag": "v0.3.0",
+      "targets": ["android-arm64", "linux-armv7", "linux-x86_64", "macos-arm64", "windows-x86_64"]
+    },
+    "retroflux_md": {
+      "name": "Sega - SG-1000 / Master System / Game Gear / Genesis / Pico / Sega CD (retroflux-md)",
+      "license": "Genesis Plus GX (non-commercial; see LICENSE-Genesis-Plus-GX.txt)",
+      "repository": "https://github.com/nchapman/retroflux-md",
+      "provider": "github",
+      "default": true,
+      "tag": "v0.3.0",
+      "targets": ["android-arm64", "linux-armv7", "linux-x86_64", "macos-arm64", "windows-x86_64"],
+      "asset_ids": {
+        "v0.3.0": "retroflux_genesis"
+      }
+    },
+    "retroflux_nes": {
+      "name": "Nintendo - Nintendo Entertainment System (Retroflux NES)",
+      "license": "GPL-2.0-only",
+      "repository": "https://github.com/nchapman/retroflux-nes",
+      "provider": "github",
+      "default": true,
+      "tag": "v0.3.0",
+      "targets": ["android-arm64", "linux-armv7", "linux-x86_64", "macos-arm64", "windows-x86_64"]
+    },
+    "retroflux_ng": {
+      "name": "Retroflux NG (Neo Geo MVS)",
+      "license": "FBNeo and Genesis Plus GX (non-commercial; see notices)",
+      "repository": "https://github.com/nchapman/retroflux-ng",
+      "provider": "github",
+      "default": false,
+      "tag": "v0.1.0",
+      "targets": ["android-arm64", "linux-armv7", "linux-x86_64", "macos-arm64", "windows-x86_64"]
+    },
+    "retroflux_p8": {
+      "name": "PICO-8 (retroflux-p8)",
+      "license": "MIT",
+      "repository": "https://github.com/nchapman/retroflux-p8",
+      "provider": "github",
+      "default": true,
+      "tag": "v0.2.0",
+      "targets": ["android-arm64", "linux-armv7", "linux-x86_64", "macos-arm64", "windows-x86_64"],
+      "asset_ids": {
+        "v0.1.1": "retroflux_pico"
+      }
+    },
+    "retroflux_psx": {
+      "name": "Sony PlayStation (PSX) (retroflux-psx)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/nchapman/retroflux-psx",
+      "provider": "github",
+      "default": true,
+      "tag": "v0.3.0",
+      "targets": ["android-arm64", "linux-armv7", "linux-x86_64", "macos-arm64", "windows-x86_64"]
+    },
+    "retroflux_snes": {
+      "name": "Nintendo - Super Nintendo Entertainment System (Retroflux SNES)",
+      "license": "GPL-2.0-only",
+      "repository": "https://github.com/nchapman/retroflux-snes",
+      "provider": "github",
+      "default": true,
+      "tag": "v0.3.0",
+      "targets": ["android-arm64", "linux-armv7", "linux-x86_64", "macos-arm64", "windows-x86_64"]
+    },
+    "retroflux_pulse": {
+      "name": "Retroflux Pulse",
+      "license": "MIT",
+      "repository": "https://github.com/nchapman/retroflux-sdk",
+      "provider": "sdk",
+      "default": true,
+      "targets": []
+    },
+    "81": {
+      "name": "Sinclair - ZX 81 (EightyOne)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/81-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "86box": {
+      "name": "IBM PC compatible (86Box)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/WizzardSK/86box-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "a5200": {
+      "name": "Atari - 5200 (a5200)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/a5200",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "amiarcadia": {
+      "name": "Arcadia 2001 / Interton VC 4000 (AmiArcadia)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/warmenhoven/amiarcadia",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "amiberry": {
+      "name": "Commodore - Amiga (Amiberry)",
+      "license": "GPLv3",
+      "repository": "https://github.com/BlitterStudio/amiberry",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "applewin": {
+      "name": "Apple II (AppleWin)",
+      "license": "GPLv2",
+      "repository": "https://github.com/audetto/AppleWin",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "ardens": {
+      "name": "Arduboy (Ardens)",
+      "license": "MIT",
+      "repository": "https://github.com/tiberiusbrown/Ardens",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "arduous": {
+      "name": "Arduboy (Arduous)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/arduous",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "armsx2": {
+      "name": "Sony - PlayStation 2 (ARMSX2)",
+      "license": "GPLv3",
+      "repository": "https://git.libretro.com/libretro/armsx2",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "linux-arm64", "macos-arm64"]
+    },
+    "arq_snes": {
+      "name": "Nintendo - SNES / SFC (arqSNES)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/Arqulation/arqSNES",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "atari800": {
+      "name": "Atari - 400/800/600XL/800XL/130XE/5200 (Atari800)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/libretro-atari800",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "azahar": {
+      "name": "Nintendo - 3DS (Azahar)",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://git.libretro.com/libretro/azahar",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"],
+      "archives": {
+        "android-arm64": "azahar_libretro.so.zip"
+      }
+    },
+    "azahar_splitscreen": {
+      "name": "Nintendo - 3DS (Azahar Splitscreen)",
+      "license": "GPLv3+",
+      "repository": "https://github.com/Spuds0588/azahar-splitscreen",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "b2": {
+      "name": "Acorn - BBC Micro (b2)",
+      "license": "GPLv3",
+      "repository": "https://github.com/zoltanvb/b2-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "bbkemu": {
+      "name": "BBK - Electronic Dictionary (BBKEmu)",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://git.libretro.com/libretro/BBKEmu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "beetle_saturn": {
+      "name": "Sega - Saturn (Beetle Saturn Super)",
+      "license": "GPLv2",
+      "repository": null,
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "bk": {
+      "name": "Elektronika - BK-0010/BK-0011(M)",
+      "license": "HPND",
+      "repository": "https://github.com/libretro/bk-emulator",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "blastem": {
+      "name": "Sega - MS/GG/MD/CD/32X (BlastEm)",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://github.com/libretro/blastem",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "bluemsx": {
+      "name": "MSX/SVI/ColecoVision/SG-1000 (blueMSX)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/blueMSX-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "bnes": {
+      "name": "Nintendo - NES / Famicom (bnes)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/bnes-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "boytacean": {
+      "name": "Nintendo - Game Boy / Color / Advance (Boytacean)",
+      "license": "Apache-2.0",
+      "repository": "https://github.com/joamag/boytacean",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "brimir": {
+      "name": "Sega - Saturn/ST-V (Brimir)",
+      "license": "GPLv3",
+      "repository": "https://github.com/coredds/brimir",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "bsnes": {
+      "name": "Nintendo - SNES / SFC (bsnes)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/bsnes-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "bsnes-jg": {
+      "name": "Nintendo - SNES / SFC (bsnes-jg)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/bsnes-jg",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "bsnes2014_accuracy": {
+      "name": "Nintendo - SNES / SFC (bsnes 2014 Accuracy)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/bsnes2014",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "bsnes2014_balanced": {
+      "name": "Nintendo - SNES / SFC (bsnes 2014 Balanced)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/bsnes2014",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "bsnes2014_performance": {
+      "name": "Nintendo - SNES / SFC (bsnes 2014 Performance)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/bsnes2014",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "bsnes_cplusplus98": {
+      "name": "Nintendo - SNES / SFC (bsnes C++98 (v085))",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/bsnes-libretro-cplusplus98",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "bsnes_hd_beta": {
+      "name": "Nintendo - SNES / SFC (bsnes-hd beta)",
+      "license": "GPLv3",
+      "repository": "https://github.com/DerKoun/bsnes-hd",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "bsnes_mercury_accuracy": {
+      "name": "Nintendo - SNES / SFC (bsnes-mercury Accuracy)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/bsnes-mercury",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "bsnes_mercury_balanced": {
+      "name": "Nintendo - SNES / SFC (bsnes-mercury Balanced)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/bsnes-mercury",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "bsnes_mercury_performance": {
+      "name": "Nintendo - SNES / SFC (bsnes-mercury Performance)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/bsnes-mercury",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "cap32": {
+      "name": "Amstrad - CPC/GX4000 (Caprice32)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/libretro-cap32",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "cdi2015": {
+      "name": "Philips CDi (CDi 2015)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/mame2015-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["linux-arm64", "linux-x86", "linux-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "cemu": {
+      "name": "Nintendo - Wii U (Cemu)",
+      "license": "MPL-2.0",
+      "repository": "https://github.com/WizzardSK/cemu-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "chimerasnes": {
+      "name": "Nintendo - SNES / SFC (ChimeraSNES)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/jamsilva/chimerasnes",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "citra": {
+      "name": "Nintendo - 3DS (Citra)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/citra",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "windows-x86_64"]
+    },
+    "citra2018": {
+      "name": "Nintendo - 3DS (Citra 2018)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/citra2018",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "windows-x86_64"]
+    },
+    "citra_canary": {
+      "name": "Nintendo - 3DS (Citra Canary/Experimental)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/citra",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "clownmdemu": {
+      "name": "Sega - MD/CD (ClownMDEmu)",
+      "license": "AGPLv3",
+      "repository": "https://github.com/Clownacy/clownmdemu-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "colortvgame": {
+      "name": "Color TV-Game Simulator",
+      "license": "MIT",
+      "repository": "https://github.com/d-cglt/color-tv-game-simulator",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "coolbaremu": {
+      "name": "Coolbar - CBE (CoolbarEmu)",
+      "license": "BSD-3-Clause",
+      "repository": "https://git.libretro.com/libretro/CoolbarEmu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "crocods": {
+      "name": "Amstrad - CPC (CrocoDS)",
+      "license": "MIT",
+      "repository": "https://github.com/libretro/libretro-crocods",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "cubspielecom": {
+      "name": "Tiger - Game.com (Cub Spiele.Com)",
+      "license": "BSD-3-Clause",
+      "repository": "https://git.libretro.com/libretro/cubspielecom-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64"]
+    },
+    "daphne": {
+      "name": "Arcade (Daphne)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/daphne",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "macos-x86_64"]
+    },
+    "desmume": {
+      "name": "Nintendo - DS (DeSmuME)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/desmume",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "desmume2015": {
+      "name": "Nintendo - DS (DeSmuME 2015)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/desmume2015",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armv7", "linux-x86_64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "dice": {
+      "name": "Arcade (DICE)",
+      "license": "GPLv3",
+      "repository": "https://github.com/mittonk/dice-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "dingooemu": {
+      "name": "Dingoo Digital - Dingoo A320 / Gemei - Gemei A330 (DingooEmu)",
+      "license": "BSD-3-Clause",
+      "repository": "https://git.libretro.com/libretro/DingooEmu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "directxbox": {
+      "name": "Microsoft - Xbox (DirectXbox)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/libretro-directxbox",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "dirksimple": {
+      "name": "Laserdisc arcade game (DirkSimple)",
+      "license": "zlib",
+      "repository": "https://github.com/icculus/DirkSimple",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "dolphin": {
+      "name": "Nintendo - GameCube / Wii (Dolphin)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/dolphin",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "dosbox": {
+      "name": "DOS (DOSBox-X)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/dosbox-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "dosbox_core": {
+      "name": "DOS (DOSBox-core)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/dosbox-core",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "dosbox_pure": {
+      "name": "DOS (DOSBox-Pure)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/dosbox-pure",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "dosbox_staging": {
+      "name": "DOS (DOSBox-Staging)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/WizzardSK/dosboxstaging-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "dosbox_svn": {
+      "name": "DOS (DOSBox-SVN)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/dosbox-svn",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "dosbox_svn_ce": {
+      "name": "DOS (DOSBox-SVN CE)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/dosbox-svn",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["linux-armhf", "linux-armv7"]
+    },
+    "DoubleCherryGB": {
+      "name": "Nintendo - Game Boy / Color (DoubleCherryGB)",
+      "license": "GPLv2",
+      "repository": "https://github.com/TimOelrichs/doublecherryGB-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "duckstation": {
+      "name": "Sony - PlayStation (DuckStation)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/stenzek/duckstation",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "easyrpg": {
+      "name": "RPG Maker 2000/2003 (EasyRPG)",
+      "license": "GPLv3",
+      "repository": "https://github.com/EasyRPG/Player",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "eka2l1": {
+      "name": "Nokia - Symbian / N-Gage (EKA2L1)",
+      "license": "GPLv3",
+      "repository": "https://github.com/WizzardSK/eka2l1-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "emucv": {
+      "name": "EPOCH - Cassette Vision (EmuCV)",
+      "license": "GPLv3",
+      "repository": "https://gitlab.com/MaaaX-EPOCH84/libretro-emucv",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "emuscv": {
+      "name": "EPOCH/YENO Super Cassette Vision (EmuSCV)",
+      "license": "GPLv3+",
+      "repository": "https://gitlab.com/MaaaX-EmuSCV/libretro-emuscv",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "emux_chip8": {
+      "name": "CHIP-8 (Emux CHIP-8)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/emux",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "emux_gb": {
+      "name": "Nintendo - Game Boy / Color (Emux GB)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/emux",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "emux_nes": {
+      "name": "Nintendo - NES / Famicom (Emux NES)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/emux",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "emux_sms": {
+      "name": "Sega - Master System (Emux SMS)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/emux",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "ep128emu_core": {
+      "name": "Enterprise - 64/128 (ep128emu)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/ep128emu-core",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "eternal": {
+      "name": "Eternal Computer",
+      "license": "MIT",
+      "repository": "https://codeberg.org/iyzsong/eternal-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "fake08": {
+      "name": "PICO-8 (FAKE-08)",
+      "license": "MIT",
+      "repository": "https://github.com/jtothebell/fake-08",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "fbalpha": {
+      "name": "Arcade (FinalBurn Alpha)",
+      "license": "Non-commercial",
+      "repository": "https://git.libretro.com/libretro/fbalpha",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-x86_64", "windows-x86_64"]
+    },
+    "fbalpha2012": {
+      "name": "Arcade (FB Alpha 2012)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/fbalpha2012",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "fbalpha2012_cps1": {
+      "name": "Arcade (FB Alpha 2012 CPS-1)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/fbalpha2012_cps1",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "fbalpha2012_cps2": {
+      "name": "Arcade (FB Alpha 2012 CPS-2)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/fbalpha2012_cps2",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "fbalpha2012_cps3": {
+      "name": "Arcade (FB Alpha 2012 CPS-3)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/fbalpha2012_cps3",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "fbalpha2012_neogeo": {
+      "name": "Arcade (FB Alpha 2012 Neo Geo)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/fbalpha2012_neogeo",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "fbneo": {
+      "name": "Arcade (FinalBurn Neo)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/FBNeo",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "fbneo_cps12": {
+      "name": "Arcade (FinalBurn Neo) (CPS-1 / CPS-2)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/FBNeo",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "fbneo_neogeo": {
+      "name": "Arcade (FinalBurn Neo) (Neo-Geo)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/FBNeo",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "fceumm": {
+      "name": "Nintendo - NES / Famicom (FCEUmm)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/libretro-fceumm",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "fixgb": {
+      "name": "Nintendo - Game Boy / Color (fixGB)",
+      "license": "MIT",
+      "repository": "https://github.com/libretro/fixGB",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "fixnes": {
+      "name": "Nintendo - NES / Famicom (fixNES)",
+      "license": "MIT",
+      "repository": "https://github.com/libretro/fixNES",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "flashem": {
+      "name": "VTech - V.Flash (FlashEm)",
+      "license": "MIT",
+      "repository": "https://git.libretro.com/libretro/flashem-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "flycast": {
+      "name": "Sega - Dreamcast/Naomi (Flycast)",
+      "license": "GPLv2",
+      "repository": "https://github.com/flyinghead/flycast",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "flycast_gles2": {
+      "name": "Sega - Dreamcast/Naomi (Flycast GLES2)",
+      "license": "GPLv2",
+      "repository": "https://github.com/flyinghead/flycast",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "fmsx": {
+      "name": "Microsoft - MSX (fMSX)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/fmsx-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "freechaf": {
+      "name": "Fairchild - ChannelF (FreeChaF)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/FreeChaF",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "freeintv": {
+      "name": "Mattel - Intellivision (FreeIntv)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/FreeIntv",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "FreeIntvTSOverlay": {
+      "name": "Mattel Intellivision (FreeIntvTSOverlay)",
+      "license": "GPLv3",
+      "repository": "https://github.com/jcarr71/FreeIntvTSOverlay",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "freej2me": {
+      "name": "Mobile - J2ME (FreeJ2ME)",
+      "license": "GPLv3",
+      "repository": "https://github.com/hex007/freej2me",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "freej2me_plus": {
+      "name": "Mobile - J2ME (FreeJ2ME-Plus)",
+      "license": "GPLv3",
+      "repository": "https://github.com/TASEmulators/freej2me-plus",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "frodo": {
+      "name": "Commodore - C64 (Frodo)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/frodo-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "fsuae": {
+      "name": "Commodore - Amiga (FS-UAE)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/libretro-fsuae",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["linux-arm64", "linux-x86", "linux-x86_64"]
+    },
+    "funacan": {
+      "name": "Funtech - Super A'Can (Funacan)",
+      "license": "GPLv3",
+      "repository": "https://git.libretro.com/libretro/funacan-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "fuse": {
+      "name": "Sinclair - ZX Spectrum (Fuse)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/fuse-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "galaksija": {
+      "name": "Elektronika Inženjering - Galaksija (Galaksija)",
+      "license": "Public Domain",
+      "repository": "https://github.com/libretro/galaxy-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "gam4980": {
+      "name": "GAM4980",
+      "license": "GPLv3+",
+      "repository": "https://codeberg.org/iyzsong/gam4980",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "gambatte": {
+      "name": "Nintendo - Game Boy / Color (Gambatte)",
+      "license": "GPL-2.0-only",
+      "repository": "https://github.com/libretro/gambatte-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "gametank": {
+      "name": "Clydeware - GameTank (GameTank)",
+      "license": "MIT",
+      "repository": "https://github.com/Sundownersport/gametank-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "gba_ds": {
+      "name": "Nintendo - Game Boy Advance (GBA DS)",
+      "license": "GPLv3",
+      "repository": "https://git.libretro.com/libretro/gba-ds",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "linux-arm64", "linux-x86_64", "macos-arm64", "windows-x86_64"]
+    },
+    "gearboy": {
+      "name": "Nintendo - Game Boy / Color / Super Game Boy (Gearboy)",
+      "license": "GPLv3",
+      "repository": "https://github.com/drhelius/Gearboy",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "gearcoleco": {
+      "name": "Coleco - ColecoVision / ADAM (Gearcoleco)",
+      "license": "GPLv3",
+      "repository": "https://github.com/drhelius/Gearcoleco",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "geardox": {
+      "name": "DOS (Geardox)",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://github.com/drhelius/Geardox",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "geargrafx": {
+      "name": "NEC - PC Engine / SuperGrafx / CD / LaserActive (Geargrafx)",
+      "license": "GPLv3",
+      "repository": "https://github.com/drhelius/Geargrafx",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "gearlynx": {
+      "name": "Atari - Lynx (Gearlynx)",
+      "license": "GPLv3",
+      "repository": "https://github.com/drhelius/Gearlynx",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "gearsystem": {
+      "name": "Sega - MS/GG/SG-1000 (Gearsystem)",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://github.com/drhelius/Gearsystem",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "geartowns": {
+      "name": "Fujitsu - FM Towns (Geartowns)",
+      "license": "GPLv3",
+      "repository": "https://github.com/drhelius/Geartowns",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "genesis_plus_gx": {
+      "name": "Sega - MS/GG/MD/CD (Genesis Plus GX)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/Genesis-Plus-GX",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "genesis_plus_gx_wide": {
+      "name": "Sega - MS/GG/MD/CD (Genesis Plus GX Wide)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/Genesis-Plus-GX-Wide",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "geolith": {
+      "name": "SNK - Neo Geo AES/MVS/CD/CDZ (Geolith)",
+      "license": "BSD-3-Clause, MIT",
+      "repository": "https://github.com/libretro/geolith-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "gloopy": {
+      "name": "Casio - Loopy (Gloopy)",
+      "license": "GPLv3",
+      "repository": "https://git.libretro.com/libretro/gloopy",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "gpsp": {
+      "name": "Nintendo - Game Boy Advance (gpSP)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/gpsp",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "gw": {
+      "name": "Handheld Electronic (GW)",
+      "license": "Zlib",
+      "repository": "https://github.com/libretro/gw-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "hakux-lr": {
+      "name": "Microsoft - Xbox (hakuX-lr)",
+      "license": "GPLv3+",
+      "repository": "https://github.com/portare-ch/hakuX-lr",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "handy": {
+      "name": "Atari - Lynx (Handy)",
+      "license": "Zlib",
+      "repository": "https://github.com/libretro/libretro-handy",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "hatari": {
+      "name": "Atari - ST / STE / TT / Falcon (Hatari)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/hatari",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "hatari2014": {
+      "name": "Atari - ST / STE / TT / Falcon (Hatari 2014)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/hatari",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "hatarib": {
+      "name": "Atari - ST / STE / TT / Falcon (hatariB)",
+      "license": "GPLv2",
+      "repository": "https://git.libretro.com/libretro/hatarib",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "hbmame": {
+      "name": "Arcade (HBMAME)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/hbmame-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "higan_sfc": {
+      "name": "Nintendo - SNES / Famicom (higan Accuracy)",
+      "license": "GPLv3",
+      "repository": "https://gitlab.com/higan/higan",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["linux-armhf", "linux-armv7", "macos-x86_64"]
+    },
+    "higan_sfc_balanced": {
+      "name": "Nintendo - SNES / Famicom (nSide Balanced)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/nSide",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["linux-armhf", "linux-armv7"]
+    },
+    "holani": {
+      "name": "Atari - Lynx (Holani)",
+      "license": "GPLv3",
+      "repository": "https://github.com/LLeny/holani-retro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "hyperscanemu": {
+      "name": "Mattel - HyperScan (HyperScanEmu)",
+      "license": "BSD-3-Clause",
+      "repository": "https://git.libretro.com/libretro/HyperScanEmu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "hypseushw": {
+      "name": "Arcade (Daphne HypseusHW)",
+      "license": "GPLv3",
+      "repository": "https://github.com/Reznnate/hypseushw",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "linux-x86_64", "windows-x86_64"]
+    },
+    "irogb": {
+      "name": "Nintendo - Game Boy / Color (IroGB)",
+      "license": "GPLv3",
+      "repository": "https://github.com/AlexSutila/IroGB",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "ishiiruka": {
+      "name": "Nintendo - GameCube / Wii (Ishiiruka)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/Ishiiruka",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["macos-x86_64"]
+    },
+    "jaxe": {
+      "name": "CHIP-8/S-CHIP/XO-CHIP (JAXE)",
+      "license": "MIT",
+      "repository": "https://github.com/kurtjd/jaxe",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "jgenesis": {
+      "name": "Multi (jgenesis)",
+      "license": "GPLv3",
+      "repository": "https://github.com/RobLoach/libretro-jgenesis",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "jollycv": {
+      "name": "ColecoVision/CreatiVision/My Vision (JollyCV)",
+      "license": "BSD-3-Clause, MIT",
+      "repository": "https://github.com/libretro/jollycv",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "jraemu": {
+      "name": "JRA (JraEmu)",
+      "license": "BSD-3-Clause",
+      "repository": "https://github.com/AloysHF/JraEmu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "kronos": {
+      "name": "Sega - Saturn/ST-V (Kronos)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/yabause",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["linux-arm64", "linux-x86", "linux-x86_64", "windows-x86_64"]
+    },
+    "lavaxemu": {
+      "name": "LavaX (LavaXEmu)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/AloysHF/LavaXEmu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "linuxloader": {
+      "name": "Sega - Lindbergh (linuxloader)",
+      "license": "CC BY-NC-SA 4.0",
+      "repository": "https://git.libretro.com/libretro/linuxloader-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["linux-arm64", "linux-x86_64", "windows-x86_64"]
+    },
+    "lisaem": {
+      "name": "Apple - Lisa (LisaEm)",
+      "license": "GPLv2",
+      "repository": "https://github.com/WizzardSK/lisaem-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "livadix": {
+      "name": "Bandai - Pippin (Livadix)",
+      "license": "GPLv3",
+      "repository": "https://github.com/WizzardSK/livadix-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "lotusgb": {
+      "name": "Nintendo - Game Boy / Game Boy Color (LotusGB)",
+      "license": "MIT",
+      "repository": "https://git.libretro.com/libretro/LotusGB",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "lotusgba": {
+      "name": "Nintendo - Game Boy Advance (LotusGBA)",
+      "license": "MIT",
+      "repository": "https://git.libretro.com/libretro/LotusGB",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "lowresnx": {
+      "name": "LowRes NX",
+      "license": "zlib",
+      "repository": "https://github.com/timoinutilis/lowres-nx",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "lutro": {
+      "name": "Lua Engine (Lutro)",
+      "license": "MIT",
+      "repository": "https://github.com/libretro/libretro-lutro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "m2000": {
+      "name": "Philips - P2000T (M2000)",
+      "license": "GPLv3",
+      "repository": "https://github.com/p2000t/M2000",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "makecode_arcade": {
+      "name": "MakeCode Arcade (unofficial)",
+      "license": "MIT",
+      "repository": "https://github.com/whmzsu/makecode-arcade-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "mame": {
+      "name": "Arcade (MAME)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/mame",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mame2000": {
+      "name": "Arcade (MAME 2000)",
+      "license": "MAME",
+      "repository": "https://github.com/libretro/mame2000-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mame2003": {
+      "name": "Arcade (MAME 2003)",
+      "license": "MAME",
+      "repository": "https://github.com/libretro/mame2003-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mame2003_midway": {
+      "name": "Arcade (MAME 2003 Midway)",
+      "license": "MAME",
+      "repository": "https://github.com/libretro/mame2003_midway",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mame2003_plus": {
+      "name": "Arcade (MAME 2003-Plus)",
+      "license": "MAME Noncommercial",
+      "repository": "https://github.com/libretro/mame2003-plus-libretro",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mame2009": {
+      "name": "Arcade (MAME 2009)",
+      "license": "MAME",
+      "repository": "https://github.com/libretro/mame2009-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "mame2010": {
+      "name": "Arcade (MAME 2010)",
+      "license": "MAME",
+      "repository": "https://github.com/libretro/mame2010-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mame2015": {
+      "name": "Arcade (MAME 2015)",
+      "license": "MAME",
+      "repository": "https://github.com/libretro/mame2015-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mame2016": {
+      "name": "Arcade (MAME 2016)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/mame2016-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mamearcade": {
+      "name": "Arcade (MAME/Arcade)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/mame",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64"]
+    },
+    "mamemess": {
+      "name": "Multi (MAME/MESS)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/mame",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64"]
+    },
+    "mcsoftserve": {
+      "name": "McSoftServe",
+      "license": "MIT",
+      "repository": "https://git.libretro.com/libretro/McSoftServe",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mednafen_gba": {
+      "name": "Nintendo - Game Boy Advance (Beetle GBA)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/beetle-gba-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mednafen_lynx": {
+      "name": "Atari - Lynx (Beetle Lynx)",
+      "license": "Zlib|GPLv2",
+      "repository": "https://github.com/libretro/beetle-lynx-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mednafen_ngp": {
+      "name": "SNK - Neo Geo Pocket / Color (Beetle NeoPop)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/beetle-ngp-libretro",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mednafen_pce": {
+      "name": "NEC - PC Engine / SuperGrafx / CD (Beetle PCE)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/beetle-pce-libretro",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mednafen_pce_fast": {
+      "name": "NEC - PC Engine / CD (Beetle PCE FAST)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/beetle-pce-fast-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mednafen_pcfx": {
+      "name": "NEC - PC-FX (Beetle PC-FX)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/beetle-pcfx-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mednafen_psx": {
+      "name": "Sony - PlayStation (Beetle PSX)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/beetle-psx-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mednafen_psx_hw": {
+      "name": "Sony - PlayStation (Beetle PSX HW)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/beetle-psx-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mednafen_saturn": {
+      "name": "Sega - Saturn (Beetle Saturn)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/beetle-saturn-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mednafen_snes": {
+      "name": "Nintendo - SNES / SFC (Beetle bsnes)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/beetle-bsnes-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mednafen_supafaust": {
+      "name": "Nintendo - SNES / SFC (Beetle Supafaust)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/supafaust",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "windows-x86_64"]
+    },
+    "mednafen_supergrafx": {
+      "name": "NEC - PC Engine SuperGrafx (Beetle SuperGrafx)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/beetle-supergrafx-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mednafen_vb": {
+      "name": "Nintendo - Virtual Boy (Beetle VB)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/beetle-vb-libretro",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mednafen_wswan": {
+      "name": "Bandai - WonderSwan/Color (Beetle Wonderswan)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/beetle-wswan-libretro",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "melonds": {
+      "name": "Nintendo - DS (melonDS)",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://github.com/libretro/melonDS",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "melondsds": {
+      "name": "Nintendo - DS (melonDS DS)",
+      "license": "GPLv3+",
+      "repository": "https://github.com/JesseTG/melonds-ds",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "mesen": {
+      "name": "Nintendo - NES / Famicom (Mesen)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/Mesen",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mesen-s": {
+      "name": "Nintendo - SNES / SFC / Game Boy / Color (Mesen-S)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/Mesen-S",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mesen2": {
+      "name": "Nintendo - NES / FC / FDS / SNES / SFC / GB / GBC / GBA / NEC - PCE / PCE-CD / Sega - SMS / GG / Bandai - Wswan (MesenCE)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/MesenCE",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mesens": {
+      "name": "Nintendo - SNES / SFC / Game Boy / Color (Mesen-S)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/Mesen-S",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-x86", "android-x86_64"]
+    },
+    "mess2015": {
+      "name": "Multi (MESS 2015)",
+      "license": "MAME",
+      "repository": "https://github.com/libretro/mame2015-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "meteor": {
+      "name": "Nintendo - Game Boy Advance (Meteor)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/meteor-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mgba": {
+      "name": "Nintendo - Game Boy Advance (mGBA)",
+      "license": "MPL-2.0",
+      "repository": "https://github.com/libretro/mgba",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mgba_splitscreen": {
+      "name": "mGBA Splitscreen",
+      "license": "MPLv2.0",
+      "repository": "https://github.com/Spuds0588/mgba-splitscreen",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "minivmac": {
+      "name": "Mac II (minivmac)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/libretro-minivmac",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mojozork": {
+      "name": "Infocom Z-Machine (MojoZork)",
+      "license": "zlib",
+      "repository": "https://github.com/icculus/mojozork",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mrpemu": {
+      "name": "MRP (MrpEmu)",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://github.com/AloysHF/MrpEmu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "mu": {
+      "name": "Palm OS (Mu)",
+      "license": "CC BY-NC 3.0 US (Non-commercial)",
+      "repository": "https://github.com/SquirrelJME/Mu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mupen64plus_next": {
+      "name": "Nintendo - Nintendo 64 (Mupen64Plus-Next)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/mupen64plus-libretro-nx",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "mupen64plus_next_develop": {
+      "name": "Nintendo - Nintendo 64 (Mupen64Plus-Next Develop)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/mupen64plus-libretro-nx",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "mupen64plus_next_gles2": {
+      "name": "Nintendo - Nintendo 64 (Mupen64Plus-Next GLES2)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/mupen64plus-libretro-nx",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64"]
+    },
+    "mupen64plus_next_gles3": {
+      "name": "Nintendo - Nintendo 64 (Mupen64Plus-Next GLES3)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/mupen64plus-libretro-nx",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64"]
+    },
+    "my386": {
+      "name": "My386",
+      "license": "Zlib",
+      "repository": "https://codeberg.org/my386/my386",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "n64emu": {
+      "name": "Nintendo - Nintendo 64 (n64emu)",
+      "license": "GPLv2",
+      "repository": "https://git.libretro.com/libretro/n64emu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["linux-x86", "linux-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "nano_j2me": {
+      "name": "Mobile - J2ME (nano_j2me)",
+      "license": "MIT|OFL-1.1|Apache-2.0",
+      "repository": "https://github.com/lucinhu/nano_j2me",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "native32emu": {
+      "name": "Sunplus - Native32 (Native32Emu)",
+      "license": "BSD-3-Clause",
+      "repository": "https://git.libretro.com/libretro/native32emu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "nekop2": {
+      "name": "NEC - PC-98 (Neko Project II)",
+      "license": "MIT",
+      "repository": "https://github.com/libretro/libretro-meowPC98",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "neocd": {
+      "name": "SNK - Neo Geo CD (NeoCD)",
+      "license": "LGPLv3",
+      "repository": "https://github.com/libretro/neocd_libretro",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "nes": {
+      "name": "Nintendo - NES / Famicom (nes)",
+      "license": "ISC",
+      "repository": null,
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "nestopia": {
+      "name": "Nintendo - NES / Famicom (Nestopia)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/nestopia",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "nicaiemu": {
+      "name": "Nicai (NicaiEmu)",
+      "license": "BSD-3-Clause",
+      "repository": "https://git.libretro.com/libretro/CoolbarEmu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "noods": {
+      "name": "Nintendo - DS (NooDS)",
+      "license": "GPLv3",
+      "repository": "https://github.com/jonian/libretro-noods",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "np2kai": {
+      "name": "NEC - PC-98 (Neko Project II Kai)",
+      "license": "MIT",
+      "repository": "https://github.com/libretro/NP2kai",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "nside_sfc_balanced": {
+      "name": "Nintendo - SNES / SFC (nSide Balanced)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/nSide",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["linux-arm64", "linux-x86_64", "macos-arm64", "windows-x86_64"]
+    },
+    "nuance": {
+      "name": "VM Labs - NUON (Nuance)",
+      "license": "Non-commercial",
+      "repository": "https://git.libretro.com/libretro/NuanceResurrection",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "numero": {
+      "name": "Texas Instruments TI-83 (Numero)",
+      "license": "GPLv2",
+      "repository": "https://github.com/nbarkhina/numero",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "o2em": {
+      "name": "Magnavox - Odyssey2 / Philips Videopac+ (O2EM)",
+      "license": "Artistic License",
+      "repository": "https://github.com/libretro/libretro-o2em",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "oberon": {
+      "name": "Oberon RISC Emulator",
+      "license": "ISC",
+      "repository": "https://github.com/libretro/oberon-risc-emu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "odin": {
+      "name": "Sega - Hikaru / Gaelco (Odin)",
+      "license": "GPLv3",
+      "repository": "https://git.libretro.com/libretro/odin-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["linux-arm64", "linux-x86_64", "windows-x86_64"]
+    },
+    "opencdi": {
+      "name": "Philips - CD-i (OpenCDI)",
+      "license": "MIT",
+      "repository": "https://github.com/sigsantilio/opencdi",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "openmsx": {
+      "name": "Microsoft - MSX/MSX2/MSX2+/turbo R (openMSX)",
+      "license": "GPLv2",
+      "repository": "https://git.libretro.com/libretro/openmsx-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "opera": {
+      "name": "The 3DO Company - 3DO (Opera)",
+      "license": "LGPL/Non-commercial",
+      "repository": "https://github.com/libretro/opera-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "oricutron": {
+      "name": "Tangerine - Oric (Oricutron)",
+      "license": "GPLv2",
+      "repository": "https://github.com/WizzardSK/oricutron-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "panda3ds": {
+      "name": "Nintendo - 3DS (Panda3DS)",
+      "license": "GPLv3",
+      "repository": "https://github.com/wheremyfoodat/Panda3DS",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "parallel_dc": {
+      "name": "Sega - Dreamcast/Naomi (ParaLLEl DC)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/parallel-dc",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "parallel_gx1": {
+      "name": "Nintendo - GameCube / Wii / Game Boy Advance (ParaLLEl GX1)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/parallel-gx1",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "parallel_gx2": {
+      "name": "Nintendo - Wii U (ParaLLEl GX2)",
+      "license": "MPL-2.0",
+      "repository": "https://github.com/libretro/parallel-gx2",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "parallel_n64": {
+      "name": "Nintendo - Nintendo 64 (ParaLLEl N64)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/parallel-n64",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "parallel_n64_debug": {
+      "name": "Nintendo - Nintendo 64 (ParaLLEl) (Debug)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/parallel-n64",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "parallel_ps3": {
+      "name": "Sony - PlayStation 3 (ParaLLEl PS3)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/parallel-ps3",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "parallel_ps4": {
+      "name": "Sony - PlayStation 4 (ParaLLEl PS4)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/libretro/parallel-ps4",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "parallel_psp": {
+      "name": "Sony - PlayStation Portable (ParaLLEl PSP)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/parallel-psp",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "parallel_xbox": {
+      "name": "Microsoft - Xbox / Sega Chihiro (ParaLLEl Xbox)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/parallel-xbox",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "parallel_xbox360": {
+      "name": "Microsoft - Xbox 360 (ParaLLEl Xbox360)",
+      "license": "BSD",
+      "repository": "https://github.com/libretro/parallel-xbox360",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "pcee2": {
+      "name": "Sony - PlayStation 2 (PCEE2)",
+      "license": "GPLv3",
+      "repository": "https://git.libretro.com/libretro/pcee2-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "pcem": {
+      "name": "PC (PCem)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/libretro-pcem",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "pcsx1": {
+      "name": "Sony - PlayStation (PCSX1)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/pcsx1-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "pcsx2": {
+      "name": "Sony - PlayStation 2 (ParaLLEl PS2)",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://github.com/libretro/parallel-ps2",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "pcsx_rearmed": {
+      "name": "Sony - PlayStation (PCSX ReARMed)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/pcsx_rearmed",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "pcsx_rearmed_interpreter": {
+      "name": "Sony - PlayStation (PCSX ReARMed) [Interpreter]",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/pcsx_rearmed",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "pcsx_rearmed_neon": {
+      "name": "Sony - PlayStation (PCSX ReARMed) [NEON]",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/pcsx_rearmed",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "pd777": {
+      "name": "Epoch - Cassette Vision (PD777)",
+      "license": "MIT",
+      "repository": "https://github.com/mittonk/PD777",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "picodrive": {
+      "name": "Sega - MS/GG/MD/CD/32X (PicoDrive)",
+      "license": "MAME",
+      "repository": "https://github.com/libretro/picodrive",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "piece": {
+      "name": "Aquaplus - P/ECE (piece-emu)",
+      "license": "MIT",
+      "repository": "https://git.libretro.com/libretro/piece-emu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "play": {
+      "name": "Sony - PlayStation 2 (Play!)",
+      "license": "MIT",
+      "repository": "https://github.com/libretro-mirrors/Play-",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "playdiaemu": {
+      "name": "Playdia (PlaydiaEmu)",
+      "license": "BSD-3-Clause",
+      "repository": "https://git.libretro.com/libretro/playdiaemu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "pokemini": {
+      "name": "Nintendo - Pokemon Mini (PokeMini)",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://github.com/libretro/PokeMini",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "pokket": {
+      "name": "Sony - PocketStation (Pokket)",
+      "license": "GPLv3",
+      "repository": "https://github.com/mentalfoundry/Pokket",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "pokketstation": {
+      "name": "Sony - PocketStation (pokketstation)",
+      "license": "GPLv3",
+      "repository": "https://github.com/mentalfoundry/Pokket",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "pom2": {
+      "name": "Apple II (POM2)",
+      "license": "GPLv3",
+      "repository": "https://github.com/habib256/pom2",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "portux": {
+      "name": "Linux handhelds (Portux)",
+      "license": "GPLv2",
+      "repository": "https://github.com/WizzardSK/portux-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "potator": {
+      "name": "Watara - Supervision (Potator)",
+      "license": "Public Domain",
+      "repository": "https://github.com/libretro/potator",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "ppsspp": {
+      "name": "Sony - PlayStation Portable (PPSSPP)",
+      "license": "GPLv2",
+      "repository": "https://github.com/hrydgard/ppsspp",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "prosystem": {
+      "name": "Atari - 7800 (ProSystem)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/prosystem-libretro",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "puae": {
+      "name": "Commodore - Amiga (PUAE)",
+      "license": "GPL-2.0-only",
+      "repository": "https://github.com/libretro/libretro-uae",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "puae2021": {
+      "name": "Commodore - Amiga (PUAE 2021)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/libretro-uae",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "px68k": {
+      "name": "Sharp - X68000 (PX68k)",
+      "license": "Custom Non-Commercial",
+      "repository": "https://github.com/libretro/px68k-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "qemu": {
+      "name": "QEMU",
+      "license": "GPLv2",
+      "repository": "https://github.com/io12/qemu-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "quasi88": {
+      "name": "NEC - PC-88 series (QUASI88)",
+      "license": "BSD 3-Clause and MAME non-commercial",
+      "repository": "https://github.com/libretro/quasi88-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "quicknes": {
+      "name": "Nintendo - NES / Famicom (QuickNES)",
+      "license": "LGPLv2.1+",
+      "repository": "https://github.com/libretro/QuickNES_Core",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "race": {
+      "name": "SNK - Neo Geo Pocket / Color (RACE)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/RACE",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "retro8": {
+      "name": "PICO-8 (Retro8)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/retro8",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "retrodream": {
+      "name": "Sega - Dreamcast (RetroDream)",
+      "license": "GPLv3",
+      "repository": null,
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "riverhorse": {
+      "name": "Sony - PlayStation (Riverhorse)",
+      "license": "GPLv3",
+      "repository": "https://github.com/thenotoriousfox/riverhorse",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "rp6502": {
+      "name": "Picocomputer 6502",
+      "license": "BSD-3-Clause",
+      "repository": "https://github.com/picocomputer/rp6502",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "rpcs3": {
+      "name": "Sony - PlayStation 3 (RPCS3)",
+      "license": "GPLv2",
+      "repository": "https://git.libretro.com/libretro/rpcs3-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "rust_dos": {
+      "name": "DOS (rust-dos)",
+      "license": "GPLv2+",
+      "repository": "https://git.libretro.com/libretro/rust-dos",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "rustation": {
+      "name": "Sony - PlayStation (Rustation)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/rustation-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "rustynes": {
+      "name": "Nintendo - NES / Famicom (RustyNES)",
+      "license": "GPLv3",
+      "repository": "https://github.com/doublegate/RustyNES",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "rvvm": {
+      "name": "RVVM",
+      "license": "GPLv3+",
+      "repository": "https://github.com/LekKit/RVVM",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "same_cdi": {
+      "name": "Philips - CDi (SAME CDi)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/same_cdi",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "sameboy": {
+      "name": "Nintendo - Game Boy / Color (SameBoy)",
+      "license": "MIT",
+      "repository": "https://github.com/libretro/SameBoy",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "sameduck": {
+      "name": "Mega Duck / Cougar Boy (SameDuck)",
+      "license": "MIT",
+      "repository": "https://github.com/libretro/sameduck",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "scummvm": {
+      "name": "ScummVM",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://github.com/scummvm/scummvm",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "shadps4": {
+      "name": "Sony - PlayStation 4 (shadPS4)",
+      "license": "GPLv2+",
+      "repository": "https://git.libretro.com/libretro/shadps4-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["linux-arm64", "linux-x86_64", "windows-x86_64"]
+    },
+    "simcp": {
+      "name": "SAM Coupe (SimCoupe)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/libretro-simcoupe",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "skyemu": {
+      "name": "Nintendo - Game Boy/GBA/NDS (SkyEmu)",
+      "license": "MIT",
+      "repository": "https://git.libretro.com/libretro/skyemu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "sm2": {
+      "name": "Sega - Model 2 (SM2-Emu Libretro)",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://github.com/Zer0one/sm2-emu-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "smsplus": {
+      "name": "Sega - MS/GG (SMS Plus GX)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/smsplus-gx",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "snes9x": {
+      "name": "Nintendo - SNES / SFC (Snes9x)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/snes9x",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "snes9x2002": {
+      "name": "Nintendo - SNES / SFC (Snes9x 2002)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/snes9x2002",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "snes9x2005": {
+      "name": "Nintendo - SNES / SFC (Snes9x 2005)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/snes9x2005",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "snes9x2005_plus": {
+      "name": "Nintendo - SNES / SFC (Snes9x 2005 Plus)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/snes9x2005",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "snes9x2010": {
+      "name": "Nintendo - SNES / SFC (Snes9x 2010)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/libretro/snes9x2010",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "snowfishemu": {
+      "name": "SnowFish (SnowFishEmu)",
+      "license": "BSD-3-Clause",
+      "repository": "https://github.com/AloysHF/SnowFishEmu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "spmp8000emu": {
+      "name": "Sunplus - SPMP8000 (SPMP8000Emu)",
+      "license": "BSD-3-Clause",
+      "repository": "https://git.libretro.com/libretro/SPMP8000Emu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "squirreljme": {
+      "name": "Java ME (SquirrelJME)",
+      "license": "MPL-2.0",
+      "repository": "https://github.com/SquirrelJME/SquirrelJME",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "stella": {
+      "name": "Atari - 2600 (Stella)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/stella-emu/stella",
+      "provider": "buildbot",
+      "default": true,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "stella2014": {
+      "name": "Atari - 2600 (Stella 2014)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/stella2014-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "stella2023": {
+      "name": "Atari - 2600 (Stella 2023)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/stella2023",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "supermodel": {
+      "name": "Sega - Model 3 (Supermodel)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/Libretro-Supermodel",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "supersnes9x": {
+      "name": "Nintendo - SNES / SFC / SGB / GB / GBC (SuperSnes9x)",
+      "license": "Non-commercial",
+      "repository": "https://github.com/shanytc/snes9x",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "swanstation": {
+      "name": "Sony - PlayStation (SwanStation)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/swanstation",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "tamalibretro": {
+      "name": "Bandai - Tamagotchi P1 (TamaLIBretro)",
+      "license": "GPL-2.0",
+      "repository": "https://github.com/celerizer/tamalibretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "tempgba": {
+      "name": "Nintendo - Game Boy Advance (TempGBA)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/TempGBA-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "tgbdual": {
+      "name": "Nintendo - Game Boy / Color (TGB Dual)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/tgbdual-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "tgpulse_next_m1": {
+      "name": "Sega - Model 1 (TGPulse-Next)",
+      "license": "MIT",
+      "repository": "https://github.com/Zer0one/tgpulse-next-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "theodore": {
+      "name": "Thomson - MO/TO (Theodore)",
+      "license": "GPLv3",
+      "repository": "https://github.com/Zlika/theodore",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "tia": {
+      "name": "Atari - 2600 (Tia)",
+      "license": "GPLv2+",
+      "repository": "https://github.com/warmenhoven/tia",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "tic80": {
+      "name": "TIC-80",
+      "license": "MIT",
+      "repository": "https://github.com/libretro/TIC-80",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "trident": {
+      "name": "Nintendo - 3DS (Trident)",
+      "license": "GPLv3",
+      "repository": "https://github.com/DanAlexMorton/3dsTrident",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "uae4arm": {
+      "name": "Commodore - Amiga (UAE4ARM)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/uae4arm-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "ume2015": {
+      "name": "Multi (UME 2015)",
+      "license": "MAME",
+      "repository": "https://github.com/libretro/mame2015-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "uw8": {
+      "name": "MicroW8",
+      "license": "The Unlicense",
+      "repository": "https://github.com/libretro/uw8-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "uxn": {
+      "name": "Uxn / Varvara (zuxn)",
+      "license": "MPLv2.0",
+      "repository": "https://codeberg.org/iyzsong/uxn-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "uzem": {
+      "name": "Uzebox (Uzem)",
+      "license": "MIT",
+      "repository": "https://github.com/libretro/libretro-uzem",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "v_bear": {
+      "name": "Funtech - Super A'Can (V-Bear)",
+      "license": "GPLv3",
+      "repository": "https://github.com/PSGM-Romhacking/v-bear",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "vaporspec": {
+      "name": "VaporSpec",
+      "license": "MIT",
+      "repository": "https://github.com/minkcv/vm",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vba_next": {
+      "name": "Nintendo - Game Boy Advance (VBA Next)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/vba-next",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vbam": {
+      "name": "Nintendo - Game Boy Advance (VBA-M)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/vbam-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vecx": {
+      "name": "GCE - Vectrex (vecx)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/libretro-vecx",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vemulator": {
+      "name": "VeMUlator",
+      "license": "GPL v3",
+      "repository": "https://github.com/libretro/vemulator-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vice_x128": {
+      "name": "Commodore - C128 (VICE x128)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/vice-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vice_x64": {
+      "name": "Commodore - C64 (VICE x64, fast)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/vice-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vice_x64dtv": {
+      "name": "Commodore - C64DTV (VICE x64dtv)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/vice-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "vice_x64sc": {
+      "name": "Commodore - C64 (VICE x64sc, accurate)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/vice-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vice_xcbm2": {
+      "name": "Commodore - CBM-II 6x0/7x0 (VICE xcbm2)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/vice-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vice_xcbm5x0": {
+      "name": "Commodore - CBM-II 5x0 (VICE xcbm5x0)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/vice-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vice_xpet": {
+      "name": "Commodore - PET (VICE xpet)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/vice-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vice_xplus4": {
+      "name": "Commodore - PLUS/4 (VICE xplus4)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/vice-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vice_xscpu64": {
+      "name": "Commodore - C64 SuperCPU (VICE xscpu64)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/vice-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vice_xvic": {
+      "name": "Commodore - VIC-20 (VICE xvic)",
+      "license": "GPLv2",
+      "repository": "https://github.com/libretro/vice-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vircon32": {
+      "name": "Vircon32",
+      "license": "3-clause BSD",
+      "repository": "https://github.com/vircon32/vircon32-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "virtualjaguar": {
+      "name": "Atari - Jaguar (Virtual Jaguar)",
+      "license": "GPLv3",
+      "repository": "https://github.com/libretro/virtualjaguar-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "virtualxt": {
+      "name": "VirtualXT",
+      "license": "zlib-acknowledgement",
+      "repository": "https://codeberg.org/virtualxt/virtualxt",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "vita3k": {
+      "name": "Sony - PlayStation Vita (Vita3K)",
+      "license": "GPLv2+",
+      "repository": "https://git.libretro.com/libretro/vita3k-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "windows-x86_64"]
+    },
+    "vxpemu": {
+      "name": "VXP (VxpEmu)",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://github.com/AloysHF/VxpEmu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "wasm4": {
+      "name": "WASM-4",
+      "license": "ISC",
+      "repository": "https://github.com/aduros/wasm4",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "wqxemu": {
+      "name": "Wenquxing - Electronic Dictionary (WQXEmu)",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://git.libretro.com/libretro/wqxemu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "x1": {
+      "name": "Sharp X1 (X Millennium)",
+      "license": "BSD",
+      "repository": "https://github.com/libretro/xmil-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-ppc", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "x16emu": {
+      "name": "Commander X16 (x16emu)",
+      "license": "BSD 2-Clause",
+      "repository": "https://git.libretro.com/libretro/x16emu-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "x64sdl": {
+      "name": "Commodore - C64 (VICE SDL)",
+      "license": "GPLv2",
+      "repository": "https://github.com/r-type/sdlvice-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "xemu": {
+      "name": "Microsoft - Xbox / Sega Chihiro (xemu)",
+      "license": "GPLv2",
+      "repository": "https://git.libretro.com/libretro/xemu-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "windows-x86_64"]
+    },
+    "xenia_edge": {
+      "name": "Microsoft - Xbox 360 (Xenia Edge)",
+      "license": "BSD",
+      "repository": "https://git.libretro.com/libretro/xenia-edge-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "windows-x86_64"]
+    },
+    "yabasanshiro": {
+      "name": "Sega - Saturn (YabaSanshiro)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/yabause",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "yabause": {
+      "name": "Sega - Saturn (Yabause)",
+      "license": "GPL-2.0-or-later",
+      "repository": "https://github.com/libretro/yabause",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
+    },
+    "yap8c": {
+      "name": "PICO-8 (yap8c)",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://github.com/rossmessing/yap8c",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "yaps2": {
+      "name": "Sony - PlayStation 2 (yaps2)",
+      "license": "GPLv3",
+      "repository": "https://github.com/yaps2/yaps2",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "ymir": {
+      "name": "Sega - Saturn (Emir)",
+      "license": "GPLv3",
+      "repository": "https://github.com/warmenhoven/Emir",
+      "provider": "buildbot",
+      "default": false,
+      "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+    },
+    "zcdi": {
+      "name": "Philips - CD-i (zcdi)",
+      "license": "GPLv3+",
+      "repository": "https://github.com/pastisme/zcdi",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "zesarpcw": {
+      "name": "Amstrad - PCW (ZEsarPCW)",
+      "license": "GPLv3",
+      "repository": "https://github.com/retrodiv/ZEsarPCW-libretro",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    },
+    "zmaeeemu": {
+      "name": "ZMAEE (ZmaeeEmu)",
+      "license": "BSD-3-Clause",
+      "repository": "https://github.com/AloysHF/ZmaeeEmu",
+      "provider": "buildbot",
+      "default": false,
+      "targets": []
+    }
+  }
+}

@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
 import hashlib
 import io
 import json
@@ -15,29 +16,21 @@ import sys
 import tempfile
 import zipfile
 
+from core_catalog import APP_TARGETS, Catalog, validate_tag
+
 
 LOCK = Path('tools/bundled-cores.lock')
 CACHE = Path('.retroflux/bundled-cores')
-THIRD_PARTY = Path('crates/retroflux-frontend/src/emulators/third_party.txt')
-OWN = tuple('retroflux_' + name for name in 'gb gba md nes p8 psx snes'.split())
-SUFFIX = {'android-arm64': '_libretro_android.so', 'macos-arm64': '_libretro.dylib'}
-NIGHTLY = {
-    'android-arm64': 'https://buildbot.libretro.com/nightly/android/latest/arm64-v8a',
-    'macos-arm64': 'https://buildbot.libretro.com/nightly/apple/osx/arm64/latest',
-}
-RENAMED = {
-    ('retroflux_p8', 'v0.1.1'): 'retroflux_pico',
-    ('retroflux_md', 'v0.3.0'): 'retroflux_genesis',
-}
 HEADER = '# target core version zip_sha256 library_sha256'
 
 
-def cores():
-    names = THIRD_PARTY.read_text().splitlines()
-    if (not names or len(set(names)) != len(names) or
-            any(not re.fullmatch('[a-z0-9_]+', n) or n.startswith('retroflux_') for n in names)):
-        raise ValueError(f'invalid or duplicate core in {THIRD_PARTY}')
-    return [*OWN, *names]
+@lru_cache(maxsize=1)
+def catalog():
+    return Catalog.load()
+
+
+def is_release(core):
+    return catalog().cores[core]['provider'] == 'github'
 
 
 def download(url):
@@ -78,21 +71,6 @@ def atomic_write(path, data):
         new.replace(path)
 
 
-def validate_tag(version):
-    if not isinstance(version, str) or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', version):
-        raise ValueError(f'invalid release tag: {version}')
-
-
-def release_url(core, version):
-    repo = core.replace('_', '-')
-    return f'https://github.com/nchapman/{repo}/releases/download/{version}'
-
-
-def asset_id(core, version):
-    # These tags predate the repo renames; keep the published filename on disk.
-    return RENAMED.get((core, version), core)
-
-
 @dataclass(frozen=True)
 class Asset:
     target: str
@@ -101,14 +79,11 @@ class Asset:
 
     @property
     def name(self):
-        return asset_id(self.core, self.version) + SUFFIX[self.target]
+        return catalog().asset_id(self.core, self.version) + catalog().targets[self.target]['suffix']
 
     @property
     def url(self):
-        if self.core in OWN:
-            repo = asset_id(self.core, self.version).replace('_', '-')
-            return f'{release_url(self.core, self.version)}/{repo}-{self.version[1:]}-{self.target}.zip'
-        return f'{NIGHTLY[self.target]}/{self.name}.zip'
+        return catalog().url(self.core, self.target, self.version)
 
 
 @dataclass(frozen=True)
@@ -137,7 +112,7 @@ class Pin(Asset):
 
 
 def read_lock(text):
-    expected = {(target, core) for target in SUFFIX for core in cores()}
+    expected = {(target, core) for target in APP_TARGETS for core in catalog().defaults()}
     pins = []
     lines = text.splitlines()
     if not lines or lines[0] != HEADER:
@@ -151,7 +126,7 @@ def read_lock(text):
         if key not in expected:
             raise ValueError(f'{LOCK}:{number}: unexpected or duplicate {key}')
         expected.remove(key)
-        if pin.core in OWN:
+        if is_release(pin.core):
             validate_tag(pin.version)
         elif date.fromisoformat(pin.version).isoformat() != pin.version:
             raise ValueError(f'invalid nightly date: {pin.version}')
@@ -183,21 +158,23 @@ def unique_entry(text, filename):
 
 
 def refresh(core, indexes):
-    if core in OWN:
-        repo = core.replace('_', '-')
-        version = json.loads(download(f'https://api.github.com/repos/nchapman/{repo}/releases/latest'))['tag_name']
+    if is_release(core):
+        repo = catalog().cores[core]['repository']
+        slug = repo[len('https://github.com/'):]
+        version = json.loads(download(f'https://api.github.com/repos/{slug}/releases/latest'))['tag_name']
         validate_tag(version)
-        sums = download(f'{release_url(core, version)}/SHA256SUMS').decode()
+        sums = download(f'{repo}/releases/download/{version}/SHA256SUMS').decode()
     pins = []
-    for target, suffix in SUFFIX.items():
+    for target in APP_TARGETS:
         crc = None
-        if core not in OWN:
-            # RetroArch 4e9f438, core_updater_list.c: date, uncompressed CRC, filename.
-            version, checksum = unique_entry(indexes[target], core + suffix + '.zip')
+        if not is_release(core):
+            # RetroArch 64abd1eb, core_updater_list.c: date, uncompressed CRC, filename.
+            filename = catalog().url(core, target).rsplit('/', 1)[1]
+            version, checksum = unique_entry(indexes[target], filename)
             crc = int(checksum, 16)
         asset = Asset(target, core, version)
         data = download(asset.url)
-        if core in OWN:
+        if is_release(core):
             expected, = unique_entry(sums, asset.url.split('/')[-1])
             check(asset.url, data, expected)
         binary = library(data, asset.name, crc)
@@ -208,9 +185,14 @@ def refresh(core, indexes):
 
 
 def update():
-    indexes = {target: download(f'{url}/.index-extended').decode() for target, url in NIGHTLY.items()}
+    cores = catalog().defaults()
+    indexes = {}
+    if any(not is_release(core) for core in cores):
+        for target in APP_TARGETS:
+            base = catalog().targets[target]['buildbot']
+            indexes[target] = download(f'{base}/.index-extended').decode()
     with ThreadPoolExecutor(max_workers=6) as pool:
-        groups = pool.map(lambda core: refresh(core, indexes), cores())
+        groups = pool.map(lambda core: refresh(core, indexes), cores)
         lines = [f'{p.target} {p.core} {p.version} {p.zip_sha} {p.lib_sha}' for group in groups for p in group]
     text = '\n'.join([HEADER, *sorted(lines), ''])
     read_lock(text)
@@ -223,7 +205,7 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('update')
     build = commands.add_parser('fetch')
-    build.add_argument('target', choices=SUFFIX)
+    build.add_argument('target', choices=APP_TARGETS)
     build.add_argument('out', type=Path)
     args = parser.parse_args()
     if args.command == 'update':
@@ -235,5 +217,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         sys.exit(f'Bundled emulator error: {error}')
