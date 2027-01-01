@@ -374,7 +374,9 @@ impl<B: Backend> Application<B> {
     }
 
     /// Authorize lookups for the selected game and adjacent rows only.
-    /// Embedded previews and headless tools stay local by default.
+    /// Embedded previews and headless tools stay local by default. After
+    /// enabling library-wide acquisition this only changes foreground
+    /// priority; it does not revoke the existing library grant.
     pub fn enable_automatic_metadata(&mut self) {
         self.menu
             .transition_view(ViewAction::Authorize(MetadataScope::Nearby));

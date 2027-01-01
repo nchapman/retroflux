@@ -437,7 +437,7 @@ impl Store {
                 params![n, id, prior.generation],
             )?)?;
             retire(&tx, id, n)?;
-            tx.commit()?;
+            self.commit_descriptions(tx, Vec::new())?;
             return Ok(Gamelist::default());
         }
         catalog.writable_directory(&dir)?;
@@ -546,7 +546,7 @@ impl Store {
             }
         }
         replay(&tx, id)?;
-        tx.commit()?;
+        self.commit_descriptions(tx, Vec::new())?;
         self.changed(id);
         Ok(changes)
     }

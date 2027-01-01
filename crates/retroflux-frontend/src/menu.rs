@@ -686,6 +686,9 @@ impl Menu {
 
     /// Resolve `Confirm` and `Fresh` to the focused row action in the host before calling this.
     pub fn apply(&mut self, message: Message) -> Option<retroflux_library::Game> {
+        if message == Message::PendingRow {
+            return None;
+        }
         let launch = self.dispatch(message);
         self.transition_view(if launch.is_some() {
             Action::Surface(Surface::Game)
@@ -1015,13 +1018,7 @@ impl Menu {
 
     /// Lay out a browser frame, including the optional absolute theme layer.
     pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
-        // A standalone embedder can hand us an already populated browser.
-        // Resolve focus before painting its first placeholder.
-        if self.damage() == Damage::Targets
-            || self.presentation.lifecycle.surface != Surface::Library
-        {
-            self.transition_view(Action::Surface(Surface::Library));
-        }
+        self.present_library();
         self.layout_current(ui, viewport)
     }
 

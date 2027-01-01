@@ -31,22 +31,42 @@ impl AllGamesView {
     /// Replace the scope and arrangement of this revision. Recent selects
     /// its newest played games *before* applying any sort or filter.
     pub fn query(mut self, scope: GameScope, order: GameOrder) -> io::Result<Self> {
-        if scope == GameScope::All && order == GameOrder::Default && self.derived_len.is_none() {
+        if scope == GameScope::All
+            && order == GameOrder::Default
+            && self.derived_len.is_none()
+            && !self.frozen
+        {
             return Ok(self);
         }
         self.derived_len = self.build(&scope, &order).map_err(as_io)?;
+        self.search = match order {
+            GameOrder::Search(term) => Some((scope, term.to_uppercase())),
+            _ => None,
+        };
+        self.frozen = false;
         self.start = 0;
         self.cards.clear();
         Ok(self)
     }
 
-    fn build(&self, scope: &GameScope, order: &GameOrder) -> Result<Option<usize>> {
+    fn build(&mut self, scope: &GameScope, order: &GameOrder) -> Result<Option<usize>> {
         let tx = self.db.unchecked_transaction()?;
         self.check(&tx)?;
+        if self.frozen {
+            tx.execute_batch("DROP VIEW temp.browse_order; DROP TABLE temp.original_keys;")?;
+        }
+        if matches!(
+            self.search,
+            Some((GameScope::Recent(_) | GameScope::Favorites, _))
+        ) {
+            tx.execute_batch("DROP TABLE temp.search_scope")?;
+        }
         if self.derived_len.is_some() {
             tx.execute_batch("DROP TABLE temp.browse_order")?;
         }
         if *scope == GameScope::All && *order == GameOrder::Default {
+            // A live query can retain its ranks while the main index moves.
+            self.blocks = blocks::Blocks::load(&tx)?;
             tx.commit()?;
             return Ok(None);
         }
@@ -180,6 +200,16 @@ fn populate(db: &Connection, scope: &GameScope, order: &GameOrder) -> Result<usi
             [],
         )?);
     };
+    // Preserve the exact pre-filter membership for a live title search.
+    // For All Games the main index already provides it; for Recent the
+    // cutoff must be applied before the title test, even on a later fill.
+    if *scope != GameScope::All {
+        db.execute_batch("CREATE TEMP TABLE search_scope(entry_id INTEGER PRIMARY KEY)")?;
+        db.execute(
+            &format!("INSERT INTO search_scope SELECT entry_id FROM {source}"),
+            [],
+        )?;
+    }
     // SQLite's built-in upper() is ASCII only. Stream display titles (not
     // sort names), including the same compressed-file fallback as cards.
     let term = term.to_uppercase();
@@ -190,16 +220,50 @@ fn populate(db: &Connection, scope: &GameScope, order: &GameOrder) -> Result<usi
     let mut insert = db.prepare("INSERT INTO temp.browse_order(entry_id) VALUES(?)")?;
     let mut count = 0;
     while let Some(row) = rows.next()? {
-        let name = row.get_ref(1)?.as_str_or_null()?.filter(|s| !s.is_empty());
-        let title = match name {
-            Some(name) => name,
-            None => content_stem(Path::new(row.get_ref(2)?.as_str()?))
-                .and_then(|s| s.to_str())
-                .unwrap_or_default(),
-        };
-        if title.to_uppercase().contains(&term) {
+        if matches_title(row, &term)? {
             count += insert.execute([row.get::<_, i64>(0)?])?;
         }
     }
     Ok(count)
+}
+
+// Both initial and incremental queries supply (id or membership, title, path).
+pub(super) fn matches_title(row: &rusqlite::Row<'_>, term: &str) -> Result<bool> {
+    let name = row.get_ref(1)?.as_str_or_null()?.filter(|s| !s.is_empty());
+    let title = match name {
+        Some(name) => name,
+        None => content_stem(Path::new(row.get_ref(2)?.as_str()?))
+            .and_then(|s| s.to_str())
+            .unwrap_or_default(),
+    };
+    Ok(title.to_uppercase().contains(term))
+}
+
+impl AllGamesView {
+    pub(super) fn search_table(&self) -> Option<&'static str> {
+        match self.search.as_ref()?.0 {
+            GameScope::All => Some("main.browse_order"),
+            GameScope::Recent(_) | GameScope::Favorites => Some("temp.search_scope"),
+        }
+    }
+
+    /// Check a library-relative path against the scope *before* a title search.
+    /// Distinguishes a rename from a missing or newly ineligible physical game.
+    pub fn search_scope_contains(&self, path: &Path) -> io::Result<bool> {
+        let mut parts = path.components();
+        let directory = parts
+            .next()
+            .and_then(|p| p.as_os_str().to_str())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let path = key(parts.as_path())?;
+        let scope = self.search_table().ok_or(io::ErrorKind::InvalidInput)?;
+        let tx = self.db.unchecked_transaction().map_err(io::Error::other)?;
+        self.check(&tx)?;
+        tx.prepare_cached(&format!(
+            "SELECT 1 FROM browse_systems s CROSS JOIN entries e USING(system)
+            CROSS JOIN {scope} USING(entry_id) WHERE s.directory=? AND e.path=? AND e.kind='game'"
+        ))
+        .and_then(|mut q| q.exists(params![directory, path.as_ref()]))
+        .map_err(io::Error::other)
+    }
 }

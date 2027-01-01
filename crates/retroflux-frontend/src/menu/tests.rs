@@ -612,6 +612,32 @@ fn clean_metadata_matches_the_rows_built_and_skips_offscreen_repaints() {
 }
 
 #[test]
+fn resize_and_ignored_actions_keep_the_committed_viewport() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("roms/gb");
+    fs::create_dir_all(&root).unwrap();
+    for name in ["A.gb", "B.gb", "C.gb", "D.gb"] {
+        fs::write(root.join(name), []).unwrap();
+    }
+    let mut menu = library(dir.path(), false);
+    let mut ui = crate::ui::new();
+    settle(&mut menu);
+    menu.apply(Message::Browse(0));
+    settle(&mut menu);
+    menu.transition_view(Action::Authorize(MetadataScope::Library));
+    focused(&mut ui, &mut menu);
+    assert_eq!(menu.last_metadata.take().unwrap().2, [0, 1, 2, 3]);
+    menu.transition_view(Action::Geometry);
+    assert_eq!(menu.damage(), Damage::Targets, "old coordinates are stale");
+    assert_eq!(menu.last_metadata.take(), None, "no transient withdrawal");
+    focused(&mut ui, &mut menu);
+    menu.apply(Message::PendingRow);
+    assert_eq!(menu.last_metadata.take(), None);
+    focused(&mut ui, &mut menu);
+    assert_eq!(menu.last_metadata.take(), None);
+}
+
+#[test]
 fn metadata_follows_demand_not_frame_rate() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("roms/gb");

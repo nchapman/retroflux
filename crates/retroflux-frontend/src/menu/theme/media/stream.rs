@@ -182,7 +182,7 @@ fn full_worker_backs_off_until_it_accepts_a_new_selection() {
     let _busy = worker.open(spec.clone()).unwrap();
     let mut player = Playback::default();
     player.video.worker = Some(worker);
-    player.video.track = Some(Track::new(spec, now));
+    player.video.track = Some(Track::new(spec, now, Duration::ZERO));
     for ms in [4, 8, 16, 32, 32] {
         let due = player.deadline().unwrap();
         assert!(!player.update(due));

@@ -5,14 +5,12 @@ mod animation;
 mod stream;
 mod video;
 
-use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use retroflux_library::Media;
 use retroflux_theme::Element;
-use rxrust::prelude::{Observable, ObservableFactory, Observer, Shared, SharedSubjectMutRef};
 
 use super::Wake;
 use super::assets::Raster;
@@ -64,54 +62,33 @@ pub(super) struct Playback {
     pub animated: bool,
 }
 
+#[derive(Default)]
 struct Lane {
     worker: Option<Worker>,
     track: Option<Track>,
-    visible: Option<Preview>,
-    demand: SharedSubjectMutRef<'static, Lane, Infallible>,
-}
-
-struct Preview {
-    spec: Arc<Spec>,
-    delay: Duration,
-    now: Instant,
-}
-
-impl Default for Lane {
-    fn default() -> Self {
-        // Each lane owns its subscription. Time belongs to the first binding,
-        // not its identity: unrelated redraws must not postpone a preview.
-        let demand: SharedSubjectMutRef<'static, Lane, Infallible> = Shared::subject_mut_ref();
-        demand
-            .clone()
-            .distinct_until_key_changed(|lane| {
-                lane.visible.as_ref().map(|p| (p.spec.clone(), p.delay))
-            })
-            .subscribe(|lane| {
-                // Replacing the track drops both channels of the old session.
-                lane.track = lane
-                    .visible
-                    .as_ref()
-                    .map(|p| Track::new(p.spec.clone(), p.now + p.delay));
-            });
-        Self {
-            worker: None,
-            track: None,
-            visible: None,
-            demand,
-        }
-    }
+    visible: Option<Instant>,
 }
 
 impl Lane {
-    fn bind(&mut self, preview: Option<Preview>) {
-        self.visible = preview;
-        self.demand.clone().next(self);
+    // The delay starts on the first binding, not on every redraw. Replacing
+    // the track drops both channels of the obsolete preview session.
+    fn bind(&mut self, spec: Spec, delay: Duration, now: Instant) -> &Track {
+        self.visible = Some(now);
+        if self
+            .track
+            .as_ref()
+            .is_some_and(|t| *t.spec != spec || t.delay != delay)
+        {
+            self.track = None;
+        }
+        self.track
+            .get_or_insert_with(|| Track::new(Arc::new(spec), now, delay))
     }
 }
 
 struct Track {
     spec: Arc<Spec>,
+    delay: Duration,
     session: Option<Session>,
     start: Option<Instant>,
     due: Option<Instant>,
@@ -151,15 +128,15 @@ impl Playback {
         for lane in self.lanes() {
             // Only an accepted frame can start a decoder. A retained frame
             // during scene compilation carries pixels but no live bindings.
-            let Some(preview) = lane.visible.take() else {
-                lane.bind(None);
+            let Some(now) = lane.visible.take() else {
+                lane.track = None;
                 continue;
             };
             if let Some(track) = &mut lane.track
                 && track.session.is_none()
-                && track.due.is_some_and(|due| preview.now >= due)
+                && track.due.is_some_and(|due| now >= due)
             {
-                track.open(&mut lane.worker, preview.now, &wake);
+                track.open(&mut lane.worker, now, &wake);
             }
         }
     }
@@ -168,7 +145,8 @@ impl Playback {
         self.not_before = None;
         self.fade_end = None;
         for lane in self.lanes() {
-            lane.bind(None);
+            lane.visible = None;
+            lane.track = None;
         }
     }
 
@@ -274,12 +252,7 @@ impl Playback {
             raster,
             iterations: e.uint("iterationCount").unwrap_or(0).min(10),
         };
-        lane.bind(Some(Preview {
-            spec: Arc::new(spec),
-            delay,
-            now,
-        }));
-        let track = lane.track.as_ref().unwrap();
+        let track = lane.bind(spec, delay, now);
         let Some(picture) = &track.picture else {
             return if track.ended && e.string("onIterationsDone") != Some("image") {
                 Display::Blank
@@ -331,10 +304,11 @@ impl Track {
         })
     }
 
-    fn new(spec: Arc<Spec>, due: Instant) -> Self {
+    fn new(spec: Arc<Spec>, now: Instant, delay: Duration) -> Self {
         Self {
             spec,
-            due: Some(due),
+            delay,
+            due: Some(now + delay),
             start: None,
             elapsed: Duration::ZERO,
             retry: Self::INITIAL_RETRY,

@@ -29,6 +29,7 @@ struct Open {
     location: Location,
     arrange: Arrange,
     anchor: Anchor,
+    fallback: usize,
 }
 
 #[derive(Clone)]
@@ -36,12 +37,19 @@ enum Target {
     Open(Box<Open>),
     Group { index: usize, forward: bool },
     Fill(Vec<usize>),
+    Descriptions(Arc<[Game]>),
+}
+
+enum Reply {
+    Rows(Batch),
+    Descriptions { refilter: bool },
 }
 
 struct Batch {
-    local: Option<Local>,
+    local: Option<Box<Local>>,
     descend: Option<blake3::Hash>,
     focus: Option<usize>,
+    filtered: bool,
     listing: Listing,
     partial: bool,
 }
@@ -83,7 +91,7 @@ impl ManagedIndex {
 }
 
 pub(super) struct Indexed {
-    worker: Option<Worker<Target, Batch>>,
+    worker: Option<Worker<Target, Reply>>,
     // Only an in-flight read or close can outlive its page. Keep its release
     // fence so repeated Back/Open cannot accumulate abandoned workers.
     closing: [Option<Receiver<thread::Result<()>>>; 2],
@@ -99,7 +107,7 @@ fn halo(index: usize, total: usize, radius: usize) -> std::ops::Range<usize> {
 }
 
 impl Indexed {
-    fn new(worker: Worker<Target, Batch>, managed: Option<ManagedIndex>) -> Self {
+    fn new(worker: Worker<Target, Reply>, managed: Option<ManagedIndex>) -> Self {
         Self {
             worker: Some(worker),
             closing: [None, None],
@@ -273,6 +281,25 @@ impl Browser {
         }
     }
 
+    pub(super) fn update_indexed_descriptions(&mut self, games: impl Iterator<Item = Game>) {
+        let Listing::Window(window) = &self.page.listing else {
+            return;
+        };
+        // SQL cards are read from the working projection on demand. Discovery
+        // snapshots also need the fields for rows outside the current halo.
+        if window.revision.is_some() && !matches!(self.page.arrange, Arrange::Search(_)) {
+            return;
+        }
+        let changes: Arc<[_]> = games
+            .filter(|g| self.page.location.contains_games_from(&g.path))
+            .collect();
+        if !changes.is_empty() {
+            let state = self.indexed.as_mut().unwrap();
+            debug_assert!(state.pending.is_none());
+            state.send(Target::Descriptions(changes));
+        }
+    }
+
     pub(super) fn poll_indexed(&mut self) -> Option<Update> {
         if !self.indexed_loading() {
             let state = self.indexed.as_mut()?;
@@ -299,7 +326,15 @@ impl Browser {
         let reply = state.worker.as_mut()?.poll()?;
         let target = state.pending.take()?;
         let batch = match reply {
-            Ok(batch) => batch,
+            Ok(Reply::Rows(batch)) => batch,
+            Ok(Reply::Descriptions { refilter }) => {
+                self.change_order(if refilter {
+                    Change::Commit
+                } else {
+                    Change::Filled { resolved: false }
+                });
+                return None;
+            }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => return self.retry_order(),
             Err(error) => {
                 self.details = None;
@@ -308,7 +343,7 @@ impl Browser {
             }
         };
         if let Some(local) = batch.local {
-            self.install_local(local);
+            self.install_local(*local);
         }
         if let Some(index) = batch.focus {
             let state = self.indexed.as_mut().unwrap();
@@ -318,6 +353,7 @@ impl Browser {
             // must never silently retarget another game.
             if let Target::Open(open) = &target {
                 if !initial
+                    && !batch.filtered
                     && let Anchor::Identity(path) = &open.anchor
                     && batch.listing.get(index).and_then(Entry::path) != Some(path)
                 {
@@ -325,7 +361,7 @@ impl Browser {
                     self.failed(io::ErrorKind::NotFound);
                     return Some(Update::Listing);
                 }
-                if let Anchor::Removed(_) = open.anchor {
+                if batch.filtered || matches!(open.anchor, Anchor::Removed(_)) {
                     self.details = None;
                 }
                 // Back out after unfavoriting the last game, not when a
@@ -347,12 +383,19 @@ impl Browser {
             // movement from the restored game, not from its obsolete offset.
             let mut focus = index;
             if !initial && let Target::Open(open) = &target {
-                let movement = self.page.index as isize - state.demand.last_index as isize;
+                // Both ends of a move are in the *old* order. Subtract all
+                // acknowledged removals before each endpoint, not just a
+                // possibly removed anchor (including moves across a gap).
+                let filtered = batch.filtered.then_some(state.demand.last_index);
+                let destination = self.page.rebased(self.page.index, filtered);
+                let movement = destination as isize
+                    - self.page.rebased(state.demand.last_index, None) as isize;
                 state.demand.last_index = index;
                 let end = batch.listing.count().unwrap().saturating_sub(1);
-                focus = match open.anchor {
-                    Anchor::Removed(row) => self.page.index - usize::from(row < self.page.index),
-                    _ => index.saturating_add_signed(movement),
+                focus = if batch.filtered || matches!(open.anchor, Anchor::Removed(_)) {
+                    destination
+                } else {
+                    index.saturating_add_signed(movement)
                 }
                 .min(end);
                 // A shrinking snapshot can move the whole order onto the UI.

@@ -297,8 +297,8 @@ impl Store {
         {
             return Err(io::Error::other("too many pending artwork downloads").into());
         }
-        browse::retitle(&tx, id, &saved)?;
-        tx.commit()?;
+        let moved = browse::retitle(&tx, id, &saved)?;
+        self.commit_descriptions(tx, moved)?;
         self.changed(id);
         drop(db);
         if let Some(state) = state {

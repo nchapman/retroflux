@@ -3,7 +3,6 @@ mod effects;
 pub(super) use effects::Raster;
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
-use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak, mpsc};
 use std::thread;
@@ -11,7 +10,6 @@ use std::thread;
 use resvg::{tiny_skia, usvg};
 use retroflux_browser::raster;
 use retroflux_library::MediaKey;
-use rxrust::prelude::{Observable, ObservableFactory, Observer, Shared, SharedSubjectMutRef};
 
 const MAX_PATH_BYTES: usize = 4096;
 // Cached artwork survives driver switches, so even a Vulkan-first handheld
@@ -124,41 +122,11 @@ struct Overflow {
     last_frame: u64,
 }
 
-struct Demand(SharedSubjectMutRef<'static, Assets, Infallible>);
-
-impl Default for Demand {
-    fn default() -> Self {
-        let supply: SharedSubjectMutRef<'static, Assets, Infallible> = Shared::subject_mut_ref();
-        // Only a new layout can revoke interest. Replies refill the same
-        // viewport without changing the lifetime of other in-flight reads.
-        supply
-            .clone()
-            .distinct_until_key_changed(|a| a.frame)
-            .subscribe(Assets::retire_unseen);
-        // Both layout and replies can expose capacity. A full pipeline sleeps
-        // until a reply; overflow competes for space only when otherwise idle.
-        supply
-            .clone()
-            .filter(|a| a.active.len() < PIPELINE && !a.waiting.is_empty())
-            .subscribe(Assets::dispatch);
-        supply
-            .clone()
-            .filter(|a| a.active.is_empty() && a.waiting.is_empty() && !a.overflow.is_empty())
-            .subscribe(|a| {
-                if let Some(index) = a.retry_index() {
-                    a.waiting.push_back(a.overflow.swap_remove(index).request);
-                    a.dispatch();
-                }
-            });
-        Self(supply)
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Assets {
-    demand: Demand,
     wake: super::Wake,
     overflow: Vec<Overflow>,
+    check_overflow: bool,
     cache: Vec<Entry>,
     frame: u64,
     bytes: usize,
@@ -182,6 +150,7 @@ impl Assets {
         let changed = |request: &Request| matches!(&request.source, Source::Media(path, _) if paths.iter().any(|p| p == path.as_ref()));
         // An existing fallback may have been superseded by a higher priority
         // image. Drop hits as well as misses, but never unrelated theme assets.
+        let before = self.cache.len();
         self.cache.retain(|entry| {
             if !changed(&entry.request) {
                 return true;
@@ -196,9 +165,14 @@ impl Assets {
                 *slot = None;
             }
         }
+        if self.cache.len() != before {
+            self.check_overflow = !self.overflow.is_empty();
+            self.refill();
+        }
     }
 
     pub fn begin_frame(&mut self) {
+        self.check_overflow = false;
         self.overflow.retain(|e| e.last_frame == self.frame);
         self.waiting.clear();
         self.focus = None;
@@ -221,8 +195,24 @@ impl Assets {
         }
     }
 
-    pub fn publish_demand(&mut self) {
-        self.demand.0.clone().next(self);
+    pub fn finish_frame(&mut self) {
+        self.retire_unseen();
+        self.refill();
+    }
+
+    // Reconcile only on layout, eviction or worker progress, never on
+    // unrelated ticks. Even a stale or negative reply frees a slot.
+    fn refill(&mut self) {
+        self.dispatch();
+        if self.active.is_empty()
+            && std::mem::take(&mut self.check_overflow)
+            && let Some(index) = self.retry_index()
+        {
+            self.waiting
+                .push_back(self.overflow.swap_remove(index).request);
+            self.check_overflow = !self.overflow.is_empty();
+            self.dispatch();
+        }
     }
 
     pub fn get(
@@ -271,6 +261,7 @@ impl Assets {
         }
         if let Some(entry) = self.overflow.iter_mut().find(|e| e.request == request) {
             entry.last_frame = self.frame;
+            self.check_overflow = true;
             return None;
         }
         if let Some((_, seen)) = self
@@ -307,7 +298,7 @@ impl Assets {
     pub fn pending(&self) -> bool {
         self.active.iter().any(Option::is_some)
             || !self.waiting.is_empty()
-            || self.retry_index().is_some()
+            || (self.check_overflow && self.retry_index().is_some())
     }
 
     // Only after layout do we know which residents can be evicted, regardless
@@ -355,21 +346,15 @@ impl Assets {
     }
 
     pub fn update(&mut self) -> bool {
-        if self.active.is_empty()
-            && self.waiting.is_empty()
-            && self.overflow.is_empty()
-            && !self.deferred
-        {
-            return false;
-        }
+        let before = self.active.len();
         let mut changed = false;
-        for _ in 0..PIPELINE {
-            if self.active.is_empty() {
-                break;
-            }
-            changed |= self.receive();
+        while !self.active.is_empty() {
+            let Some(redraw) = self.receive() else { break };
+            changed |= redraw;
         }
-        self.publish_demand();
+        if self.active.len() != before {
+            self.refill();
+        }
         // Even an entirely negative batch can uncover later artwork. Refill
         // from a fresh layout once drained, but only while we can remember
         // the result (including images that exceed the visible byte budget).
@@ -383,22 +368,20 @@ impl Assets {
         changed
     }
 
-    fn receive(&mut self) -> bool {
-        let Some(worker) = &self.worker else {
-            return false;
-        };
+    fn receive(&mut self) -> Option<bool> {
+        let worker = self.worker.as_ref()?;
         let asset = match worker.results.try_recv() {
             Ok(asset) => asset,
-            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.worker = None;
                 self.active.clear();
                 self.waiting.clear();
-                return false;
+                return None;
             }
         };
         let slot = self.active.pop_front().flatten();
-        slot.is_some_and(|(request, _)| self.insert(Arc::unwrap_or_clone(request), asset))
+        Some(slot.is_some_and(|(request, _)| self.insert(Arc::unwrap_or_clone(request), asset)))
     }
 
     fn insert(&mut self, request: Request, asset: Option<Asset>) -> bool {

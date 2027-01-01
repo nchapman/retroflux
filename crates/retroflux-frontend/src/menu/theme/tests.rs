@@ -108,7 +108,7 @@ fn failed_image_decodes_wake_and_drain_without_a_timer_or_redraw() {
             false,
         );
     }
-    runtime.assets.publish_demand();
+    runtime.assets.finish_frame();
     assert!(runtime.pending());
     while runtime.pending() {
         assert_eq!(runtime.deadline(), None);

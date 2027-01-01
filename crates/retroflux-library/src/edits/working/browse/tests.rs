@@ -91,6 +91,12 @@ fn sparse_detail_reads_are_screen_bounded_and_revision_checked() -> Result<()> {
         view.games_at(&[1, 3]).unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
+    // A later publication cannot bridge an unaccounted activity edit.
+    catalog.flush_working()?;
+    assert_eq!(
+        view.refresh_descriptions().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
     Ok(())
 }
 
@@ -296,6 +302,55 @@ fn bounded_deep_seeks_and_overlap_reuse_while_writer_is_busy() -> Result<()> {
     );
     assert_eq!(derived.position("gb", &tail.path)?, Some(9999));
     assert_eq!(derived.window_stats(), (1, 48));
+
+    // Even after overlaying a title move, a deep fill must remain a seek.
+    let mut view = catalog.all_games_view(GB, 16)?;
+    let mut db = store.db()?;
+    let tx = db.transaction()?;
+    tx.execute("UPDATE browse_state SET revision=revision+1", [])?;
+    tx.execute(
+        "UPDATE browse_order SET sort_key=x'ff' WHERE entry_id=1",
+        [],
+    )?;
+    store.commit_descriptions(tx, vec![(1, Some(b"00001".to_vec()))])?;
+    drop(db);
+    view.refresh_descriptions()?;
+    assert_eq!(view.show(0)?[0].title, "0");
+    let head = steps(&view);
+    assert_eq!(view.show(9984)?.last(), Some(&tail));
+    let end = steps(&view);
+    assert!(
+        head < initial * 5 && end < initial * 5,
+        "overlay scan: {head}, {end} (base {initial})"
+    );
+
+    // A reader can keep pace with the shared log yet accumulate a large
+    // contiguous cluster of moves. Reopen before it becomes a second index.
+    for batch in 0..4_i64 {
+        let mut db = store.db()?;
+        let tx = db.transaction()?;
+        tx.execute("UPDATE browse_state SET revision=revision+1", [])?;
+        let first = batch * 1024 + 2;
+        tx.execute(
+            "UPDATE browse_order SET sort_key=CAST('z'||entry_id AS BLOB)
+             WHERE entry_id>=? AND entry_id<?",
+            params![first, first + 1024],
+        )?;
+        let changes = (first..first + 1024)
+            .map(|id| (id, Some(format!("{id:05}").into_bytes())))
+            .collect();
+        store.commit_descriptions(tx, changes)?;
+        drop(db);
+        let result = view.refresh_descriptions();
+        if batch == 3 {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        } else {
+            result?;
+            assert_eq!(view.position("gb", &tail.path)?, Some(9999));
+            assert_eq!(view.show(9984)?.last(), Some(&tail));
+            assert!(steps(&view) < initial * 5);
+        }
+    }
     Ok(())
 }
 
@@ -416,6 +471,13 @@ fn derived_windows_match_collections_and_stable_arrangements() -> Result<()> {
             );
             assert!(view.show(expected.len())?.is_empty());
             for game in &candidates {
+                if matches!(order, Search(_)) {
+                    assert_eq!(
+                        view.search_scope_contains(game.path.strip_prefix(&root)?)?,
+                        base.contains(game),
+                        "before {scope:?} {order:?}"
+                    );
+                }
                 let i = expected.iter().position(|g| g == game);
                 assert_eq!(
                     view.position(&game.system.id, game.path.strip_prefix(&game.system.root)?)?,
@@ -545,5 +607,41 @@ fn derived_membership_and_ranks_refresh_on_save_without_reindexing() -> Result<(
         open(GameScope::All, GameOrder::Unplayed)?.position("gb", &card.path)?,
         None
     );
+    Ok(())
+}
+
+#[test]
+fn live_card_refresh_pins_sparse_and_derived_ranks_but_not_physical_removals() -> Result<()> {
+    let home = fixture(&["gb/A.gb", "gb/B.gb", "gb/C.gb"])?;
+    let catalog = open(home.path())?;
+    catalog.index_all_games(GB)?;
+    let mut sparse = catalog.all_games_view(GB, 3)?;
+    let mut derived = catalog
+        .all_games_view(GB, 3)?
+        .query(GameScope::All, GameOrder::Rating)?;
+    let game = sparse.games_at(&[0])?.remove(0);
+    let data = Enrichment {
+        name: "Zenith".into(),
+        ..Default::default()
+    };
+    assert!(catalog.enrich(&game, &data)?.is_some());
+    catalog.flush_working()?;
+    for view in [&mut sparse, &mut derived] {
+        view.refresh_descriptions()?;
+        assert_eq!(view.position("gb", Path::new("A.gb"))?, Some(0));
+        assert_eq!(view.games_at(&[0, 2])?[0].name, "Zenith");
+        assert_eq!(view.show(2)?[0].title, "C");
+        assert_eq!(view.title_group(0, true)?, 1);
+    }
+    let mut fresh = catalog.all_games_view(GB, 3)?;
+    assert_eq!(fresh.show(2)?[0].title, "Zenith");
+    fs::remove_file(home.path().join("ROMs/gb/B.gb"))?;
+    catalog.index_game_system("gb", GB)?;
+    for view in [&mut sparse, &mut derived] {
+        assert_eq!(
+            view.refresh_descriptions().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
     Ok(())
 }

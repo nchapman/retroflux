@@ -64,7 +64,7 @@ impl Arrange {
         )
     }
 
-    fn apply(&self, entries: &mut Vec<Entry>) {
+    pub(super) fn apply(&self, entries: &mut Vec<Entry>, mut excluded: impl FnMut(PathBuf)) {
         match self {
             Self::Default => (),
             Self::Completed | Self::Unplayed => {
@@ -72,7 +72,16 @@ impl Arrange {
             }
             Self::Search(term) => {
                 let query = term.to_uppercase();
-                entries.retain(|e| matches!(e, Entry::Game(g) if title_matches(g, &query)));
+                entries.retain_mut(|entry| {
+                    let Entry::Game(game) = entry else {
+                        return false;
+                    };
+                    if title_matches(game, &query) {
+                        return true;
+                    }
+                    excluded(std::mem::take(&mut game.path));
+                    false
+                });
             }
             _ => self.sort(entries),
         }
@@ -211,7 +220,7 @@ impl Entry {
 
 impl PageRead {
     pub(super) fn arranged(mut self, mode: &Arrange) -> Self {
-        mode.apply(&mut self.entries);
+        mode.apply(&mut self.entries, |_| {});
         self
     }
 }

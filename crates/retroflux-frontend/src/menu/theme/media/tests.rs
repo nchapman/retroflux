@@ -176,7 +176,7 @@ fn stalled_decoder_backs_off_and_resets_after_a_picture() {
         raster: Raster::new([1, 1], u32::MAX, false),
         iterations: 1,
     };
-    let mut track = Track::new(Arc::new(spec), now);
+    let mut track = Track::new(Arc::new(spec), now, Duration::ZERO);
     let (tx, frames) = mpsc::sync_channel(1);
     let (request, _rx) = mpsc::sync_channel(1);
     track.session = Some(Session { request, frames });

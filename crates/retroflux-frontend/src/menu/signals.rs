@@ -103,7 +103,13 @@ impl Menu {
                 self.presentation.theme_version = self.presentation.theme_version.wrapping_add(1);
                 Targets
             }
-            Action::Input | Action::Geometry => Targets,
+            Action::Geometry => {
+                // Coordinates are obsolete, but row identities remain valid
+                // until the next layout commits a different viewport.
+                self.presentation.pending = Targets;
+                return Targets;
+            }
+            Action::Input => Targets,
             Action::LaidOut => {
                 self.presentation.pending = Clean;
                 if self.presentation.rows.as_ref() == self.visible_rows {
@@ -182,6 +188,15 @@ impl Menu {
         }
     }
 
+    pub(super) fn present_library(&mut self) {
+        if self.presentation.lifecycle.surface != Surface::Library {
+            self.transition_view(Action::Surface(Surface::Library));
+        } else if self.damage() == Damage::Targets && self.presentation.rows.is_empty() {
+            // Standalone menus can start with an already populated browser.
+            self.publish(Damage::None);
+        }
+    }
+
     fn publish(&mut self, damage: Damage) -> Damage {
         use Damage::Targets;
         if damage == Targets {
@@ -226,20 +241,31 @@ impl Menu {
         let scope = self.presentation.lifecycle.scope;
         let rows = self.metadata_rows().cloned();
         let rows = rows.as_deref().unwrap_or_default();
-        // Never send fixture filenames to a provider, even in background jobs.
-        #[cfg(test)]
-        {
-            self.last_metadata = Some((scope, visible, rows.to_vec()));
-        }
         #[cfg(not(test))]
-        {
-            let browser = self.browser.as_mut().unwrap();
-            match scope {
-                MetadataScope::Nearby => browser.request_nearby_metadata(visible),
-                MetadataScope::Library => browser.request_library_metadata(visible, rows),
-                MetadataScope::Local => unreachable!(),
-            }
+        let browser = self.browser.as_mut().unwrap();
+        #[cfg(test)]
+        let mut browser = OfflineRequests(&mut self.last_metadata);
+        match scope {
+            MetadataScope::Nearby => browser.request_nearby_metadata(visible),
+            MetadataScope::Library => browser.request_library_metadata(visible, rows),
+            MetadataScope::Local => unreachable!(),
         }
+    }
+}
+
+// Record the actual Browser calls, including scope and viewport. Fixtures
+// must never authorize a background worker to send filenames to a provider.
+#[cfg(test)]
+struct OfflineRequests<'a>(&'a mut Option<(MetadataScope, bool, Vec<usize>)>);
+
+#[cfg(test)]
+impl OfflineRequests<'_> {
+    fn request_nearby_metadata(&mut self, visible: bool) {
+        *self.0 = Some((MetadataScope::Nearby, visible, vec![]));
+    }
+
+    fn request_library_metadata(&mut self, visible: bool, rows: &[usize]) {
+        *self.0 = Some((MetadataScope::Library, visible, rows.to_vec()));
     }
 }
 

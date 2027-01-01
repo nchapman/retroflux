@@ -184,6 +184,7 @@ pub fn exercise(
     let mut sequence = 0;
     while sequence < 30 || !audio::played() {
         wait(100)?;
+        host.app.take_playback_notice();
         if host.app.game().unwrap().finished() {
             host.app.close()?;
             return Err("Pulse stopped early".into());
@@ -207,7 +208,7 @@ pub fn exercise(
         return Err("Unexpected SDL quit".into());
     }
     host.app.draw(screen, size, || {})?;
-    retroflux_handheld::verify_state(host.app.game().unwrap(), end, || {
+    retroflux_handheld::verify_state(&mut host.app, end, || {
         let _ = wakes.recv_timeout(Duration::from_millis(50));
     })?;
     host.app.close()?;

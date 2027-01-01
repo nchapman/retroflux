@@ -53,10 +53,27 @@ impl AllGamesView {
         } else {
             ("<=", "DESC")
         };
-        let mut query = tx.prepare_cached(&format!("SELECT coalesce(nullif(m.sort_title,''),nullif(m.title,'')),e.path
-            FROM browse_order b CROSS JOIN entries e USING(entry_id) LEFT JOIN metadata m USING(entry_id)
+        let titles = |table: &str| {
+            format!(
+                "SELECT coalesce(nullif(m.sort_title,''),nullif(m.title,'')),e.path,b.sort_key
+            FROM {table} b CROSS JOIN entries e USING(entry_id) LEFT JOIN metadata m USING(entry_id)
             WHERE b.sort_key {op} (SELECT sort_key FROM browse_order WHERE sort_key>=?1
-                ORDER BY sort_key LIMIT 1 OFFSET ?2) ORDER BY b.sort_key {order}"))?;
+                ORDER BY sort_key LIMIT 1 OFFSET ?2)"
+            )
+        };
+        // Join each side separately so SQLite merges two ordered seeks. A
+        // join over the compound view sorts the entire tail before the first row.
+        let source = if self.frozen {
+            format!(
+                "{} AND NOT EXISTS(SELECT 1 FROM original_keys k WHERE k.entry_id=b.entry_id)
+                UNION ALL {}",
+                titles("main.browse_order"),
+                titles("original_keys")
+            )
+        } else {
+            titles("browse_order")
+        };
+        let mut query = tx.prepare_cached(&format!("{source} ORDER BY 3 {order}"))?;
         let mut rows = query.query(params![key, skip as i64])?;
         let mut initial = None;
         let mut distance = 0;

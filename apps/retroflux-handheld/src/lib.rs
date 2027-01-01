@@ -249,9 +249,16 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
 }
 
 /// Both hosts run the same save/load assertions after opening Pulse's pause menu.
-pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> AppResult<()> {
+pub fn verify_state(
+    app: &mut Application<Game>,
+    end: Instant,
+    mut wait: impl FnMut(),
+) -> AppResult<()> {
     use retroflux_frontend::{Backend, Command, Control, preview::Preview};
-    let screen = game.screen().ok_or("Missing game screen")?;
+    let screen = app
+        .game()
+        .and_then(Backend::screen)
+        .ok_or("Missing game screen")?;
     if !screen.menu_open() {
         return Err("Pause failed".into());
     }
@@ -262,6 +269,13 @@ pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> Ap
         if Instant::now() >= end {
             return Err("Pulse state round trip timed out".into());
         }
+        // Smoke bypasses Session::advance. Rearm before checking status
+        // so even a completion racing this read can wake the next wait.
+        app.take_playback_notice();
+        let screen = app
+            .game()
+            .and_then(Backend::screen)
+            .ok_or("Missing game screen")?;
         if let Some(status) = screen.control.status() {
             if let Preview::Image(width, height, pixels) = status.slot.preview {
                 // The pause menu must not reach the save.

@@ -171,7 +171,7 @@ impl Runtime {
         // Publish an empty viewport. Ordered reply slots can drain later,
         // without keeping the hidden menu awake or evicting cached pixels.
         self.assets.begin_frame();
-        self.assets.publish_demand();
+        self.assets.finish_frame();
         self.playback.stop();
         self.presentation_origin = None;
         self.camera = Default::default();
@@ -265,7 +265,7 @@ impl Runtime {
             // A stock placeholder may still be waiting for its first scene.
             self.release_layers();
         } else {
-            self.assets.publish_demand();
+            self.assets.finish_frame();
             self.playback.finish();
         }
         frame

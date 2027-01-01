@@ -254,6 +254,78 @@ fn losing_the_last_title_match_does_not_leave_a_favorites_search() {
     assert_eq!(b.listing().count(), Some(0));
 }
 
+// Drive an offscreen commit through the real coordinator, independently of
+// browser focus. The notification is the barrier, not a scheduling delay.
+fn background_download(browser: &mut Browser, game: Game) -> Vec<Update> {
+    let service = browser.metadata.service.as_mut().unwrap();
+    let (send, hit) = mpsc::channel();
+    service.set_waker(move || {
+        let _ = send.send(());
+    });
+    service.viewport(vec![game]);
+    hit.recv_timeout(Duration::from_secs(5)).unwrap();
+    let updates = drain(browser);
+    assert!(updates.contains(&Update::Metadata), "{updates:?}");
+    updates
+}
+
+#[test]
+fn a_background_download_outside_favorites_does_not_replace_the_listing() {
+    let (_home, mut b) = indexed_titles();
+    let outside = b.open(1, true).unwrap();
+    b.select(0);
+    b.toggle_favorite();
+    drain(&mut b);
+    b.back();
+    b.enter(Location::Favorites);
+    drain(&mut b);
+    assert!(matches!(b.listing(), Listing::Window(_)));
+    assert_eq!(b.listing().count(), Some(1));
+    let before = b.selected_game().unwrap().path.clone();
+    assert_ne!(outside.path, before);
+    let updates = background_download(&mut b, outside);
+    assert_eq!(b.listing().count(), Some(1));
+    assert_eq!(b.selected_game().unwrap().path, before);
+    assert!(!updates.contains(&Update::Listing), "{updates:?}");
+}
+
+#[test]
+fn a_search_can_lose_the_selected_match_before_its_batch_notification_arrives() {
+    let (_home, mut b) = indexed_titles();
+    b.arrange(Arrange::Search("match".into()));
+    drain(&mut b);
+    assert_eq!(b.listing().count(), Some(2));
+    b.select(0);
+    let (send, hit) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    // Pause the publisher after notifying the first path. Both titles have
+    // already committed in one transaction, including the game in Details.
+    let gate = Mutex::new(Some(wait));
+    b.metadata.service.as_mut().unwrap().set_waker(move || {
+        let first = gate.lock().unwrap().take();
+        if let Some(wait) = first {
+            send.send(()).unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(8));
+        }
+    });
+    b.request_nearby_metadata(true);
+    hit.recv_timeout(Duration::from_secs(5)).unwrap();
+    b.open(1, false);
+    assert_eq!(b.details().unwrap().name, "Match Two");
+    assert_eq!(b.poll(), Some(Update::Metadata));
+    assert_eq!(b.metadata_changes().len(), 1);
+    let end = Instant::now() + Duration::from_secs(4);
+    while !matches!(b.poll(), Some(Update::Listing)) {
+        assert!(Instant::now() < end);
+        thread::yield_now();
+    }
+    assert!(b.details().is_none());
+    assert_eq!(b.listing().count(), Some(0), "{:?}", b.listing());
+    resume.send(()).unwrap();
+    drain(&mut b);
+    assert_eq!(b.listing().count(), Some(0));
+}
+
 #[test]
 fn title_search_losing_a_match_closes_details_and_reports_a_listing_change() {
     let (_home, mut b) = indexed_titles();
@@ -943,4 +1015,183 @@ fn retry_relocates_authorized_games_without_substituting_reused_offsets() {
     assert_eq!(b.metadata.visible, 1);
     assert_eq!(b.metadata.paths.len(), 1);
     assert!(b.metadata.paths[0].ends_with("A.gb"));
+}
+
+fn indexed_shelf() -> (tempfile::TempDir, Browser) {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("roms");
+    fs::create_dir_all(root.join("gb")).unwrap();
+    for i in 0..100 {
+        fs::write(root.join(format!("gb/Game{i:02}.gb")), []).unwrap();
+    }
+    let mut browser =
+        Browser::managed(root, home.path().into(), &["gb"], ListingOptions::default());
+    drain(&mut browser);
+    install_provider(&mut browser, Duration::ZERO, |_, stem| {
+        Ok(Some(Enrichment {
+            name: format!("Z {stem}"),
+            ..Default::default()
+        }))
+    });
+    (home, browser)
+}
+
+#[test]
+fn distant_fill_rechecks_search_membership_after_a_direct_catalog_edit() {
+    let (_home, mut browser) = indexed_shelf();
+    browser.open(browser.listing().count().unwrap() - 1, false);
+    drain(&mut browser);
+    browser.arrange(Arrange::Search("Game".into()));
+    drain(&mut browser);
+    assert_eq!(browser.listing().count(), Some(100));
+    let game = browser.selected_game().unwrap().clone();
+    let data = Enrichment {
+        name: "Removed".into(),
+        ..Default::default()
+    };
+    assert!(browser.catalog.enrich(&game, &data).unwrap().is_some());
+    assert!(browser.select(90));
+    drain(&mut browser);
+    assert_eq!(browser.listing().count(), Some(99));
+    assert_eq!(browser.selected_game().unwrap().name, "Game90");
+}
+
+#[test]
+fn a_download_preserves_the_live_order_and_later_fills_see_the_new_title() {
+    for all_games in [false, true] {
+        let (_home, mut b) = indexed_shelf();
+        let index = if all_games {
+            b.listing().count().unwrap() - 1
+        } else {
+            0
+        };
+        b.open(index, false);
+        drain(&mut b);
+        let original = b.selected_game().unwrap().path.clone();
+        b.request_metadata(true);
+        let updates = drain(&mut b);
+        assert!(updates.contains(&Update::Metadata));
+        assert!(!updates.contains(&Update::Listing), "{updates:?}");
+        assert_eq!(b.index(), 0);
+        assert_eq!(b.selected_game().unwrap().name, "Z Game00");
+        assert!(b.select(90));
+        let updates = drain(&mut b);
+        assert!(!updates.contains(&Update::Listing), "{updates:?}");
+        assert_eq!(b.selected_game().unwrap().name, "Game90");
+        assert!(b.select(0));
+        drain(&mut b);
+        assert_eq!(b.selected_game().unwrap().path, original);
+        assert_eq!(b.selected_game().unwrap().name, "Z Game00");
+    }
+}
+
+#[test]
+fn a_new_search_match_must_belong_to_the_unfiltered_scope() {
+    let (_home, mut browser) = indexed_titles();
+    let member = browser.open(0, true).unwrap();
+    browser.toggle_favorite();
+    drain(&mut browser);
+    let outside = browser.open(1, true).unwrap();
+    browser.back();
+    browser.enter(Location::Favorites);
+    browser.arrange(Arrange::Search("renamed".into()));
+    drain(&mut browser);
+    assert_eq!(browser.listing().count(), Some(0));
+    let updates = background_download(&mut browser, outside);
+    assert!(!updates.contains(&Update::Listing), "{updates:?}");
+    assert_eq!(browser.listing().count(), Some(0));
+    let updates = background_download(&mut browser, member.clone());
+    assert!(updates.contains(&Update::Listing));
+    assert_eq!(browser.listing().count(), Some(1));
+    assert_eq!(browser.selected_game().unwrap().path, member.path);
+    assert!(browser.selected_game().unwrap().is_favorite());
+}
+
+#[test]
+fn a_playlist_merges_offscreen_downloads_without_rereading_its_membership() {
+    let (_home, mut browser) = indexed_shelf();
+    browser.open(0, false);
+    drain(&mut browser);
+    let outside = browser.open(0, true).unwrap();
+    browser.select(80);
+    drain(&mut browser);
+    let member = browser.selected_game().unwrap().clone();
+    browser.back();
+    let collections = browser.catalog.data_dir().join("collections");
+    fs::create_dir_all(&collections).unwrap();
+    let list = collections.join("custom-Test.cfg");
+    let lines: String = (1..100)
+        .map(|i| format!("%ROMPATH%/gb/Game{i:02}.gb\n"))
+        .collect();
+    fs::write(&list, lines).unwrap();
+    let collection = browser
+        .catalog
+        .discover_collections()
+        .unwrap()
+        .pop()
+        .unwrap();
+    browser.enter(Location::Playlist(collection));
+    drain(&mut browser);
+    assert_eq!(browser.listing().count(), Some(99));
+    assert!(browser.listing().get(79).is_none());
+    // A new read would see a different membership.
+    fs::write(&list, "%ROMPATH%/gb/Game00.gb\n").unwrap();
+    for game in [outside, member] {
+        let updates = background_download(&mut browser, game);
+        assert!(!updates.contains(&Update::Listing), "{updates:?}");
+    }
+    assert!(browser.select(79));
+    drain(&mut browser);
+    assert_eq!(browser.selected_game().unwrap().name, "Z Game80");
+}
+
+#[test]
+fn a_physical_search_recovers_a_new_match_outside_its_empty_window() {
+    let (_home, mut browser) = indexed_shelf();
+    browser.open(0, false);
+    drain(&mut browser);
+    let game = browser.open(1, true).unwrap();
+    browser.arrange(Arrange::Search("Z Game".into()));
+    drain(&mut browser);
+    assert_eq!(browser.listing().count(), Some(0));
+    let updates = background_download(&mut browser, game.clone());
+    assert!(updates.contains(&Update::Listing));
+    assert_eq!(browser.listing().count(), Some(1));
+    assert_eq!(browser.selected_game().unwrap().path, game.path);
+}
+
+#[test]
+fn pending_description_checks_yield_to_jumps_and_fills_on_a_live_search() {
+    let (_home, mut browser) = indexed_shelf();
+    browser.enter(Location::AllGames);
+    browser.arrange(Arrange::Search("game".into()));
+    drain(&mut browser);
+    let (send, hit) = mpsc::channel();
+    browser
+        .metadata
+        .service
+        .as_mut()
+        .unwrap()
+        .set_waker(move || {
+            let _ = send.send(());
+        });
+    for i in 0..5 {
+        // The new title begins with Z but still matches. The following
+        // group starts at the unchanged physical successor, not row zero.
+        assert_eq!(browser.index(), i);
+        browser.request_metadata(true);
+        hit.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(browser.poll(), Some(Update::Metadata));
+        assert!(browser.jump_group(true));
+        drain(&mut browser);
+        assert_eq!(
+            browser.selected_game().unwrap().name,
+            format!("Game{:02}", i + 1)
+        );
+    }
+    assert!(browser.select(90));
+    let updates = drain(&mut browser);
+    assert!(updates.contains(&Update::Rows));
+    assert!(!updates.contains(&Update::Listing));
+    assert_eq!(browser.selected_game().unwrap().name, "Game90");
 }

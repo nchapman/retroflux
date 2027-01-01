@@ -101,34 +101,43 @@ pub(in crate::edits::working) fn retitle(
     db: &Connection,
     system: &str,
     games: &[Game],
-) -> Result<()> {
+) -> Result<super::live::CardChanges> {
+    let mut moved = Vec::new();
     let Some(directory) = db
         .prepare_cached("SELECT directory FROM browse_systems WHERE system=? AND dirty=0")?
         .query_row([system], |r| r.get::<_, String>(0))
         .optional()?
     else {
-        return Ok(());
+        return Ok(moved);
     };
     let mut query = db.prepare_cached(
-        "SELECT entry_id,sort_key FROM entries JOIN browse_order USING(entry_id)
+        "SELECT entry_id,sort_key FROM entries LEFT JOIN browse_order USING(entry_id)
         WHERE system=? AND path=? AND kind='game'",
     )?;
     let mut changes = Changes::default();
     for game in games {
         let path: &str = &key(Catalog::game_path(game)?)?;
         if let Some((id, old)) = query
-            .query_row([system, path], |r| Ok((r.get(0)?, r.get::<_, Vec<u8>>(1)?)))
+            .query_row([system, path], |r| {
+                Ok((r.get(0)?, r.get::<_, Option<Vec<u8>>>(1)?))
+            })
             .optional()?
         {
-            changes.compare(
-                id,
-                Some(&old),
-                Some(order_key(game.sort_title(), &directory, path)?),
-            );
+            // Grouped discs and games with a fixed sort title can still
+            // enter or leave a search without moving in the main order.
+            let mut prior = None;
+            if let Some(old) = old {
+                let new = order_key(game.sort_title(), &directory, path)?;
+                if old != new {
+                    changes.compare(id, Some(&old), Some(new));
+                    prior = Some(old);
+                }
+            }
+            moved.push((id, prior));
         }
     }
     changes.apply(db)?;
-    Ok(())
+    Ok(moved)
 }
 
 struct Source {

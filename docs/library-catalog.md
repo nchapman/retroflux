@@ -116,9 +116,17 @@ standalone menu, `Menu::shutdown` off the UI thread.
   titles for Unicode case conversion. Recent applies its limit **before**
   filtering or sorting. Grouping discs under a playlist in All Games does
   not redirect activity: Favorites and Recent keep the nominated disc when
-  it is still present and visible. A commit that changes the revision
-  requires a fresh view; the browser restores by identity rather than reusing
-  stale offsets. If a title edit removes a search match, focus can advance,
+  it is still present and visible.
+- Reads are revision-checked. To keep a live list stationary during automatic
+  downloads, the browser calls [`refresh_descriptions`](../crates/retroflux-library/src/edits/working/browse/live.rs).
+  It advances card data, **not** positions. Derived queries keep their private
+  ranks; the sparse title order remembers only the original keys of moved
+  games. Search rechecks membership in the same read transaction, even for
+  catalog edits whose notifications haven't arrived. A changed result set,
+  structural edit or gap in the log requires a new order. The shared log holds
+  at most 1,024 revisions and 4,096 changed entries, and each sparse reader
+  can retain at most 4,096 original keys. On fallback the browser restores by
+  physical identity. If a title edit removes a search match, focus can advance,
   but an open Actions menu cannot follow it to another game.
 - Systems, folders, collection menus, playlists and partial reports keep
   [one ordered discovery snapshot](../crates/retroflux-browser/src/indexed/view.rs)

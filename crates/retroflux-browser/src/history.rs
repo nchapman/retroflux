@@ -54,32 +54,49 @@ struct Pending {
 }
 
 #[derive(Default)]
+struct Slot {
+    pending: Option<Pending>,
+    retry: bool,
+}
+
+#[derive(Default)]
 struct Writes {
-    navigation: Option<Pending>,
-    zoom: Option<Pending>,
+    navigation: Slot,
+    zoom: Slot,
     active: bool,
     failures: VecDeque<File>,
 }
 
 impl Writes {
-    fn slot(&mut self, file: File) -> &mut Option<Pending> {
+    fn slot(&mut self, file: File) -> &mut Slot {
         match file {
             File::Navigation => &mut self.navigation,
             File::Zoom => &mut self.zoom,
         }
     }
 
+    fn failed(&mut self, file: File) {
+        // The single writer has already taken the failed value. Any pending
+        // replacement is newer and must keep its own quiet period.
+        let slot = self.slot(file);
+        slot.retry = slot.pending.is_none();
+        if !self.failures.contains(&file) {
+            self.failures.push_back(file);
+        }
+    }
+
     fn deadline(&self) -> Option<Instant> {
         self.navigation
+            .pending
             .iter()
-            .chain(&self.zoom)
+            .chain(&self.zoom.pending)
             .map(|write| write.due)
             .min()
     }
 
     fn needs_poll(&self, now: Instant) -> bool {
         self.active
-            || self.zoom.is_some()
+            || self.zoom.pending.is_some()
             || !self.failures.is_empty()
             || self.deadline().is_some_and(|due| due <= now)
     }
@@ -87,19 +104,25 @@ impl Writes {
     fn take_ready(&mut self, now: Instant) -> Option<(File, String)> {
         [File::Zoom, File::Navigation].into_iter().find_map(|file| {
             self.slot(file)
+                .pending
                 .take_if(|write| write.due <= now)
                 .map(|write| (file, write.text))
         })
     }
 
     fn flush(&mut self, now: Instant) {
-        for write in self.navigation.iter_mut().chain(&mut self.zoom) {
+        for write in self
+            .navigation
+            .pending
+            .iter_mut()
+            .chain(&mut self.zoom.pending)
+        {
             write.due = now;
         }
     }
 }
 
-type Preference<T> = SharedSubject<'static, Option<T>, Infallible>;
+type Preference<T> = SharedSubject<'static, T, Infallible>;
 
 // Deduplicate before serialization and before starting the quiet period. The
 // single writer owns the timer: it can sleep through replacements and flush
@@ -111,17 +134,30 @@ fn preference<T: Clone + PartialEq + Send + 'static>(
     wake: tokio::sync::mpsc::Sender<()>,
     now: impl Fn() -> Instant + Send + 'static,
 ) -> Preference<T> {
-    let source = Shared::subject::<Option<T>, Infallible>();
+    let source = Shared::subject::<T, Infallible>();
+    let state = writes.clone();
+    let mut epoch = false;
     source
         .clone()
+        .map(move |value| {
+            // Only the owner publishes. Flip the distinct key after a failed
+            // write, independently of when the host collects its warning.
+            if state.lock().unwrap().slot(file).retry {
+                epoch = !epoch;
+            }
+            (epoch, value)
+        })
         .distinct_until_changed()
-        .filter_map(move |value| value.map(encode))
-        .map(move |text| Pending {
-            text,
+        .map(move |(_, value)| Pending {
+            text: encode(value),
             due: now() + IDLE,
         })
         .subscribe(move |pending| {
-            if writes.lock().unwrap().slot(file).replace(pending).is_none() {
+            let mut writes = writes.lock().unwrap();
+            let slot = writes.slot(file);
+            // Also supersede a failure that arrived during encoding.
+            slot.retry = false;
+            if slot.pending.replace(pending).is_none() {
                 let _ = wake.try_send(());
             }
         });
@@ -287,9 +323,7 @@ impl History {
                     writes.active = false;
                     if let Err(error) = result {
                         eprintln!("Could not save launcher history: {}", error.kind());
-                        if !writes.failures.contains(&file) {
-                            writes.failures.push_back(file);
-                        }
+                        writes.failed(file);
                     }
                 }
                 tasks.post();
@@ -348,12 +382,12 @@ impl History {
             .unwrap()
             .navigation
             .clone()
-            .next(Some(checkpoint));
+            .next(checkpoint);
     }
 
     pub fn set_zoom(&mut self, percent: u16) {
         self.zoom = Some(percent);
-        self.preferences.as_mut().unwrap().zoom.next(Some(percent));
+        self.preferences.as_mut().unwrap().zoom.next(percent);
     }
 
     pub fn flush_navigation(&self) {
@@ -381,14 +415,7 @@ impl History {
     }
 
     pub fn take_failure(&self) -> Option<File> {
-        let file = self.writes.lock().unwrap().failures.pop_front()?;
-        // A failed value is not durable. Allow the next identical request to retry.
-        let preferences = self.preferences.as_ref().unwrap();
-        match file {
-            File::Navigation => preferences.navigation.clone().next(None),
-            File::Zoom => preferences.zoom.clone().next(None),
-        }
-        Some(file)
+        self.writes.lock().unwrap().failures.pop_front()
     }
 
     pub fn shutdown_until(mut self, deadline: Instant) -> io::Result<()> {

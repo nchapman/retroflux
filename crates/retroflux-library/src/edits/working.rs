@@ -77,6 +77,7 @@ pub(crate) struct Store {
     _lock: Option<fs::File>,
     initial_epoch: usize,
     browse_epoch: AtomicUsize,
+    descriptions: Mutex<browse::Descriptions>,
     indexing: Mutex<()>,
     session: Session,
 }
@@ -257,6 +258,7 @@ impl Store {
             listing: Mutex::default(),
             _lock: lock,
             indexing: Mutex::default(),
+            descriptions: Mutex::default(),
             browse_epoch: AtomicUsize::new(session.owner.generation.load(Ordering::Acquire)),
             initial_epoch: session.owner.generation.load(Ordering::Acquire),
             session,

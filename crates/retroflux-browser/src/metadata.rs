@@ -5,10 +5,7 @@ mod tests;
 
 use super::*;
 use retroflux_metadata::{Mode, Service};
-use rxrust::observer::FnMutObserver;
-use rxrust::prelude::{
-    Local, Observable, ObservableFactory, Observer, Shared, SharedSubjectMutRef,
-};
+use rxrust::prelude::{Observable, ObservableFactory, Observer, Shared, SharedSubjectMutRef};
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::time::Instant;
@@ -174,7 +171,7 @@ impl Page {
         let mut paths = Vec::new();
         let mut count = 0;
         let mut seen = HashSet::new();
-        Local::from_iter(priority)
+        for (index, visible, path) in priority
             .filter_map(|rank| {
                 let (index, visible) = match rank {
                     Priority::Selected => (self.index, true),
@@ -189,13 +186,11 @@ impl Page {
                 }
             })
             .take(MAX_VIEWPORT)
-            .subscribe_with(FnMutObserver(
-                |(index, visible, path): (usize, bool, &PathBuf)| {
-                    rows.push(index);
-                    paths.push(path.clone());
-                    count += usize::from(visible);
-                },
-            ));
+        {
+            rows.push(index);
+            paths.push(path.clone());
+            count += usize::from(visible);
+        }
         (paths.into(), count)
     }
 }
@@ -308,6 +303,7 @@ impl Browser {
         // Listing polls already have a cadence. A past service wake cannot
         // advance until we can drain it against the installed snapshot.
         if !self.metadata.demanded()
+            || self.indexed_loading()
             || matches!(self.page.listing, Listing::Queued | Listing::Reading)
         {
             return None;
@@ -345,7 +341,7 @@ impl Browser {
         }
         // Install a delayed listing before merging notifications that could
         // have committed after the read took its snapshot.
-        if matches!(self.page.listing, Listing::Reading) {
+        if self.indexed_loading() || matches!(self.page.listing, Listing::Reading) {
             return None;
         }
         if !self.metadata.library
@@ -368,7 +364,7 @@ impl Browser {
         // Observe terminal state *before* draining: it guarantees there can
         // be no later commits. A racing failure is handled on the next poll.
         let error = service.error();
-        let changes = service.changes();
+        let mut changes = service.changes();
         let overflow = service.take_overflow();
         if let Some(error) = error {
             downloads.failed(error);
@@ -393,11 +389,11 @@ impl Browser {
                 .iter()
                 .filter_map(|change| change.descriptions.as_ref()),
         );
-        if changes.iter().any(|change| {
-            change.descriptions.is_some() && self.page.location.contains_games_from(&change.path)
-        }) {
-            self.refresh_indexed();
-        }
+        self.update_indexed_descriptions(
+            changes
+                .iter_mut()
+                .filter_map(|change| change.descriptions.take()),
+        );
         for change in changes {
             if change.artwork {
                 self.artwork.invalidate(&change.path);

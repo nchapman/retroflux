@@ -685,6 +685,29 @@ fn shortcut(browser: &mut Browser, location: Location) {
 }
 
 #[test]
+fn successive_unfavorites_select_the_first_surviving_successor() {
+    let (home, catalog) = setup();
+    let mut b = managed(&home, &catalog);
+    all(&mut b);
+    for i in 0..4 {
+        b.select(i);
+        b.toggle_favorite();
+        settle(&mut b);
+    }
+    b.back();
+    shortcut(&mut b, Location::Favorites);
+    assert_eq!(b.listing().count(), Some(4));
+    // Both toggles refer to the original window, before polling either save.
+    b.select(0);
+    b.toggle_favorite();
+    assert!(b.select(1));
+    b.toggle_favorite();
+    settle(&mut b);
+    assert_eq!(b.listing().count(), Some(2));
+    assert_eq!(b.open(b.index(), true).unwrap().name, "A002");
+}
+
+#[test]
 fn favorites_and_recent_requery_after_commits_and_preserve_details_by_identity() {
     let (home, catalog) = setup();
     let mut browser = managed(&home, &catalog);
@@ -894,4 +917,38 @@ fn system_window_keeps_validated_links_but_excludes_hidden_subtrees() {
     browser.back();
     settle(&mut browser);
     assert_eq!(browser.open(0, true).unwrap().play_count(), 1);
+}
+
+#[test]
+fn an_unloaded_move_accounts_for_all_unplayed_removals_on_the_way() {
+    let (home, catalog) = setup();
+    let mut browser = unplayed_shelf(&home, &catalog);
+    browser.played();
+    assert!(browser.select(1));
+    browser.played();
+    assert!(browser.select(120));
+    settle(&mut browser);
+    assert_eq!(browser.listing().count(), Some(178));
+    assert_eq!(browser.selected_game().unwrap().name, "B120");
+}
+
+#[test]
+fn a_missing_rom_in_a_live_search_is_not_a_rename() {
+    let (home, catalog) = setup();
+    catalog.index_all_games(&["gb"]).unwrap();
+    let mut browser = start(&home, &catalog);
+    all(&mut browser);
+    browser.arrange(Arrange::Search("A".into()));
+    settle(&mut browser);
+    browser.open(2, false);
+    fs::remove_file(&browser.details().unwrap().path).unwrap();
+    catalog.index_game_system("gb", &["gb"]).unwrap();
+    browser.request_rows(&[80]);
+    settle(&mut browser);
+    assert!(browser.details().is_none());
+    assert!(matches!(
+        browser.listing(),
+        Listing::Failed(io::ErrorKind::NotFound)
+    ));
+    assert!(browser.open(browser.index(), true).is_none());
 }

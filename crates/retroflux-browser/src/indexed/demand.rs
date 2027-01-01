@@ -26,6 +26,7 @@ pub(super) struct Demand {
     pub(super) last_index: usize,
     pub(super) group: Option<bool>,
     pub(super) visible: Vec<usize>,
+    viewport: Vec<usize>,
 }
 
 impl Default for Demand {
@@ -40,6 +41,7 @@ impl Default for Demand {
                     location: b.page.location.clone(),
                     arrange: b.page.arrange.clone(),
                     anchor: state.demand.anchor.clone(),
+                    fallback: b.page.rebased(state.demand.last_index, None),
                 })));
             });
         // A jump is relative to the resolved order, never the stale one.
@@ -74,11 +76,38 @@ impl Default for Demand {
             last_index: 0,
             group: None,
             visible: Vec::new(),
+            viewport: Vec::new(),
         }
     }
 }
 
+impl Page {
+    // A committed title batch may remove the anchor before its own
+    // notification arrives. Count that row only once, even if also notified.
+    pub(super) fn rebased(&self, index: usize, filtered: Option<usize>) -> usize {
+        let Listing::Window(window) = &self.listing else {
+            return index;
+        };
+        let removed = window.rows.range(..index).filter(|(row, entry)| {
+            Some(**row) == filtered || matches!(entry, Entry::Game(game) if
+                (self.location == Location::Favorites && !game.is_favorite()) || self.arrange.excludes(game))
+        });
+        index - removed.count()
+    }
+}
+
 impl Demand {
+    fn replace_viewport(&mut self, rows: &[usize]) -> bool {
+        rows[..rows.len().min(MAX_VISIBLE)].clone_into(&mut self.viewport);
+        self.viewport.sort_unstable();
+        self.viewport.dedup();
+        if self.viewport == self.visible {
+            return false;
+        }
+        std::mem::swap(&mut self.viewport, &mut self.visible);
+        true
+    }
+
     fn anchor(&mut self, page: &Page, root: &Path) {
         if page.listing.count() == Some(0) {
             self.anchor = Anchor::First;
@@ -91,11 +120,14 @@ impl Demand {
         // cursor crosses a gap. Recheck it before replaying the movement.
         if let Some(entry) = page.listing.get(self.last_index) {
             self.anchor = match entry {
+                // A renamed game can still be checked against the search's
+                // unfiltered scope. Only activity edits remove it from that
+                // scope itself, with no path to verify in the new query.
                 Entry::Game(game)
                     if (page.location == Location::Favorites && !game.is_favorite())
-                        || page.arrange.excludes(game) =>
+                        || (page.arrange == Arrange::Unplayed && game.play_count() != 0) =>
                 {
-                    Anchor::Removed(self.last_index)
+                    Anchor::Removed(page.rebased(self.last_index, None))
                 }
                 _ => match entry.path() {
                     Some(path) => Anchor::Identity(path.to_owned()),
@@ -109,7 +141,10 @@ impl Demand {
 impl Browser {
     fn eligible_jump(&self) -> Option<(usize, bool)> {
         let state = self.indexed.as_ref()?;
-        if matches!(state.pending, Some(Target::Open(_))) {
+        if matches!(
+            state.pending,
+            Some(Target::Open(_) | Target::Descriptions(_))
+        ) {
             return None;
         }
         state.demand.group.map(|forward| (self.page.index, forward))
@@ -151,13 +186,9 @@ impl Browser {
                 demand.group = group;
             }
             Change::Viewport(rows) => {
-                let rows = &rows[..rows.len().min(MAX_VISIBLE)];
-                if rows == demand.visible {
+                if !demand.replace_viewport(rows) {
                     return;
                 }
-                rows.clone_into(&mut demand.visible);
-                demand.visible.sort_unstable();
-                demand.visible.dedup();
             }
             Change::Installed { jumped } => {
                 if jumped || !matches!(&self.page.listing, Listing::Window(w) if w.total > 0) {
@@ -203,4 +234,18 @@ impl Browser {
         indices.dedup();
         state.send(Target::Fill(indices));
     }
+}
+
+#[test]
+fn viewport_is_bounded_and_compared_as_a_set() {
+    let mut demand = Demand::default();
+    assert!(demand.replace_viewport(&[23, 0, 1, 23]));
+    assert!(!demand.replace_viewport(&[1, 23, 1, 0]));
+    assert_eq!(demand.visible, [0, 1, 23]);
+    let oversized = (0..MAX_VISIBLE + 3).collect::<Vec<_>>();
+    assert!(demand.replace_viewport(&oversized));
+    assert_eq!(demand.visible.len(), MAX_VISIBLE);
+    assert!(!demand.replace_viewport(&oversized[..MAX_VISIBLE]));
+    assert!(demand.replace_viewport(&[]));
+    assert!(demand.visible.is_empty());
 }

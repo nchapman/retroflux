@@ -181,7 +181,7 @@ fn hiding_retires_image_demand_without_waiting_for_worker_replies() {
             false,
         );
     }
-    theme.assets.publish_demand();
+    theme.assets.finish_frame();
     assert!(theme.pending());
     theme.hide();
     assert!(!theme.pending());

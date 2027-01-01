@@ -230,7 +230,8 @@ pub enum Listing {
 pub struct Window {
     total: usize,
     rows: std::collections::BTreeMap<usize, Entry>,
-    revision: i64,
+    // SQL order identity, independent of later card-only revisions.
+    revision: Option<i64>,
 }
 
 impl Listing {
@@ -594,13 +595,8 @@ impl Browser {
         {
             return Some(Update::Notice);
         }
-        // A refreshed search may already exclude a newly renamed game.
-        // Merge the commit before interpreting a missing identity.
-        let update = if matches!(self.page.arrange, Arrange::Search(_)) {
-            self.poll_metadata().or_else(|| self.poll_indexed())
-        } else {
-            self.poll_indexed().or_else(|| self.poll_metadata())
-        };
+        // Foreground reads take precedence over a stream of downloads.
+        let update = self.poll_indexed().or_else(|| self.poll_metadata());
         update.or_else(|| self.update_listing().then_some(Update::Listing))
     }
 

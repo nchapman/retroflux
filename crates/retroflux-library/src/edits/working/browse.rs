@@ -6,7 +6,9 @@ use rusqlite::OpenFlags;
 
 mod blocks;
 mod index;
+mod live;
 mod navigation;
+pub(super) use live::Descriptions;
 mod query;
 pub(super) use index::{dirty, retitle};
 pub use query::{GameOrder, GameScope};
@@ -35,6 +37,8 @@ pub struct AllGamesView {
     epoch: usize,
     blocks: blocks::Blocks,
     derived_len: Option<usize>,
+    search: Option<(GameScope, String)>,
+    frozen: bool,
     screen: usize,
     start: usize,
     cards: Vec<GameCard>,
@@ -119,6 +123,8 @@ impl Catalog {
             epoch,
             blocks,
             derived_len: None,
+            search: None,
+            frozen: false,
             screen,
             start: 0,
             cards: Vec::new(),
@@ -133,11 +139,10 @@ impl Catalog {
 // artwork, game construction or filesystem checks on the card path.
 const RANGE: &str = "SELECT e.system,e.path,m.title,a.favorite IS 1,
         coalesce(a.plays,zeroblob(8)),coalesce(m.rating,0)
-    FROM browse_order b CROSS JOIN entries e USING(entry_id)
+    FROM (SELECT sort_key,entry_id FROM browse_order WHERE sort_key>=?1
+        ORDER BY sort_key LIMIT ?2 OFFSET ?3) b CROSS JOIN entries e USING(entry_id)
     LEFT JOIN metadata m USING(entry_id) LEFT JOIN activity a USING(entry_id)
-    WHERE b.sort_key >= (SELECT sort_key FROM browse_order WHERE sort_key>=?1
-        ORDER BY sort_key LIMIT 1 OFFSET ?3)
-    ORDER BY b.sort_key LIMIT ?2";
+    ORDER BY b.sort_key";
 
 // There is exactly one writer connection for this session. Sample it *before*
 // checking the SQL snapshot; an intervening write just forces another check.

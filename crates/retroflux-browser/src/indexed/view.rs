@@ -2,20 +2,43 @@
 //! playlists and partial reports retain one ordered discovery snapshot instead.
 use super::*;
 use retroflux_library::{GameScope, System};
+use std::collections::{HashMap, HashSet};
 
 enum View {
-    Sql(Box<AllGamesView>),
-    Snapshot(Vec<Entry>),
+    Sql {
+        order: i64,
+        view: Box<AllGamesView>,
+    },
+    Snapshot {
+        entries: Vec<Entry>,
+        excluded: HashSet<PathBuf>,
+    },
+}
+
+// A download racing a screen read can stale its cards without changing
+// any ranks. Retry just that screen, not the entire viewport or title jump.
+fn sql<T>(
+    view: &mut AllGamesView,
+    mut read: impl FnMut(&mut AllGamesView) -> io::Result<T>,
+) -> io::Result<T> {
+    for _ in 0..2 {
+        match read(view) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => view.refresh_descriptions()?,
+            result => return result,
+        }
+    }
+    read(view)
 }
 
 pub(super) fn spawn(
     browser: &Browser,
     managed: Option<ManagedIndex>,
-) -> io::Result<Worker<Target, Batch>> {
+) -> io::Result<Worker<Target, Reply>> {
     let catalog = browser.catalog.clone();
     let extensions = browser.extensions.clone();
     let base = browser.base.clone();
     let mut current = None;
+    let mut arrange = Arrange::Default;
     let tasks = browser.wake.clone();
     Worker::spawn(browser.wake.clone(), move |mut target, _| {
         let mut partial = false;
@@ -23,6 +46,7 @@ pub(super) fn spawn(
         if let Target::Open(open) = &mut target {
             // Drop the old order before allocating the next (including Back).
             drop(current.take());
+            arrange = open.arrange.clone();
             let extensions: Vec<_> = extensions.iter().map(String::as_str).collect();
             let scope = match open.location {
                 Location::AllGames => Some(GameScope::All),
@@ -44,20 +68,26 @@ pub(super) fn spawn(
                 None
             };
             current = Some(if let Some(view) = sql {
-                View::Sql(Box::new(view))
+                View::Sql {
+                    order: view.revision(),
+                    view: Box::new(view),
+                }
             } else {
-                let read = open
-                    .location
-                    .clone()
-                    .read(
-                        catalog.root(),
-                        matches!(open.anchor, Anchor::First).then_some((base.as_path(), &tasks)),
-                        &extensions,
-                        &catalog,
-                    )?
-                    .arranged(&open.arrange);
+                let mut read = open.location.clone().read(
+                    catalog.root(),
+                    matches!(open.anchor, Anchor::First).then_some((base.as_path(), &tasks)),
+                    &extensions,
+                    &catalog,
+                )?;
+                let mut excluded = HashSet::new();
+                arrange.apply(&mut read.entries, |path| {
+                    excluded.insert(path);
+                });
+                if !excluded.is_empty() {
+                    read.entries.shrink_to_fit();
+                }
                 partial = read.partial;
-                local = read.local;
+                local = read.local.map(Box::new);
                 if let Some((key, descend)) = local
                     .as_mut()
                     .and_then(|l| l.history.as_mut())
@@ -65,21 +95,77 @@ pub(super) fn spawn(
                 {
                     open.anchor = Anchor::History(key, descend);
                 }
-                View::Snapshot(read.entries)
+                View::Snapshot {
+                    entries: read.entries,
+                    excluded,
+                }
             });
         }
         let view = current.as_mut().ok_or(io::ErrorKind::WouldBlock)?;
-        view.read(&catalog, target, partial, local)
+        if let Target::Descriptions(changes) = target {
+            let refilter = view.descriptions(&arrange, &changes)?;
+            return Ok(Reply::Descriptions { refilter });
+        }
+        view.read(&catalog, target, partial, local).map(Reply::Rows)
     })
 }
 
 impl View {
-    fn position(&mut self, catalog: &Catalog, anchor: &Anchor) -> io::Result<usize> {
+    fn descriptions(&mut self, arrange: &Arrange, changes: &[Game]) -> io::Result<bool> {
+        match self {
+            Self::Sql { view, .. } => {
+                // Check the complete catalog delta, not just this (possibly
+                // partial) notification. Unchanged membership keeps its ranks.
+                match view.refresh_descriptions() {
+                    Ok(()) => Ok(false),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(true),
+                    Err(error) => Err(error),
+                }
+            }
+            Self::Snapshot { entries, excluded } => {
+                let by_path: HashMap<_, _> = changes.iter().map(|g| (&g.path, g)).collect();
+                for entry in entries {
+                    let target = match entry {
+                        Entry::Game(game) => Some(game),
+                        Entry::Folder(Location::Folder(folder)) => {
+                            folder.linked_game.as_deref_mut()
+                        }
+                        _ => None,
+                    };
+                    if let Some(game) = target
+                        && let Some(saved) = by_path.get(&game.path)
+                    {
+                        game.merge_descriptions(saved);
+                        if matches!(arrange, Arrange::Search(_)) && arrange.excludes(game) {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(changes
+                    .iter()
+                    .any(|game| excluded.contains(&game.path) && !arrange.excludes(game)))
+            }
+        }
+    }
+
+    fn search_scope_contains(&mut self, root: &Path, path: &Path) -> io::Result<bool> {
+        match self {
+            Self::Sql { view, .. } => {
+                let relative = path
+                    .strip_prefix(root)
+                    .map_err(|_| io::ErrorKind::InvalidInput)?;
+                sql(view, |v| v.search_scope_contains(relative))
+            }
+            Self::Snapshot { excluded, .. } => Ok(excluded.contains(path)),
+        }
+    }
+
+    fn position(&mut self, catalog: &Catalog, anchor: &Anchor) -> io::Result<Option<usize>> {
         let root = catalog.root();
         let index = match (self, anchor) {
-            (_, Anchor::First) => return Ok(0),
-            (_, Anchor::Removed(index)) => return Ok(*index),
-            (Self::Sql(view), Anchor::Identity(path)) => {
+            (_, Anchor::First) => return Ok(Some(0)),
+            (_, Anchor::Removed(index)) => return Ok(Some(*index)),
+            (Self::Sql { view, .. }, Anchor::Identity(path)) => {
                 let mut parts = path
                     .strip_prefix(root)
                     .map_err(|_| io::ErrorKind::InvalidInput)?
@@ -88,22 +174,22 @@ impl View {
                     root.join(parts.next().ok_or(io::ErrorKind::InvalidInput)?),
                     catalog.data_dir().to_owned(),
                 );
-                view.position(&system.id, parts.as_path())?
+                sql(view, |v| v.position(&system.id, parts.as_path()))?
             }
-            (Self::Sql(view), Anchor::History(key, _)) => {
-                view.find_path(|path| history::game_key(path) == *key)?
-            }
-            (Self::Snapshot(entries), Anchor::Identity(path)) => {
+            (Self::Sql { view, .. }, Anchor::History(key, _)) => sql(view, |v| {
+                v.find_path(|path| history::game_key(path) == *key)
+            })?,
+            (Self::Snapshot { entries, .. }, Anchor::Identity(path)) => {
                 entries.iter().position(|entry| entry.path() == Some(path))
             }
-            (Self::Snapshot(entries), Anchor::History(key, descend)) => {
+            (Self::Snapshot { entries, .. }, Anchor::History(key, descend)) => {
                 entries.iter().position(|entry| {
                     (!descend || matches!(entry, Entry::Folder(_)))
                         && History::key(root, entry) == *key
                 })
             }
         };
-        Ok(index.unwrap_or_default())
+        Ok(index)
     }
 
     fn read(
@@ -111,7 +197,7 @@ impl View {
         catalog: &Catalog,
         target: Target,
         partial: bool,
-        local: Option<Local>,
+        local: Option<Box<Local>>,
     ) -> io::Result<Batch> {
         let descend = match &target {
             Target::Open(open) => match open.anchor {
@@ -121,27 +207,45 @@ impl View {
             _ => None,
         };
         let (total, revision) = match self {
-            Self::Sql(view) => (view.len(), view.revision()),
-            Self::Snapshot(entries) => (entries.len(), 0),
+            Self::Sql { order, view } => (view.len(), Some(*order)),
+            Self::Snapshot { entries, .. } => (entries.len(), None),
         };
+        let mut filtered = false;
         let focus = match &target {
-            Target::Open(open) => Some(
-                self.position(catalog, &open.anchor)?
-                    .min(total.saturating_sub(1)),
-            ),
+            Target::Open(open) => {
+                let index = self.position(catalog, &open.anchor)?;
+                // A batch may already be committed when only its first
+                // notification is visible. Prove the exact physical path is
+                // still eligible before treating a missing match as a rename.
+                if index.is_none()
+                    && matches!(open.arrange, Arrange::Search(_))
+                    && let Anchor::Identity(path) = &open.anchor
+                {
+                    filtered = self.search_scope_contains(catalog.root(), path)?;
+                }
+                Some(
+                    index
+                        .unwrap_or(if filtered { open.fallback } else { 0 })
+                        .min(total.saturating_sub(1)),
+                )
+            }
             Target::Group { index, .. } if *index >= total => {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             Target::Group { index, forward } => Some(match self {
-                Self::Sql(view) => view.title_group(*index, *forward)?,
-                Self::Snapshot(entries) => title_group(entries, *index, *forward),
+                Self::Sql { view, .. } => sql(view, |v| v.title_group(*index, *forward))?,
+                Self::Snapshot { entries, .. } => title_group(entries, *index, *forward),
             }),
             Target::Fill(_) => None,
+            Target::Descriptions(_) => unreachable!(),
         };
         // Preserve synchronous navigation on small discovery pages. A partial
         // report may be expensive to reproduce; allow a modestly larger cap.
         if matches!(target, Target::Open(_))
-            && let Self::Snapshot(entries) = self
+            && let Self::Snapshot { entries, excluded } = self
+            // Even an empty search can gain a match. Keep its excluded
+            // physical identities on the worker to recognize such fills.
+            && excluded.is_empty()
             && total <= if partial { 256 } else { 64 }
         {
             // A filter may have retained just a few rows in a huge allocation.
@@ -150,6 +254,7 @@ impl View {
                 local,
                 descend,
                 focus,
+                filtered,
                 listing: Listing::Ready(std::mem::take(entries)),
                 partial,
             });
@@ -164,20 +269,20 @@ impl View {
             rows: Default::default(),
         };
         match self {
-            Self::Snapshot(entries) => {
+            Self::Snapshot { entries, .. } => {
                 for index in indices {
                     let entry = entries.get(index).ok_or(io::ErrorKind::WouldBlock)?;
                     window.rows.insert(index, entry.clone());
                 }
             }
-            Self::Sql(view) => {
+            Self::Sql { view, .. } => {
                 // Cards determine identity. Artwork, metadata, actions and
                 // launch must all see the same exact game snapshot.
                 let mut remaining = indices.as_slice();
                 while let Some(&first) = remaining.first() {
                     let count = remaining.partition_point(|&i| i - first < HALO);
                     let (screen, rest) = remaining.split_at(count);
-                    let games = view.games_at(screen)?;
+                    let games = sql(view, |v| v.games_at(screen))?;
                     for (&index, game) in screen.iter().zip(games) {
                         window.rows.insert(index, Entry::Game(game));
                     }
@@ -189,6 +294,7 @@ impl View {
             local,
             descend,
             focus,
+            filtered,
             listing: Listing::Window(window),
             partial,
         })
@@ -198,11 +304,15 @@ impl View {
 #[test]
 fn obsolete_offsets_cannot_fill_or_jump_after_a_small_page_was_handed_off() {
     let catalog = Catalog::new(PathBuf::from("roms"), Default::default());
-    let mut view = View::Snapshot(vec![Entry::Folder(Location::AllGames)]);
+    let mut view = View::Snapshot {
+        entries: vec![Entry::Folder(Location::AllGames)],
+        excluded: HashSet::new(),
+    };
     let open = Target::Open(Box::new(Open {
         location: Location::Root,
         arrange: Arrange::Default,
         anchor: Anchor::First,
+        fallback: 0,
     }));
     assert!(matches!(
         view.read(&catalog, open, false, None).unwrap().listing,
