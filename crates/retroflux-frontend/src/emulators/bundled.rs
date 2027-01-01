@@ -134,13 +134,16 @@ mod tests {
     #[test]
     fn bundled_lock_has_the_expected_format() {
         let mut lines = BUNDLE_LOCK.lines();
-        assert_eq!(
-            lines.next(),
-            Some("# target core version zip_sha256 library_sha256")
-        );
+        let snapshot = lines
+            .next()
+            .unwrap()
+            .strip_prefix("# retroflux-db ")
+            .unwrap();
+        assert_eq!(snapshot.len(), 64);
+        assert!(snapshot.bytes().all(|c| c.is_ascii_hexdigit()));
         assert!(!PINNED.is_empty());
         for line in lines {
-            assert_eq!(line.split_ascii_whitespace().count(), 5, "{line}");
+            assert_eq!(line.split_ascii_whitespace().count(), 8, "{line}");
         }
     }
 

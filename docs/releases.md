@@ -95,7 +95,7 @@ and desktop can open the source link; card-based handhelds display the URL.
 Core dependencies have their own list. Local library overrides aren't detected.
 
 When pins change, keep the project title and authors in the catalog up to
-date. With both app caches populated, run `python3 -B tools/core_notices.py`
+date. Run `python3 -B tools/core_notices.py`
 to regenerate [release notices](../crates/retroflux-frontend/licenses/releases.json)
 from the verified ZIPs. Review each [nightly notice](../crates/retroflux-frontend/licenses/)
 against upstream source separately. The reference commits there are **not**
@@ -122,43 +122,53 @@ if unknown. Don't infer the URL from the ID.
   the download.
 - **GitHub:** Check each repository's release assets for the listed `tag`
   and `targets`. Keep historical `asset_ids` for renamed releases. The catalog
-  query uses this snapshot; builds use the lock's tag instead, and an explicit
-  pin update queries the latest release. Update snapshot tags and target lists
-  separately when refreshing the catalog.
+  query uses these tags for standalone downloads. App updates use the release
+  captured by Retroflux DB rather than checking GitHub's latest tag again.
 
 ## App emulator pins
 
 The [Android](android.md#bundled-emulators) and [macOS](macos.md#build) builds
-use `tools/bundled-cores.lock`. Each ARM64 entry records a release tag or
-libretro build date and the SHA-256 of **both** the ZIP and the library before
-packaging. Pulse comes from the SDK. Explicit local overrides are not
-pinned.
+use [one lock](../tools/bundled-cores.lock). Pulse comes from the SDK.
+Explicit local overrides are not pinned. Install Python 3.8+, curl and
+`zstd` (on macOS, `brew install zstd`).
 
-Keep a backup of `.retroflux/bundled-cores/` outside the checkout. The build
-rechecks each `<zip_sha256>.zip` there, including restored copies. On a cache
-miss it tries the tagged GitHub asset or the [libretro buildbot](https://buildbot.libretro.com/nightly/).
-The buildbot's [stable downloads](https://buildbot.libretro.com/stable/) list
-app installers, not these individual cores. Its `latest` ZIPs get replaced:
-**a fresh checkout may need the backup**. Restore the exact ZIPs or set
-`RETROFLUX_BUNDLED_MIRROR` to an HTTPS directory containing the same digest-named
-ZIPs to use instead of upstream. A mismatch stops the build; don't repin to
-repair a cache. Review licenses, notices and source obligations before sharing
-any archives.
-
-To deliberately refresh all pins from upstream, run from the repository root:
+To update, run from the repository root:
 
 ```sh
-python3 -B tools/bundled_cores.py update
+python3 -B tools/bundled_cores.py preview
+# After reviewing the proposed changes and confirming the ID independently:
+python3 -B tools/bundled_cores.py update --snapshot "$APPROVED_SNAPSHOT"
 git diff -- tools/bundled-cores.lock
-python3 -B tools/test_bundled_cores.py
+python3 -B tools/core_notices.py
+mise run release:check
 ```
 
-The updater resolves each latest GitHub release once and verifies its tagged
-`SHA256SUMS`. For nightlies, it checks the library CRC against `.index-extended`
-to detect a build changing mid-update. That CRC isn't authentication: review
-the source and new hashes before trusting native code. Only a complete refresh
-replaces the lock. Retain the matching cache alongside the reviewed pins;
-the updater doesn't publish anything.
+The updater resolves [one global snapshot](https://db.retroflux.io/v1/cores/latest)
+for both targets. Use `preview --snapshot YYYY-MM-DD` for a specific day.
+Preview only prints proposed pins. Before updating, confirm the global ID
+against a trusted collector log or independently check changed library
+digests against upstream builds. Do not pipe a live ID straight into update.
+The ID binds the target manifests and library hashes but isn't a signature.
+Each manifest must match its summary and contain every downloadable app
+default. The updater recomputes the global and target IDs and verifies
+all selected downloads and decoded libraries before replacing the lock.
+A failure can populate the cache, but can't advance the pins. No core runs.
+
+The header records the global snapshot ID. Each row gives the target, core
+ID, release tag or build date, compressed and installed SHA-256 digests,
+compressed and installed byte counts, and original GitHub ZIP digest
+(`-` for nightlies). Builds fetch only missing `/cores/<sha256>.zst` files
+from `db.retroflux.io`. They never resolve `latest`. Each file is a single
+library, not a tarball. Both sizes and hashes are checked even on cache hits
+in `.retroflux/bundled-cores/`. Delete a damaged cache entry and retry;
+don't repin to repair it. Restore a previous reviewed lock and its credits
+together for rollback.
+
+Only the notice generator needs the original release ZIPs. It verifies
+the ZIP and the library inside it, including historical names such as
+`retroflux_genesis`. DB installs that library as `retroflux_md`.
+Review native code, credits, nightly source references and redistribution
+obligations before shipping. Checksums don't establish trust or permission.
 
 ## Build scope
 
@@ -332,7 +342,7 @@ the [packaging jobs](../.github/workflows/package-release.yml) are independent o
    metadata, headless playback and packaged notices. These checks don't
    substitute for real-device qualification. Linux also builds the [Android
    APK](android.md#prepare-a-release-apk) using the vendored SDK and locked
-   emulator downloads. Check the mirror and signing secrets before tagging.
+   emulator downloads. Check cold-cache builds and signing secrets before tagging.
 3. Verify the complete set and create `SHA256SUMS`. For publication,
    check the tag again and upload source before
    binaries. Check GitHub's asset digests before

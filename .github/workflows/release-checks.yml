@@ -22,5 +22,6 @@ jobs:
         with:
           version: '2026.10.11'
           cache: false
+      - run: command -v zstd || brew install zstd
       - run: mise run release:check
       - run: mise exec -- python3 -B tools/playtest_tests.py

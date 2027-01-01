@@ -1,7 +1,7 @@
 Atari - Lynx (Handy) — upstream notices
 
 Reference source: https://github.com/libretro/libretro-handy/tree/bc55d462f0b2d6b073ea93dc552ebd73cec60fd1
-The 2026-12-28 buildbot release does not identify its source commit.
+The buildbot does not identify the release’s source commit.
 These notices are from a reference revision, not a verified build match.
 File-specific notices may include optional components.
 

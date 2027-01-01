@@ -1,5 +1,4 @@
 Nintendo - Nintendo 64 (ParaLLEl N64)
-Bundled ARM64 nightlies: 2027-01-01 (Android and macOS)
 
 Core license label: GNU General Public License, version 2.
 See the shared GPL version 2 text. Some files allow later versions.

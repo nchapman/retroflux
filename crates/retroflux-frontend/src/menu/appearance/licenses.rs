@@ -42,6 +42,7 @@ struct Dependency {
 
 #[derive(Deserialize)]
 struct Releases {
+    versions: BTreeMap<String, BTreeMap<String, String>>,
     projects: BTreeMap<String, Project>,
     vendors: BTreeMap<String, Dependency>,
     texts: Vec<String>,
@@ -143,6 +144,11 @@ static INDEX: LazyLock<Index> = LazyLock::new(|| {
             core.repository.as_deref().expect("default core source"),
             core.authors.as_deref().expect("default core authors"),
         );
+        if let Some(versions) = releases.versions.get(&id) {
+            for (target, version) in versions {
+                entry.notice.push_str(&format!("\n{target}: {version}"));
+            }
+        }
         if let Some(project) = releases.projects.remove(&id) {
             entry
                 .source
@@ -332,5 +338,24 @@ impl Licenses {
             let label = entry.license.split(" (").next().unwrap();
             row.trailing(Trailing::Value(label.into()))
         });
+    }
+}
+
+#[test]
+fn offline_credits_identify_each_platforms_bundled_version() {
+    let catalog: Catalog = serde_json::from_str(CATALOG).unwrap();
+    let lock = include_str!("../../../../../tools/bundled-cores.lock");
+    for row in lock.lines().skip(1) {
+        let mut columns = row.split_ascii_whitespace();
+        let target = columns.next().unwrap();
+        let id = columns.next().unwrap();
+        let version = columns.next().unwrap();
+        let title = catalog.cores[id].title.as_ref().unwrap();
+        let entry = INDEX.main.iter().find(|e| &e.title == title).unwrap();
+        let label = format!("{target}: {version}");
+        assert!(
+            entry.notice.lines().any(|line| line == label),
+            "{id}: {label}"
+        );
     }
 }

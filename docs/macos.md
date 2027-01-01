@@ -13,8 +13,8 @@ open target/macos/Retroflux.app
 ```
 
 The [build script](../apps/retroflux/macos/build.sh) needs Apple silicon,
-Python 3.8+ and curl. Fetching [pinned emulators](releases.md#app-emulator-pins)
-needs a network connection unless the ZIPs are cached. The app also includes
+Python 3.8+, curl and `zstd`. Fetching [pinned emulators](releases.md#app-emulator-pins)
+needs a network connection unless the downloads are cached. The app also includes
 [Pulse](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/cores/pulse/src/lib.rs), a diagnostic machine. To start it, copy any
 one-byte file to `ROMs/pulse/Demo.pulse` in your Retroflux folder.
 

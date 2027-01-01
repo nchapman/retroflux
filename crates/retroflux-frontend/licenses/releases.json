@@ -1,4 +1,126 @@
 {
+  "versions": {
+    "a5200": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "dolphin": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "fbneo": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "genesis_plus_gx": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "handy": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "mame2003_plus": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "mednafen_ngp": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "mednafen_pce": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "mednafen_psx": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "mednafen_saturn": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "mednafen_vb": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "mednafen_wswan": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "melondsds": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "neocd": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "opera": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "parallel_n64": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "pcsx2": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "picodrive": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "pokemini": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "ppsspp": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "prosystem": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    },
+    "retroflux_dc": {
+      "android-arm64": "v0.1.0",
+      "macos-arm64": "v0.1.0"
+    },
+    "retroflux_gb": {
+      "android-arm64": "v0.3.0",
+      "macos-arm64": "v0.3.0"
+    },
+    "retroflux_gba": {
+      "android-arm64": "v0.3.0",
+      "macos-arm64": "v0.3.0"
+    },
+    "retroflux_md": {
+      "android-arm64": "v0.3.0",
+      "macos-arm64": "v0.3.0"
+    },
+    "retroflux_nes": {
+      "android-arm64": "v0.3.0",
+      "macos-arm64": "v0.3.0"
+    },
+    "retroflux_p8": {
+      "android-arm64": "v0.2.0",
+      "macos-arm64": "v0.2.0"
+    },
+    "retroflux_psx": {
+      "android-arm64": "v0.3.0",
+      "macos-arm64": "v0.3.0"
+    },
+    "retroflux_snes": {
+      "android-arm64": "v0.3.0",
+      "macos-arm64": "v0.3.0"
+    },
+    "stella": {
+      "android-arm64": "2027-01-01",
+      "macos-arm64": "2027-01-01"
+    }
+  },
   "projects": {
     "retroflux_dc": {
       "tag": "v0.1.0",

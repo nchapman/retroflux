@@ -1,7 +1,7 @@
 SNK - Neo Geo CD (NeoCD) — upstream notices
 
 Reference source: https://github.com/libretro/neocd_libretro/tree/b1e04c738cb48a1dae0574b8877f6a116d270ca1
-The 2026-12-28 buildbot release does not identify its source commit.
+The buildbot does not identify the release’s source commit.
 These notices are from a reference revision, not a verified build match.
 File-specific notices may include optional components.
 

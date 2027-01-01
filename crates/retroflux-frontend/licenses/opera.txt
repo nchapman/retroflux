@@ -1,5 +1,4 @@
 The 3DO Company - 3DO (Opera)
-Bundled ARM64 nightlies: 2027-01-01 (Android and macOS)
 
 Opera is a fork of 4DO, itself a fork of FreeDO. Inherited FreeDO terms
 require full credits for non-commercial use and owners’ approval for

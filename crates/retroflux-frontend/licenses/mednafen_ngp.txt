@@ -5,7 +5,7 @@ See the shared GPL version 2 text. The notices below also cover optional
 components and platform-specific files in the upstream source.
 
 Upstream reference commit dated 2026-06-14. The exact source revision of the
-2026-12-28 buildbot release is not pinned.
+buildbot release is not pinned.
 https://github.com/libretro/beetle-ngp-libretro/tree/a50d5ac288a81f2104ddf43195a4efdd15c72227
 https://github.com/libretro/beetle-ngp-libretro/blob/a50d5ac288a81f2104ddf43195a4efdd15c72227/COPYING
 

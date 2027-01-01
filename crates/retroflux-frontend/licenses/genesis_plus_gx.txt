@@ -1,7 +1,7 @@
 Sega - MS/GG/MD/CD (Genesis Plus GX) — upstream notices
 
 Reference source: https://github.com/libretro/Genesis-Plus-GX/tree/5d0164bc3f6795c84bc1f0035554743d14604acc
-The 2026-12-28 buildbot release does not identify its source commit.
+The buildbot does not identify the release’s source commit.
 These notices are from a reference revision, not a verified build match.
 File-specific notices may include optional components.
 

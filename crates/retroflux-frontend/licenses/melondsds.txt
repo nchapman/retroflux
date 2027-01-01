@@ -1,5 +1,4 @@
 Nintendo - DS (melonDS DS)
-Bundled ARM64 nightlies: 2027-01-01 (Android and macOS)
 
 Core license: GNU General Public License, version 3 or later.
 The full GPL version 3 text follows the component notices.

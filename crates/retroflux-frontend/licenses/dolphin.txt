@@ -1,5 +1,4 @@
 Nintendo - GameCube / Wii (Dolphin)
-Bundled ARM64 nightlies: 2027-01-01 (Android and macOS)
 
 Team Dolphin and contributors. Dolphin's original code is generally under
 the GNU General Public License, version 2 or later. See the shared GPL

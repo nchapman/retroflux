@@ -1,7 +1,7 @@
 Arcade (FinalBurn Neo) — upstream notices
 
 Reference source: https://github.com/libretro/FBNeo/tree/2eec94f03e083dfc961f01ad8be9dad0ce148f1e
-The 2026-12-28 buildbot release does not identify its source commit.
+The buildbot does not identify the release’s source commit.
 These notices are from a reference revision, not a verified build match.
 File-specific notices may include optional components.
 

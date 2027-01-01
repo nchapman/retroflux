@@ -13,10 +13,19 @@ OUTPUT = Path('crates/retroflux-frontend/licenses/releases.json')
 
 
 def read_release(pin):
-    data = pin.cache.read_bytes()
-    bundle.check(pin.cache, data, pin.zip_sha)
+    # Retroflux DB distributes only the library. Notices must come from the
+    # original release asset, including any pre-rename member like Genesis.
+    catalog = bundle.catalog()
+    path = bundle.CACHE / f'{pin.zip_sha}.zip'
+    cached = path.is_file()
+    data = path.read_bytes() if cached else bundle.download(catalog.url(pin.core, pin.target, pin.version))
+    bundle.check(path, data, pin.zip_sha)
+    member = catalog.asset_id(pin.core, pin.version) + catalog.targets[pin.target]['suffix']
     notices = {}
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if archive.namelist().count(member) != 1 or archive.getinfo(member).file_size > bundle.MAX_LIBRARY:
+            raise ValueError(f'invalid release member: {member}')
+        bundle.check(member, archive.read(member), pin.lib_sha)
         revision = archive.read('REVISION').decode('ascii').strip()
         if not re.fullmatch('[0-9a-f]{40}', revision):
             raise ValueError(f'invalid revision for {pin.name}')
@@ -36,6 +45,8 @@ def read_release(pin):
             notices[name] = text
     if 'LICENSE' not in notices:
         raise ValueError(f'missing license for {pin.name}')
+    if not cached:
+        bundle.atomic_write(path, data)
     return pin.version, revision, notices
 
 
@@ -72,7 +83,9 @@ def dependencies(projects, by_core, texts):
 
 def collect(pins):
     releases = {}
+    versions = {}
     for pin in pins:
+        versions.setdefault(pin.core, {})[pin.target] = pin.version
         if bundle.is_release(pin.core):
             release = read_release(pin)
             if releases.setdefault(pin.core, release) != release:
@@ -93,7 +106,7 @@ def collect(pins):
                 files, name = project['files'], path
             files[name] = texts.setdefault(text, len(texts))
     values = list(texts)
-    return dict(projects=projects, vendors=dependencies(projects, by_core, values), texts=values)
+    return dict(versions=versions, projects=projects, vendors=dependencies(projects, by_core, values), texts=values)
 
 
 if __name__ == '__main__':

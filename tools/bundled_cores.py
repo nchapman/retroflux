@@ -1,4 +1,4 @@
-"""Fetch locked app emulators, or refresh both platforms explicitly."""
+"""Pin one Retroflux DB snapshot or stage the app's reviewed native libraries."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -6,22 +6,22 @@ from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
 import hashlib
-import io
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
-import zipfile
 
-from core_catalog import APP_TARGETS, Catalog, validate_tag
+from core_catalog import APP_TARGETS, Catalog, unique_keys, validate_tag
 
 
+BASE = 'https://db.retroflux.io'
 LOCK = Path('tools/bundled-cores.lock')
 CACHE = Path('.retroflux/bundled-cores')
-HEADER = '# target core version zip_sha256 library_sha256'
+SHA = re.compile('[0-9a-f]{64}')
+MAX_DOWNLOAD = 128 << 20
+MAX_LIBRARY = 256 << 20
 
 
 @lru_cache(maxsize=1)
@@ -33,10 +33,10 @@ def is_release(core):
     return catalog().cores[core]['provider'] == 'github'
 
 
-def download(url):
+def download(url, limit=MAX_DOWNLOAD):
     return subprocess.check_output([
         'curl', '-q', '-gfsSL', '--proto', '=https', '--retry', '3', '--connect-timeout', '20',
-        '--max-time', '180', '--max-filesize', str(128 << 20), url,
+        '--max-time', '180', '--max-filesize', str(limit), url,
     ])
 
 
@@ -50,19 +50,6 @@ def check(name, data, expected):
         raise ValueError(f'{name}: SHA-256 mismatch: expected {expected}, got {actual}')
 
 
-def library(data, name, crc=None):
-    # Never unpack paths from the archive, including other release assets.
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        if archive.namelist().count(name) != 1:
-            raise ValueError(f'expected exactly one {name}')
-        info = archive.getinfo(name)
-        if not 0 < info.file_size <= 256 << 20:
-            raise ValueError(f'invalid library size for {name}')
-        if crc is not None and info.CRC != crc:
-            raise ValueError(f'{name}: buildbot index CRC mismatch; retry after nightly rollover')
-        return archive.read(info)
-
-
 def atomic_write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
@@ -71,69 +58,118 @@ def atomic_write(path, data):
         new.replace(path)
 
 
+def unpack(data, size):
+    # Bound the decoder window and the output independently. Never trust a frame
+    # header to specify the installed size (streamed frames may omit it entirely).
+    with tempfile.TemporaryFile() as source:
+        source.write(data)
+        source.seek(0)
+        with subprocess.Popen(['zstd', '-qdc', '-M64MB'], stdin=source, stdout=subprocess.PIPE) as proc:
+            library = proc.stdout.read(size + 1)
+            if len(library) != size:
+                proc.kill()
+                raise ValueError(f'decompressed size mismatch: expected {size} bytes')
+            if proc.wait():
+                raise ValueError('invalid Zstandard library')
+            return library
+
+
+def valid_date(value):
+    try:
+        return isinstance(value, str) and date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
+def valid_sha(value):
+    return isinstance(value, str) and SHA.fullmatch(value) is not None
+
+
 @dataclass(frozen=True)
-class Asset:
+class Pin:
     target: str
     core: str
     version: str
+    sha: str
+    lib_sha: str
+    download_size: int
+    installed_size: int
+    zip_sha: str
 
     @property
     def name(self):
-        return catalog().asset_id(self.core, self.version) + catalog().targets[self.target]['suffix']
+        return self.core + catalog().targets[self.target]['suffix']
 
     @property
     def url(self):
-        return catalog().url(self.core, self.target, self.version)
-
-
-@dataclass(frozen=True)
-class Pin(Asset):
-    zip_sha: str
-    lib_sha: str
+        return f'{BASE}/cores/{self.sha}.zst'
 
     @property
     def cache(self):
-        return CACHE / f'{self.zip_sha}.zip'
+        return CACHE / f'{self.sha}.zst'
+
+    def validate(self):
+        if not valid_sha(self.sha) or not valid_sha(self.lib_sha):
+            raise ValueError('invalid library or download digest')
+        if (type(self.download_size) is not int or not 0 < self.download_size <= MAX_DOWNLOAD
+                or type(self.installed_size) is not int or not 0 < self.installed_size <= MAX_LIBRARY):
+            raise ValueError('invalid download or installed size')
+        if is_release(self.core):
+            validate_tag(self.version)
+            if not valid_sha(self.zip_sha):
+                raise ValueError('missing release ZIP digest')
+        elif self.zip_sha != '-' or not valid_date(self.version):
+            raise ValueError('invalid nightly provenance')
+
+    def row(self):
+        return (f'{self.target} {self.core} {self.version} {self.sha} {self.lib_sha} '
+                f'{self.download_size} {self.installed_size} {self.zip_sha}')
 
     def stage(self, folder):
-        mirror = os.environ.get('RETROFLUX_BUNDLED_MIRROR')
-        if mirror and not mirror.startswith('https://'):
-            raise ValueError('RETROFLUX_BUNDLED_MIRROR must be an HTTPS base URL')
-        url = f"{mirror.rstrip('/')}/{self.cache.name}" if mirror else self.url
         cached = self.cache.is_file()
-        data = self.cache.read_bytes() if cached else download(url)
-        source = self.cache if cached else url
-        check(f'{source} (restore {self.cache} from backup)', data, self.zip_sha)
-        binary = library(data, self.name)
+        if cached:
+            with self.cache.open('rb') as f:
+                data = f.read(self.download_size + 1)
+        else:
+            data = download(self.url, self.download_size)
+        if len(data) != self.download_size:
+            raise ValueError(f'{self.cache}: expected {self.download_size} bytes, got {len(data)}')
+        check(self.cache, data, self.sha)
+        binary = unpack(data, self.installed_size)
         check(self.name, binary, self.lib_sha)
         if not cached:
             atomic_write(self.cache, data)
-        (folder / self.name).write_bytes(binary)
+        if folder is not None:
+            (folder / self.name).write_bytes(binary)
 
 
 def read_lock(text):
     expected = {(target, core) for target in APP_TARGETS for core in catalog().defaults()}
     pins = []
     lines = text.splitlines()
-    if not lines or lines[0] != HEADER:
-        raise ValueError(f'invalid header in {LOCK}')
+    header = lines[0].split() if lines else []
+    if len(header) != 3 or header[:2] != ['#', 'retroflux-db'] or not valid_sha(header[2]):
+        raise ValueError(f'invalid snapshot header in {LOCK}')
     for number, line in enumerate(lines[1:], 2):
         fields = line.split()
-        if len(fields) != 5 or not all(re.fullmatch('[0-9a-f]{64}', s) for s in fields[-2:]):
-            raise ValueError(f'{LOCK}:{number}: malformed pin')
-        pin = Pin(*fields)
-        key = pin.target, pin.core
-        if key not in expected:
-            raise ValueError(f'{LOCK}:{number}: unexpected or duplicate {key}')
-        expected.remove(key)
-        if is_release(pin.core):
-            validate_tag(pin.version)
-        elif date.fromisoformat(pin.version).isoformat() != pin.version:
-            raise ValueError(f'invalid nightly date: {pin.version}')
+        try:
+            if tuple(fields[:2]) not in expected:
+                raise ValueError('unexpected or duplicate core')
+            target, core, version, sha, lib_sha, size, installed, original = fields
+            pin = Pin(target, core, version, sha, lib_sha, int(size), int(installed), original)
+            pin.validate()
+        except (TypeError, ValueError) as error:
+            raise ValueError(f'{LOCK}:{number}: {error}') from error
+        expected.remove((pin.target, pin.core))
         pins.append(pin)
     if expected:
         raise ValueError(f'{LOCK}: missing pins for {sorted(expected)}')
     return pins
+
+
+def stage(pins, folder=None):
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda pin: pin.stage(folder), pins))
 
 
 def fetch(target, out):
@@ -141,75 +177,126 @@ def fetch(target, out):
     if out.exists() or out.is_symlink():
         raise FileExistsError(f'expected a new directory: {out}')
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
-        stage = Path(tmp) / 'verified'
-        stage.mkdir()
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            list(pool.map(lambda pin: pin.stage(stage), pins))
-        stage.rename(out)
+        folder = Path(tmp) / 'verified'
+        folder.mkdir()
+        stage(pins, folder)
+        folder.rename(out)
     for pin in pins:
         print(f'{pin.lib_sha}  {pin.name}')
 
 
-def unique_entry(text, filename):
-    matches = [row[:-1] for line in text.splitlines() if (row := line.split()) and row[-1] == filename]
-    if len(matches) != 1:
-        raise ValueError(f'expected one upstream checksum for {filename}')
-    return matches[0]
+def manifest(path):
+    url = f'{BASE}/v1/cores/{path}'
+    try:
+        return json.loads(download(url, 8 << 20), object_pairs_hook=unique_keys)
+    except (ValueError, subprocess.CalledProcessError) as error:
+        raise ValueError(f'could not retrieve Retroflux DB manifest: {url}') from error
 
 
-def refresh(core, indexes):
+def from_entry(target, core, entry):
+    version = entry['build_date']
+    if not valid_date(version):
+        raise ValueError('invalid build date')
+    original = '-'
     if is_release(core):
-        repo = catalog().cores[core]['repository']
-        slug = repo[len('https://github.com/'):]
-        version = json.loads(download(f'https://api.github.com/repos/{slug}/releases/latest'))['tag_name']
+        # The release member may predate a rename, e.g. Genesis -> MD. Only
+        # the canonical DB filename is installed; the ZIP supplies notices.
+        github = entry['github']
+        version = github['tag']
         validate_tag(version)
-        sums = download(f'{repo}/releases/download/{version}/SHA256SUMS').decode()
-    pins = []
+        original = github['sha256']
+        url = catalog().url(core, target, version)
+        member = catalog().asset_id(core, version) + catalog().targets[target]['suffix']
+        if (github['repository'] != catalog().cores[core]['repository'][len('https://github.com/'):]
+                or github['asset'] != url.rsplit('/', 1)[1] or github['member'] != member):
+            raise ValueError('release provenance does not match catalog')
+    elif 'github' in entry:
+        raise ValueError('unexpected release provenance')
+    pin = Pin(target, core, version, entry['sha256'], entry['library_sha256'],
+              entry['download_size'], entry['installed_size'], original)
+    pin.validate()
+    if entry['filename'] != pin.name or BASE + entry['url'] != pin.url:
+        raise ValueError('unexpected filename or download URL')
+    return pin
+
+
+# retroflux-db cca7f40, src/cores.rs: refresh and capture_target. IDs hash
+# ordered JSON tuples, not the response bytes. Rebuild the field order even
+# if an intermediary reorders object keys. Dates are not part of identity.
+def identity(value):
+    return digest(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode())
+
+
+def collection_id(targets):
+    keys = ('snapshot', 'core_count', 'download_size', 'installed_size')
+    return identity([1, {t: {k: row[k] for k in keys} for t, row in sorted(targets.items())}])
+
+
+def target_id(target, cores):
+    files = []
+    for core, entry in sorted(cores.items()):
+        github = entry.get('github')
+        if github is not None:
+            github = {k: github[k] for k in ('repository', 'tag', 'asset', 'member', 'sha256')}
+        binary = [entry['filename'], entry['library_sha256'], entry['sha256'], github]
+        credits = {k: entry[k] for k in ('name', 'authors', 'source', 'license')}
+        if credits['license'] is not None:
+            credits['license'] = {k: credits['license'][k] for k in ('name', 'url')}
+        files.append([core, binary, credits])
+    return identity([2, target, files])
+
+
+def resolve(selector):
+    if selector != 'latest' and not valid_sha(selector) and not valid_date(selector):
+        raise ValueError('expected latest, YYYY-MM-DD or a snapshot ID')
+    index = manifest(selector)
+    snapshot = index['snapshot']
+    if (index['schema'] != 1 or snapshot != collection_id(index['targets'])
+            or (valid_sha(selector) and selector != snapshot)
+            or (valid_date(selector) and selector != index.get('date'))):
+        raise ValueError('unexpected Retroflux DB collection')
+    rows = [f'# retroflux-db {snapshot}']
     for target in APP_TARGETS:
-        crc = None
-        if not is_release(core):
-            # RetroArch 64abd1eb, core_updater_list.c: date, uncompressed CRC, filename.
-            filename = catalog().url(core, target).rsplit('/', 1)[1]
-            version, checksum = unique_entry(indexes[target], filename)
-            crc = int(checksum, 16)
-        asset = Asset(target, core, version)
-        data = download(asset.url)
-        if is_release(core):
-            expected, = unique_entry(sums, asset.url.split('/')[-1])
-            check(asset.url, data, expected)
-        binary = library(data, asset.name, crc)
-        pin = Pin(target, core, version, digest(data), digest(binary))
-        atomic_write(pin.cache, data)
-        pins.append(pin)
-    return pins
+        summary = index['targets'][target]
+        data = manifest(f'{snapshot}/{target}')
+        if (data['schema'] != 2 or data['target'] != target or not valid_sha(summary['snapshot'])
+                or any(data[k] != summary[k] for k in ('snapshot', 'core_count', 'download_size', 'installed_size'))
+                or data['core_count'] != len(data['cores'])
+                or target_id(target, data['cores']) != summary['snapshot']):
+            raise ValueError(f'inconsistent Retroflux DB manifest for {target}')
+        for core in sorted(catalog().defaults()):
+            try:
+                rows.append(from_entry(target, core, data['cores'][core]).row())
+            except (KeyError, ValueError, TypeError) as error:
+                raise ValueError(f'{target}/{core}: invalid or missing snapshot entry: {error}') from error
+    return '\n'.join(rows) + '\n'
 
 
-def update():
-    cores = catalog().defaults()
-    indexes = {}
-    if any(not is_release(core) for core in cores):
-        for target in APP_TARGETS:
-            base = catalog().targets[target]['buildbot']
-            indexes[target] = download(f'{base}/.index-extended').decode()
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        groups = pool.map(lambda core: refresh(core, indexes), cores)
-        lines = [f'{p.target} {p.core} {p.version} {p.zip_sha} {p.lib_sha}' for group in groups for p in group]
-    text = '\n'.join([HEADER, *sorted(lines), ''])
-    read_lock(text)
+def update(snapshot):
+    if not valid_sha(snapshot):
+        raise ValueError('update requires an approved global snapshot ID')
+    text = resolve(snapshot)
+    pins = read_lock(text)
+    stage(pins)
     atomic_write(LOCK, text.encode())
-    print(f'Updated {LOCK}. Review the diff and retain the matching ZIPs from {CACHE}.')
+    print(f'Updated {LOCK} from {text.splitlines()[0][2:]}. Review the pins and refresh notices.')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('update')
+    preview = commands.add_parser('preview', help='print candidate pins without installing or locking them')
+    preview.add_argument('--snapshot', default='latest', help='latest, YYYY-MM-DD or global snapshot ID')
+    refresh = commands.add_parser('update')
+    refresh.add_argument('--snapshot', required=True, help='approved global snapshot ID')
     build = commands.add_parser('fetch')
     build.add_argument('target', choices=APP_TARGETS)
     build.add_argument('out', type=Path)
     args = parser.parse_args()
-    if args.command == 'update':
-        update()
+    if args.command == 'preview':
+        sys.stdout.write(resolve(args.snapshot))
+    elif args.command == 'update':
+        update(args.snapshot)
     else:
         fetch(args.target, args.out)
 
@@ -217,5 +304,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         sys.exit(f'Bundled emulator error: {error}')

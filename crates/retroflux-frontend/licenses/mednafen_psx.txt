@@ -1,5 +1,4 @@
 Sony - PlayStation (Beetle PSX)
-Bundled ARM64 nightlies: 2027-01-01 (Android and macOS)
 
 Mednafen PSX code: GNU General Public License, version 2 or later.
 See the shared GPL version 2 text. The upstream metadata label below does

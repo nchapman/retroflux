@@ -5,7 +5,7 @@ See the shared GPL version 2 text. The notices below also cover optional
 components and platform-specific files in the upstream source.
 
 Upstream reference commit dated 2026-12-28. The exact source revision of the
-2026-12-28 buildbot release is not pinned.
+buildbot release is not pinned.
 https://github.com/stella-emu/stella/tree/1fff13eb7d5ea004fbcde1e45a661d629eb41e72
 https://github.com/stella-emu/stella/blob/1fff13eb7d5ea004fbcde1e45a661d629eb41e72/License.txt
 

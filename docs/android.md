@@ -62,10 +62,8 @@ Enable USB debugging and authorize this computer on **one** USB device.
 
 The [Release workflow](releases.md#publishing-binaries) builds the ARM64
 APK from the same source archive as the desktop apps. It runs Cargo offline
-but still needs the exact [core ZIPs](releases.md#app-emulator-pins). Set
-the repository Actions variable `RETROFLUX_BUNDLED_MIRROR` to an HTTPS
-directory containing **all** the locked Android ZIPs named by digest if
-the nightly downloads have rotated. Never put credentials in that URL.
+but still needs the [pinned emulator downloads](releases.md#app-emulator-pins).
+For DB snapshots the runner downloads only the locked Android libraries.
 
 - **Rehearsal:** run Release on `main` with an existing tag and **publish**
   off. The Linux runner builds and checks an unsigned APK without the key.
@@ -122,8 +120,8 @@ intended release revision and its reviewed pins. Run `mise run check` and
 ## Bundled emulators
 
 Android and macOS [fetch](../tools/fetch-bundled-cores.sh) the same
-[pinned emulators](releases.md#app-emulator-pins) using Python 3.8+ and curl. You need a
-network connection unless all the ZIPs are cached. The build stops if any
+[pinned emulators](releases.md#app-emulator-pins) using Python 3.8+, curl and
+`zstd`. You need a network connection unless all the downloads are cached. The build stops if any
 checksum differs. Retroflux's own emulators come first, then
 [ES-DE's order](library.md) decides among
 [the other defaults](releases.md#emulator-catalog). A core with an Android

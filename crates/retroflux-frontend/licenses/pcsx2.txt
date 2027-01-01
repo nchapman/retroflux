@@ -1,5 +1,4 @@
 Sony - PlayStation 2 (ParaLLEl PS2)
-Bundled ARM64 nightlies: 2027-01-01 (Android and macOS)
 
 Core license: GNU General Public License, version 3 or later.
 ParaLLEl PS2 is a libretro fork of PCSX2 (https://pcsx2.net/). Individual

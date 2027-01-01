@@ -1,7 +1,7 @@
 Nintendo - Pokemon Mini (PokeMini) — upstream notices
 
 Reference source: https://github.com/libretro/PokeMini/tree/132111b76343559860532a1ccc094f93f1ed5650
-The 2026-12-28 buildbot release does not identify its source commit.
+The buildbot does not identify the release’s source commit.
 These notices are from a reference revision, not a verified build match.
 File-specific notices may include optional components.
 

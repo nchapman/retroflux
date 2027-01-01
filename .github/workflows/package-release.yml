@@ -123,7 +123,7 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           if [[ "$RUNNER_OS" == Linux ]]; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends pkg-config libudev-dev libasound2-dev
+            sudo apt-get install -y --no-install-recommends pkg-config libudev-dev libasound2-dev zstd
           fi
       - name: Build offline from the exact source archive being distributed
         env:
@@ -141,7 +141,6 @@ jobs:
         env:
           CARGO_NET_OFFLINE: 'true'
           ANDROID_PLATFORM: android-35
-          RETROFLUX_BUNDLED_MIRROR: ${{ vars.RETROFLUX_BUNDLED_MIRROR }}
         run: |
           rustup target add aarch64-linux-android
           ndk=28.2.13676358

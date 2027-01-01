@@ -1,5 +1,4 @@
 Sony - PlayStation Portable (PPSSPP)
-Bundled ARM64 nightlies: 2027-01-01 (Android and macOS)
 
 PPSSPP project license: GNU General Public License, version 2 or later.
 See the shared GPL version 2 text. This is not a GPL-2.0-only grant for
