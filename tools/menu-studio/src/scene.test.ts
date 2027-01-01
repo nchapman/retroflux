@@ -34,7 +34,7 @@ test("Audio preview opens on the long help and keeps channel adjustments indepen
 });
 
 test("Widescreen paging launches the selected system and returns to its tile", () => {
-  const wide = systemGrid(16 / 9);
+  const wide = systemGrid(784, 359);
   const root = run({ screen: "Library" });
   const second = step(root, "next", "Reveal", wide);
   assert.equal(menuRows(second.state)[second.state.row].label, "Sega Genesis");

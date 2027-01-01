@@ -61,12 +61,15 @@ test("Reassigning a button swaps conflicts only for that player", () => {
 });
 test("Library navigation follows the grid and wraps between pages", () => {
   const root = run({ screen: "Library" });
-  for (const [ratio, columns, size] of [
-    [0.6, 2, 6],
-    [4 / 3, 3, 6],
-    [16 / 9, 4, 8],
+  // Usable rectangles after the title, footer and margins.
+  for (const [width, height, columns, size] of [
+    [329, 513, 2, 6],
+    [500, 499, 3, 9],
+    [588, 492, 3, 6],
+    [784, 482, 3, 6],
+    [784, 359, 4, 8],
   ]) {
-    const layout = systemGrid(ratio);
+    const layout = systemGrid(width, height);
     const navigate = (...keys: Action[]) =>
       keys.reduce<State>((state, key) => move(state, key, layout), root);
     assert.equal(navigate("right", "down").row, columns + 1);
@@ -81,8 +84,22 @@ test("Library navigation follows the grid and wraps between pages", () => {
   }
 });
 
+test("Resizing around the selection keeps paging and navigation in sync", () => {
+  const root = run({ screen: "Library" });
+  const wide = systemGrid(1766, 810);
+  const square = systemGrid(500, 499);
+  const selected = move(root, "next", wide);
+  assert.equal(selected.row, 8);
+  assert.equal(systemPage(selected.row, square).page, 0);
+  const last = move(selected, "next", square);
+  assert.equal(last.row, 11);
+  assert.equal(move(last, "up", square).row, 8);
+  assert.equal(move(last, "up", wide).row, 7);
+  assert.equal(move(move(last, "select"), "back", wide).row, 11);
+});
+
 test("Paging to the short widescreen page preserves the column", () => {
-  const layout = systemGrid(16 / 9);
+  const layout = systemGrid(784, 359);
   const root = run({ screen: "Library" });
   const lower = move(move(root, "down", layout), "right", layout);
   const next = move(lower, "next", layout);

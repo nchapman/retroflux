@@ -19,7 +19,7 @@ import {
 import { Dialog } from "radix-ui";
 import { Button } from "./ui/button";
 import { Slider } from "./ui/slider";
-import { menuScale, accent, colors, screens, systemGrid } from "./menu.ts";
+import { menuScale, accent, colors, screens, defaultGrid } from "./menu.ts";
 import { Portal } from "./Portal";
 import {
   firstScene,
@@ -132,7 +132,7 @@ function Help({ onChange }: { onChange: (open: boolean) => void }) {
 }
 function App() {
   const [prefs, set] = useState(defaults);
-  const layout = systemGrid(prefs.ratio);
+  const [layout, setLayout] = useState(defaultGrid);
   const [{ state, pending, effect }, send] = useReducer(
     (scene: Scene, action: SceneAction) =>
       step(scene, action, prefs.transition, layout),
@@ -237,6 +237,7 @@ function App() {
               <Portal effect={effect} pending={!!pending} send={send}>
                 <Preview
                   layout={layout}
+                  onLayout={setLayout}
                   state={state}
                   send={send}
                   disabled={help || toastOpen}

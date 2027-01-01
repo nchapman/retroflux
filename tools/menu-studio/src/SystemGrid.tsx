@@ -1,6 +1,7 @@
-import { useId, type CSSProperties, type Dispatch } from "react";
+import { useCallback, useId, type CSSProperties, type Dispatch } from "react";
 import {
   folders,
+  systemGrid,
   systemPage,
   type Action,
   type SystemGridLayout,
@@ -32,10 +33,27 @@ function SystemIcon({ icon }: { icon: string }) {
   );
 }
 
-export function SystemGrid({ row, layout, send }: GridProps) {
+export function SystemGrid({
+  row,
+  layout,
+  onLayout,
+  send,
+}: GridProps & { onLayout: Dispatch<SystemGridLayout> }) {
+  const measure = useCallback(
+    (space: HTMLDivElement) => {
+      function fit() {
+        onLayout(systemGrid(space.clientWidth, space.clientHeight));
+      }
+      fit();
+      const observer = new ResizeObserver(fit);
+      observer.observe(space);
+      return () => observer.disconnect();
+    },
+    [onLayout],
+  );
   const { start, size } = systemPage(row, layout);
   return (
-    <div className="systems-space">
+    <div className="systems-space" ref={measure}>
       <div
         className="systems-grid"
         style={

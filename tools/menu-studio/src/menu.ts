@@ -640,12 +640,21 @@ function back(s: State): State {
       };
   }
 }
-export function systemGrid(ratio: number) {
-  if (ratio < 0.85) return { columns: 2, rows: 3 };
-  return { columns: ratio >= 1.55 ? 4 : 3, rows: 2 };
-}
 
-export type SystemGridLayout = ReturnType<typeof systemGrid>;
+// Reuse the same layout while resizing within a breakpoint.
+const tallGrid = { columns: 2, rows: 3 };
+const squareGrid = { columns: 3, rows: 3 };
+export const defaultGrid = { columns: 3, rows: 2 };
+const wideGrid = { columns: 4, rows: 2 };
+export type SystemGridLayout = typeof defaultGrid;
+
+export function systemGrid(width: number, height: number) {
+  // Allow a third row and column within 15% of square. A fourth
+  // column needs 90% of the width of an ideal 4×2 grid.
+  if (width < 0.85 * height) return tallGrid;
+  if (height >= 0.85 * width) return squareGrid;
+  return width >= 1.8 * height ? wideGrid : defaultGrid;
+}
 
 export function systemPage(row: number, layout: SystemGridLayout) {
   const size = layout.rows * layout.columns;
@@ -661,7 +670,7 @@ export function systemPage(row: number, layout: SystemGridLayout) {
 export function move(
   state: State,
   action: Action,
-  layout = systemGrid(4 / 3),
+  layout = defaultGrid,
 ): State {
   const s = { ...state, notice: undefined } as State;
   if (action === "dismiss") return s;

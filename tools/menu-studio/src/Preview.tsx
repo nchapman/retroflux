@@ -52,6 +52,7 @@ const icons: LucideIcon[] = [
 export function Preview({
   state: s,
   layout,
+  onLayout,
   send,
   disabled,
   sample,
@@ -59,6 +60,7 @@ export function Preview({
 }: {
   state: State;
   layout: SystemGridLayout;
+  onLayout: Dispatch<SystemGridLayout>;
   send: Dispatch<Action>;
   disabled: boolean;
   sample: ToastSample | null;
@@ -187,7 +189,12 @@ export function Preview({
               </nav>
             )}
             {root ? (
-              <SystemGrid row={s.row} layout={layout} send={send} />
+              <SystemGrid
+                row={s.row}
+                layout={layout}
+                onLayout={onLayout}
+                send={send}
+              />
             ) : (
               <div className="list-space">
                 <div className="choices" ref={list}>
