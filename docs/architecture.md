@@ -281,16 +281,23 @@ advance battery RAM just to animate the return.
 
 To measure the event-thread overhead separately from the core and renderer,
 run the [gameplay UI probe](../crates/retroflux-frontend/src/application/tests.rs)
-on both revisions with the same release build settings:
+on both revisions with the same release build settings. The probe first
+appeared in `efc2840`. For an earlier baseline, use `2fdd356` or later and
+copy the `gameplay_ui_cost` test, including its attributes, into that
+revision’s `application/tests.rs`. Older revisions only expose `next_wake`
+on the playback backend, not on the probe’s recorder.
 
 ```sh
 cargo test --locked --release -p retroflux-frontend --features playback,artwork-bench \
   --lib gameplay_ui_cost -- --ignored --nocapture
 ```
 
-The probe measures idle scheduling, a synthetic frame publication and draw,
-a paused redraw, and a Down/Up pair with two layouts. Its presenter records
-calls without rasterizing. These are not frame times or input-to-display latency.
+Check that **one test ran** and printed four `ns/turn` measurements:
+game idle, active publication, paused redraw and paused selection. Cargo
+also succeeds when the filter matches no tests. Active publication includes
+a synthetic frame and draw; paused selection includes a Down/Up pair with
+two layouts. The presenter records calls without rasterizing. These are
+not frame times or input-to-display latency.
 
 ## Applications and workers
 

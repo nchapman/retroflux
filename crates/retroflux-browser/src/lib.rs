@@ -762,13 +762,13 @@ impl Browser {
     /// Change the logical selection without opening a game or folder. Returns
     /// true only if the index changed. Invalid rows and details mode are ignored.
     pub fn select(&mut self, index: usize) -> bool {
-        if self.details.is_some() || index >= self.page.listing.count().unwrap_or_default() {
+        if self.details.is_some()
+            || self.page.index == index
+            || index >= self.page.listing.count().unwrap_or_default()
+        {
             return false;
         }
         self.notice = None;
-        if self.page.index == index {
-            return false;
-        }
         self.page.index = index;
         self.moved();
         if self.page.selected().is_some() {
@@ -781,8 +781,8 @@ impl Browser {
     /// Otherwise enter the folder or show game details. Invalid rows return `None`.
     /// The caller, not the browser, is responsible for permission to play.
     pub fn open(&mut self, index: usize, play: bool) -> Option<Game> {
-        self.notice = None;
         let entry = self.page.listing.get(index)?;
+        self.notice = None;
         self.page.index = index;
         let launch = entry.play_target().filter(|_| play).cloned();
         if launch.is_none() {
@@ -828,29 +828,31 @@ impl Browser {
             // A save warning may have arrived while the header was hidden.
             return;
         }
-        self.notice = None;
         if self.page.arrange != Arrange::Default {
+            self.notice = None;
             self.arrange(Arrange::Default);
             return;
         }
+        let Some(page) = self.parents.pop() else {
+            return;
+        };
+        self.notice = None;
         self.remember_cursor();
-        if let Some(page) = self.parents.pop() {
-            self.restoring = false;
-            if let Some(history) = &mut self.history {
-                history.cancel();
+        self.restoring = false;
+        if let Some(history) = &mut self.history {
+            history.cancel();
+        }
+        self.page = page;
+        self.remember();
+        if matches!(self.page.listing, Listing::Window(_)) {
+            if self.page.location == Location::Root {
+                self.root_cursor = self
+                    .page
+                    .selected()
+                    .map(|entry| History::key(&self.root, entry));
             }
-            self.page = page;
-            self.remember();
-            if matches!(self.page.listing, Listing::Window(_)) {
-                if self.page.location == Location::Root {
-                    self.root_cursor = self
-                        .page
-                        .selected()
-                        .map(|entry| History::key(&self.root, entry));
-                }
-                self.remember_cursor();
-                self.page.listing = Listing::Queued;
-            }
+            self.remember_cursor();
+            self.page.listing = Listing::Queued;
         }
     }
 
@@ -997,7 +999,7 @@ impl Browser {
         self.details.as_ref()
     }
 
-    /// Latest storage warning, if any. Navigation can dismiss it.
+    /// Latest storage warning, if any. Ignored navigation leaves it intact.
     pub fn notice(&self) -> Option<Notice> {
         self.notice.or_else(|| {
             if self.saves.as_ref().is_some_and(Saves::publication_failed) {

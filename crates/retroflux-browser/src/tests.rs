@@ -255,6 +255,26 @@ fn startup_unavailable_storage_warns_about_history_without_blocking_browsing() {
 }
 
 #[test]
+fn ignored_navigation_preserves_the_visible_storage_warning() {
+    let temp = tempfile::tempdir().unwrap();
+    games(temp.path(), "gb", &["A.gb"]);
+    std::fs::write(temp.path().join(".retroflux"), []).unwrap();
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    assert_eq!(browser.notice(), Some(Notice::HistoryUnavailable));
+
+    assert!(!browser.jump_group(false));
+    assert_eq!(browser.notice(), Some(Notice::HistoryUnavailable));
+    assert!(browser.open(usize::MAX, true).is_none());
+    assert_eq!(browser.notice(), Some(Notice::HistoryUnavailable));
+    browser.back();
+    assert_eq!(browser.notice(), Some(Notice::HistoryUnavailable));
+
+    assert!(browser.select(1));
+    assert_eq!(browser.notice(), None);
+}
+
+#[test]
 fn root_reload_restores_the_latest_unflushed_cursor() {
     let temp = tempfile::tempdir().unwrap();
     games(temp.path(), "gb", &["A.gb"]);
