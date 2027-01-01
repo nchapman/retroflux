@@ -28,26 +28,38 @@
   line-height: 1.12;
   transition: none;
   border-radius: 10%;
-  background: #ffffff10;
-  box-shadow: inset 0 0 0 1px #ffffff12;
+  background: linear-gradient(155deg, #ffffff14, #ffffff0a);
+  box-shadow:
+    inset 0 0 0 1px #ffffff12,
+    inset 0 1px #ffffff08;
+  /* Keep the body quieter than the controls even with a dark theme seed. */
+  --shell: oklch(from var(--seed) 56% min(c, 0.085) calc(h + 7));
+  --controls: oklch(from var(--seed) 95% min(c, 0.072) h);
 }
-.system-icon {
-  height: calc(var(--side) * 0.59);
+.picture .system-icon {
+  width: calc(var(--side) * var(--icon-size, 0.59));
+  height: auto;
   aspect-ratio: 1;
-  mask: center / contain no-repeat;
-  background: currentColor;
+  color: var(--controls);
+}
+.system-icon stop {
+  stop-color: var(--shell);
+}
+.clean .system-icon stop:first-child {
+  stop-color: color-mix(in oklab, var(--shell), white var(--shine, 27%));
+}
+.clean .system-icon {
+  filter: drop-shadow(0 0.12em 0.14em #08112229);
 }
 /* Tall pads need more breathing room than the flat NES and SNES. */
 .system-icon:is([data-icon$="/n64"], [data-icon$="/dreamcast"]) {
-  height: calc(var(--side) * 0.46);
+  --icon-size: 0.46;
 }
 .system-icon[data-icon$="/gamecube"] {
-  height: calc(var(--side) * 0.54);
+  --icon-size: 0.54;
 }
-.picture .system-tile svg {
-  width: calc(var(--side) * 0.44);
-  height: auto;
-  stroke-width: 2.2;
+.system-icon[data-icon="all-games"] {
+  --icon-size: 0.48;
 }
 .system-tile small {
   display: block;
@@ -58,11 +70,29 @@
   letter-spacing: -0.01em;
 }
 .system-tile:hover {
-  background: #ffffff23;
+  background-color: #ffffff0e;
 }
 .system-tile[aria-current="true"] {
+  --shell: var(--ink);
+  --controls: color-mix(in oklab, var(--accent-color) 73%, var(--ink));
   background: var(--accent-color);
   color: var(--ink);
+}
+.clean .system-tile[aria-current="true"] {
+  --shine: 15%;
+  background-image: linear-gradient(150deg, #ffffff38, transparent 62%);
+  box-shadow:
+    inset 0 1px #ffffff66,
+    0 0.32em 1.05em #08112128,
+    0 0.12em 1.15em color-mix(in srgb, var(--accent-color) 12%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .clean .system-icon {
+    transition: transform 140ms ease-out;
+  }
+  .clean .system-tile:is(:hover, [aria-current="true"]) .system-icon {
+    transform: translateY(-0.075em) scale(1.04);
+  }
 }
 .system-pages {
   display: flex;
@@ -81,6 +111,10 @@
   background: #191434;
   box-shadow: inset 0 0 0 0.12em white;
   border-radius: 0;
+}
+.friendly .system-tile:not([aria-current="true"]) {
+  --shell: oklch(from var(--seed) 50% min(c, 0.1) h);
+  --controls: oklch(from var(--seed) 88% min(c, 0.12) h);
 }
 .friendly .system-tile {
   border-radius: 18%;

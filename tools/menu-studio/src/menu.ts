@@ -147,7 +147,7 @@ export const folders = [
   {
     name: "All Games",
     shortName: "All Games",
-    icon: null,
+    icon: "all-games",
     rows: systems.flatMap((system) => system.rows).sort(byTitle),
   },
 ];

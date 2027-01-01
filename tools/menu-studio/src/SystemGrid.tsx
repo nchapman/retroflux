@@ -1,5 +1,4 @@
-import type { CSSProperties, Dispatch } from "react";
-import { Layers } from "lucide-react";
+import { useId, type CSSProperties, type Dispatch } from "react";
 import {
   folders,
   systemPage,
@@ -13,6 +12,25 @@ type GridProps = {
   layout: SystemGridLayout;
   send: Dispatch<Action>;
 };
+
+// The shell inherits fill. Buttons and D-pads use currentColor.
+function SystemIcon({ icon }: { icon: string }) {
+  const shell = useId();
+  return (
+    <svg
+      viewBox="0 0 64 64"
+      className="system-icon"
+      data-icon={icon}
+      aria-hidden="true"
+    >
+      <linearGradient id={shell} x1="15%" x2="42%" y2="100%">
+        <stop offset="0" />
+        <stop offset="1" />
+      </linearGradient>
+      <use href={`/${icon}.svg#pad`} fill={`url(#${shell})`} />
+    </svg>
+  );
+}
 
 export function SystemGrid({ row, layout, send }: GridProps) {
   const { start, size } = systemPage(row, layout);
@@ -38,16 +56,7 @@ export function SystemGrid({ row, layout, send }: GridProps) {
               title={folder.name}
               onClick={() => send({ row: index })}
             >
-              {folder.icon ? (
-                <span
-                  className="system-icon"
-                  data-icon={folder.icon}
-                  aria-hidden="true"
-                  style={{ maskImage: `url(/${folder.icon}.svg)` }}
-                />
-              ) : (
-                <Layers aria-hidden="true" />
-              )}
+              <SystemIcon icon={folder.icon} />
               <span>
                 {folder.shortName}
                 <small>
