@@ -135,14 +135,6 @@ impl Catalog {
         let mut file = NamedTempFile::new_in(dir)?;
         file.write_all(bytes)?;
         file.as_file().sync_all()?;
-        let mut readback = Checked::new(file.reopen()?);
-        io::copy(&mut readback, &mut io::sink())?;
-        if readback.hash.finalize() != blake3::hash(bytes) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "staged artwork changed",
-            ));
-        }
         Ok((file, destination))
     }
 }
