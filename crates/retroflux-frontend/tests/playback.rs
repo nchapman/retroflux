@@ -1773,9 +1773,18 @@ fn durable_doze_publishes_exact_pulse_state_before_quick_or_deep_wake() {
     );
     assert!(app.wake_doze(active));
     assert!(app.game().unwrap().menu_open());
+    // Close directly from durable deep doze, without a wake or another frame.
+    let (sleep_resume, reply) = app.begin_durable_doze().unwrap();
+    assert_eq!(sleep_resume, selection);
+    reply.recv_timeout(TIMEOUT).unwrap().unwrap();
+    app.deepen_doze()
+        .unwrap()
+        .recv_timeout(TIMEOUT)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         app.shutdown_with_resume(Ok(())).unwrap().unwrap(),
-        format!("{selection}\n")
+        format!("{sleep_resume}\n")
     );
     assert_eq!(slots.load(2).unwrap(), [7]);
     drop(app);

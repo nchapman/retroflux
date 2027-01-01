@@ -423,6 +423,14 @@ do not authorize a hint. The supervisor alone verifies the card, publishes
 and syncs the hint before suspend, and retires it before input on wake or
 cancellation. The player does not write `resume.next` on standby.
 
+In standalone `watch-live`, the supervisor may also close during deep
+standby, but only if `disk:true` produced `quiet` with `sleep_resume`.
+Answer `prepared` (or `listening` after a heartbeat in that standby) with
+`{"v":1,"op":"close","id":1}` using the current ticket. The player stays
+inhibited and shuts down normally without waking. For a game, the clean
+`resume.next` must match `sleep_resume` plus a newline; `library` still
+produces no file. A warm, busy or failed checkpoint never permits this close.
+
 This is frontend policy, not a libretro sleep operation. [RetroArch v1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L4360-L4368)
 selects automatic loading at startup according to settings and entry slot.
 Here the supervisor hint selects a game and only a verified pre-frame restore

@@ -128,7 +128,7 @@ fn live_power_keeps_the_same_session_across_standby_and_quick_wake() {
 
 #[test]
 fn failed_doze_never_allows_wake_or_a_second_stage() {
-    for op in ["wake", "prepare", "cancel"] {
+    for op in ["wake", "prepare", "close", "cancel"] {
         let (stream, mut server) = UnixStream::pair().unwrap();
         let peer = std::thread::spawn(move || {
             server.set_read_timeout(Some(IO)).unwrap();
@@ -431,5 +431,69 @@ fn only_standalone_live_disk_doze_returns_a_library_hint_and_only_on_quiet() {
                 assert!(Client::service(&mut client, &mut host, true, || true).unwrap());
             }
         }
+    }
+}
+
+#[test]
+fn live_close_while_inhibited_requires_durable_deep_preparation() {
+    // Last client reply in the live transcript: quiet, prepared or listening.
+    for (standalone, disk, last, busy, id, allowed) in [
+        (true, true, 8, false, 1, true),
+        (true, true, 10, false, 1, true),
+        (true, true, 10, false, 2, false),
+        (true, true, 6, false, 1, false),
+        (true, true, 8, true, 1, false),
+        (true, false, 8, false, 1, false),
+        (false, true, 8, false, 1, false),
+    ] {
+        let (stream, mut server) = UnixStream::pair().unwrap();
+        let (wake, wakes) = mpsc::channel();
+        let mut client = Some(
+            Client::start(stream, standalone, move || {
+                let _ = wake.send(());
+            })
+            .unwrap(),
+        );
+        let mut app = Application::new(Platform::Rg40xxV, Menu::default());
+        if standalone {
+            app.require_resume_after_wake();
+        }
+        let mut host = Session::new(app, (640, 480), None, |_| unreachable!());
+        server.set_read_timeout(Some(IO)).unwrap();
+        for (i, line) in include_str!("../../tests/fixtures/power-live-v1.jsonl")
+            .lines()
+            .take(last + 1)
+            .enumerate()
+        {
+            match i {
+                5 if disk => {
+                    writeln!(server, r#"{{"v":1,"op":"doze","id":1,"disk":true}}"#).unwrap()
+                }
+                6 if disk && standalone => assert_eq!(
+                    read(&server).trim(),
+                    r#"{"v":1,"op":"quiet","id":1,"sleep_resume":"library"}"#
+                ),
+                8 if busy => assert_eq!(read(&server).trim(), r#"{"v":1,"op":"busy","id":1}"#),
+                _ if i % 2 == 0 => assert_eq!(read(&server).trim(), line),
+                _ => writeln!(server, "{line}").unwrap(),
+            }
+            if i > 1 && i % 2 == 1 {
+                wakes.recv_timeout(IO).unwrap();
+                assert!(
+                    Client::service(&mut client, &mut host, !(busy && i == 7), || unreachable!())
+                        .unwrap()
+                );
+            }
+        }
+        host.dirty = false;
+        writeln!(server, r#"{{"v":1,"op":"close","id":{id}}}"#).unwrap();
+        wakes.recv_timeout(IO).unwrap();
+        let result = Client::service(&mut client, &mut host, false, || unreachable!());
+        if allowed {
+            assert!(!result.unwrap());
+        } else {
+            assert!(result.is_err());
+        }
+        assert!(host.inhibited() && !host.dirty);
     }
 }

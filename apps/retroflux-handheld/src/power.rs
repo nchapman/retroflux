@@ -282,6 +282,9 @@ fn live(
             Response::Deepen => checkpoint(stream, Stage::Deep, &notify, id, true)?,
             response => response,
         };
+        if matches!(response, Response::Close) {
+            return if disk { notify(Event::Close) } else { None };
+        }
         let (ack, restored) = mpsc::sync_channel(1);
         notify(Event::RestoreLive {
             user_wake: matches!(response, Response::Wake),
@@ -321,6 +324,7 @@ enum Response {
     Cancel,
     Wake,
     Deepen,
+    Close,
 }
 
 fn checkpoint(
@@ -347,14 +351,14 @@ fn checkpoint(
     } else {
         outcome
     };
-    let line = match selection {
-        Some(selection) if op == "quiet" && matches!(stage, Stage::Warm { disk: true }) => {
-            let value = serde_json::to_string(&selection).ok()?;
-            format!(r#"{{"v":1,"op":"quiet","id":{id},"sleep_resume":{value}}}"#) + "\n"
-        }
-        _ => format!("{{\"v\":1,\"op\":\"{op}\",\"id\":{id}}}\n"),
+    let line = if op == "quiet" && matches!(stage, Stage::Warm { disk: true }) {
+        let value = serde_json::to_string(&selection?).ok()?;
+        format!(r#"{{"v":1,"op":"quiet","id":{id},"sleep_resume":{value}}}"#) + "\n"
+    } else {
+        format!("{{\"v\":1,\"op\":\"{op}\",\"id\":{id}}}\n")
     };
-    let response = if live && ok && matches!(stage, Stage::Deep) {
+    let prepared_live = live && ok && matches!(stage, Stage::Deep);
+    let response = if prepared_live {
         wait_live(stream, notify, id, op)?
     } else {
         exchange(stream, line.as_bytes(), timeout)?
@@ -364,6 +368,7 @@ fn checkpoint(
     }
     match response.get("op")?.as_str()? {
         "cancel" => Some(Response::Cancel),
+        "close" if prepared_live => Some(Response::Close),
         "wake" if ok => Some(Response::Wake),
         "prepare" if ok && matches!(stage, Stage::Warm { .. }) => Some(Response::Deepen),
         _ => None,
