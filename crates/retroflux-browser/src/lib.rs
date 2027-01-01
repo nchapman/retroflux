@@ -1103,6 +1103,16 @@ impl Browser {
         self.artwork.image()
     }
 
+    /// Stop decoding and keep only the selected game's ready cover for
+    /// launch and return frames. Resume normal demand with [`Self::artwork`].
+    pub fn park_artwork(&mut self) {
+        if let Some(Entry::Game(game)) = self.page.selected() {
+            self.artwork.park(game);
+        } else {
+            self.artwork.clear();
+        }
+    }
+
     /// Read the last requested cover without changing decode demand.
     pub fn selected_artwork(&self) -> Option<Image> {
         self.artwork.image()

@@ -44,6 +44,7 @@ struct Selection {
 #[derive(Clone)]
 enum Input {
     Select(Selection),
+    Park(Arc<Cover>),
     Gap,
     Hidden,
     Invalidate(PathBuf),
@@ -52,7 +53,8 @@ enum Input {
 enum Demand {
     Replace(Vec<Arc<Cover>>),
     Clear,
-    Refresh(PathBuf),
+    Park(Arc<Cover>),
+    Refresh { path: PathBuf, requested: bool },
 }
 
 // Only real movement changes the look-ahead direction. A row fill can
@@ -66,7 +68,16 @@ struct Focus {
 impl Focus {
     fn demand(&mut self, input: Input) -> Option<Demand> {
         let selection = match input {
-            Input::Invalidate(path) => return Some(Demand::Refresh(path)),
+            Input::Invalidate(path) => {
+                return Some(Demand::Refresh {
+                    path,
+                    requested: self.current.is_some(),
+                });
+            }
+            Input::Park(cover) => {
+                *self = Self::default();
+                return Some(Demand::Park(cover));
+            }
             Input::Gap | Input::Hidden => {
                 *self = Self::default();
                 // An indexed window gap keeps decoded pixels; hiding releases them.
@@ -134,6 +145,11 @@ impl Artwork {
 
     pub fn clear(&mut self) {
         self.input.next(Input::Hidden);
+    }
+
+    pub fn park(&mut self, game: &Game) {
+        self.input
+            .next(Cover::for_game(game).map_or(Input::Hidden, Input::Park));
     }
 
     pub fn unselect(&mut self) {
@@ -208,8 +224,21 @@ impl Loader {
                 self.slots.clear();
                 self.recent.clear();
             }
-            Demand::Refresh(path) => {
+            Demand::Park(cover) => {
+                // Like RetroArch 4e43908 ozone_thumbnails_reload, keep CPU pixels
+                // across a content switch. Reuse only an already decoded match;
+                // neither the transition nor gameplay should start new work.
+                self.replace(vec![cover]);
+                self.slots
+                    .retain(|s| matches!(s.image, Poll::Ready(Some(_))));
+                self.recent.clear();
+            }
+            Demand::Refresh { path, requested } => {
                 self.recent.retain(|s| s.cover.path != path);
+                if !requested {
+                    self.slots.retain(|s| s.cover.path != path);
+                    return;
+                }
                 for slot in self.slots.iter_mut().filter(|s| s.cover.path == path) {
                     // A pre-publication miss may still be in flight.
                     slot.cover = Arc::new((*slot.cover).clone());
@@ -501,6 +530,36 @@ mod tests {
             art.select(&games[0], [None, None]);
             assert!(art.selected_pending());
         }
+    }
+
+    #[test]
+    fn parked_cover_matches_the_launch_target_and_waits_for_visibility_after_invalidation() {
+        let (mut art, rx, tx) = controlled();
+        let root = tempfile::tempdir().unwrap();
+        let [a, b] = ["a.gb", "b.gb"].map(|name| game(root.path(), name));
+        art.select(&a, [Some(&b), None]);
+        assert_eq!(rx.try_recv().unwrap().path, a.path);
+        tx.send(Some((1, 1, Arc::from([1; 4])))).unwrap();
+        assert!(art.update());
+        assert_eq!(rx.try_recv().unwrap().path, b.path);
+
+        // A tap can launch a prefetched row without selecting it first.
+        let cover = (1, 1, Arc::from([2; 4]));
+        tx.send(Some(cover.clone())).unwrap();
+        art.park(&b);
+        assert_eq!(art.image(), Some(cover));
+        assert!(!art.pending());
+        art.invalidate(&b.path);
+        assert!(art.image().is_none() && !art.pending());
+        assert!(rx.try_recv().is_err());
+
+        art.select(&b, [Some(&a), None]);
+        assert_eq!(rx.try_recv().unwrap().path, b.path);
+        art.park(&a);
+        assert!(art.image().is_none() && !art.pending());
+        tx.send(Some((1, 1, Arc::from([3; 4])))).unwrap();
+        assert!(!art.update());
+        assert!(art.image().is_none() && rx.try_recv().is_err());
     }
 
     #[test]

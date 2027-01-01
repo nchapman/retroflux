@@ -348,11 +348,18 @@ impl Default for Presentation {
             });
         source
             .clone()
-            .distinct_until_key_changed(|m| m.selection().filter(|_| m.artwork_visible()))
+            .distinct_until_key_changed(|m| {
+                let game = m.presentation.lifecycle.surface == Surface::Game;
+                (game, m.selection().filter(|_| game || m.artwork_visible()))
+            })
             .subscribe(|m| {
                 let show = m.artwork_visible();
                 if let Some(browser) = &mut m.browser {
-                    browser.artwork(show);
+                    if m.presentation.lifecycle.surface == Surface::Game {
+                        browser.park_artwork();
+                    } else {
+                        browser.artwork(show);
+                    }
                 }
             });
         source
