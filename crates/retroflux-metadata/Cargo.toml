@@ -1,0 +1,33 @@
+[package]
+name = "retroflux-metadata"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+metadata-bench = ["retroflux-library/metadata-bench"]
+
+[[example]]
+name = "metadata_sweep"
+required-features = ["metadata-bench"]
+
+[[example]]
+name = "metadata_bench"
+required-features = ["metadata-bench"]
+
+[dependencies]
+retroflux-library.workspace = true
+blake3.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Keep the ring-backed Rustls build for Android and cross-compiled handhelds.
+ureq = { version = "~3.5.2", default-features = false, features = ["rustls", "gzip"] }
+image-webp.workspace = true
+png.workspace = true
+tempfile.workspace = true
+zune-jpeg.workspace = true
+
+[lints]
+workspace = true

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use retroflux_library::Media;
 use retroflux_theme::Element;
 
+use super::Wake;
 use super::assets::Raster;
 use super::data::Page;
 use crate::cadence::Cadence;
@@ -24,7 +25,7 @@ struct Picture {
     pixels: Arc<[u8]>,
 }
 
-#[derive(PartialEq, Clone)]
+#[derive(PartialEq)]
 enum Source {
     Animation {
         path: PathBuf,
@@ -38,7 +39,7 @@ enum Source {
     },
 }
 
-#[derive(PartialEq, Clone)]
+#[derive(PartialEq)]
 struct Spec {
     source: Source,
     raster: Raster,
@@ -49,14 +50,15 @@ struct Spec {
 // animation. Fixed limits bound both worker stacks and the working set.
 #[derive(Default)]
 pub(super) struct Playback {
+    wake: Wake,
     video: Lane,
     animations: [Lane; 2],
     // Coalesce independent decoder clocks into at most one presentation per
     // display interval. Input, newly loaded assets and first frames bypass it.
-    pub cadence: Cadence,
+    cadence: Cadence,
     not_before: Option<Instant>,
     pub fade_end: Option<Instant>,
-    pub videos: bool,
+    videos: bool,
     pub animated: bool,
 }
 
@@ -64,11 +66,29 @@ pub(super) struct Playback {
 struct Lane {
     worker: Option<Worker>,
     track: Option<Track>,
-    used: bool,
+    visible: Option<Instant>,
+}
+
+impl Lane {
+    // The delay starts on the first binding, not on every redraw. Replacing
+    // the track drops both channels of the obsolete preview session.
+    fn bind(&mut self, spec: Spec, delay: Duration, now: Instant) -> &Track {
+        self.visible = Some(now);
+        if self
+            .track
+            .as_ref()
+            .is_some_and(|t| *t.spec != spec || t.delay != delay)
+        {
+            self.track = None;
+        }
+        self.track
+            .get_or_insert_with(|| Track::new(Arc::new(spec), now, delay))
+    }
 }
 
 struct Track {
-    spec: Spec,
+    spec: Arc<Spec>,
+    delay: Duration,
     session: Option<Session>,
     start: Option<Instant>,
     due: Option<Instant>,
@@ -85,11 +105,18 @@ pub(super) enum Display {
 }
 
 impl Playback {
-    pub fn begin(&mut self) {
-        self.fade_end = None;
-        for lane in self.lanes() {
-            lane.used = false;
+    pub fn new(wake: Wake) -> Self {
+        Self {
+            wake,
+            ..Default::default()
         }
+    }
+
+    pub fn begin(&mut self, cadence: Cadence, videos: bool, animated: bool) {
+        self.cadence = cadence;
+        self.videos = videos;
+        self.animated = animated;
+        self.fade_end = None;
     }
 
     fn lanes(&mut self) -> impl Iterator<Item = &mut Lane> {
@@ -97,15 +124,30 @@ impl Playback {
     }
 
     pub fn finish(&mut self) {
-        for lane in self.lanes().filter(|lane| !lane.used) {
-            lane.track = None;
+        let wake = self.wake.clone();
+        for lane in self.lanes() {
+            // Only an accepted frame can start a decoder. A retained frame
+            // during scene compilation carries pixels but no live bindings.
+            let Some(now) = lane.visible.take() else {
+                lane.track = None;
+                continue;
+            };
+            if let Some(track) = &mut lane.track
+                && track.session.is_none()
+                && track.due.is_some_and(|due| now >= due)
+            {
+                track.open(&mut lane.worker, now, &wake);
+            }
         }
     }
 
     pub fn stop(&mut self) {
         self.not_before = None;
-        self.begin();
-        self.finish();
+        self.fade_end = None;
+        for lane in self.lanes() {
+            lane.visible = None;
+            lane.track = None;
+        }
     }
 
     // First-frame work is asynchronous like asset discovery. Once started,
@@ -113,11 +155,7 @@ impl Playback {
     pub fn pending(&self) -> bool {
         std::iter::once(&self.video)
             .chain(&self.animations)
-            .any(|lane| {
-                lane.track
-                    .as_ref()
-                    .is_some_and(|t| t.start.is_none() && t.session.is_some())
-            })
+            .any(|lane| lane.track.as_ref().is_some_and(Track::awaiting_first))
     }
 
     pub fn presented(&mut self, next_frame: Instant) {
@@ -127,7 +165,9 @@ impl Playback {
     pub fn deadline(&self) -> Option<Instant> {
         std::iter::once(&self.video)
             .chain(&self.animations)
-            .filter_map(|lane| lane.track.as_ref()?.wake(self.not_before))
+            .filter_map(|lane| lane.track.as_ref())
+            .filter(|track| !track.awaiting_first() || !self.wake.connected())
+            .filter_map(|track| track.wake(self.not_before))
             .min()
     }
 
@@ -135,11 +175,13 @@ impl Playback {
         let mut changed = false;
         let not_before = self.not_before;
         let cadence = self.cadence;
+        let wake = self.wake.clone();
         for lane in self.lanes() {
             if let Some(track) = &mut lane.track
-                && track.wake(not_before).is_some_and(|due| now >= due)
+                && (track.wake(not_before).is_some_and(|due| now >= due)
+                    || track.awaiting_first() && wake.connected())
             {
-                changed |= track.advance(&mut lane.worker, now, cadence);
+                changed |= track.advance(&mut lane.worker, now, cadence, &wake);
             }
         }
         changed
@@ -160,7 +202,11 @@ impl Playback {
             let Some(path) = e.path("path") else {
                 return Display::Blank;
             };
-            let Some(lane) = self.animations.iter_mut().find(|lane| !lane.used) else {
+            let Some(lane) = self
+                .animations
+                .iter_mut()
+                .find(|lane| lane.visible.is_none())
+            else {
                 return Display::Blank;
             };
             (
@@ -173,12 +219,12 @@ impl Playback {
                 Duration::ZERO,
             )
         } else {
-            if self.video.used || !self.videos {
+            if self.video.visible.is_some() || !self.videos {
                 return Display::Still;
             }
             let file = e.path("path").map(PathBuf::from);
             let game = if file.is_none() {
-                page.media(index, "video")
+                page.media(index, "video").map(|key| key.into_owned())
             } else {
                 None
             };
@@ -206,14 +252,7 @@ impl Playback {
             raster,
             iterations: e.uint("iterationCount").unwrap_or(0).min(10),
         };
-        lane.used = true;
-        if lane.track.as_ref().is_none_or(|t| t.spec != spec) {
-            lane.track = Some(Track::new(spec, now + delay));
-        }
-        let track = lane.track.as_mut().unwrap();
-        if track.session.is_none() && track.due.is_some_and(|due| now >= due) {
-            track.open(&mut lane.worker, now);
-        }
+        let track = lane.bind(spec, delay, now);
         let Some(picture) = &track.picture else {
             return if track.ended && e.string("onIterationsDone") != Some("image") {
                 Display::Blank
@@ -252,6 +291,10 @@ impl Track {
         self.retry = (self.retry * 2).min(Duration::from_millis(32));
     }
 
+    fn awaiting_first(&self) -> bool {
+        self.start.is_none() && self.session.is_some()
+    }
+
     fn wake(&self, not_before: Option<Instant>) -> Option<Instant> {
         let due = self.due?;
         Some(if self.start.is_some() {
@@ -261,10 +304,11 @@ impl Track {
         })
     }
 
-    fn new(spec: Spec, due: Instant) -> Self {
+    fn new(spec: Arc<Spec>, now: Instant, delay: Duration) -> Self {
         Self {
             spec,
-            due: Some(due),
+            delay,
+            due: Some(now + delay),
             start: None,
             elapsed: Duration::ZERO,
             retry: Self::INITIAL_RETRY,
@@ -274,9 +318,9 @@ impl Track {
         }
     }
 
-    fn open(&mut self, worker: &mut Option<Worker>, now: Instant) {
+    fn open(&mut self, worker: &mut Option<Worker>, now: Instant, wake: &Wake) {
         if worker.is_none() {
-            *worker = Worker::start();
+            *worker = Worker::start(wake.clone());
         }
         let Some(owner) = worker else {
             self.due = None;
@@ -295,9 +339,15 @@ impl Track {
         }
     }
 
-    fn advance(&mut self, worker: &mut Option<Worker>, now: Instant, cadence: Cadence) -> bool {
+    fn advance(
+        &mut self,
+        worker: &mut Option<Worker>,
+        now: Instant,
+        cadence: Cadence,
+        wake: &Wake,
+    ) -> bool {
         if self.session.is_none() {
-            self.open(worker, now);
+            self.open(worker, now, wake);
         }
         let Some(session) = &self.session else {
             return self.due.is_none();

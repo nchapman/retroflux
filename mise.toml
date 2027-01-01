@@ -265,18 +265,22 @@ description = "Strictly validate XML: gamelist, es_systems, theme or capabilitie
 run = "python3 -B tools/library-oracle/test_schemas.py"
 
 [tasks."xml:check"]
-description = "Check the Retroflux ES-DE XML profiles (requires xmllint; optional ESDE and THEME checkouts)"
+description = "Check ES-DE XML profiles and catalog mapping (xmllint, Python SQLite 3.37+; optional ESDE and THEME checkouts)"
 run = [
     "python3 -B tools/library-oracle/test_schemas.py",
+    "python3 -B tools/library-oracle/test_catalog.py",
     "python3 -B tools/theme-oracle/test_schemas.py",
 ]
 
 [tasks."library:check"]
-description = "Test library, browser, frontend and XML validation contracts offline"
+description = "Test library, metadata, browser, frontend and XML validation contracts offline"
 run = [
     { task = "xml:check" },
-    "cargo test --locked --release -p retroflux-library -p retroflux-browser -p retroflux-frontend",
-    "cargo test --locked --release -p retroflux-library --example library_bench",
+    "cargo test --locked --release -p retroflux-library -p retroflux-metadata -p retroflux-browser -p retroflux-frontend",
+    "cargo test --locked --release -p retroflux-library --example library_bench --example catalog_bench",
+    "cargo test --locked --release -p retroflux-frontend --features artwork-bench --example artwork_bench",
+    "cargo test --locked --release -p retroflux-metadata --features metadata-bench --example metadata_sweep",
+    "cargo test --locked --release -p retroflux-metadata --features metadata-bench --lib --example metadata_bench client::",
 ]
 
 [tasks."library:oracle"]
@@ -286,6 +290,22 @@ run = "bash tools/library-oracle/check.sh"
 [tasks."library:bench"]
 description = "Benchmark a generated catalog with scraped metadata (10,000 games by default)"
 run = "cargo run --locked --release -p retroflux-library --example library_bench --"
+
+[tasks."library:catalog"]
+description = "Measure SQLite working-catalog edits, publication and reopen (COUNT [viewport])"
+run = "cargo run --locked --release -p retroflux-library --example catalog_bench --"
+
+[tasks."metadata:sweep"]
+description = "Run an offline SQLite metadata job with tiny images (curated|empty COUNT)"
+run = "cargo run --locked --release -p retroflux-metadata --features metadata-bench --example metadata_sweep --"
+
+[tasks."metadata:catalog"]
+description = "Measure offline SQLite acquisition through close with synthetic artwork (curated|empty COUNT)"
+run = "cargo run --locked --release -p retroflux-metadata --features metadata-bench --example metadata_sweep -- --full"
+
+[tasks."metadata:bench"]
+description = "Time live Retroflux DB requests with the metadata client and ten fixed public titles"
+run = "cargo run --locked --release -p retroflux-metadata --features metadata-bench --example metadata_bench --"
 
 [tasks."theme:oracle"]
 description = "Compare resolved themes against the pinned headless ES-DE parser"

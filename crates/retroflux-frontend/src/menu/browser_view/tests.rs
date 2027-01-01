@@ -1,4 +1,4 @@
-use super::super::{EXTENSIONS, Menu};
+use super::super::{Damage, EXTENSIONS, Menu};
 use super::*;
 use retroflux_browser::ListingOptions;
 use retroflux_ui::clean::Style;
@@ -12,7 +12,14 @@ fn draw(
     browser: &Browser,
 ) -> Frame<Message> {
     let mut screen = Screen::new(ui, viewport, Style::Library);
-    view.draw(&mut screen, browser, false, Header::default(), None);
+    view.draw(
+        &mut screen,
+        browser,
+        false,
+        Header::default(),
+        None,
+        &mut Vec::new(),
+    );
     screen.finish()
 }
 
@@ -41,7 +48,7 @@ fn start(base: &std::path::Path) -> Browser {
 
 fn wait_for_page(browser: &mut Browser) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !browser.update() {
+    while browser.poll() != Some(retroflux_browser::Update::Listing) {
         assert!(std::time::Instant::now() < deadline, "listing timed out");
         thread::sleep(std::time::Duration::from_millis(1));
     }
@@ -315,6 +322,7 @@ fn startup_zoom_overrides_saved_size_and_survives_restart() {
     menu.apply(Message::Zoom(110));
     assert_eq!(menu.layout_percent(), 100);
     assert_eq!(menu.percent(), 110);
+    assert_eq!(menu.browser.as_ref().unwrap().zoom(), Some(110));
     wait_for_page(menu.browser.as_mut().unwrap());
     assert_eq!(menu.layout_percent(), 110);
     drop(menu);
@@ -681,8 +689,10 @@ fn long_multibyte_metadata_is_bounded_before_preview_layout() {
     assert!(facts.len() < 2048);
 }
 
-#[test]
-fn clean_artwork_is_a_visual_update_that_preserves_row_targets() {
+const BLUE: [u8; 4] = [17, 110, 168, 255];
+const RED: [u8; 4] = [180, 10, 10, 255];
+
+fn cover_menu(with_red: bool) -> (tempfile::TempDir, Menu) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("roms/gb");
     let covers = temp.path().join("ES-DE/downloaded_media/gb/covers");
@@ -690,20 +700,80 @@ fn clean_artwork_is_a_visual_update_that_preserves_row_targets() {
     std::fs::create_dir_all(&covers).unwrap();
     std::fs::write(root.join("Blue.gb"), []).unwrap();
     std::fs::write(root.join("Red.gb"), []).unwrap();
-    // A single solid blue pixel, PNG RGB8.
-    let png = [
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
-        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 16, 204, 91, 1, 0,
-        1, 187, 1, 40, 183, 121, 92, 43, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
-    ];
-    std::fs::write(covers.join("Blue.png"), png).unwrap();
+    for (name, color) in [("Blue", BLUE), ("Red", RED)] {
+        if name == "Red" && !with_red {
+            continue;
+        }
+        let file = std::fs::File::create(covers.join(format!("{name}.png"))).unwrap();
+        let mut encoder = png::Encoder::new(file, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&color)
+            .unwrap();
+    }
     let mut browser = start(temp.path());
     wait_for_page(&mut browser);
     enter_system(&mut browser);
-    let mut menu = Menu {
+    let menu = Menu {
         browser: Some(browser),
+        play: true,
         ..Menu::default()
     };
+    (temp, menu)
+}
+
+fn artwork(pixels: Vec<u8>) -> [u8; 4] {
+    let start = (150 * 640 + 500) * 4;
+    pixels[start..start + 4].try_into().unwrap()
+}
+
+#[test]
+fn clean_cover_survives_launch_and_the_first_frame_back_without_a_decode() {
+    // Confirm the selected game, or tap its prefetched neighbour directly.
+    for (row, expected) in [(0, BLUE), (1, RED)] {
+        let (_temp, mut menu) = cover_menu(true);
+        let mut ui = crate::ui::new();
+        let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
+        let mut renderer = retroflux_ui::SoftwareRenderer::default();
+        menu.layout(&mut ui, viewport);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while menu.loading() {
+            assert!(std::time::Instant::now() < deadline);
+            menu.update();
+            thread::yield_now();
+        }
+        let library = menu.layout(&mut ui, viewport);
+        assert_eq!(
+            artwork(renderer.draw_overlay(&mut ui, &library).unwrap()),
+            BLUE
+        );
+
+        assert!(menu.apply(Message::Browse(row)).is_some());
+        let launch = menu.layout_current(&mut ui, viewport);
+        assert_eq!(
+            artwork(renderer.draw_overlay(&mut ui, &launch).unwrap()),
+            expected
+        );
+        menu.played();
+        menu.finished_playing(std::time::Duration::from_secs(1));
+        let exiting = menu.layout_current(&mut ui, viewport);
+        assert_eq!(
+            artwork(renderer.draw_overlay(&mut ui, &exiting).unwrap()),
+            expected
+        );
+        let back = menu.layout(&mut ui, viewport);
+        assert_eq!(
+            artwork(renderer.draw_overlay(&mut ui, &back).unwrap()),
+            expected
+        );
+    }
+}
+
+#[test]
+fn clean_artwork_is_a_visual_update_that_preserves_row_targets() {
+    let (_temp, mut menu) = cover_menu(false);
     let mut ui = crate::ui::new();
     let viewport = Viewport::new(640, 480, 480.0, 1.0).unwrap();
     let before = menu.layout(&mut ui, viewport);
@@ -712,9 +782,13 @@ fn clean_artwork_is_a_visual_update_that_preserves_row_targets() {
     let press = before.press(50., y).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let (redraw, structural) = menu.poll_updates();
-        assert!(!structural, "artwork must not cancel a pending tap");
-        if redraw {
+        let damage = menu.poll_updates();
+        assert_ne!(
+            damage,
+            Damage::Targets,
+            "artwork must not cancel a pending tap"
+        );
+        if damage == Damage::Paint {
             break;
         }
         assert!(menu.loading() && std::time::Instant::now() < deadline);
@@ -724,10 +798,6 @@ fn clean_artwork_is_a_visual_update_that_preserves_row_targets() {
     assert_eq!(press.release(&after, 50., y), Some(Message::Browse(0)));
     assert_eq!(after.hit_test(550., y), None);
     let mut renderer = retroflux_ui::SoftwareRenderer::default();
-    let artwork = |pixels: Vec<u8>| {
-        let start = (150 * 640 + 500) * 4;
-        <[u8; 4]>::try_from(&pixels[start..start + 4]).unwrap()
-    };
     let blue = artwork(renderer.draw_overlay(&mut ui, &after).unwrap());
     assert_eq!(blue, [17, 110, 168, 255]);
     assert!(menu.navigate(Movement::List(Navigation::Down), false));
@@ -738,6 +808,25 @@ fn clean_artwork_is_a_visual_update_that_preserves_row_targets() {
     assert_ne!(
         artwork(renderer.draw_overlay(&mut ui, &next).unwrap()),
         blue
+    );
+    while menu.loading() {
+        assert_ne!(menu.poll_updates(), Damage::Targets);
+        assert!(std::time::Instant::now() < deadline);
+        thread::yield_now();
+    }
+    let missing = menu.layout(&mut ui, viewport);
+    let placeholder = artwork(renderer.draw_overlay(&mut ui, &missing).unwrap());
+    assert_ne!(
+        artwork(renderer.draw_overlay(&mut ui, &before).unwrap()),
+        placeholder,
+        "a game with local art must never flash the missing-art tile"
+    );
+    assert!(menu.navigate(Movement::List(Navigation::Up), false));
+    let back = menu.layout(&mut ui, viewport);
+    assert_eq!(
+        artwork(renderer.draw_overlay(&mut ui, &back).unwrap()),
+        blue,
+        "the previous game's cover is ready on the first frame back"
     );
 }
 

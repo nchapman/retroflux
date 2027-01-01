@@ -2,10 +2,12 @@
 //! first launch, a folder that has gone missing, and changing it later. The
 //! frontend decides when to ask the host for a folder or permission. The host
 //! only reports what the system answered.
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 
 use retroflux_ui::clean::{Header, Hint, Icon, Row, Screen, Style};
 use retroflux_ui::{Color, Frame, ListState, Navigation, Ui, Viewport};
+use rxrust::prelude::{Observable, ObservableFactory, Observer, Shared, SharedSubjectMutRef};
 
 use crate::emulators::InstalledCores;
 use crate::environment::location::{Location, Opened, Picked, has_roms, inspect};
@@ -71,6 +73,8 @@ enum Page {
 }
 
 pub(crate) enum Outcome {
+    /// No change to the displayed page or its targets.
+    Ignored,
     None,
     Request(Request),
     Open(Box<Opened>),
@@ -85,6 +89,11 @@ pub(crate) struct Setup {
     visible: bool,
     page: Page,
     waiting: Option<Waiting>,
+    // Revisiting even the same page starts a fresh interaction.
+    visit: u64,
+    found: bool,
+    changes: SharedSubjectMutRef<'static, Setup, Infallible>,
+    rows: Vec<(&'static str, Icon, Message)>,
     note: Option<String>,
     cursor: ListState,
 }
@@ -116,9 +125,15 @@ impl Setup {
             visible: true,
             page: Page::Start,
             waiting: None,
-            note: note.map(str::to_owned),
+            visit: 0,
+            found: false,
+            changes: Self::changes(),
+            rows: Vec::new(),
+            note: None,
             cursor: ListState::default(),
         };
+        setup.set_waiting(None);
+        setup.note = note.map(str::to_owned);
         // Without access Android can still list folders but hides the games.
         if setup.location.is_some() && !setup.installation.storage_access {
             setup.go(Page::Access(Action::Retry, Box::default()));
@@ -136,7 +151,7 @@ impl Setup {
         if setup.installation.choosing {
             setup.show();
             // Which button opened it is lost, so confirm before creating anything.
-            setup.waiting = Some(Waiting::Folder { new: false });
+            setup.set_waiting(Some(Waiting::Folder { new: false }));
         }
         (setup, opened)
     }
@@ -166,14 +181,79 @@ impl Setup {
         self.open = true;
         self.visible = false;
         self.go(Page::Start);
-        self.note = None;
+    }
+
+    // Subscribers borrow the committed state synchronously. None captures the
+    // setup or dispatches actions: a permission grant can immediately start a
+    // picker, but only after the previous transition has finished publishing.
+    fn changes() -> SharedSubjectMutRef<'static, Self, Infallible> {
+        let changes: SharedSubjectMutRef<'static, Self, Infallible> = Shared::subject_mut_ref();
+        changes
+            .clone()
+            .distinct_until_key_changed(|s| (s.visit, s.waiting))
+            .subscribe(|s| s.cursor = ListState::default());
+        // A denial still explains why access is needed on a retry. A new
+        // folder choice, on the other hand, supersedes any previous error.
+        changes
+            .clone()
+            .distinct_until_key_changed(|s| {
+                (s.visit, matches!(s.waiting, Some(Waiting::Folder { .. })))
+            })
+            .subscribe(|s| s.note = None);
+        changes
+            .clone()
+            .distinct_until_key_changed(|s| {
+                (
+                    std::mem::discriminant(&s.page),
+                    s.waiting.is_some(),
+                    s.location.is_some(),
+                    s.open,
+                    s.found,
+                )
+            })
+            .subscribe(|s| s.rows = s.build_rows());
+        changes
+    }
+
+    fn publish(&mut self) {
+        self.changes.clone().next(self);
     }
 
     fn go(&mut self, page: Page) {
         self.page = page;
-        self.waiting = None;
-        self.note = None;
-        self.cursor = ListState::default();
+        self.visit = self.visit.wrapping_add(1);
+        self.set_waiting(None);
+    }
+
+    fn set_waiting(&mut self, waiting: Option<Waiting>) {
+        self.waiting = waiting;
+        self.observe_home();
+        self.publish();
+    }
+
+    // Observe on entry, return from a picker, resume or a storage notice.
+    // A resize or a cursor movement must never probe the filesystem.
+    fn observe_home(&mut self) -> bool {
+        if !self.visible
+            || self.waiting.is_some()
+            || !matches!(self.page, Page::Start)
+            || self.location.is_some()
+        {
+            return false;
+        }
+        // An inaccessible folder isn't evidence that it disappeared.
+        let Ok(found) = has_roms(&self.installation.home) else {
+            return false;
+        };
+        std::mem::replace(&mut self.found, found) != found
+    }
+
+    pub fn refresh_home(&mut self) -> bool {
+        if !self.observe_home() {
+            return false;
+        }
+        self.publish();
+        true
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -181,8 +261,11 @@ impl Setup {
     }
 
     pub fn back(&mut self) -> Outcome {
-        if self.waiting.take().is_some() {
-            self.cursor = ListState::default();
+        if !self.can_go_back() {
+            return Outcome::Ignored;
+        }
+        if self.waiting.is_some() {
+            self.set_waiting(None);
         } else if matches!(self.page, Page::Ready) {
             self.go(Page::Start);
             return self.apply(Action::Retry);
@@ -190,7 +273,7 @@ impl Setup {
             self.go(Page::Start);
         } else if self.open {
             self.visible = false;
-            self.note = None;
+            self.go(Page::Start);
             return Outcome::Close;
         }
         Outcome::None
@@ -208,12 +291,11 @@ impl Setup {
 
     pub fn apply(&mut self, action: Action) -> Outcome {
         if self.waiting.is_some() {
-            return Outcome::None;
+            return Outcome::Ignored;
         }
         let action = match (&self.page, action) {
             (Page::Access(next, _), Action::Allow) => {
-                self.waiting = Some(Waiting::Access(*next));
-                self.cursor = ListState::default();
+                self.set_waiting(Some(Waiting::Access(*next)));
                 return Outcome::Request(Request::StorageAccess);
             }
             (_, action) => action,
@@ -229,12 +311,20 @@ impl Setup {
         }
         match action {
             Action::Choose { new } => {
-                self.waiting = Some(Waiting::Folder { new });
-                self.note = None;
-                self.cursor = ListState::default();
+                self.set_waiting(Some(Waiting::Folder { new }));
                 Outcome::Request(Request::ChooseFolder)
             }
-            Action::Found => self.adopt(self.installation.home.clone()),
+            // The welcome page can outlive the mount or permission that
+            // made it visible. Recheck before adopt can create any folders.
+            Action::Found => match has_roms(&self.installation.home) {
+                Ok(true) => self.adopt(self.installation.home.clone()),
+                Ok(false) => {
+                    self.found = false;
+                    self.publish();
+                    self.reject("The Retroflux folder is no longer available.".into())
+                }
+                Err(error) => self.finish(Err(error)),
+            },
             Action::Create => match &self.page {
                 Page::Confirm(folder) => self.adopt(folder.clone()),
                 _ => Outcome::None,
@@ -297,9 +387,12 @@ impl Setup {
     pub fn access(&mut self, granted: bool) -> Outcome {
         self.installation.storage_access = granted;
         let Some(Waiting::Access(next)) = self.waiting else {
-            return Outcome::None;
+            return if self.refresh_home() {
+                Outcome::None
+            } else {
+                Outcome::Ignored
+            };
         };
-        self.waiting = None;
         if granted {
             let page = match std::mem::take(&mut self.page) {
                 Page::Access(_, page) => *page,
@@ -308,6 +401,7 @@ impl Setup {
             self.go(page);
             return self.apply(next);
         }
+        self.set_waiting(None);
         self.note = Some("Access is still off, so Retroflux can't use your folders yet.".into());
         Outcome::None
     }
@@ -315,9 +409,9 @@ impl Setup {
     /// A late answer to a request that the player gave up on is ignored.
     pub fn folder(&mut self, picked: Result<Option<PathBuf>, String>) -> Outcome {
         let Some(Waiting::Folder { new }) = self.waiting else {
-            return Outcome::None;
+            return Outcome::Ignored;
         };
-        self.waiting = None;
+        self.set_waiting(None);
         let folder = match picked {
             Ok(Some(folder)) => folder,
             Ok(None) => return Outcome::None,
@@ -346,11 +440,6 @@ impl Setup {
         }
         self.note = Some(note);
         Outcome::None
-    }
-
-    /// Reinstalling finds the old folder. Say so instead of offering a new one.
-    fn found(&self) -> bool {
-        has_roms(&self.installation.home).unwrap_or(false)
     }
 
     fn text(&self) -> (&'static str, String) {
@@ -403,7 +492,7 @@ impl Setup {
                         describe(&location.folder)
                     ),
                 ),
-                None if self.found() => (
+                None if self.found => (
                     "Welcome back",
                     format!("We found your Retroflux folder at {home}."),
                 ),
@@ -415,7 +504,7 @@ impl Setup {
         }
     }
 
-    fn rows(&self) -> Vec<(&'static str, Icon, Message)> {
+    fn build_rows(&self) -> Vec<(&'static str, Icon, Message)> {
         use Action::*;
         let row = |label, icon, action| (label, icon, Message::Setup(action));
         if self.waiting.is_some() {
@@ -453,7 +542,7 @@ impl Setup {
                         Choose { new: false },
                     ));
                     rows.push(row("Set Up a New Folder", Icon::Plus, New));
-                } else if self.found() {
+                } else if self.found {
                     rows.push(row("Use This Folder", Icon::Check, Found));
                     rows.push(row(
                         "Choose a Different One",
@@ -498,7 +587,7 @@ impl Setup {
                 .chain([Hint::new("A", "Select", Message::Confirm)]),
         );
         screen.paragraph(self.note.as_deref().unwrap_or(&text));
-        let rows = self.rows();
+        let rows = &self.rows;
         screen.list(&mut self.cursor, rows.len(), |i| {
             let (label, icon, message) = rows[i];
             Row::new(label, message).icon(icon)
@@ -506,3 +595,6 @@ impl Setup {
         screen.finish()
     }
 }
+
+#[cfg(test)]
+mod tests;

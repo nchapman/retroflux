@@ -35,6 +35,23 @@ fn trusted_data_root_may_include_parent_components() {
 }
 
 #[test]
+fn detached_media_keys_preserve_identity_after_the_page_is_gone() {
+    let (_tmp, mut game) = fixture();
+    let path = file(game.system.media.join("covers/RPG/Game.png"));
+    game.path = game.system.root.join("RPG/Game.gb");
+    let key = game.media_key("cover").unwrap();
+    assert!(matches!(key.root, Cow::Borrowed(_)));
+    assert!(matches!(key.rom, Cow::Borrowed(_)));
+    let owned = key.into_owned();
+    assert_eq!(game.media_key("cover").unwrap(), owned);
+    assert_ne!(game.media_key("image").unwrap(), owned);
+    game.path.set_extension("gb.zst");
+    assert_eq!(game.media_key("cover").unwrap(), owned);
+    drop(game);
+    assert_eq!(owned.resolve(), Some(path));
+}
+
+#[test]
 fn deferred_lookup_mirrors_rom_tree_and_preserves_stem() {
     let (_tmp, game) = fixture();
     let cover = game.media("cover").unwrap();

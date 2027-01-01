@@ -112,6 +112,7 @@ fn filtered_hints_are_clickable_without_stealing_focus() {
         let viewport = Viewport::new(800, 400, 400., 1.).unwrap();
         let mut p = Painter {
             canvas: ui.canvas(viewport),
+            visible_rows: &mut Vec::new(),
             assets: &mut Default::default(),
             playback: &mut Default::default(),
             now: std::time::Instant::now(),

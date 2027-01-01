@@ -233,8 +233,24 @@ impl Painter<'_> {
                 if matches!(kind, "manual" | "video") {
                     return None;
                 }
-                self.assets.media(page.media(index, kind)?, raster)
+                self.assets
+                    .media(page.source(index)?.0, page.media(index, kind)?, raster)
             })
+    }
+
+    // A missing axis depends on the decoded aspect. Rotation and an external
+    // origin can also bring a nominally offscreen image into the viewport.
+    fn outside(&self, e: &Element, size: [f32; 2]) -> bool {
+        !size.contains(&0.)
+            && e.float("rotation").unwrap_or(0.) == 0.
+            && e.pair("origin")
+                .unwrap_or_default()
+                .into_iter()
+                .all(|v| (0.0..=1.).contains(&v))
+            && self
+                .place(e, size, [0.; 2])
+                .intersect(self.screen())
+                .is_none()
     }
 
     fn moving_layer(&mut self, e: &Element, page: &Page<'_>, index: usize) {
@@ -258,12 +274,7 @@ impl Painter<'_> {
             )
         };
         let size = self.dimensions(size);
-        if !size.contains(&0.)
-            && self
-                .place(e, size, [0.; 2])
-                .intersect(self.screen())
-                .is_none()
-        {
+        if self.outside(e, size) {
             if e.kind == "video" {
                 self.image_layer(e, page, index);
             }
@@ -323,6 +334,9 @@ impl Painter<'_> {
             .or_else(|| geometry("size", "maxSize", "cropSize", "cropPos"))
             .unwrap_or(([0.; 2], Fit::Contain));
         let size = self.dimensions(size);
+        if e.float("opacity").unwrap_or(1.) <= 0. || self.outside(e, size) {
+            return;
+        }
         let target = self.pixels(size);
         let nearest = e.string("interpolation") == Some("nearest");
         let tint = alpha(

@@ -9,7 +9,8 @@ macOS opens [the folder you chose in the app](library.md#set-up-your-retroflux-f
 or asks for one. Pass the parent of `ROMs/`, e.g.
 `mise run ui -- "$HOME/Retroflux"`, to [launch games](library.md#launch-games).
 Use a trusted root: it can contain executable cores. Add `--browse-only`
-to disable playback.
+to disable playback. Browsing can still
+[download missing game information and artwork](library.md#automatic-game-information).
 
 **Clean** is the stock library, pause menu and settings UI. The library lists
 systems by name alongside collections and shortcuts. Choose a system to see

@@ -1,10 +1,12 @@
 //! Optional, UI-independent navigation and local state for [`retroflux_library`].
 //!
 //! Construct a [`Browser`], poll [`Browser::update`] while [`Browser::loading`]
-//! or [`Browser::polling_history`], and render [`Browser::listing`] using the
-//! logical [`Browser::index`]. A restored position can span several page reads.
+//! or [`Browser::polling_history`] and at [`Browser::history_deadline`]. Render
+//! [`Browser::listing`] using the logical [`Browser::index`]. A restored position
+//! can span several page reads.
 //! No layout, emulator or event loop is required.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,9 +19,17 @@ pub use retroflux_library::{Folder, Game, ListingOptions};
 
 mod arrange;
 pub use arrange::Arrange;
+use arrange::Refilter;
 mod artwork;
+mod commits;
+
+/// Optional worker observer for the headless artwork benchmark. Called after
+/// each successful media decode, even if its request has since been cancelled.
+#[cfg(feature = "artwork-bench")]
+pub static ARTWORK_DECODED: std::sync::OnceLock<fn(&Path)> = std::sync::OnceLock::new();
 use artwork::Artwork;
 pub use artwork::{Image, raster};
+mod metadata;
 mod saves;
 use retroflux_library::Change as Action;
 use saves::Saves;
@@ -31,14 +41,27 @@ pub use summary::{Counts, Summary, Survey};
 mod history;
 use history::History;
 
+mod indexed;
+mod session;
+mod tasks;
+use tasks::Wake;
+pub use tasks::Wake as TaskWake;
+pub mod virtual_list;
+
 #[cfg(test)]
 mod tests;
 
-/// Whether a refresh can change row identity or only the selected game's image.
+/// Only a listing refresh can change the identity of existing rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Update {
     Listing,
+    /// A warning appeared or cleared without moving rows.
+    Notice,
     Artwork,
+    /// More rows arrived in the same logical order.
+    Rows,
+    /// Descriptive fields and possibly media changed without moving rows.
+    Metadata,
 }
 
 /// A logical folder or a discovered game in the current listing.
@@ -49,6 +72,13 @@ pub enum Entry {
 }
 
 impl Entry {
+    fn play_target_mut(&mut self) -> Option<&mut Game> {
+        match self {
+            Self::Game(game) => Some(game),
+            Self::Folder(location) => location.link_mut(),
+        }
+    }
+
     fn play_target(&self) -> Option<&Game> {
         match self {
             Self::Game(game) => Some(game),
@@ -84,13 +114,54 @@ struct Local {
 }
 
 impl Location {
-    fn read(self, root: &Path, base: &Path, extensions: &[&str], catalog: &Catalog) -> ReadResult {
+    fn link_mut(&mut self) -> Option<&mut Game> {
+        match self {
+            Self::Folder(folder) => folder.linked_game.as_deref_mut(),
+            _ => None,
+        }
+    }
+
+    // Folder links may target descendants. Playlists and SQL collections can
+    // span systems, including rows that aren't in the resident window yet.
+    fn contains_games_from(&self, path: &Path) -> bool {
+        match self {
+            Self::Folder(folder) => path.starts_with(&folder.path),
+            Self::Root | Self::Collections => false,
+            Self::Playlist(_) | Self::AllGames | Self::Favorites | Self::Recent => true,
+        }
+    }
+
+    /// Display title, also used to group non-game rows for shoulder jumps.
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Root => "Library",
+            Self::Folder(folder) => &folder.name,
+            Self::AllGames => "All Games",
+            Self::Recent => "Recently Played",
+            Self::Favorites => "Favorites",
+            Self::Collections => "Collections",
+            Self::Playlist(list) => &list.name,
+        }
+    }
+
+    fn read(
+        self,
+        root: &Path,
+        preferences: Option<(&Path, &Wake)>,
+        extensions: &[&str],
+        catalog: &Catalog,
+    ) -> ReadResult {
         let mut local = None;
         let entries = match self {
             Self::Root => {
                 let files = catalog.read_root(extensions)?;
-                let dir = history::LocalDir::new(root, base, catalog.data_dir()).ok();
-                let history = dir.as_ref().and_then(|dir| History::load(root, dir).ok());
+                local = preferences.map(|(base, tasks)| {
+                    let dir = history::LocalDir::new(root, base, catalog.data_dir()).ok();
+                    let history = dir
+                        .as_ref()
+                        .and_then(|dir| History::load(root, dir, tasks.clone()).ok());
+                    Local { history }
+                });
                 let activity = catalog.has_activity();
                 let mut entries = Vec::new();
                 if activity {
@@ -110,7 +181,6 @@ impl Location {
                 if has_systems {
                     entries.push(Entry::Folder(Location::AllGames));
                 }
-                local = Some(Local { history });
                 entries
             }
             Self::Folder(folder) => catalog
@@ -141,6 +211,7 @@ impl Location {
         Ok(PageRead {
             entries,
             local,
+            excluded: HashSet::new(),
             partial: false,
         })
     }
@@ -149,6 +220,7 @@ impl Location {
 struct PageRead {
     entries: Vec<Entry>,
     local: Option<Local>,
+    excluded: HashSet<PathBuf>,
     partial: bool,
 }
 
@@ -157,6 +229,7 @@ impl PageRead {
         Self {
             entries: read.games.into_iter().map(Entry::Game).collect(),
             local: None,
+            excluded: HashSet::new(),
             partial: read.skipped_systems != 0,
         }
     }
@@ -168,20 +241,63 @@ pub enum Listing {
     Queued,
     Reading,
     Ready(Vec<Entry>),
+    /// Logical offsets are stable; only the requested rows are resident.
+    Window(Window),
     Failed(io::ErrorKind),
 }
 
+#[derive(Debug)]
+pub struct Window {
+    total: usize,
+    rows: std::collections::BTreeMap<usize, Entry>,
+    // SQL order identity, independent of later card-only revisions.
+    revision: Option<i64>,
+}
+
+impl Listing {
+    /// Logical length, including unloaded rows. None while reading or failed.
+    pub fn count(&self) -> Option<usize> {
+        match self {
+            Self::Ready(entries) => Some(entries.len()),
+            Self::Window(window) => Some(window.total),
+            _ => None,
+        }
+    }
+
+    /// Look up a resident row by logical index, never by cache offset.
+    pub fn get(&self, index: usize) -> Option<&Entry> {
+        match self {
+            Self::Ready(entries) => entries.get(index),
+            Self::Window(window) => window.rows.get(&index),
+            _ => None,
+        }
+    }
+}
+
 struct Page {
+    excluded: HashSet<PathBuf>,
+    refilter: Option<Refilter>,
     arrange: Arrange,
     location: Location,
     index: usize,
     listing: Listing,
 }
 
+fn apply_activity(game: &mut Game, saved: &Game) {
+    // Keep the committed snapshot when there are no existing fields to lose.
+    if game.metadata == Default::default() && game.name == saved.name {
+        game.metadata.clone_from(&saved.metadata);
+    } else {
+        game.merge_activity(saved);
+    }
+}
+
 impl Page {
     fn new(location: Location) -> Self {
         Self {
             location,
+            excluded: HashSet::new(),
+            refilter: None,
             arrange: Arrange::default(),
             index: 0,
             listing: Listing::Queued,
@@ -189,10 +305,7 @@ impl Page {
     }
 
     fn selected(&self) -> Option<&Entry> {
-        let Listing::Ready(entries) = &self.listing else {
-            return None;
-        };
-        entries.get(self.index)
+        self.listing.get(self.index)
     }
 
     fn refresh_folder(&mut self, saved: &Folder) {
@@ -219,12 +332,21 @@ impl Page {
         }
     }
 
-    fn refresh_game(&mut self, game: &Game, played: bool) {
-        if let Location::Folder(folder) = &mut self.location
-            && let Some(link) = folder.linked_game.as_deref_mut()
+    fn refresh_game(&mut self, game: &Game, action: Action) {
+        if let Some(link) = self.location.link_mut()
             && link.path == game.path
         {
-            link.clone_from(game);
+            apply_activity(link, game);
+        }
+        if let Listing::Window(window) = &mut self.listing {
+            for entry in window.rows.values_mut() {
+                if let Some(row) = entry.play_target_mut()
+                    && row.path == game.path
+                {
+                    apply_activity(row, game);
+                }
+            }
+            return;
         }
         let Listing::Ready(entries) = &mut self.listing else {
             return;
@@ -236,20 +358,22 @@ impl Page {
             return;
         };
         if let Entry::Folder(Location::Folder(folder)) = &mut entries[row] {
-            folder.linked_game = Some(Box::new(game.clone()));
+            apply_activity(folder.linked_game.as_deref_mut().unwrap(), game);
             return;
         }
         let Entry::Game(previous) = &mut entries[row] else {
             unreachable!("only games and linked folders have play targets")
         };
+        let played = !matches!(action, Action::Favorite(_));
         // Recent has an implicit order even when a filter is active.
         let order = if played && self.location == Location::Recent && !self.arrange.is_sorted() {
             &Arrange::RecentlyPlayed
         } else {
             &self.arrange
         };
-        let reorder = order.order_changed(previous, game);
-        previous.clone_from(game);
+        let before = previous.clone();
+        apply_activity(previous, game);
+        let reorder = order.order_changed(&before, previous);
         if self.arrange == Arrange::Unplayed && game.play_count() > 0 {
             entries.remove(row);
             self.index =
@@ -277,15 +401,24 @@ pub enum Notice {
     HistoryUnavailable,
     /// One or more systems had unreadable gamelists on a virtual page.
     PartialRead,
+    /// Local changes could not yet be exported to the portable library.
+    Publication,
+    /// Private storage is unavailable. This session can browse but not edit.
+    ReadOnly,
 }
 
 /// A library navigation session with asynchronous discovery and best-effort persistence.
 pub struct Browser {
+    wake: Wake,
+    root_cursor: Option<blake3::Hash>,
     parents: Vec<Page>,
     cursors: std::collections::VecDeque<(blake3::Hash, PathBuf)>,
     page: Page,
     details: Option<Game>,
     pending: Option<Receiver<ReadResult>>,
+    closing: Option<session::Closing>,
+    managed: Option<session::Managed>,
+    indexed: Option<indexed::Indexed>,
     base: PathBuf,
     root: PathBuf,
     extensions: Arc<[String]>,
@@ -297,10 +430,15 @@ pub struct Browser {
     playing: Option<Game>,
     notice: Option<Notice>,
     artwork: Artwork,
+    metadata: metadata::Downloads,
+    commits: Box<commits::Commits>,
     revision: u64,
 }
 
 impl Browser {
+    /// Browse with an in-memory SQLite catalog that publishes each edit immediately.
+    /// For persistent sessions and batched publication use [`Self::managed`].
+    ///
     /// Queue discovery of ES-DE systems under `root` and custom collections.
     /// Supply extensions without leading dots (e.g. `&["gb", "gbc"]`).
     /// They are copied and matched ASCII case-insensitively on every page.
@@ -313,22 +451,34 @@ impl Browser {
     /// These paths are trusted, not sandboxed against concurrent replacement.
     ///
     /// Saves are best effort. Browsing can continue without storage; see
-    /// [`Self::notice`]. To drain writes, poll until both [`Self::loading`] and
-    /// [`Self::polling_history`] are false. Drop allows up to two seconds for library edits and a short grace period for local state.
+    /// [`Self::notice`]. To drain writes, call [`Self::flush_navigation`] and poll
+    /// until both [`Self::loading`] and [`Self::polling_history`] are false.
+    /// Drop allows up to two seconds for library edits and a short grace period
+    /// for local state.
     pub fn new(
         root: PathBuf,
         local_base: PathBuf,
         extensions: &[&str],
         options: ListingOptions,
     ) -> Self {
+        Self::with_catalog(Catalog::new(root, options), local_base, extensions)
+    }
+
+    fn with_catalog(catalog: Catalog, local_base: PathBuf, extensions: &[&str]) -> Self {
+        let wake = Wake::default();
         Self {
+            wake: wake.clone(),
+            root_cursor: None,
             parents: vec![],
             cursors: Default::default(),
             page: Page::new(Location::Root),
-            catalog: Catalog::new(root.clone(), options),
-            root,
+            root: catalog.root().to_owned(),
+            catalog,
+            indexed: None,
             details: None,
             pending: None,
+            closing: None,
+            managed: None,
             base: local_base,
             extensions: extensions.iter().map(|s| (*s).to_owned()).collect(),
             history: None,
@@ -337,7 +487,9 @@ impl Browser {
             saves: None,
             playing: None,
             notice: None,
-            artwork: Artwork::default(),
+            artwork: Artwork::new(wake),
+            metadata: Default::default(),
+            commits: Default::default(),
             revision: 0,
         }
     }
@@ -349,32 +501,115 @@ impl Browser {
             && matches!(self.page.listing, Listing::Queued | Listing::Reading)
     }
 
-    /// Whether history or favorite writes or their failures still need polling. Separate from
-    /// [`Self::loading`] so a slow save need not delay presenting a page.
+    /// Ask the writer to save the latest position without waiting for idle.
+    pub fn flush_navigation(&self) {
+        if let Some(history) = &self.history {
+            history.flush_navigation();
+        }
+    }
+
+    /// Wake after a navigation burst and while saves or notices are pending.
+    /// The writer runs independently even if the menu is asleep.
+    pub fn history_deadline(&self) -> Option<std::time::Instant> {
+        if self.wake.connected() {
+            None
+        } else {
+            self.history.as_ref().and_then(History::deadline)
+        }
+    }
+
+    /// Whether history, activity or deferred publication still needs polling.
+    /// Separate from [`Self::loading`] so a slow save need not delay presenting a page.
     pub fn polling_history(&self) -> bool {
-        self.saves.as_ref().is_some_and(Saves::busy)
+        self.saves.as_ref().is_some_and(Saves::needs_poll)
             || self.history.as_ref().is_some_and(History::needs_poll)
     }
 
-    /// Whether page discovery or artwork needs more updates.
+    /// Whether discovery, artwork or a requested metadata lookup needs more updates.
     pub fn loading(&self) -> bool {
-        self.artwork.pending() || matches!(self.page.listing, Listing::Queued | Listing::Reading)
+        if self.indexed_loading() {
+            return true;
+        }
+        self.artwork.pending()
+            || self.page.refilter.is_some()
+            || self.metadata.pending()
+            || matches!(self.page.listing, Listing::Queued | Listing::Reading)
     }
 
     /// Start queued work and poll workers. Returns true when the view should
     /// refresh, not when all work is done. Poll periodically even after `false`
     /// while [`Self::loading`] or [`Self::polling_history`] is true.
     pub fn update(&mut self) -> bool {
-        self.poll().is_some()
+        match self.poll() {
+            Some(Update::Metadata) => self.metadata_visible(),
+            update => update.is_some(),
+        }
     }
 
     /// Like [`Self::update`], distinguishing visual-only changes so an image
     /// arriving between pointer down and up doesn't cancel the press.
+    /// [`Update::Metadata`] includes off-screen cache invalidations; check
+    /// [`Self::metadata_changes`] against the current layout before repainting.
     pub fn poll(&mut self) -> Option<Update> {
+        let mut result = None;
+        self.poll_batch(1, |_, update| result = Some(update));
+        result
+    }
+
+    /// Process ready changes in order, yielding to input after a bounded batch.
+    /// Inspect metadata paths in the callback: the next read can replace them.
+    /// Unlike repeated single-event polls, draining a short batch doesn't
+    /// schedule another owner turn just to check for more completions.
+    pub fn drain_updates(&mut self, visit: impl FnMut(&Self, Update)) {
+        self.poll_batch(8, visit);
+    }
+
+    fn poll_batch(&mut self, limit: usize, mut visit: impl FnMut(&Self, Update)) {
+        self.wake.rearm();
+        for _ in 0..limit {
+            let Some(update) = self.poll_one() else {
+                return;
+            };
+            // A filter may remove the game behind Play without moving the index.
+            if update == Update::Listing
+                && let Some(game) = &self.details
+                && self.page.selected().and_then(Entry::path) != Some(&game.path)
+            {
+                self.details = None;
+            }
+            visit(self, update);
+        }
+        // Several completions can share one notification. Never strand the
+        // remainder, including when the caller requested just one event.
+        self.wake.post();
+    }
+
+    fn poll_one(&mut self) -> Option<Update> {
+        if self.opening_catalog() {
+            if self.poll_session() {
+                return Some(Update::Listing);
+            }
+            if self.opening_catalog() {
+                return None;
+            }
+        }
         if self.artwork.update() {
             return Some(Update::Artwork);
         }
-        self.update_listing().then_some(Update::Listing)
+        if let Some(done) = self.saves.as_mut().and_then(Saves::result) {
+            self.complete_activity(done);
+            return Some(Update::Listing);
+        }
+        if self
+            .saves
+            .as_mut()
+            .is_some_and(Saves::take_publication_change)
+        {
+            return Some(Update::Notice);
+        }
+        // Foreground reads take precedence over a stream of downloads.
+        let update = self.poll_indexed().or_else(|| self.poll_metadata());
+        update.or_else(|| self.update_listing().then_some(Update::Listing))
     }
 
     fn update_listing(&mut self) -> bool {
@@ -383,19 +618,6 @@ impl Browser {
                 history::File::Navigation => Notice::NavigationSave,
                 history::File::Zoom => Notice::ZoomSave,
             });
-            return true;
-        }
-        if let Some(done) = self.saves.as_mut().and_then(Saves::result) {
-            let failed = done.result.is_err();
-            if let Ok(saved) = done.result {
-                self.saved(saved.game, done.action, saved.parent);
-            }
-            if self.page.location == Location::Favorites {
-                self.settle_favorite(&done.path);
-            }
-            if failed {
-                self.notice = Some(saves::failure(done.action));
-            }
             return true;
         }
         // A blocked filesystem read cannot be canceled. Keep its receiver even
@@ -407,22 +629,22 @@ impl Browser {
                 Err(TryRecvError::Empty) => return false,
             };
             self.pending = None;
-            if matches!(self.page.listing, Listing::Reading) {
+            let refilter = self.page.refilter == Some(Refilter::Reading);
+            if refilter {
+                self.page.refilter = None;
+                self.remember_cursor();
+                self.page.index = 0;
+            }
+            if refilter || matches!(self.page.listing, Listing::Reading) {
                 match result {
                     Ok(page) => {
                         if page.partial {
                             self.notice = Some(Notice::PartialRead);
                         }
                         if let Some(local) = page.local {
-                            self.history = local.history;
-                            if let Some(history) = &mut self.history {
-                                if let Some(percent) = self.pending_zoom.take() {
-                                    history.set_zoom(percent);
-                                }
-                            } else {
-                                self.notice = Some(Notice::HistoryUnavailable);
-                            }
+                            self.install_local(local);
                         }
+                        self.page.excluded = page.excluded;
                         self.loaded(page.entries);
                     }
                     Err(error) => self.failed(error.kind()),
@@ -431,7 +653,17 @@ impl Browser {
             }
         }
 
-        if matches!(self.page.listing, Listing::Queued) {
+        let reopen = self.page.refilter == Some(Refilter::Reopen);
+        if reopen || matches!(self.page.listing, Listing::Queued) {
+            // A root refresh rereads local preferences. Don't restore a stale cursor.
+            if matches!(self.page.location, Location::Root)
+                && let Some(history) = &self.history
+            {
+                history.flush_navigation();
+                if history.needs_poll() {
+                    return false;
+                }
+            }
             // Only pages that could include an edited game need to wait.
             if self
                 .saves
@@ -440,29 +672,48 @@ impl Browser {
             {
                 return false;
             }
-            let (tx, rx) = mpsc::channel();
+            if !reopen && self.start_indexed() {
+                return false;
+            }
             let request = self.page.location.clone();
             let arrange = self.page.arrange.clone();
             let base = self.base.clone();
             let root = self.root.clone();
             let catalog = self.catalog.clone();
             let extensions = self.extensions.clone();
-            let worker = thread::Builder::new().spawn(move || {
+            let tasks = self.wake.clone();
+            let worker = self.wake.read(move || {
                 let extensions: Vec<_> = extensions.iter().map(String::as_str).collect();
-                let _ = tx.send(
-                    request
-                        .read(&root, &base, &extensions, &catalog)
-                        .map(|read| read.arranged(&arrange)),
-                );
+                request
+                    .read(&root, Some((&base, &tasks)), &extensions, &catalog)
+                    .map(|read| read.arranged(&arrange))
             });
-            if let Err(error) = worker {
-                self.failed(error.kind());
-                return true;
+            match worker {
+                Ok(rx) => self.pending = Some(rx),
+                Err(error) => {
+                    self.page.refilter = None;
+                    self.failed(error.kind());
+                    return true;
+                }
             }
-            self.pending = Some(rx);
-            self.page.listing = Listing::Reading;
+            if reopen {
+                self.page.refilter = Some(Refilter::Reading);
+            } else {
+                self.page.listing = Listing::Reading;
+            }
         }
         false
+    }
+
+    fn install_local(&mut self, local: Local) {
+        self.history = local.history;
+        if let Some(history) = &mut self.history {
+            if let Some(percent) = self.pending_zoom.take() {
+                history.set_zoom(percent);
+            }
+        } else {
+            self.notice = Some(Notice::HistoryUnavailable);
+        }
     }
 
     fn loaded(&mut self, entries: Vec<Entry>) {
@@ -494,6 +745,10 @@ impl Browser {
     }
 
     fn enter(&mut self, location: Location) {
+        if let Listing::Window(window) = &mut self.page.listing {
+            // Only the breadcrumb survives; the worker owns one active order.
+            window.rows.retain(|&i, _| i == self.page.index);
+        }
         let next = Page::new(location);
         self.parents.push(std::mem::replace(&mut self.page, next));
     }
@@ -508,16 +763,17 @@ impl Browser {
     /// true only if the index changed. Invalid rows and details mode are ignored.
     pub fn select(&mut self, index: usize) -> bool {
         if self.details.is_some()
-            || !matches!(&self.page.listing, Listing::Ready(entries) if index < entries.len())
+            || self.page.index == index
+            || index >= self.page.listing.count().unwrap_or_default()
         {
             return false;
         }
         self.notice = None;
-        if self.page.index == index {
-            return false;
-        }
         self.page.index = index;
-        self.remember();
+        self.moved();
+        if self.page.selected().is_some() {
+            self.remember();
+        }
         true
     }
 
@@ -525,11 +781,8 @@ impl Browser {
     /// Otherwise enter the folder or show game details. Invalid rows return `None`.
     /// The caller, not the browser, is responsible for permission to play.
     pub fn open(&mut self, index: usize, play: bool) -> Option<Game> {
-        let Listing::Ready(entries) = &self.page.listing else {
-            return None;
-        };
+        let entry = self.page.listing.get(index)?;
         self.notice = None;
-        let entry = entries.get(index)?;
         self.page.index = index;
         let launch = entry.play_target().filter(|_| play).cloned();
         if launch.is_none() {
@@ -538,6 +791,7 @@ impl Browser {
                 Entry::Folder(location) => self.enter(location.clone()),
             }
         }
+        self.moved();
         self.remember();
         launch
     }
@@ -545,8 +799,14 @@ impl Browser {
     /// Queue a fresh read of the current page, resetting its index. Reloading
     /// the root also reloads preferences and restores the saved position.
     pub fn reload(&mut self) {
-        self.catalog.invalidate();
-        self.artwork.select(None);
+        // An explicit indexed embedder owns maintenance. Managed sessions
+        // reconcile on demand, never as part of the input handler.
+        self.retry_session();
+        self.root_cursor = None;
+        if !self.catalog.defers_publication() || self.manages_catalog() {
+            self.catalog.invalidate();
+        }
+        self.artwork.clear();
         self.revision = self.revision.wrapping_add(1);
         if let Some(key) = self.page.location.cursor_key() {
             self.cursors.retain(|(k, _)| *k != key);
@@ -568,19 +828,31 @@ impl Browser {
             // A save warning may have arrived while the header was hidden.
             return;
         }
-        self.notice = None;
         if self.page.arrange != Arrange::Default {
+            self.notice = None;
             self.arrange(Arrange::Default);
             return;
         }
+        let Some(page) = self.parents.pop() else {
+            return;
+        };
+        self.notice = None;
         self.remember_cursor();
-        if let Some(page) = self.parents.pop() {
-            self.restoring = false;
-            if let Some(history) = &mut self.history {
-                history.cancel();
+        self.restoring = false;
+        if let Some(history) = &mut self.history {
+            history.cancel();
+        }
+        self.page = page;
+        self.remember();
+        if matches!(self.page.listing, Listing::Window(_)) {
+            if self.page.location == Location::Root {
+                self.root_cursor = self
+                    .page
+                    .selected()
+                    .map(|entry| History::key(&self.root, entry));
             }
-            self.page = page;
-            self.remember();
+            self.remember_cursor();
+            self.page.listing = Listing::Queued;
         }
     }
 
@@ -615,8 +887,17 @@ impl Browser {
     }
 
     fn save(&mut self, game: Game, action: Action) {
+        if !self.writable() {
+            self.notice = Some(saves::failure(action));
+            return;
+        }
         if self.saves.is_none() {
-            self.saves = Saves::new(self.catalog.clone()).ok();
+            self.saves = Saves::new(
+                self.catalog.clone(),
+                self.manages_catalog(),
+                self.wake.clone(),
+            )
+            .ok();
         }
         if !self
             .saves
@@ -627,9 +908,10 @@ impl Browser {
         }
     }
 
-    /// Loaded zoom percentage, or `None` before loading or without a valid setting.
+    /// The player's choice takes precedence even while history is opening
+    /// or unavailable. Without a choice, use the saved value once loaded.
     pub fn zoom(&self) -> Option<u16> {
-        self.history.as_ref()?.zoom
+        self.pending_zoom.or_else(|| self.history.as_ref()?.zoom)
     }
 
     /// Save zoom in the range 75–125%, clamped then rounded down to a step of 5.
@@ -663,93 +945,14 @@ impl Browser {
         }
     }
 
-    fn shortcut(&mut self, location: Location) {
-        let root = self.parents.first_mut().unwrap_or(&mut self.page);
-        let Listing::Ready(entries) = &mut root.listing else {
-            return;
-        };
-        if location == Location::Recent {
-            if !matches!(entries.first(), Some(Entry::Folder(Location::Recent))) {
-                entries.insert(0, Entry::Folder(location));
-                root.index += 1;
-            }
-        } else if !entries
-            .iter()
-            .any(|e| matches!(e, Entry::Folder(Location::Favorites)))
-        {
-            let at = entries.len()
-                - usize::from(matches!(
-                    entries.last(),
-                    Some(Entry::Folder(Location::AllGames))
-                ));
-            entries.insert(at, Entry::Folder(location));
-            if root.index >= at {
-                root.index += 1;
-            }
-        }
-    }
-
-    fn saved(&mut self, game: Game, action: Action, parent: Option<Folder>) {
-        self.revision = self.revision.wrapping_add(1);
-        let played = !matches!(action, Action::Favorite(_));
-        if played {
-            self.shortcut(Location::Recent);
-        }
-        if game.is_favorite() {
-            self.shortcut(Location::Favorites);
-        }
-        if let Some(details) = &mut self.details
-            && details.path == game.path
-        {
-            *details = game.clone();
-        }
-        for page in &mut self.parents {
-            if let Some(folder) = &parent {
-                page.refresh_folder(folder);
-            }
-            // An ancestor can retain a link to a nested game behind Back.
-            if let Location::Folder(folder) = &page.location
-                && game.path.starts_with(&folder.path)
-            {
-                page.refresh_game(&game, played);
-            }
-        }
-        if let Some(folder) = &parent {
-            self.page.refresh_folder(folder);
-        }
-        self.page.refresh_game(&game, played);
-    }
-
-    // Keep the committed snapshot in its original slot while a later toggle
-    // can still restore it. Even a failed final write must settle membership.
-    fn settle_favorite(&mut self, path: &Path) {
-        if self.saves.as_ref().and_then(|s| s.favorite(path)).is_some() {
-            return;
-        }
-        let Listing::Ready(entries) = &mut self.page.listing else {
-            return;
-        };
-        let Some(row) = entries.iter().position(
-            |entry| matches!(entry, Entry::Game(g) if g.path == path && !g.is_favorite()),
-        ) else {
-            return;
-        };
-        entries.remove(row);
-        if row == self.page.index {
-            self.details = None;
-        }
-        if entries.is_empty() {
-            self.back();
-        } else {
-            self.page.index =
-                (self.page.index - usize::from(row < self.page.index)).min(entries.len() - 1);
-            self.remember();
-        }
-    }
-
     /// Whether the current row has a game launch target, including a folder link.
     pub fn game_selected(&self) -> bool {
-        self.page.selected().and_then(Entry::play_target).is_some()
+        self.selected_game().is_some()
+    }
+
+    /// Physical target of the highlighted game or validated folder link.
+    pub fn selected_game(&self) -> Option<&Game> {
+        self.page.selected().and_then(Entry::play_target)
     }
 
     pub fn linked_selected(&self) -> bool {
@@ -775,7 +978,7 @@ impl Browser {
             .or_else(|| (!self.parents.is_empty()).then_some(&self.page.location))
     }
 
-    /// Changes after a committed edit or explicit refresh. Use this to
+    /// Changes after an activity edit or explicit refresh. Use this to
     /// discard stale asynchronous summaries, not as a filesystem stamp.
     pub fn revision(&self) -> u64 {
         self.revision
@@ -796,9 +999,15 @@ impl Browser {
         self.details.as_ref()
     }
 
-    /// Latest storage warning, if any. Navigation can dismiss it.
+    /// Latest storage warning, if any. Ignored navigation leaves it intact.
     pub fn notice(&self) -> Option<Notice> {
-        self.notice
+        self.notice.or_else(|| {
+            if self.saves.as_ref().is_some_and(Saves::publication_failed) {
+                Some(Notice::Publication)
+            } else {
+                self.session_notice()
+            }
+        })
     }
 
     /// Get the library system label for a discovered game.
@@ -808,14 +1017,48 @@ impl Browser {
 
     /// Request the selected game's cover while visible, or clear it when hidden.
     /// Call again after selection changes and after [`Self::update`] signals a change.
-    /// Poll while [`Self::loading`] for a debounced read of ES-DE media.
-    /// Missing, invalid or oversized images yield `None`, as do pending reads.
+    /// Poll while [`Self::loading`] for local ES-DE media, including adjacent
+    /// rows. Only draw a missing-image fallback when [`Self::artwork_pending`]
+    /// is false. Invalid or oversized images count as missing.
     pub fn artwork(&mut self, visible: bool) -> Option<Image> {
-        let game = match self.page.selected() {
-            Some(Entry::Game(game)) if visible => Some(game),
-            _ => None,
-        };
-        self.artwork.select(game);
+        if visible
+            && let Some(count) = self.page.listing.count()
+            && let Some(Entry::Game(game)) = self.page.selected()
+        {
+            let index = self.page.index;
+            let neighbours = [(index + 1) % count, (index + count - 1) % count];
+            self.artwork.select(
+                game,
+                neighbours.map(|i| match self.page.listing.get(i) {
+                    Some(Entry::Game(game)) if i != index => Some(game),
+                    _ => None,
+                }),
+            );
+        } else if visible {
+            self.artwork.unselect();
+        } else {
+            self.artwork.clear();
+        }
         self.artwork.image()
+    }
+
+    /// Stop decoding and keep only the selected game's ready cover for
+    /// launch and return frames. Resume normal demand with [`Self::artwork`].
+    pub fn park_artwork(&mut self) {
+        if let Some(Entry::Game(game)) = self.page.selected() {
+            self.artwork.park(game);
+        } else {
+            self.artwork.clear();
+        }
+    }
+
+    /// Read the last requested cover without changing decode demand.
+    pub fn selected_artwork(&self) -> Option<Image> {
+        self.artwork.image()
+    }
+
+    /// Whether the visible cover is still unresolved, excluding prefetches.
+    pub fn artwork_pending(&self) -> bool {
+        self.artwork.selected_pending()
     }
 }

@@ -62,6 +62,16 @@ jobs:
           mise exec -- python -B tools/sdk_cargo.py build --locked --release --target "$TARGET" \
             -p retroflux-lab -p retroflux-pulse-libretro
 
+      - name: Exercise native Windows catalog storage and recovery
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mise exec -- cargo test --locked --release --target "$TARGET" -p retroflux-library --lib edits::platform::tests
+          mise exec -- cargo test --locked --release --target "$TARGET" -p retroflux-library --lib edits::working::
+          mise exec -- cargo test --locked --release --target "$TARGET" -p retroflux-browser --lib -- session::tests history::managed_storage_rejects_junctions
+
       - name: Check launcher help, Pulse conformance and headless playback
         shell: bash
         env:

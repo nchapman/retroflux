@@ -2,26 +2,32 @@
 //! data roots. Content beneath them is data, never launch configuration.
 //! Catalog operations do blocking I/O; run them on a worker, not in a view.
 
+#[cfg(feature = "metadata-bench")]
+#[doc(hidden)]
+pub mod acquisition_stats;
 pub mod collections;
 mod compression;
 mod discovery;
 mod edits;
 mod media;
 mod metadata;
+mod ownership;
 mod playlists;
 pub mod systems;
 
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::{fs, time::SystemTime};
 
 pub use compression::{content_extension, content_stem, is_compressed};
-pub use edits::{Change, Committed};
-pub use media::Media;
+pub use edits::working::browse::{AllGamesView, GameCard, GameOrder, GameScope};
+pub use edits::{Change, Committed, Enrichment, MetadataNeed};
+pub use media::{Media, MediaKey};
 use metadata::Gamelist;
 pub use metadata::Metadata;
+pub use ownership::MetadataLease;
 
 /// A physical system directory. Its ID, display name and theme key need
 /// not be the same. Nonstandard systems retain their literal folder name.
@@ -166,28 +172,27 @@ pub struct ListingOptions {
     pub data_dir: Option<PathBuf>,
 }
 
-/// Clones share the last opened system's parsed metadata. Listings retain
-/// just their own entries, not all previously visited systems.
+/// A SQLite catalog. Clones share the connection and the latest system listing.
 #[derive(Clone)]
 pub struct Catalog {
     root: PathBuf,
     data: PathBuf,
-    cache: Arc<Mutex<Option<Cached>>>,
-    generation: Arc<AtomicUsize>,
-    writer: Arc<Mutex<()>>,
+    storage: Storage,
+    eligibility: Arc<Mutex<Option<metadata::Eligibility>>>,
+    owner: Arc<OnceLock<Arc<ownership::Ownership>>>,
     #[cfg(test)]
     on_save: fn(edits::SavePoint<'_>),
 }
 
-struct Cached {
-    generation: usize,
-    root: PathBuf,
-    modified: SystemTime,
-    len: u64,
-    list: Arc<Gamelist>,
+#[derive(Clone)]
+enum Storage {
+    Persistent(Arc<edits::working::Store>),
+    Memory(Arc<Mutex<Option<edits::working::Store>>>),
 }
 
 impl Catalog {
+    /// A lazy in-memory SQLite catalog for ad-hoc readers and tools.
+    /// Edits export synchronously. Use `open_working` for durable sessions.
     pub fn new(root: PathBuf, options: ListingOptions) -> Self {
         let data = options
             .data_dir
@@ -195,12 +200,35 @@ impl Catalog {
         Self {
             root,
             data,
-            cache: Arc::default(),
-            generation: Arc::default(),
-            writer: Arc::default(),
+            storage: Storage::Memory(Arc::default()),
+            eligibility: Arc::default(),
+            owner: Arc::default(),
             #[cfg(test)]
             on_save: |_| {},
         }
+    }
+
+    fn persistent(&self) -> Option<&Arc<edits::working::Store>> {
+        match &self.storage {
+            Storage::Persistent(store) => Some(store),
+            Storage::Memory(_) => None,
+        }
+    }
+
+    /// Should the scheduler batch local commits before installing images?
+    pub fn defers_publication(&self) -> bool {
+        self.persistent().is_some()
+    }
+
+    /// Publish the currently pending prefix, then persist deferred browse data.
+    pub fn checkpoint(&self) -> io::Result<()> {
+        self.persistent()
+            .map_or(Ok(()), |store| store.checkpoint(self))
+    }
+
+    /// ROM root, using the original spelling supplied by the caller.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -209,6 +237,11 @@ impl Catalog {
 
     /// Cheap shortcut availability check; never parse all systems to build the root page.
     pub fn has_activity(&self) -> bool {
+        if let Some(store) = self.persistent()
+            && store.pending().unwrap_or(true)
+        {
+            return true;
+        }
         directory(&self.data.join("gamelists")).unwrap_or(false)
     }
 
@@ -216,40 +249,23 @@ impl Catalog {
     /// when the gamelist size and modification time haven't changed. Existing
     /// snapshots stay valid. Do not wait for a worker parsing XML on reload.
     pub fn invalidate(&self) {
-        self.generation.fetch_add(1, Ordering::Release);
+        // No read can start parsing until it has initialized ownership.
+        if let Some(owner) = self.owner.get() {
+            owner.generation.fetch_add(1, Ordering::Release);
+        }
     }
 
     fn gamelist(&self, system: &System) -> io::Result<Arc<Gamelist>> {
-        // Tag the entire read, so a parse crossing invalidate() cannot populate
-        // the new generation with an old snapshot.
-        let generation = self.generation.load(Ordering::Acquire);
-        let relative = Path::new("gamelists").join(&system.id).join("gamelist.xml");
-        let Some(meta) = regular(&self.data, &relative)? else {
-            return Ok(Arc::default());
-        };
-        let modified = meta.modified().ok();
-        let mut cache = self.cache.lock().unwrap();
-        if let Some(entry) = cache.as_ref()
-            && entry.generation == generation
-            && entry.root == system.root
-            && Some(entry.modified) == modified
-            && entry.len == meta.len()
-        {
-            return Ok(entry.list.clone());
-        }
-        // Release the previous XML index before building another on small devices.
-        *cache = None;
-        let list = Arc::new(Gamelist::load(&self.data.join(relative), &system.root)?);
-        if let Some(modified) = modified {
-            *cache = Some(Cached {
-                generation,
-                root: system.root.clone(),
-                modified,
-                len: meta.len(),
-                list: list.clone(),
-            });
-        }
-        Ok(list)
+        self.with_store(|store| {
+            if !self.defers_publication() {
+                // Untrusted links cannot supply metadata or hide physical ROMs.
+                let path = Path::new("gamelists").join(&system.id).join("gamelist.xml");
+                if regular(&self.data, &path)?.is_none() {
+                    return Ok(Arc::default());
+                }
+            }
+            store.list(self, system)
+        })
     }
 }
 

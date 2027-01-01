@@ -18,7 +18,7 @@ pub(super) fn invalid(message: impl std::fmt::Display) -> io::Error {
 // First direct child wins even if empty. Stage only non-default field text,
 // then pack in declaration order regardless of the input order.
 #[derive(Default)]
-struct Record {
+pub(super) struct Record {
     path: Option<PathBuf>,
     saw_path: bool,
     text: String,
@@ -30,38 +30,61 @@ impl Record {
         if key == "path" && !self.saw_path {
             self.saw_path = true;
             self.path = relative_key(value, root);
-        } else if let Some(i) = field_index(key, folder)
-            && self.fields[i].is_none()
-        {
-            let start = self.text.len();
-            if value != FIELDS[i].1 {
-                self.text.push_str(value);
-            }
-            self.fields[i] = Some(start..self.text.len());
+        } else if let Some(i) = field_index(key, folder) {
+            self.insert(i, value);
         }
     }
 
-    fn finish(&mut self, folder: bool) -> Option<(PathBuf, Metadata)> {
-        let item = self.path.take().map(|path| {
-            let values = (!self.text.is_empty()).then(|| {
-                let mut text = String::with_capacity(self.text.len());
-                let ends = std::array::from_fn(|i| {
-                    if let Some(range) = &self.fields[i] {
-                        text.push_str(&self.text[range.clone()]);
-                    }
-                    text.len() as u32
-                });
-                Arc::new(Values {
-                    text: text.into_boxed_str(),
-                    ends,
-                })
+    // The display index ignores duplicates; automatic editing must detect them.
+    pub(super) fn insert(&mut self, i: usize, value: &str) -> bool {
+        if self.fields[i].is_some() {
+            return false;
+        }
+        let start = self.text.len();
+        if value != FIELDS[i].1 {
+            self.text.push_str(value);
+        }
+        self.fields[i] = Some(start..self.text.len());
+        true
+    }
+
+    pub(super) fn metadata(&self, folder: bool) -> Metadata {
+        let values = (!self.text.is_empty()).then(|| {
+            let mut text = String::with_capacity(self.text.len());
+            let ends = std::array::from_fn(|i| {
+                if let Some(range) = &self.fields[i] {
+                    text.push_str(&self.text[range.clone()]);
+                }
+                text.len() as u32
             });
-            (path, Metadata { folder, values })
+            Arc::new(Values {
+                text: text.into_boxed_str(),
+                ends,
+            })
         });
+        Metadata { folder, values }
+    }
+
+    fn finish(
+        &mut self,
+        folder: bool,
+        include: &impl Fn(&Path, bool) -> bool,
+    ) -> Option<(PathBuf, Metadata)> {
+        // Verification still validates every event, but shouldn't allocate
+        // another packed description for each unrelated game on the card.
+        let item = self
+            .path
+            .take()
+            .filter(|path| include(path, folder))
+            .map(|path| (path, self.metadata(folder)));
+        self.saw_path = false;
+        self.clear_fields();
+        item
+    }
+
+    pub(super) fn clear_fields(&mut self) {
         self.text.clear();
         self.fields.fill(None);
-        self.saw_path = false;
-        item
     }
 }
 
@@ -72,9 +95,18 @@ struct Text {
     value: String,
     complete: bool,
     explicit: bool,
+    shallow: bool,
 }
 
 impl Text {
+    fn depth(&self) -> usize {
+        // System settings can be one level above ordinary metadata fields.
+        if self.shallow {
+            return 2;
+        }
+        3
+    }
+
     fn boundary(&mut self) {
         if self.complete {
             return;
@@ -90,7 +122,7 @@ impl Text {
         if depth == 0 && !value.trim().is_empty() {
             return Err(invalid("unexpected gamelist text"));
         }
-        if depth == 3 && !self.complete {
+        if depth == self.depth() && !self.complete {
             if self.value.len() + value.len() > MAX_TOKEN as usize {
                 return Err(invalid("gamelist field exceeds 1 MiB"));
             }
@@ -144,6 +176,12 @@ impl Parser {
         if self.depth > MAX_DEPTH {
             return Err(invalid("gamelist nested too deeply"));
         }
+        if self.depth == 2 {
+            self.text.shallow = matches!(
+                (self.in_list, name),
+                (false, b"label") | (true, b"launchOnOtherScreen")
+            );
+        }
         match self.depth {
             1 if name == b"gameList" && !self.seen_list => {
                 self.seen_list = true;
@@ -160,12 +198,12 @@ impl Parser {
                 }
                 self.folder = Some(name == b"folder");
             }
-            3 => {
+            depth if depth == self.text.depth() => {
                 self.text.value.clear();
                 self.text.complete = false;
                 self.text.explicit = false;
             }
-            4 => self.text.boundary(),
+            depth if depth == self.text.depth() + 1 => self.text.boundary(),
             _ => (),
         }
         Ok(())
@@ -182,9 +220,16 @@ impl Parser {
 }
 
 impl Gamelist {
+    #[cfg(test)]
     pub(super) fn parse(input: impl BufRead, system_root: &Path) -> io::Result<Self> {
+        Self::from_records(records(input, system_root, |_, _| true))
+    }
+
+    pub(super) fn from_records(
+        records: impl Iterator<Item = io::Result<(PathBuf, Metadata)>>,
+    ) -> io::Result<Self> {
         let mut list = Self::default();
-        for item in records(input, system_root) {
+        for item in records {
             let (path, metadata) = item?;
             let entries = if metadata.folder {
                 &mut list.folders
@@ -202,9 +247,22 @@ impl Gamelist {
 pub(super) fn records(
     input: impl BufRead,
     system_root: &Path,
+    include: impl Fn(&Path, bool) -> bool,
+) -> impl Iterator<Item = io::Result<(PathBuf, Metadata)>> {
+    records_with(input, system_root, include, |_, _, _| {})
+}
+
+pub(super) fn records_with(
+    input: impl BufRead,
+    system_root: &Path,
+    include: impl Fn(&Path, bool) -> bool,
+    mut envelope: impl FnMut(usize, &Event<'_>, &str),
 ) -> impl Iterator<Item = io::Result<(PathBuf, Metadata)>> {
     let mut record = Record::default();
     stream(input, move |folder, depth, event, _, value| {
+        if folder.is_none() {
+            envelope(depth, event, value);
+        }
         if let (Some(folder), Event::End(end)) = (folder, event) {
             match depth {
                 3 => record.field(
@@ -213,7 +271,7 @@ pub(super) fn records(
                     folder,
                     system_root,
                 ),
-                2 => return Ok(record.finish(folder)),
+                2 => return Ok(record.finish(folder, &include)),
                 _ => (),
             }
         }
@@ -263,7 +321,7 @@ fn stream<T>(
                 validate_start(start)?;
                 state.start(start.name().as_ref())?;
             }
-            Event::End(_) if depth == 3 => state.text.boundary(),
+            Event::End(_) if depth == state.text.depth() => state.text.boundary(),
             Event::End(_) => (),
             Event::Text(_) if raw.contains("]]>") => return Err(invalid("invalid XML text")),
             Event::Text(ref text) => state
@@ -277,7 +335,7 @@ fn stream<T>(
                     None => resolve_xml_entity(raw).ok_or_else(|| invalid("unknown XML entity"))?,
                 };
                 state.text.append(depth, value)?;
-                if depth == 3 {
+                if depth == state.text.depth() {
                     state.text.explicit = true;
                 }
             }
@@ -286,7 +344,7 @@ fn stream<T>(
                 state
                     .text
                     .append(depth, &text.xml10_content().map_err(invalid)?)?;
-                if depth == 3 {
+                if depth == state.text.depth() {
                     state.text.complete = true;
                 }
             }
@@ -294,7 +352,11 @@ fn stream<T>(
                 decl.xml_version().map_err(invalid)?;
             }
             Event::Comment(_) | Event::PI(_) => state.text.boundary(),
-            Event::Eof if depth == 0 && state.seen_list => return Ok(None),
+            Event::Eof if depth == 0 && state.seen_list => {
+                #[cfg(feature = "metadata-bench")]
+                crate::acquisition_stats::scan(reader.buffer_position());
+                return Ok(None);
+            }
             Event::Eof => return Err(invalid("incomplete gamelist")),
             Event::DocType(_) | Event::Decl(_) => {
                 return Err(invalid("unexpected XML declaration or DTD"));

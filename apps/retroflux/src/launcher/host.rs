@@ -32,6 +32,12 @@ use std::sync::mpsc;
 
 const TITLE: &str = "Retroflux · Library";
 
+enum Notice {
+    #[cfg(unix)]
+    Host,
+    Update,
+}
+
 /// Requests from outside the window to exit.
 pub struct Quit {
     requested: Arc<AtomicBool>,
@@ -49,13 +55,13 @@ impl Quit {
         })
     }
 
-    fn connect(self, proxy: EventLoopProxy<()>) -> std::io::Result<Arc<AtomicBool>> {
+    fn connect(self, proxy: EventLoopProxy<Notice>) -> std::io::Result<Arc<AtomicBool>> {
         #[cfg(unix)]
         let requested = self.requested.clone();
         #[cfg(unix)]
         self.signals.on_quit(move || {
             requested.store(true, Ordering::Release);
-            let _ = proxy.send_event(());
+            let _ = proxy.send_event(Notice::Host);
         })?;
         #[cfg(not(unix))]
         drop(proxy);
@@ -69,13 +75,24 @@ pub fn run(
     fullscreen: bool,
     shader: Option<PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
+    let events = EventLoop::<Notice>::with_user_event().build()?;
+    let proxy = events.create_proxy();
+    let updates = Arc::new(PendingFrame::default());
+    let pending = updates.clone();
+    frontend.set_waker(move || {
+        if pending.try_queue_notice() {
+            let _ = proxy.send_event(Notice::Update);
+        }
+    });
     frontend.configure_ui_base(None);
-    let events = EventLoop::<()>::with_user_event().build()?;
+    frontend.enable_library_metadata();
     let mut app = App {
         frontend: Some(frontend),
         fullscreen,
         shader,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         proxy: events.create_proxy(),
+        updates,
         quit: quit.connect(events.create_proxy())?,
         launcher: None,
         error: None,
@@ -104,7 +121,9 @@ fn input_active(focused: bool, occluded: bool) -> bool {
 }
 
 struct App {
-    proxy: EventLoopProxy<()>,
+    updates: Arc<PendingFrame>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    proxy: EventLoopProxy<Notice>,
     quit: Arc<AtomicBool>,
     frontend: Option<Application<Game>>,
     fullscreen: bool,
@@ -142,7 +161,8 @@ struct NativeLaunch {
 }
 
 struct Launcher {
-    proxy: EventLoopProxy<()>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    proxy: EventLoopProxy<Notice>,
     // Drop pending window requests before the worker, including on unwind.
     #[cfg(target_os = "linux")]
     native: Option<NativeLaunch>,
@@ -150,7 +170,6 @@ struct Launcher {
     /// The open folder panel's answer. A new request replaces an older one.
     #[cfg(target_os = "macos")]
     folder: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
-    pending: Arc<PendingFrame>,
     presenter: Option<WgpuDisplay>,
     #[cfg(target_os = "linux")]
     external_shader: bool,
@@ -236,7 +255,7 @@ fn opening_size(screen: Option<LogicalSize<f64>>) -> LogicalSize<f64> {
 impl Launcher {
     fn new(
         events: &ActiveEventLoop,
-        proxy: EventLoopProxy<()>,
+        #[cfg(any(target_os = "linux", target_os = "macos"))] proxy: EventLoopProxy<Notice>,
         mut frontend: Application<Game>,
         fullscreen: bool,
         shader: Option<PathBuf>,
@@ -285,7 +304,7 @@ impl Launcher {
             frontend,
             #[cfg(target_os = "macos")]
             folder: None,
-            pending: Arc::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             proxy,
             cursor: None,
             occluded: false,
@@ -351,7 +370,7 @@ impl Launcher {
         std::thread::spawn(move || {
             let folder = pollster::block_on(panel).map(|folder| folder.path().to_owned());
             if send.send(folder).is_ok() {
-                let _ = proxy.send_event(());
+                let _ = proxy.send_event(Notice::Host);
             }
         });
     }
@@ -384,7 +403,7 @@ impl Launcher {
                         fallback
                             .send(NativeRequest::Gpu(reply))
                             .map_err(|e| e.to_string())?;
-                        proxy.send_event(()).map_err(|e| e.to_string())?;
+                        proxy.send_event(Notice::Host).map_err(|e| e.to_string())?;
                         // A dedicated wake (not a coalesced frame notice) serves
                         // each synchronous request. Closing the host drops the
                         // receiver before join; also bound a stalled handoff.
@@ -398,8 +417,6 @@ impl Launcher {
                 };
                 #[cfg(target_os = "macos")]
                 let plan = self.with_display_gpu(plan);
-                let proxy = self.proxy.clone();
-                let pending = self.pending.clone();
                 plan.start(
                     move |core| {
                         #[allow(unsafe_code)]
@@ -417,18 +434,14 @@ impl Launcher {
                                 core.request_native_window(move || {
                                     let (reply, window) = mpsc::channel();
                                     request.send(NativeRequest::Window(reply)).ok()?;
-                                    proxy.send_event(()).ok()?;
+                                    proxy.send_event(Notice::Host).ok()?;
                                     super::wayland::native_window(window.recv().ok()?).ok()
                                 });
                             }
                         }
                         Ok(core)
                     },
-                    move || {
-                        if pending.try_queue_notice() {
-                            let _ = proxy.send_event(());
-                        }
-                    },
+                    self.frontend.playback_waker(),
                 )
             });
             #[cfg(target_os = "linux")]
@@ -444,8 +457,8 @@ impl Launcher {
         }
     }
 
+    #[cfg(unix)]
     fn notice(&mut self) {
-        self.pending.notice_received();
         #[cfg(target_os = "macos")]
         if let Some(Ok(folder)) = self.folder.as_ref().map(|answer| answer.try_recv()) {
             self.folder = None;
@@ -473,16 +486,21 @@ impl Launcher {
                 }
             }
         }
-        if let Some(game) = self.frontend.game() {
-            if game.finished() {
-                self.frontend.finished(self.presenter.as_mut());
-                #[cfg(target_os = "linux")]
-                {
-                    self.native = None;
-                }
-                self.window.set_title(TITLE);
-            }
+        if self.frontend.playing() {
             self.refresh();
+        }
+    }
+
+    fn finish_if_ready(&mut self) {
+        if self
+            .frontend
+            .finish_if_ready(self.presenter.as_mut(), Game::finished)
+        {
+            #[cfg(target_os = "linux")]
+            {
+                self.native = None;
+            }
+            self.window.set_title(TITLE);
         }
     }
 
@@ -501,6 +519,10 @@ impl Launcher {
     }
 
     fn draw(&mut self) -> crate::AppResult<()> {
+        // A queued OS redraw may overtake the worker's update event.
+        if self.frontend.take_playback_notice() {
+            self.finish_if_ready();
+        }
         let size = self.window.inner_size().into();
         #[cfg(target_os = "linux")]
         if let Some(launch) = &mut self.native {
@@ -549,7 +571,7 @@ impl Launcher {
     }
 }
 
-impl ApplicationHandler<()> for App {
+impl ApplicationHandler<Notice> for App {
     /// The last chance to save on macOS: Command-Q, the Dock and logging out
     /// end the process without returning from the event loop.
     fn exiting(&mut self, events: &ActiveEventLoop) {
@@ -563,13 +585,28 @@ impl ApplicationHandler<()> for App {
         }
     }
 
-    fn user_event(&mut self, events: &ActiveEventLoop, (): ()) {
+    fn user_event(&mut self, events: &ActiveEventLoop, notice: Notice) {
         if self.quit.load(Ordering::Acquire) {
             events.exit();
             return;
         }
-        if let Some(app) = &mut self.launcher {
-            app.notice();
+        // Rearm before inspecting playback or draining library completions.
+        match notice {
+            Notice::Update => {
+                self.updates.notice_received();
+                if let Some(app) = &mut self.launcher
+                    && app.frontend.take_playback_notice()
+                {
+                    app.finish_if_ready();
+                    app.refresh();
+                }
+            }
+            #[cfg(unix)]
+            Notice::Host => {
+                if let Some(app) = &mut self.launcher {
+                    app.notice();
+                }
+            }
         }
     }
 
@@ -579,6 +616,7 @@ impl ApplicationHandler<()> for App {
         } else {
             match Launcher::new(
                 events,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 self.proxy.clone(),
                 self.frontend.take().expect("first resume"),
                 self.fullscreen,
@@ -610,7 +648,7 @@ impl ApplicationHandler<()> for App {
                     events.exit();
                 }
             }
-            WindowEvent::Focused(focused) if app.frontend.playing() => {
+            WindowEvent::Focused(focused) => {
                 app.active(focused);
             }
             WindowEvent::KeyboardInput {
@@ -633,10 +671,6 @@ impl ApplicationHandler<()> for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => app.cursor = Some(position.into()),
-            WindowEvent::Focused(false) => {
-                app.cursor = None;
-                app.frontend.reset_input();
-            }
             WindowEvent::CursorLeft { .. } => {
                 app.cursor = None;
                 app.frontend.cancel_pointer();
@@ -645,7 +679,7 @@ impl ApplicationHandler<()> for App {
                 button: MouseButton::Left,
                 state,
                 ..
-            } => {
+            } if input_active(app.window.has_focus(), app.occluded) => {
                 if let Some((x, y)) = app.cursor {
                     app.input(Event::Pointer {
                         down: state == ElementState::Pressed,
@@ -654,15 +688,17 @@ impl ApplicationHandler<()> for App {
                     });
                 }
             }
-            WindowEvent::Touch(touch) => match touch.phase {
-                TouchPhase::Started | TouchPhase::Ended => app.input(Event::Pointer {
-                    down: touch.phase == TouchPhase::Started,
-                    x: touch.location.x as f32,
-                    y: touch.location.y as f32,
-                }),
-                TouchPhase::Cancelled => app.frontend.cancel_pointer(),
-                _ => (),
-            },
+            WindowEvent::Touch(touch) if input_active(app.window.has_focus(), app.occluded) => {
+                match touch.phase {
+                    TouchPhase::Started | TouchPhase::Ended => app.input(Event::Pointer {
+                        down: touch.phase == TouchPhase::Started,
+                        x: touch.location.x as f32,
+                        y: touch.location.y as f32,
+                    }),
+                    TouchPhase::Cancelled => app.frontend.cancel_pointer(),
+                    _ => (),
+                }
+            }
             _ => (),
         }
     }
@@ -681,43 +717,36 @@ impl ApplicationHandler<()> for App {
             }
         }
         let activity = Activity::window(app.window.has_focus(), !app.occluded);
-        let active = activity.interactive();
-        let sources = WakeSources {
-            poll_pad: app.pads.is_some(),
-            retry_draw: false,
-        };
-        if let Some(game) = app.frontend.game() {
-            let now = Instant::now();
-            if active {
-                let pads = app
-                    .pads
-                    .as_mut()
-                    .map(|pads| pads.sample())
-                    .unwrap_or_default();
-                if game.pads(pads) {
-                    app.window.request_redraw();
-                }
-            }
-            let deadline = app.frontend.next_wake(now, activity, sources);
-            let (flow, redraw) = retroflux_window::redraw_policy(deadline, now);
-            if redraw {
-                app.window.request_redraw();
-            }
-            events.set_control_flow(flow);
-            return;
-        }
-        let resumed = app.frontend.set_activity(activity);
-        if app.frontend.update() || resumed {
+        let resumed = !app.frontend.playing() && app.frontend.set_activity(activity);
+        let draw_queued = app.frontend.update() || resumed;
+        if draw_queued {
             app.refresh();
         }
-        if active && let Some(pads) = &mut app.pads {
-            let now = Instant::now();
-            let pad = pads.sample()[0];
-            if let Some(event) = app.frontend.poll(now, pad) {
+        let now = Instant::now();
+        // Keyboard state is also sampled each turn, even without a gamepad.
+        if app.frontend.sample_pad(now, activity, true) {
+            let pads = app
+                .pads
+                .as_mut()
+                .map(|pads| pads.sample())
+                .unwrap_or_default();
+            if let Some(game) = app.frontend.game() {
+                if game.pads(pads) {
+                    app.refresh();
+                }
+            } else if let Some(event) = app.frontend.poll(now, pads[0]) {
                 app.input(event);
             }
         }
-        let wake = app.frontend.next_wake(Instant::now(), activity, sources);
+        let wake = app.frontend.next_wake(
+            Instant::now(),
+            activity,
+            WakeSources {
+                poll_pad: app.pads.is_some(),
+                draw_queued,
+                ..Default::default()
+            },
+        );
         events.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }

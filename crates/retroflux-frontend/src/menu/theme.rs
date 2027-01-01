@@ -13,12 +13,13 @@ mod scroll;
 mod sounds;
 
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use retroflux_theme::{Element, Settings, Theme};
 use retroflux_ui::{Canvas, Color, Frame, ListState, Navigation, Rect, Ui, Viewport};
 
-use super::{Menu, Message, Movement, appearance};
+use super::{Menu, Message, Movement, Overlay, appearance};
 use assets::Assets;
 use data::Page;
 use scenes::Scenes;
@@ -27,6 +28,7 @@ pub(super) struct Runtime {
     pub options: appearance::Options,
     pub suspended: bool,
     scenes: Scenes,
+    host: Host,
     worker_poll: WorkerPoll,
     assets: Assets,
     navigation: NavigationMode,
@@ -39,6 +41,8 @@ pub(super) struct Runtime {
     scroll: Option<scroll::Scroll>,
     pub deadline: Option<Instant>,
 }
+
+use retroflux_browser::TaskWake as Wake;
 
 // Give quick reads a short first wake, then back off while a survey or
 // decode is stalled. Playback, input and motion keep their own deadlines.
@@ -82,6 +86,25 @@ impl NavigationList {
     }
 }
 
+// A display list alone is not proof of demand. A stock placeholder can
+// need a scene, and retained or borrowed pixels can need no work at all.
+enum Demand {
+    Hidden,
+    SceneOnly,
+    Visible,
+}
+
+struct Host {
+    wake: Wake,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        // Detached workers may outlive the window while a read finishes.
+        self.wake.disconnect();
+    }
+}
+
 impl Runtime {
     pub fn new(
         path: &Path,
@@ -90,22 +113,29 @@ impl Runtime {
     ) -> crate::AppResult<Self> {
         let theme = Theme::open(path)?;
         let options = appearance::Options::new(path, theme.capabilities(), &mut settings, storage);
+        let wake = Wake::default();
         Ok(Self {
             options,
             suspended: false,
-            scenes: Scenes::new(theme, settings)?,
-            assets: Assets::default(),
+            scenes: Scenes::new(theme, settings, wake.clone())?,
+            assets: Assets::new(wake.clone()),
             worker_poll: WorkerPoll::default(),
             navigation: NavigationMode::List,
             navigation_list: None,
             motion: motion::Motion::default(),
             presentation_origin: None,
-            playback: Default::default(),
+            playback: media::Playback::new(wake.clone()),
+            host: Host { wake },
             sounds: Default::default(),
             camera: Default::default(),
             scroll: None,
             deadline: None,
         })
+    }
+
+    /// Post a nonblocking notification to the host, never run layout here.
+    pub fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.host.wake.connect(wake);
     }
 
     pub fn choose(&mut self, option: usize, value: usize) -> crate::AppResult<()> {
@@ -117,12 +147,21 @@ impl Runtime {
             return Ok(());
         };
         // Keep the current scenes and preferences if reopening the theme fails.
-        self.scenes = Scenes::new(Theme::open(&self.options.path)?, settings.clone())?;
+        self.scenes = Scenes::new(
+            Theme::open(&self.options.path)?,
+            settings.clone(),
+            self.host.wake.clone(),
+        )?;
         self.stop();
         self.scroll = None;
         self.navigation = NavigationMode::List;
         self.options.commit(option, value, settings);
         Ok(())
+    }
+
+    pub fn metadata_changed(&mut self, paths: &[std::path::PathBuf]) {
+        self.assets.retry_media(paths);
+        self.scenes.retry_media();
     }
 
     pub fn stop(&mut self) {
@@ -132,9 +171,26 @@ impl Runtime {
     }
 
     pub fn hide(&mut self) {
+        self.commit(Demand::Hidden);
+    }
+
+    fn commit(&mut self, demand: Demand) {
+        match demand {
+            Demand::Visible => {
+                self.assets.finish_frame();
+                self.playback.finish();
+                return;
+            }
+            // Keep the carousel position through compilation, not its timer.
+            Demand::SceneOnly => {}
+            Demand::Hidden => {
+                self.scenes.clear_viewport();
+                self.camera = Default::default();
+            }
+        }
+        self.assets.withdraw();
         self.playback.stop();
         self.presentation_origin = None;
-        self.camera = Default::default();
         self.deadline = None;
     }
 
@@ -149,14 +205,14 @@ impl Runtime {
             .into_iter()
             .chain(self.playback.deadline())
             .chain(
-                self.work_pending()
+                (self.work_pending() && !self.host.wake.connected())
                     .then(|| Instant::now() + self.worker_poll.delay()),
             )
             .min()
     }
 
     fn work_pending(&self) -> bool {
-        self.scenes.pending || self.assets.pending()
+        !self.suspended && (self.scenes.pending() || self.assets.pending())
     }
 
     pub fn pending(&self) -> bool {
@@ -164,6 +220,8 @@ impl Runtime {
     }
 
     pub fn update(&mut self) -> bool {
+        // Rearm before draining: concurrent replies can schedule another turn.
+        self.host.wake.rearm();
         let scenes = self.scenes.update();
         let assets = self.assets.update();
         self.worker_poll
@@ -174,7 +232,7 @@ impl Runtime {
         if tick {
             self.deadline = None;
         }
-        scenes || assets || media || tick
+        !self.suspended && (scenes || assets || media || tick)
     }
 
     pub fn navigate(
@@ -218,15 +276,7 @@ impl Runtime {
         ui: &mut Ui,
         viewport: Viewport,
     ) -> Option<Frame<Message>> {
-        self.playback.begin();
-        self.playback.videos = !self.suspended && self.options.enabled("Video Previews");
-        self.playback.animated = !self.suspended && self.options.enabled("Animations");
-        let frame = self.paint(menu, ui, viewport, Instant::now());
-        self.playback.finish();
-        if self.suspended || frame.is_none() {
-            self.hide();
-        }
-        frame
+        self.paint(menu, ui, viewport, Instant::now())
     }
 
     fn paint(
@@ -236,16 +286,36 @@ impl Runtime {
         viewport: Viewport,
         now: Instant,
     ) -> Option<Frame<Message>> {
+        // Menu signals can withdraw the viewport without another layout.
+        // Layout publishes once too, including every early return from draw.
+        let mut demand = Demand::Hidden;
+        let frame = self.draw(menu, ui, viewport, now, &mut demand);
+        self.commit(demand);
+        frame
+    }
+
+    fn draw(
+        &mut self,
+        menu: &mut Menu,
+        ui: &mut Ui,
+        viewport: Viewport,
+        now: Instant,
+        demand: &mut Demand,
+    ) -> Option<Frame<Message>> {
         let cadence = menu.cadence;
-        self.playback.cadence = cadence;
+        self.playback.begin(
+            cadence,
+            !self.suspended && self.options.enabled("Video Previews"),
+            !self.suspended && self.options.enabled("Animations"),
+        );
         let navigation = std::mem::take(&mut self.navigation);
         self.deadline = None;
         let previous = self.scroll.take();
-        self.assets.begin_frame();
-        if menu.error.is_some() || menu.actions.is_some() {
-            return None;
-        }
-        let overlay = menu.sizes.is_some();
+        let overlay = match menu.overlay() {
+            Overlay::None => false,
+            Overlay::Sizes => true,
+            _ => return None,
+        };
         let can_back = menu.can_go_back();
         let play = menu.playable();
         let actions = menu.game_selected();
@@ -273,24 +343,42 @@ impl Runtime {
             .navigation_list
             .as_ref()
             .is_some_and(|list| list.matches(&page));
-        let key = page.key(index);
+        // While the browser fills a missing system or its scene compiles,
+        // keep the visible primary's navigation but never its old targets.
+        let mut waiting = || {
+            if overlay {
+                return None;
+            }
+            let frame = self.motion.waiting(viewport)?;
+            if same_list {
+                self.navigation = navigation;
+            }
+            Some(frame)
+        };
+        let Some(key) = page.scene_key(index) else {
+            return waiting();
+        };
         let (width, height) = viewport.logical_size();
+        // The size picker borrows chrome, and a launch transition can borrow
+        // the entire frame. Neither can replace the live scene cache.
+        let borrowed = self.suspended || overlay;
+        if borrowed && !self.scenes.matches(width / height, page.revision()) {
+            return waiting();
+        }
         self.scenes.begin(width / height, page.revision());
         let scene = self.scenes.get(&key);
         let Some(scene) = scene else {
+            if borrowed {
+                return waiting();
+            }
             self.scenes.submit(&page, &key, None);
-            if self.scenes.pending && !overlay {
-                let frame = self.motion.waiting(viewport)?;
-                // The visible primary still defines direction keys while a new
-                // card compiles, but not after entering or leaving a list.
-                if same_list {
-                    self.navigation = navigation;
-                }
-                return Some(frame);
+            if self.scenes.pending() {
+                *demand = Demand::SceneOnly;
+                return waiting();
             }
             return None;
         };
-        self.sounds.bind(&scene.sounds);
+        self.assets.begin_frame();
         let status = chrome::Status {
             menu: overlay,
             system: key.systems,
@@ -299,8 +387,12 @@ impl Runtime {
             play,
             actions,
         };
+        if let Some((path, _, _)) = page.source(index) {
+            self.assets.focus(path);
+        }
         let mut p = Painter {
             canvas: ui.canvas(viewport),
+            visible_rows: &mut menu.visible_rows,
             assets: &mut self.assets,
             playback: &mut self.playback,
             now,
@@ -336,8 +428,17 @@ impl Runtime {
                 }
             }
         }
-        self.scenes.submit(&page, &key, Some(&scene));
         let content = p.canvas.finish();
+        // An off-screen or empty primary must not strand the user.
+        if !overlay && content.confirm().is_none() {
+            self.navigation = NavigationMode::List;
+            return None;
+        }
+        if !borrowed {
+            self.scenes.submit(&page, &key, Some(&scene));
+            self.sounds.bind(&scene.sounds);
+            *demand = Demand::Visible;
+        }
         let mut frame = if overlay {
             let help = scene
                 .layers
@@ -345,11 +446,6 @@ impl Runtime {
                 .any(|e| e.kind == "helpsystem" && e.string("scope") != Some("view"));
             menu.stock_layout(ui, viewport, !help, None)
         } else {
-            // An off-screen or empty primary must not strand the user.
-            if content.confirm().is_none() {
-                self.navigation = NavigationMode::List;
-                return None;
-            }
             if !same_list {
                 self.navigation_list = Some(match &page {
                     Page::Library(browser, _) => {
@@ -375,6 +471,7 @@ impl Runtime {
         };
         let mut p = Painter {
             canvas: ui.canvas(viewport),
+            visible_rows: &mut menu.visible_rows,
             assets: &mut self.assets,
             playback: &mut self.playback,
             now,
@@ -383,20 +480,10 @@ impl Runtime {
             scale: viewport.scale(),
         };
         for e in &scene.layers {
-            if e.kind == "clock" {
-                let seconds = e
-                    .string("format")
-                    .is_some_and(|s| s.contains("%S") || s.contains("%T") || s.contains("%r"));
-                let period = if seconds { 1000 } else { 60_000 };
-                let now = SystemTime::now()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                let tick = Instant::now() + Duration::from_millis(period - now % period);
+            if matches!(e.kind.as_str(), "clock" | "helpsystem" | "systemstatus")
+                && let Some(tick) = chrome::draw(&mut p, e, status)
+            {
                 self.deadline = Some(self.deadline.map_or(tick, |other| tick.min(other)));
-            }
-            if matches!(e.kind.as_str(), "clock" | "helpsystem" | "systemstatus") {
-                chrome::draw(&mut p, e, status);
             }
         }
         frame.overlay(p.canvas.finish());
@@ -406,6 +493,7 @@ impl Runtime {
 
 struct Painter<'a> {
     canvas: Canvas<'a, Message>,
+    visible_rows: &'a mut Vec<usize>,
     assets: &'a mut Assets,
     playback: &'a mut media::Playback,
     now: Instant,

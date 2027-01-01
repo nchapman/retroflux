@@ -14,7 +14,9 @@ executable, in that order. The launcher finds firmware in
 library metadata and media in `ES-DE/`.
 **Use a trusted root:** `Cores/` can contain executable libraries and
 `retroflux.toml` can [override emulator choices](library.md#launch-games).
-Use `--browse-only` to ignore both and disable playback. Games run in the
+Use `--browse-only` to ignore both and disable playback. It doesn't disable
+[automatic game information](library.md#automatic-game-information).
+Games run in the
 same process and window. **Esc** ends the game and returns to the library.
 The launcher also [resumes games](library.md#launch-games) automatically.
 Use **X** instead of Play to start from power-on with battery saves.

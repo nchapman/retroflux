@@ -3,10 +3,36 @@
 use super::*;
 use retroflux_library::Entry as Physical;
 
-pub struct Survey {
+// A queued survey owns no lease. Revoke queued requests without holding a
+// lock across a walk; the last active request signals release by disconnect.
+#[derive(Clone)]
+pub(super) struct SurveySource(Arc<std::sync::Mutex<Option<Arc<Lease>>>>);
+
+struct Lease {
     catalog: Catalog,
+    _alive: mpsc::Sender<()>,
+}
+
+impl SurveySource {
+    pub(super) fn new(catalog: Catalog) -> (Self, Receiver<()>) {
+        let (alive, drained) = mpsc::channel();
+        let lease = Arc::new(Lease {
+            catalog,
+            _alive: alive,
+        });
+        (Self(Arc::new(std::sync::Mutex::new(Some(lease)))), drained)
+    }
+
+    pub(super) fn revoke(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+pub struct Survey {
+    source: SurveySource,
     extensions: Arc<[String]>,
     location: Location,
+    managed: Option<indexed::ManagedIndex>,
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +49,13 @@ pub struct Summary {
 }
 
 impl Browser {
+    fn survey_source(&self) -> SurveySource {
+        if let Some(session::Managed::Ready(source, _)) = &self.managed {
+            return source.clone();
+        }
+        SurveySource::new(self.catalog.clone()).0
+    }
+
     /// Cheap to construct. Run the survey on a worker only if the selected
     /// view actually binds game counts or requests a media override.
     pub fn survey(&self) -> Option<Survey> {
@@ -35,9 +68,13 @@ impl Browser {
             location => location,
         };
         Some(Survey {
-            catalog: self.catalog.clone(),
+            source: self.survey_source(),
             extensions: self.extensions.clone(),
             location: location.clone(),
+            managed: self
+                .indexed
+                .as_ref()
+                .and_then(|index| index.managed.clone()),
         })
     }
 }
@@ -47,7 +84,29 @@ impl Survey {
     /// ViewController::getGamelistView (0b2897d), including folder artwork.
     /// Media-only walks can stop once all requested types have been found.
     pub fn run(self, kinds: &[String], counts: bool) -> io::Result<Summary> {
+        let lease = self
+            .source
+            .0
+            .lock()
+            .map_err(|_| io::ErrorKind::Other)?
+            .clone()
+            .ok_or(io::ErrorKind::NotConnected)?;
+        let catalog = &lease.catalog;
         let extensions: Vec<_> = self.extensions.iter().map(String::as_str).collect();
+        if self.location == Location::AllGames && catalog.defers_publication() {
+            let read = || self.indexed_summary(catalog, &extensions, kinds, counts);
+            let result = match read() {
+                Err(error)
+                    if self.managed.is_some() && error.kind() == io::ErrorKind::WouldBlock =>
+                {
+                    read()
+                }
+                result => result,
+            };
+            if let Some(summary) = result? {
+                return Ok(summary);
+            }
+        }
         let mut summary = Summary {
             counts: counts.then(Counts::default),
             media: Vec::new(),
@@ -90,7 +149,6 @@ impl Survey {
             });
             counts || !remaining.is_empty()
         };
-        let catalog = self.catalog;
         match self.location {
             Location::Folder(folder) => {
                 let mut local = local_kinds(&folder, &summary);
@@ -160,6 +218,53 @@ impl Survey {
         }
         Ok(summary)
     }
+
+    fn indexed_summary(
+        &self,
+        catalog: &Catalog,
+        extensions: &[&str],
+        kinds: &[String],
+        counts: bool,
+    ) -> io::Result<Option<Summary>> {
+        let mut view = if let Some(index) = &self.managed {
+            let Some(view) = index.open(catalog, extensions)? else {
+                return Ok(None);
+            };
+            view
+        } else {
+            catalog.all_games_view(extensions, 16)?
+        };
+        let mut summary = Summary::default();
+        if counts {
+            summary.counts = Some(Counts {
+                games: view.len(),
+                favorites: view.favorites()?,
+            });
+        }
+        // Only explicit media overrides need physical probes. Do not
+        // rediscover eligibility or import XML to answer a binding.
+        let mut remaining = kinds.iter().collect::<Vec<_>>();
+        let mut first = 0;
+        while !remaining.is_empty() && first < view.len() {
+            let cards = view.show(first)?.to_vec();
+            first += cards.len();
+            for card in cards {
+                let game = view.game(&card)?;
+                remaining.retain(|kind| {
+                    if game.media(kind).and_then(|media| media.resolve()).is_some() {
+                        summary.media.push((*kind).clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if remaining.is_empty() {
+                    break;
+                }
+            }
+        }
+        Ok(Some(summary))
+    }
 }
 
 #[test]
@@ -183,9 +288,10 @@ fn all_games_probes_only_local_kinds_without_losing_counts_or_later_systems() {
     let kinds = ["cover".to_owned(), "video".to_owned()];
     for counts in [false, true] {
         let survey = Survey {
-            catalog: catalog.clone(),
+            source: SurveySource::new(catalog.clone()).0,
             extensions: ["gb".to_owned(), "nes".to_owned(), "chd".to_owned()].into(),
             location: Location::AllGames,
+            managed: None,
         };
         let mut summary = survey.run(&kinds, counts).unwrap();
         summary.media.sort();

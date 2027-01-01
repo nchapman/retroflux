@@ -75,12 +75,15 @@ impl Host {
     }
 }
 
+fn selected(app: &mut App, size: (u32, u32)) -> Message {
+    app.draw(&mut Surface::default(), size, || {}).unwrap();
+    *app.frame.as_ref().unwrap().confirm().unwrap()
+}
+
 /// Press the row with this action, wherever it is in the list.
 fn choose(app: &mut App, action: crate::setup::Action) -> Option<Request> {
     for _ in 0..8 {
-        app.draw(&mut Surface::default(), (640, 480), || {})
-            .unwrap();
-        if app.frame.as_ref().unwrap().confirm() == Some(&Message::Setup(action)) {
+        if selected(app, (640, 480)) == Message::Setup(action) {
             return app.input(Event::Button(Button::A, false));
         }
         app.input(Event::Button(Button::Down, false));
@@ -141,6 +144,7 @@ fn every_host_reaches_the_same_library_and_remembers_it() {
         let saves = app.resolver().unwrap().resolve(&game).unwrap();
         assert_eq!(saves.saves(), folder.join("Saves"));
         // The next launch opens it directly, without another question.
+        app.shutdown(Ok(())).unwrap();
         host.access = true;
         let mut app = host.start();
         assert_eq!(first_game(&mut app).game.path, game.path);
@@ -406,6 +410,7 @@ fn settings_offer_the_folder_only_when_the_player_chose_it() {
     let host = Host::new(false);
     host.games("Mine/ROMs");
     let mut app = host.start();
+    app.enable_library_metadata();
     pick(&mut app, &host.path("Mine"));
     settle(&mut app);
     for _ in 0..2 {
@@ -421,9 +426,19 @@ fn settings_offer_the_folder_only_when_the_player_chose_it() {
         app.input(Event::Button(Button::Right, false));
         app.input(Event::Button(Button::A, false));
         assert!(app.setup_visible());
+        app.update();
+        assert_eq!(
+            app.menu.last_metadata,
+            Some((MetadataScope::Library, false, vec![]))
+        );
         app.input(Event::Back);
         assert!(!app.setup_visible() && app.can_go_back());
         app.input(Event::Back);
+        app.update();
+        assert_eq!(
+            app.menu.last_metadata,
+            Some((MetadataScope::Library, true, vec![]))
+        );
     }
     let temp = tempfile::tempdir().unwrap();
     let mut app = library_app(temp.path());
@@ -464,4 +479,134 @@ fn setup_pages_fit_supported_screens() {
         choose(&mut app, Action::Create);
         check(&mut app);
     }
+}
+
+#[test]
+fn cancelling_a_picker_resets_selection_but_unrelated_answers_do_not() {
+    let host = Host::new(true);
+    let mut app = host.start();
+    choose(&mut app, EXISTING);
+    choose(&mut app, Action::Allow);
+    app.input(Event::Back);
+    assert!(app.input(Event::StorageAccess(true)).is_none());
+    app.input(Event::Back);
+    // The late grant updates the host fact but cannot resume the old action.
+    assert!(matches!(
+        choose(&mut app, EXISTING),
+        Some(Request::ChooseFolder)
+    ));
+    app.input(Event::StorageAccess(true));
+    assert_eq!(selected(&mut app, (640, 480)), Message::Back);
+    app.input(Event::Folder(Ok(None)));
+    assert_eq!(selected(&mut app, (640, 480)), Message::Setup(Action::New));
+    app.input(Event::Button(Button::Down, false));
+    app.input(Event::Folder(Err("Late".into())));
+    assert_eq!(selected(&mut app, (640, 480)), Message::Setup(EXISTING));
+}
+
+#[test]
+fn storage_changes_refresh_welcome_rows_without_restarting_selection() {
+    let host = Host::new(false);
+    let mut app = host.start();
+    assert_eq!(selected(&mut app, (640, 480)), Message::Setup(Action::New));
+    app.input(Event::Button(Button::Down, false));
+    host.games("Retroflux/ROMs");
+    app.input(Event::StorageAccess(true));
+    assert_eq!(app.menu.damage(), Damage::Targets);
+    assert_eq!(selected(&mut app, (720, 720)), Message::Setup(EXISTING));
+    app.input(Event::Button(Button::Up, false));
+    assert_eq!(
+        selected(&mut app, (720, 720)),
+        Message::Setup(Action::Found)
+    );
+    fs::rename(host.path("Retroflux"), host.path("Away")).unwrap();
+    assert_eq!(
+        selected(&mut app, (640, 480)),
+        Message::Setup(Action::Found),
+        "layout reads the last observation"
+    );
+    app.set_menu_active(false);
+    assert!(app.set_menu_active(true));
+    assert_eq!(selected(&mut app, (640, 480)), Message::Setup(Action::New));
+    app.input(Event::Back);
+    assert_eq!(app.menu.damage(), Damage::None);
+}
+
+#[test]
+fn confirming_an_old_welcome_choice_does_not_recreate_a_missing_library() {
+    let host = Host::new(false);
+    host.games("Retroflux/ROMs");
+    let mut app = host.start();
+    assert_eq!(
+        selected(&mut app, (640, 480)),
+        Message::Setup(Action::Found)
+    );
+    fs::rename(host.path("Retroflux"), host.path("Away")).unwrap();
+    app.input(Event::Button(Button::A, false));
+    assert!(!host.path("Retroflux").exists());
+    assert_eq!(selected(&mut app, (640, 480)), Message::Setup(Action::New));
+}
+
+#[test]
+fn failed_home_probe_keeps_the_last_confirmed_welcome_choice() {
+    let host = Host::new(false);
+    host.games("Retroflux/ROMs");
+    let mut app = host.start();
+    let size = (640, 480);
+    assert_eq!(selected(&mut app, size), Message::Setup(Action::Found));
+
+    let home = host.path("Retroflux");
+    fs::rename(&home, host.path("Away")).unwrap();
+    fs::write(&home, []).unwrap();
+    assert!(crate::environment::location::has_roms(&home).is_err());
+    app.input(Event::StorageAccess(true));
+    assert_eq!(app.menu.damage(), Damage::None);
+    assert_eq!(selected(&mut app, size), Message::Setup(Action::Found));
+
+    fs::remove_file(&home).unwrap();
+    app.input(Event::StorageAccess(true));
+    assert_eq!(selected(&mut app, size), Message::Setup(Action::New));
+}
+
+#[test]
+fn ignored_host_answers_keep_the_library_press_and_viewport() {
+    for android in [false, true] {
+        let host = Host::new(android);
+        host.games("Mine/ROMs");
+        let mut app = host.start();
+        pick(&mut app, &host.path("Mine"));
+        settle(&mut app);
+        app.enable_library_metadata();
+        selected(&mut app, (640, 480));
+        if !app.playable() {
+            open_first_system(&mut app);
+        }
+        let target = selected(&mut app, (640, 480));
+        assert!(!app.menu.last_metadata.take().unwrap().2.is_empty());
+        let y = (0..480)
+            .find(|&y| app.frame.as_ref().unwrap().hit_test(320., y as f32) == Some(&target))
+            .unwrap() as f32;
+        let tap = |down| Event::Pointer { down, x: 320., y };
+        app.input(tap(true));
+        assert!(app.press.is_some());
+        for event in [Event::Folder(Ok(None)), Event::StorageAccess(true)] {
+            assert!(app.input(event).is_none());
+            assert_eq!(app.menu.last_metadata.take(), None);
+        }
+        assert!(matches!(app.input(tap(false)), Some(Request::Launch(_))));
+    }
+}
+
+#[test]
+fn only_a_matching_answer_invalidates_the_waiting_page() {
+    let host = Host::new(false);
+    let mut app = host.start();
+    choose(&mut app, EXISTING);
+    assert_eq!(selected(&mut app, (640, 480)), Message::Back);
+    app.input(Event::StorageAccess(true));
+    assert_eq!(app.menu.damage(), Damage::None);
+    app.input(Event::Folder(Ok(None)));
+    assert_eq!(app.menu.damage(), Damage::Targets);
+    app.input(Event::Button(Button::A, false));
+    assert_eq!(selected(&mut app, (640, 480)), Message::Setup(NEW));
 }

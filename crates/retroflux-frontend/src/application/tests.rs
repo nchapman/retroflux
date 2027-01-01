@@ -2,6 +2,7 @@ mod setup;
 use super::*;
 use crate::{Command, Library, Status, pad};
 use retroflux_video::{FramePublisher, Scale, frame_channel};
+use std::time::Duration;
 
 // Exercise the actual browser, layout, input routing and pause menu with
 // no window, sound device or emulator worker.
@@ -60,6 +61,7 @@ impl Presentation for Surface {
 
 #[derive(Default)]
 struct Recorder {
+    repeat: Option<Instant>,
     paused: Vec<bool>,
     labels: Vec<Option<String>>,
     actions: Vec<Command>,
@@ -89,6 +91,9 @@ impl Control for Recorder {
 
 impl Backend for GameScreen<Recorder> {
     type Control = Recorder;
+    fn repeat_deadline(&self) -> Option<Instant> {
+        self.control.repeat
+    }
     fn screen(&mut self) -> Option<&mut Self> {
         Some(self)
     }
@@ -278,8 +283,10 @@ fn a_player_can_decline_or_accept_another_games_saves() {
         root: dir.path().join("ROMs"),
         options: Default::default(),
     };
-    let mut app =
-        Application::<GameScreen<Recorder>>::new(Platform::Android, Menu::new(Some(library), true));
+    let mut app = Application::<GameScreen<Recorder>>::new(
+        Platform::Android,
+        Menu::with_storage(library, dir.path().into(), true, &["gb"]),
+    );
     let mut surface = Surface::default();
     app.draw(&mut surface, (640, 480), || {}).unwrap();
     settle(&mut app);
@@ -326,19 +333,19 @@ fn held_library_buttons_repeat_only_navigation_and_disarm_on_focus_loss() {
         app.poll(now, pad),
         Some(Event::Button(Button::A, false))
     ));
-    assert!(app.deadline().is_none());
+    assert!(app.deadline(Instant::now()).is_none());
     pad.buttons[Button::Down as usize] = true;
     assert!(matches!(
         app.poll(now, pad),
         Some(Event::Button(Button::Down, false))
     ));
-    let due = app.deadline().unwrap();
+    let due = app.deadline(Instant::now()).unwrap();
     assert!(matches!(
         app.poll(due, pad),
         Some(Event::Button(Button::Down, true))
     ));
     app.reset_input();
-    assert!(app.deadline().is_none());
+    assert!(app.deadline(Instant::now()).is_none());
 }
 
 fn start_game(app: &mut Application<GameScreen<Recorder>>) -> FramePublisher {
@@ -380,6 +387,93 @@ fn library_app(base: &std::path::Path) -> Application<GameScreen<Recorder>> {
         open_first_system(&mut app);
     }
     app
+}
+
+#[test]
+fn failed_launch_releases_the_library_without_waiting_for_a_host_poll() {
+    let home = tempfile::tempdir().unwrap();
+    let mut app = library_app(home.path());
+    app.enable_library_metadata();
+    app.update();
+    press_play(&mut app, Button::A);
+    assert_eq!(
+        app.menu.last_metadata.take(),
+        Some((MetadataScope::Library, false, vec![]))
+    );
+    app.start(Err("offline".into()));
+    assert_eq!(
+        app.menu.last_metadata.take(),
+        None,
+        "the error still covers the library"
+    );
+    app.input(Event::Back);
+    assert_eq!(
+        app.menu.last_metadata.take(),
+        Some((MetadataScope::Library, true, vec![]))
+    );
+}
+
+#[test]
+fn interactive_hosts_schedule_metadata_only_for_an_active_library() {
+    for platform in [
+        Platform::Desktop,
+        Platform::Android,
+        Platform::TrimuiBrick,
+        Platform::Rg40xxV,
+        Platform::MiyooMini,
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let mut app = library_app(home.path());
+        app.platform = platform;
+        app.draw(&mut Surface::default(), (640, 480), || {})
+            .unwrap();
+        settle(&mut app);
+        assert_eq!(app.menu.last_metadata, None);
+        app.enable_automatic_metadata();
+        app.update();
+        assert_eq!(
+            app.menu.last_metadata,
+            Some((MetadataScope::Nearby, true, vec![]))
+        );
+
+        app.enable_library_metadata();
+        let active = Some((MetadataScope::Library, true, vec![0]));
+        let paused = Some((MetadataScope::Library, false, vec![]));
+        app.update();
+        assert_eq!(app.menu.last_metadata, active);
+        app.set_activity(Activity::window(false, true));
+        assert_eq!(app.menu.last_metadata, paused);
+        app.update();
+        assert_eq!(app.menu.last_metadata, paused);
+        app.set_activity(Activity::window(true, true));
+        app.draw(&mut Surface::default(), (640, 480), || {})
+            .unwrap();
+        assert_eq!(app.menu.last_metadata, active);
+
+        press_play(&mut app, Button::A);
+        assert_eq!(app.menu.last_metadata, paused);
+        app.update();
+        assert_eq!(app.menu.last_metadata, paused);
+        let _video = start_game(&mut app);
+        app.update();
+        assert_eq!(app.menu.last_metadata, paused);
+        app.set_activity(Activity::window(false, true));
+        app.finished(Some(&mut Surface::default()));
+        app.update();
+        assert_eq!(app.menu.last_metadata, paused);
+        app.set_activity(Activity::window(true, true));
+        app.draw(&mut Surface::default(), (640, 480), || {})
+            .unwrap();
+        assert_eq!(app.menu.last_metadata, active);
+
+        app.input(Event::Back);
+        app.update();
+        assert_eq!(
+            app.menu.last_metadata,
+            Some((MetadataScope::Library, true, vec![])),
+            "never submit the previous page's indices before layout"
+        );
+    }
 }
 
 fn publish(video: &mut FramePublisher) -> Instant {
@@ -474,7 +568,7 @@ fn environment_base_composes_with_persisted_ui_size() {
     let mut app = library_app(temp.path());
     app.input(Event::Zoom(5));
     settle(&mut app);
-    drop(app);
+    app.shutdown(Ok(())).unwrap();
 
     let mut app = library_app(temp.path());
     app.configure_ui_base(None);
@@ -482,7 +576,7 @@ fn environment_base_composes_with_persisted_ui_size() {
     app.draw(&mut surface, (1024, 768), || {}).unwrap();
     assert_eq!(app.menu.percent(), 105);
     assert!((surface.viewport.unwrap().scale() - 1.6 * 1.155).abs() < 0.001);
-    drop(app);
+    app.shutdown(Ok(())).unwrap();
     assert_eq!(library_app(temp.path()).menu.percent(), 105);
 }
 
@@ -576,9 +670,12 @@ fn a_display_change_reaches_the_game_screen_and_paces_the_portal() {
             .portal
             .configure(retroflux_ui::clean::Transition::Reveal);
         screen.portal.tick(&mut screen.control, now, screen.cadence);
-        assert_eq!(app.deadline(), Some(now + Duration::from_nanos(ns)));
+        assert_eq!(
+            app.deadline(Instant::now()),
+            Some(now + Duration::from_nanos(ns))
+        );
         app.reset_graphics();
-        assert_eq!(app.deadline(), None);
+        assert_eq!(app.deadline(Instant::now()), None);
     }
 }
 
@@ -622,6 +719,32 @@ fn launch_composites_fresh_publications_and_quit_does_not_resume_or_flash_pause(
         !surface.last_menu_interactive,
         "showing the pause menu during teardown"
     );
+}
+
+#[test]
+fn repeated_graphics_interruptions_during_quit_stop_once_without_resuming() {
+    let (mut app, _video) = running_game();
+    let screen = app.game().unwrap();
+    screen.portal = Default::default();
+    screen
+        .portal
+        .configure(retroflux_ui::clean::Transition::Reveal);
+    screen.reset_graphics();
+    screen.key(Key::Toggle, false);
+    app.draw(&mut Surface::default(), (640, 480), || {})
+        .unwrap();
+    let screen = app.game().unwrap();
+    for key in [Key::Up, Key::Accept] {
+        screen.key(key, false);
+    }
+    assert!(screen.control.actions.is_empty());
+    assert!(screen.deadline().is_some());
+    app.reset_graphics();
+    app.reset_graphics();
+    let screen = app.game().unwrap();
+    assert_eq!(screen.control.actions, [Command::Quit]);
+    assert_eq!(screen.control.paused, [true]);
+    assert!(screen.deadline().is_none());
 }
 
 #[test]
@@ -884,12 +1007,96 @@ fn pause_shares_the_library_battery_and_wakes_for_power_reads_only_while_open() 
         6
     );
     let _video = start_game(&mut app);
-    assert!(app.deadline().is_none());
+    assert!(app.deadline(Instant::now()).is_none());
     app.input(Event::Back);
     assert_eq!(header(&mut app, &mut surface), expected);
-    assert!(app.deadline().is_some());
+    assert!(app.deadline(Instant::now()).is_some());
     app.input(Event::Back);
-    assert!(app.deadline().is_none());
+    assert!(app.deadline(Instant::now()).is_none());
+}
+
+// Isolate frontend scheduling and presentation decisions, not rendering,
+// emulation or display timing. Compare release builds on the same host.
+#[test]
+#[ignore = "manual frontend overhead benchmark"]
+fn gameplay_ui_cost() {
+    use std::hint::black_box;
+    fn measure(name: &str, count: u32, mut turn: impl FnMut()) {
+        for _ in 0..100 {
+            turn();
+        }
+        let mut samples = [0.; 9];
+        for sample in &mut samples {
+            let start = Instant::now();
+            for _ in 0..count {
+                turn();
+            }
+            *sample = start.elapsed().as_nanos() as f64 / count as f64;
+        }
+        samples.sort_by(f64::total_cmp);
+        eprintln!("{name}: {:.1} ns/turn", samples[4]);
+    }
+
+    let (mut app, mut video) = running_game();
+    let mut surface = Surface::default();
+    let active = Activity::window(true, true);
+    let size = (640, 480);
+    measure("game idle", 50_000, || {
+        black_box(app.update());
+        black_box(app.next_wake(Instant::now(), active, WakeSources::default()));
+    });
+    measure("active publication", 25_000, || {
+        publish(&mut video);
+        black_box(app.draw(&mut surface, size, || {}).unwrap());
+    });
+    assert!(surface.video_draws >= 225_000);
+    app.input(Event::Back);
+    measure("paused redraw", 5000, || {
+        black_box(app.draw(&mut surface, size, || {}).unwrap());
+    });
+    assert!(surface.last_menu_interactive);
+    measure("paused selection", 200, || {
+        for key in [Key::Down, Key::Up] {
+            app.game().unwrap().key(key, false);
+            black_box(app.draw(&mut surface, size, || {}).unwrap());
+        }
+    });
+}
+
+#[test]
+fn repeated_returns_drop_pause_snapshots_and_game_deadlines() {
+    let home = tempfile::tempdir().unwrap();
+    let mut app = library_app(home.path());
+    let mut surface = Surface::default();
+    for _ in 0..8 {
+        let _launch = press_play(&mut app, Button::A);
+        let _video = start_game(&mut app);
+        let snapshot = Arc::new(crate::settings::Snapshot {
+            geometry: None,
+            disc: None,
+            front: Default::default(),
+            game: false,
+            options: vec![],
+            categories: vec![],
+            descriptors: vec![],
+        });
+        let retained = Arc::downgrade(&snapshot);
+        app.game().unwrap().control.status = Some(Status {
+            settings: Some(snapshot),
+            message: "Saved".into(),
+            ..Default::default()
+        });
+        app.input(Event::Back);
+        app.draw(&mut surface, (640, 480), || {}).unwrap();
+        assert!(app.game().unwrap().menu_open());
+        assert!(app.game().unwrap().deadline().is_some());
+        assert!(retained.upgrade().is_some());
+        app.finished(Some(&mut surface));
+        assert!(retained.upgrade().is_none());
+        assert!(app.playable());
+        let now = Instant::now();
+        assert_eq!(app.deadline(now), app.menu.deadline_at(now));
+    }
 }
 
 #[test]
@@ -902,7 +1109,7 @@ fn clean_selection_is_instant_while_paused() {
     for (key, repeat) in [(Key::Down, false), (Key::Up, true)] {
         app.game().unwrap().key(key, repeat);
         app.draw(&mut surface, (640, 480), || {}).unwrap();
-        assert_eq!(app.deadline(), None);
+        assert_eq!(app.deadline(Instant::now()), None);
     }
 }
 
@@ -915,7 +1122,7 @@ fn persistent_indicator_yields_to_the_pause_menu_and_returns_on_resume() {
         ..Status::default()
     });
     app.draw(&mut surface, (1024, 768), || {}).unwrap();
-    assert!(app.deadline().is_none());
+    assert!(app.deadline(Instant::now()).is_none());
     app.input(Event::Back);
     app.draw(&mut surface, (1024, 768), || {}).unwrap();
     app.input(Event::Back);
@@ -1072,6 +1279,72 @@ fn unrelated_load_notice_keeps_shortcuts_blocked_until_explicit_resume() {
 }
 
 #[test]
+fn interactive_hosts_finish_before_presenting_a_pending_frame() {
+    for platform in [
+        Platform::Desktop,
+        Platform::Android,
+        Platform::TrimuiBrick,
+        Platform::Rg40xxV,
+        Platform::MiyooMini,
+    ] {
+        let mut app = Application::new(platform, Menu::default());
+        let mut video = start_game(&mut app);
+        publish(&mut video);
+        let mut surface = Surface::default();
+        assert!(!app.finish_if_ready(Some(&mut surface), |_| false));
+        assert!(!surface.cleared);
+        assert!(app.finish_if_ready(Some(&mut surface), |_| true));
+        assert!(!app.finish_if_ready(Some(&mut surface), |_| panic!("already joined")));
+        app.update();
+        app.draw(&mut surface, (640, 480), || {}).unwrap();
+        assert!(surface.cleared);
+        assert_eq!(surface.video_draws, 0);
+        assert_eq!(surface.draws, 1);
+    }
+}
+
+#[test]
+fn interactive_hosts_keep_the_return_barrier_until_an_active_sample() {
+    let now = Instant::now();
+    let mut held = Pad::default();
+    held.buttons[Button::A as usize] = true;
+    let active = Activity::window(true, true);
+    for platform in [
+        Platform::Desktop,
+        Platform::Android,
+        Platform::TrimuiBrick,
+        Platform::Rg40xxV,
+        Platform::MiyooMini,
+    ] {
+        let mut app = Application::new(platform, Menu::default());
+        let _video = start_game(&mut app);
+        app.set_activity(Activity::window(false, true));
+        assert!(app.reset_event_input(|_, pad| pad == Pad::default()));
+        assert!(app.finish_if_ready(None::<&mut Surface>, |_| true));
+        for inactive in [
+            Activity::window(false, true),
+            Activity {
+                surface_ready: false,
+                ..active
+            },
+        ] {
+            app.set_activity(inactive);
+            assert!(!app.reset_event_input(|_, _| panic!("no game")));
+            assert!(!app.sample_pad(now, inactive, false));
+            assert!(!app.sample_pad(now, inactive, true));
+        }
+        app.set_activity(active);
+        assert!(app.poll(now, held).is_none());
+        assert!(app.sample_pad(now, active, false));
+        assert!(app.poll(now, Pad::default()).is_none());
+        assert!(matches!(
+            app.poll(now, held),
+            Some(Event::Button(Button::A, false))
+        ));
+    }
+}
+
+#[test]
 fn returning_to_the_library_requires_a_neutral_pad_before_confirm() {
     let (mut app, _) = running_game();
     let now = Instant::now();
@@ -1152,4 +1425,94 @@ fn clean_swipes_page_the_size_picker_without_applying_zoom() {
         app.frame.as_ref().unwrap().confirm(),
         Some(&Message::Zoom(125))
     );
+}
+
+#[test]
+fn poll_only_playback_retains_the_edge_without_a_transport() {
+    let (app, _video) = running_game();
+    let playback = app.playback_waker();
+    playback();
+    playback();
+    assert!(app.take_playback_notice());
+    assert!(!app.take_playback_notice());
+}
+
+#[test]
+fn merged_wakes_keep_one_playback_edge_and_never_repaint_for_a_library_notice() {
+    // A one-slot transport like Miyoo's, including an update queued before launch.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let mut app = Application::new(Platform::MiyooMini, Menu::default());
+    app.set_waker(move || {
+        let _ = tx.try_send(());
+    });
+    let library = app.menu.wake.clone().unwrap();
+    let playback = app.playback_waker();
+    library();
+    let _video = start_game(&mut app);
+    rx.try_recv().unwrap();
+    assert!(!app.take_playback_notice());
+    assert!(!app.update());
+
+    library();
+    playback();
+    rx.try_recv().unwrap();
+    playback();
+    assert!(
+        rx.try_recv().is_err(),
+        "a stalled owner needs only one wake"
+    );
+    assert!(app.take_playback_notice());
+    assert!(!app.take_playback_notice());
+    playback();
+    rx.try_recv().unwrap();
+    app.close().unwrap();
+    let _next = start_game(&mut app);
+    assert!(
+        !app.take_playback_notice(),
+        "the joined worker left no edge"
+    );
+    playback();
+    rx.try_recv().unwrap();
+    assert!(app.take_playback_notice());
+}
+
+#[test]
+fn expired_game_timers_request_paint_only_while_interactive() {
+    let (mut app, _video) = running_game();
+    let now = Instant::now();
+    app.game()
+        .unwrap()
+        .confirm_reset(now - Duration::from_secs(3));
+    let active = Activity::window(true, true);
+    let inactive = Activity::window(false, true);
+    let mut sources = WakeSources::default();
+    assert_eq!(app.next_wake(now, active, sources), Some(now));
+    sources.draw_queued = true;
+    assert_eq!(app.next_wake(now, active, sources), None);
+    sources.poll_pad = true;
+    assert_eq!(
+        app.next_wake(now, active, sources),
+        Some(now + Duration::from_nanos(16_666_666))
+    );
+    let repeat = now + Duration::from_micros(8333);
+    app.game().unwrap().control.repeat = Some(repeat);
+    assert!(!app.sample_pad(now, active, false));
+    assert!(app.sample_pad(repeat, active, false));
+    assert!(!app.sample_pad(repeat, inactive, true));
+    assert_eq!(app.next_wake(now, active, sources), Some(repeat));
+    sources.draw_queued = false;
+    assert_eq!(app.next_wake(now, active, sources), Some(now));
+    assert_eq!(app.next_wake(now, inactive, sources), None);
+    sources.retry_draw = true;
+    assert_eq!(
+        app.next_wake(now, inactive, sources),
+        Some(now + Duration::from_millis(16))
+    );
+    app.set_activity(inactive);
+    assert!(!app.update());
+    app.set_activity(Activity::window(true, true));
+    assert!(app.update());
+    app.draw(&mut Surface::default(), (640, 480), || {})
+        .unwrap();
+    assert!(!app.update());
 }

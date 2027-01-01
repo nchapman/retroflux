@@ -95,7 +95,7 @@ impl Menu {
             let favorite = self.favorites.contains(&(system, index));
             panels::actions(
                 screen,
-                cursor,
+                &mut cursor.cursor,
                 &demo_name(index),
                 SYSTEMS[system].1,
                 &[

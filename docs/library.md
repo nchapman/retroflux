@@ -12,9 +12,10 @@ mise run ui -- "$HOME/Retroflux"
 in-process code from its `Cores/` directory and known core IDs beside the
 executable, plus emulator choices from the library’s
 `retroflux.toml`. To disable playback and ignore both, use
-`mise run ui -- "$HOME/Retroflux" --browse-only`. Browsing alone does not
-write gamelists, but **favoriting or playing a game updates the shared
-library**. Without a root, the launcher runs its generated demo; on macOS it
+`mise run ui -- "$HOME/Retroflux" --browse-only`. **Browsing can update your
+shared library**, even with playback disabled: the launcher can
+[fetch missing data for the entire library](#automatic-game-information). Favorites and play history
+also use the shared gamelist. Without a root, the launcher runs its generated demo; on macOS it
 opens the folder you chose in the app.
 
 ## Set up your Retroflux folder
@@ -45,7 +46,7 @@ where Retroflux looks; it doesn't move your files.
 ## Library layout
 
 Only `ROMs/` is required. The names inside it are system IDs. Retroflux
-uses the ES-DE layout directly, without an import or a separate switch.
+imports ES-DE gamelists automatically. No conversion or setup step is needed.
 For example, under the root:
 
 ```text
@@ -135,18 +136,28 @@ On restart the launcher reopens the last folder and highlights the last
 selection, without starting a game. It matches opaque IDs from a local
 `.retroflux/library-*.txt` file against discovered entries. A missing folder
 stops restoration at its parent. Delete the file to forget this position.
-If local storage is unavailable or a write fails, the launcher displays a warning. You can still browse and adjust UI size for the current session.
+
+The launcher saves the cursor position after half a second without movement.
+**UI Size** changes take effect immediately and are saved after a separate
+half-second delay, so scrolling won't postpone the save. Suspension or exit
+requests an earlier save of both. Favorites and play history don't wait
+for these timers.
+
+If local storage is unavailable or a write fails, the launcher displays a
+warning. You can still browse and adjust UI size for the current session.
+Ignored actions, such as pressing Back at the root, leave the warning visible.
 
 ## All Games and browsing
 
 Clean lists systems by display name, along with [Recently Played](#recently-played),
 [Favorites](#favorites) and [Collections](#collections) when available.
 Use Up/Down to choose a system, then Enter or A to open it. Back returns to
-the same system in the list. **All Games** is the last row. Opening it walks the visible
-systems, merges games (including those without XML records) and sorts by title.
-It respects playlist grouping, hidden folders and `nogamecount`. This can
-take longer and use more memory than opening a single folder. No persistent
-index is created.
+the same system in the list. **All Games** is the last row. The launcher
+indexes visible games (including those without XML records) by title in its
+[working catalog](library-catalog.md#browse-the-index-in-either-menu).
+It respects playlist grouping, hidden folders and `nogamecount`. The first
+library-wide view can take longer than opening a single folder. Subsequent
+scrolls and jumps read windows of the same order.
 
 Highlight a game and choose **Actions → Sort & filter**. Sort favorites first,
 by last played, play count, play time or rating. Show only completed or
@@ -176,19 +187,72 @@ even if empty. Opening Recently Played resolves up to 50 visible games with
 a play count, newest first. Timestamps have second precision; ties use path
 order. Missing files are skipped without erasing their metadata.
 
+## Automatic game information
+
+The launcher automatically checks for missing information across the
+**whole library**, even for games you haven't opened. After scrolling
+settles for 300 ms, it prioritizes the selected game, other visible games
+and adjacent rows. Clean and themed lists, grids and carousels share the
+same queue. The background pass runs once per library session. Gameplay
+and suspension pause new requests; outstanding work can finish.
+
+For each game, **a custom title, descriptive metadata, artwork or a video
+is enough to skip the whole lookup**, wherever it came from. A filename as
+the title, a favorite or play history alone doesn't stop it. Retroflux also
+respects hidden entries, `hidemetadata` and `nomultiscrape` on games and
+parent folders.
+
+For an eligible game the launcher checks the supported systems and sends
+**the system ID and filename stem** (including any tags in the name) to
+[Retroflux DB](https://db.retroflux.io) over HTTPS. It doesn't send the
+directory path, game contents, hashes, saves or play history. This happens
+automatically in Clean and ES-DE themes, including in `--browse-only`.
+Browsing and playing still work offline. There's no setup step and no
+video download.
+
+Only an unambiguous name match for that system is saved. Retroflux rechecks
+the library before adding the title and available details to the system's
+`gamelist.xml`. It saves up to one small WebP in
+`ES-DE/downloaded_media/<system>/miximages/`, keeping subfolders and the
+original filename stem. It prefers a miximage, then a screenshot, title
+screen or front cover. You can move these files with the library.
+The downloader checks WebP structure and size limits without expanding
+the pixels. Damage inside the compressed image may only become apparent
+when the launcher tries to display it. Even unreadable artwork is never
+automatically replaced.
+Text can appear before the artwork. A private pending record under
+`.retroflux/` lets a later pass finish a missing image without overwriting
+your edits or media. The preview updates in place without re-sorting the
+list. If you're using **Search titles**, games can appear or disappear as
+their titles change. If the selected game drops out, its Details or Actions
+panel closes rather than switching to another game.
+
 ## Artwork
 
 Clean shows the selected game beside the list, or above it on narrow screens.
-The preview includes available gamelist details and play history. A placeholder
-keeps the rows and touch targets in place while artwork loads or if it's missing.
-The system and collection directories still use the full width.
+The preview includes available gamelist details and play history. Clean starts
+loading local artwork immediately. After the selection is resolved it can
+read both neighbors, or just the one ahead on a step through the list.
+It keeps up to 16 recent covers (4 MiB of pixels) beyond the live selection
+and neighbors. Hiding the preview or reloading clears this cache. When
+you launch a game, Clean keeps only that game's already loaded cover for
+the launch and return transitions. It won't start a new decode during play.
+
+The preview reserves space without moving rows or touch targets and shows a
+placeholder only if it finds no usable local image. The system and collection
+directories still use the full width.
+
+Themed menus queue the focused game's media ahead of other new requests
+without changing which tile is drawn on top. The worker skips queued reads
+that a new layout no longer needs. A decode already underway can finish;
+its result cannot replace the new selection.
 
 Mirror the ROM's subdirectories under the media type. Match the **original
 filename stem**, not a display name or a filename including its game extension.
 Clean and the [theme](emulationstation-themes.md#using-a-theme) property
 `imageType=image` try miximages, screenshots, title screens and covers in
-that order. Clean waits for selection to settle before reading files and
-fits the image without cropping. It skips images over 2048 pixels on either side. Themed folder art uses the complete physical folder
+that order. Clean fits the image without cropping and skips images over
+2048 pixels on either side. Themed folder art uses the complete physical folder
 name: `Series.v2` looks up `Series.v2.png`. As in ES-DE, use lowercase media
 extensions on case-sensitive filesystems: `.png`, `.jpg` or `.webp` for images.
 The theme engine skips corrupt or oversized candidates. Use files no larger
@@ -204,6 +268,15 @@ doesn't parse every system to count them.
 
 ## Saving library changes
 
+On Windows and Unix (including Android and the handhelds), the launcher
+saves edits to a private SQLite database in `.retroflux/catalog-…` under the preferences
+directory. **Quit normally before moving the card or opening ES-DE.** Keep
+that directory if publication fails: it can contain changes not yet in XML.
+The next open checks the library binding and attempts recovery. If private
+storage can't be created, the launcher can still browse with an in-memory
+catalog, but disables edits and automatic downloads. An existing catalog
+that fails recovery or no longer matches the library blocks opening.
+
 The launcher queues updates to `ES-DE/gamelists/<system>/gamelist.xml`,
 including changes made from virtual pages. On a fresh library, only games
 and folders with data to save need entries. Unfavoriting an otherwise
@@ -217,14 +290,13 @@ preserves unrelated records, extension fields and comments. It refuses
 ambiguous edits, including two registered system directories like `gb/` and
 `GB/` that would write to the same gamelist.
 
-- **Read from disk.** Play counts and elapsed seconds are added to the values
-  in the file being edited, not a cached listing.
+- **Apply deltas.** Play counts and elapsed seconds advance from committed
+  values, not a cached listing. The local commit can precede XML by a batch.
 - **Replace once.** Retroflux verifies and syncs a temporary file in the
   same directory before replacing the original. It checks both the edited
   fields and a checksum of all bytes read back, including unrelated games.
-  The checksum is not stored in the library. The rename commits the change.
-  On Unix, Retroflux also tries to sync the directory. A failure
-  there is logged as a power-loss risk, not a reason to repeat a play.
+  The rename publishes the change. If durability is uncertain, keep the
+  private database for recovery rather than repeating a play.
 - **Refresh from the commit.** The browser updates the game and its affected
   parent folder in retained pages. It waits for pending favorite toggles to
   settle before removing a row. Failed writes leave the last committed data
@@ -232,8 +304,8 @@ ambiguous edits, including two registered system directories like `gb/` and
 
 Affected pages wait for pending changes; unrelated systems can still load.
 A full queue reports a save failure rather than blocking input. Shutdown
-waits up to two seconds for pending edits. A forced exit or stalled device
-may lose changes that haven't committed yet.
+allows two seconds to drain accepted edits and publish outstanding batches.
+A timeout means handoff failed. A forced exit may lose uncommitted changes.
 
 ## Collections
 
@@ -487,10 +559,33 @@ a collection entry. Use `catalog.commit(&game, change)?` when you also
 need the updated parent folder. Catalog clones serialize edits and share
 one system index. A commit discards that system's index; the next read
 rebuilds it. Between commits, reads check file size and modification time.
+After external edits, call `catalog.invalidate()` and refresh the listing
+before starting another sweep. With the same size and modification time,
+an old populated listing can still suppress a lookup until refreshed.
+No listing snapshot can authorize a download or publication.
 Both `Game::media` and `Folder::media` create deferred lookups;
 `Media::resolve` does I/O.
 See the [window example](../crates/retroflux-window/examples/library_browser.rs)
 and [asynchronous browser](../crates/retroflux-browser/src/lib.rs).
+
+The catalog itself never uses the network. Embedders can call
+`Browser::request_metadata(visible)` for just the selected game or
+`Browser::request_nearby_metadata(visible)` to include adjacent rows.
+Call when selection or visibility changes. Only
+`Browser::request_library_metadata(visible, indices)` opts the browser
+into the background sweep and restores durable jobs. Report current visible
+row indices after layout. Poll for updates and observe `metadata_deadline`.
+`Browser::metadata_error()` reports service failures and invalid saved jobs.
+
+The [metadata service](metadata-service.md) also supports explicit downloads
+without the UI. Use `Mode::Jobs` to restore and accept explicit jobs without
+the sweep, or `Mode::Scoped` for viewport requests alone. Pass clones of one
+catalog, not separate writers. `download(Scope::System("gb".into()))`
+returns a receiver for the durable job ID. Use `progress` to inspect the
+current pass and `pause`, `resume` or `cancel` with that ID. On restart,
+unfinished jobs rediscover their scope, skipping completed files. The
+lookup follows Retroflux DB's v1 contract at `1544218` and the
+[ES-DE field and media conventions at 6cfa6f8](https://gitlab.com/es-de/emulationstation-de/-/tree/6cfa6f8d830fe913e30112e9041d62bb185d4741/es-app/src).
 
 ## Contracts and verification
 
@@ -500,6 +595,16 @@ not a port of its launcher or every configuration option. Retroflux doesn't
 load custom system XML, execute scripts, expand arcade names, interpret
 directories as games or use alternative emulator labels for launching. It uses the same
 Unix registry across hosts rather than copying platform launch rules.
+
+The [working catalog](library-catalog.md) keeps this layout and
+separates inventory from metadata. The [database design](catalog-schema.md)
+describes the [SQLite-only All Games worker](library-catalog.md#use-the-virtual-all-games-worker).
+Both menus share [indexed navigation](library-catalog.md#browse-the-index-in-either-menu).
+The private database is not part of the portable library. Try
+`mise run library:catalog -- 1000` for a disposable import, edit, flush and
+reopen. For a full offline download with synthetic artwork through publication
+and close, run `mise run metadata:catalog -- empty 1000`. See the
+[acquisition results](library-catalog.md#sustained-acquisition).
 
 For [strict XML validation](xml-contracts.md) and headless checks:
 
@@ -516,10 +621,53 @@ with multiline descriptions and 16 or more fields per game. Use `--compact`
 for the smaller baseline, `--games` for 1–50,000 games per system, `--systems`
 for 1–5 systems and `--media` for cover lookups. Timings exclude fixture
 generation and use a warm OS cache, not real device latency. They include
-iteration, committed favorite and play updates, and recent-game resolution. To measure peak
+SQLite import, iteration, favorite and play commits, recent-game resolution
+and a separate XML publication and close timing. To measure peak
 RSS on Linux, run `/usr/bin/time -v target/release/examples/library_bench`
 with the same flags after building, not around Cargo. RSS includes fixture
 generation but excludes the UI, artwork decoding and emulator.
+
+To benchmark acquisition **offline**, run `mise run metadata:sweep -- curated 10000`
+or `mise run metadata:sweep -- empty 10000` (100–10,000 games). Each run creates
+a disposable SQLite catalog, uses a local provider with tiny images and
+verifies the resulting titles, descriptions, artwork count and activity.
+The timed job includes a selection, favorite and play save after a quarter
+of the games have been discovered.
+The sweep times database open through publication and close, excluding
+fixture setup, final validation and cleanup. Selection
+measures time to settle, including storage contention; for a new match the
+benchmark also reports when text and artwork reach the observer. XML passes
+and parsed bytes count completed parser walks. Output counts calls and bytes
+to the staging file; coarse stamp hashing counts separate fingerprint reads.
+None of these count physical I/O. This is not a network or rendering test.
+
+For a handheld, run the release `metadata_sweep` executable directly. Set
+`TMPDIR` to an empty writable directory on the **library volume**, not a RAM
+disk. For example, on a stock TrimUI Brick with a mounted microSD:
+
+```sh
+scratch=$(mktemp -d /mnt/SDCARD/rf-sweep.XXXXXX) || exit 1
+TMPDIR="$scratch" /usr/bin/time -v /tmp/metadata_sweep curated 10000
+rmdir "$scratch"
+```
+
+Check the mount and available space first. Keep stock mount flags (notably
+`sync`), record the filesystem and power state and run one job per process.
+Wall time and peak RSS include setup and verification. Creating and deleting
+10,000 separate files on FAT can take longer than the sweep. A disconnected
+shell can leave synthetic files behind; inspect only that run's scratch
+directory before cleanup.
+
+To measure **live Retroflux DB** performance rather than disk access, run
+`mise run metadata:bench -- --live`. Without `--live` it prints usage
+and sends nothing. It uses ten fixed public Game Boy titles and never
+opens your library. It compares metadata batch sizes, gzip versus
+uncompressed JSON, and one versus three image workers sharing a pool.
+HTTP bytes include headers and framing before decompression but exclude
+TLS. Initial passes and warm timings include parsing and WebP validation,
+not storage. The separate system-job timing includes creation of a
+disposable library, discovery, publishing and verification of saved titles
+and image hashes. Server caches and network conditions can vary.
 
 The library tests interrupt child processes just before and after replacement
 and reopen the library. They also simulate truncated or altered temporary

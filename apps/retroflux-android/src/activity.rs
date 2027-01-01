@@ -98,8 +98,11 @@ impl Host {
             shows_folders: false,
             describe: crate::storage::describe,
         };
+        let mut frontend = Application::installed(Platform::Android, installation);
+        let waker = app.create_waker();
+        frontend.set_waker(move || waker.wake());
         Ok(Self {
-            frontend: Application::installed(Platform::Android, installation),
+            frontend,
             shared,
             controls: Controls::default(),
             surface: None,
@@ -113,7 +116,7 @@ impl Host {
 
     fn dispatch(&mut self, app: &AndroidApp, event: Event) {
         match self.frontend.input(event) {
-            Some(Request::Launch(launch)) => self.launch(app, launch),
+            Some(Request::Launch(launch)) => self.launch(launch),
             Some(Request::ChooseFolder) => {
                 if !system::choose_folder(app) {
                     let error = "This device has no folder picker. In a file manager, make a folder called Retroflux in internal storage with a folder called ROMs inside. Then open Retroflux again.";
@@ -141,9 +144,8 @@ impl Host {
         }
     }
 
-    fn launch(&mut self, app: &AndroidApp, launch: Launch) {
+    fn launch(&mut self, launch: Launch) {
         if let Some(resolver) = self.frontend.resolver() {
-            let waker = app.create_waker();
             let game = resolver.plan(launch).and_then(|plan| {
                 plan.start(
                     move |path| {
@@ -152,7 +154,7 @@ impl Host {
                         // directory. It contains trusted, reusable cores only.
                         unsafe { LibretroCore::open_reusable(path) }.map_err(|e| e.to_string())
                     },
-                    move || waker.wake(),
+                    self.frontend.playback_waker(),
                 )
             });
             self.frontend.start(game);
@@ -171,13 +173,8 @@ impl Host {
         }
     }
 
-    fn sync_player(&mut self, app: &AndroidApp, visible: bool) {
-        self.dirty |= self.frontend.set_activity(self.activity(visible));
-        let Some(game) = self.frontend.game() else {
-            return;
-        };
-        let finished = game.finished();
-        let running = !finished && game.running();
+    fn sync_keep_awake(&mut self, app: &AndroidApp) {
+        let running = self.frontend.game().is_some_and(|game| game.running());
         if self.keep_awake != running {
             self.keep_awake = running;
             let keep = WindowManagerFlags::KEEP_SCREEN_ON;
@@ -188,25 +185,24 @@ impl Host {
                 app.set_window_flags(none, keep);
             }
         }
-        if finished {
-            self.frontend.finished(self.surface.as_mut());
-            self.dirty = true;
-        }
     }
 
     fn reset_input(&mut self) {
         self.controls = Controls::default();
-        self.frontend.reset_input();
-        if let Some(game) = self.frontend.game() {
-            game.pad(Default::default());
-        } else {
-            self.frontend.poll(Instant::now(), Default::default());
-        }
+        self.dirty |= self.frontend.reset_event_input(Game::pad);
     }
 
     fn release_surface(&mut self) {
         self.frontend.reset_graphics();
         self.surface = None;
+    }
+
+    fn sync_activity(&mut self, app: &AndroidApp, visible: bool) {
+        let activity = self.activity(visible);
+        self.dirty |= self.frontend.set_activity(activity);
+        if self.frontend.sample_pad(Instant::now(), activity, false) {
+            self.pad(app);
+        }
     }
 
     fn draw(&mut self, app: &AndroidApp) -> Result<()> {
@@ -223,6 +219,9 @@ impl Host {
                 Scale::Fit,
             )?));
             eprintln!("Retroflux: surface {}x{}", size.0, size.1);
+            // This can be the first interactive turn. Sample before drawing:
+            // the next event may already be a fresh press.
+            self.sync_activity(app, true);
         }
         // Mode changes need not resize the window. Recheck only on existing
         // menu draws, never by scheduling a wake or polling during playback.
@@ -253,8 +252,8 @@ impl Host {
                 now,
                 self.activity(true),
                 WakeSources {
-                    poll_pad: false,
                     retry_draw: self.dirty,
+                    ..Default::default()
                 },
             )
             // NativeActivity truncates to whole milliseconds. Round up so
@@ -270,6 +269,7 @@ pub fn run(app: AndroidApp) -> Result<()> {
     let mut host = Host::new(&app)?;
     host.frontend
         .configure_ui_base(system::ui_base(&app).as_deref());
+    host.frontend.enable_library_metadata();
     // NativeActivity refreshes this shared configuration before ConfigChanged.
     let config = app.config();
     host.frontend.set_display_density_dpi(config.density());
@@ -283,10 +283,6 @@ pub fn run(app: AndroidApp) -> Result<()> {
         app.poll_events(timeout, |event| {
             use MainEvent::*;
             match event {
-                PollEvent::Wake => {
-                    host.dirty |= host.frontend.playing();
-                    return;
-                }
                 PollEvent::Main(event) => match event {
                     InitWindow { .. } => {
                         visible = true;
@@ -325,6 +321,9 @@ pub fn run(app: AndroidApp) -> Result<()> {
             host.frontend.shutdown(Ok(()))?;
             break;
         }
+        // ALooper can fold wakes into any event. Rearm before sampling the
+        // player; a UI-only wake just lets the usual update below run.
+        host.dirty |= host.frontend.take_playback_notice();
         if resumed {
             host.answers(&app);
         }
@@ -349,26 +348,18 @@ pub fn run(app: AndroidApp) -> Result<()> {
         if !active {
             host.reset_input();
         }
+        host.dirty |= host
+            .frontend
+            .finish_if_ready(host.surface.as_mut(), Game::finished);
+        host.sync_activity(&app, visible);
         if host.resumed && visible {
-            if active
-                && host.frontend.game().is_none_or(|game| {
-                    game.repeat_deadline()
-                        .is_some_and(|due| due <= Instant::now())
-                })
-            {
-                host.pad(&app);
-            }
             host.dirty |= host.frontend.update();
-            host.dirty |= host
-                .frontend
-                .deadline()
-                .is_some_and(|due| due <= Instant::now());
             if host.dirty {
                 if let Err(error) = host.draw(&app) {
-                    // Pause via sync_player, then try a fresh device and window
-                    // once. If that fails, wait for a lifecycle event, not a spin.
+                    // Suspend immediately and try a fresh device and window once.
                     eprintln!("Retroflux: display unavailable: {error}");
                     host.release_surface();
+                    host.sync_activity(&app, visible);
                     host.reset_input();
                     host.dirty = !retrying;
                     retrying = true;
@@ -379,7 +370,7 @@ pub fn run(app: AndroidApp) -> Result<()> {
         } else {
             host.dirty = false;
         }
-        host.sync_player(&app, visible);
+        host.sync_keep_awake(&app);
     }
     Ok(())
 }

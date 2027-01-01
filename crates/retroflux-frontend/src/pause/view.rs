@@ -72,6 +72,7 @@ impl Menu {
     pub(super) fn layout(&mut self, viewport: Viewport, status: Option<&str>) {
         let paused = self.panel.page == Page::Pause;
         let slot = self.selecting_slot();
+        let destination = self.destination();
         let tab = self.tab();
         let selected = self.panel.selected();
         let help = selected.map_or("", |row| row.help.as_str());
@@ -131,15 +132,6 @@ impl Menu {
             rows[i].clean(i, i == active)
         });
         if slot {
-            let observed = &mut self.saved[self.slot.number as usize];
-            match self.slot.preview {
-                Preview::Image(..) | Preview::Legacy => *observed = true,
-                Preview::Empty => *observed = false,
-                Preview::Pending | Preview::Unavailable => (),
-            }
-            if self.requested_slot == Some(self.slot.number) {
-                self.requested_slot = None;
-            }
             let (image, caption) = match &self.slot.preview {
                 _ if self.requested_slot.is_some() => (None, "…"),
                 Preview::Image(w, h, pixels) => (Some((*w, *h, pixels.clone())), ""),
@@ -149,7 +141,7 @@ impl Menu {
                 Preview::Legacy => (None, "No preview"),
             };
             screen.slots(
-                self.requested_slot.unwrap_or(self.slot.number),
+                destination,
                 image,
                 caption,
                 &self.saved,

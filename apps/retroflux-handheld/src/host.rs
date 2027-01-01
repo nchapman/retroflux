@@ -50,15 +50,17 @@ impl Drawable {
     }
 }
 
-/// The triple buffer retains the latest image. Queue only one notice so
-/// unlimited fast-forward can't fill SDL's input queue during a swap.
+/// Bound the SDL queue while presentation stalls. The frontend remembers
+/// playback independently of whether its wake merged with a library update.
 #[derive(Default)]
-pub struct Wakes(Arc<AtomicBool>);
+pub struct Wakes {
+    queued: Arc<AtomicBool>,
+}
 
 impl Wakes {
     pub fn sender(&self, events: &sdl2::EventSubsystem) -> impl Fn() + Send + Sync + 'static {
         let sender = events.event_sender();
-        let queued = self.0.clone();
+        let queued = self.queued.clone();
         move || {
             if queued.swap(true, Ordering::AcqRel) {
                 return;
@@ -78,11 +80,11 @@ impl Wakes {
     }
 
     pub fn received(&self, event: &SdlEvent) -> bool {
-        if !matches!(event, SdlEvent::User { type_, .. } if *type_ == EventType::User as u32) {
+        let SdlEvent::User { type_, code, .. } = event else {
             return false;
-        }
+        };
         // Rearm before sampling the latest frame or draining worker status.
-        self.0.swap(false, Ordering::AcqRel)
+        *type_ == EventType::User as u32 && *code == 0 && self.queued.swap(false, Ordering::AcqRel)
     }
 }
 
@@ -154,14 +156,17 @@ pub fn run(
     let device = storage.device;
     eprintln!("Retroflux device: {device:?}");
     let sdl = sdl2::init()?;
+    let events = sdl.event()?;
+    let wakes = Wakes::default();
     let mapping = trusted
         .map(|(path, types)| Mapping::new(&path, &types, &storage.roms))
         .transpose()?;
     let mut app = storage.application(mapping.iter().flat_map(Mapping::extensions))?;
     let resolver = retroflux_handheld::resolver(&storage, mapping.as_ref())?;
     app.set_resolver(resolver.clone());
+    app.set_waker(wakes.sender(&events));
+    app.enable_library_metadata();
     let mut screens = Screens::open(device, fullscreen, &mut app)?;
-    let events = sdl.event()?;
     let mut pump = sdl.event_pump()?;
     let joysticks = sdl.joystick()?;
     let mut stick = (0..joysticks.num_joysticks()?).find_map(|i| open(device, &joysticks, i));
@@ -170,11 +175,11 @@ pub fn run(
     }
     let library_vulkan = screens.library_vulkan.clone();
     let (started, queued) = std::sync::mpsc::channel();
-    let wakes = Wakes::default();
+    let playback = app.playback_waker();
     let mut controls = Controls::new(device);
     let mut host = Session::new(app, device.size(), ready, |launch| {
         let plan = resolver.plan(launch)?;
-        let (game, display) = drivers::start(plan, library_vulkan.get(), wakes.sender(&events))?;
+        let (game, display) = drivers::start(plan, library_vulkan.get(), playback.clone())?;
         started.send(display).map_err(|_| "display closed")?;
         Ok(game)
     });
@@ -287,7 +292,7 @@ pub fn run(
                     SdlEvent::JoyDeviceAdded { which, .. } if stick.is_none() => {
                         stick = open(device, &joysticks, which)
                     }
-                    _ if wakes.received(&event) => host.dirty |= host.app.playing(),
+                    _ if wakes.received(&event) => (),
                     _ if host.focused() => {
                         if let Some(action) = controls.handle(&event, id)
                             && !host.handle(action)
@@ -376,13 +381,30 @@ mod tests {
     }
 
     #[test]
-    fn a_stalled_display_queues_one_wake_ahead_of_quit() {
+    fn a_stale_update_wake_does_not_redraw_or_shorten_an_inactive_wait() -> AppResult<()> {
+        use retroflux_frontend::{Application, Platform, menu::Menu};
+
+        let app = Application::new(Platform::TrimuiBrick, Menu::new(None, true));
+        let mut host = Session::new(app, Device::Brick.size(), None, |_| unreachable!());
+        host.set_focused(false);
+        host.dirty = false;
+        host.advance(&mut crate::smoke::Headless);
+        let timeout = host.render_with(|_, _, _| panic!("a wake is not a redraw"))?;
+        assert_eq!(timeout, 1000);
+        assert!(!host.focused());
+        Ok(())
+    }
+
+    #[test]
+    fn a_stalled_display_queues_one_shared_wake_ahead_of_quit() {
         let sdl = sdl2::init().unwrap();
         let events = sdl.event().unwrap();
         let mut pump = sdl.event_pump().unwrap();
         let wakes = Wakes::default();
         let wake = wakes.sender(&events);
+        let update = wakes.sender(&events);
         for _ in 0..10_000 {
+            update();
             wake();
         }
         // An unrelated event must not rearm the producer while its notice is queued.
@@ -396,7 +418,10 @@ mod tests {
         assert!(wakes.received(&queued.next().unwrap()));
         assert!(matches!(queued.next(), Some(SdlEvent::Quit { .. })));
         assert!(queued.next().is_none());
+        update();
         wake();
-        assert!(pump.poll_iter().any(|event| wakes.received(&event)));
+        let mut notices = pump.poll_iter();
+        assert!(wakes.received(&notices.next().unwrap()));
+        assert!(notices.next().is_none());
     }
 }

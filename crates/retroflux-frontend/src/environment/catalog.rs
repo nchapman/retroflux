@@ -26,6 +26,11 @@ impl<'a> Policy<'a> {
         Self { mode, extensions }
     }
 
+    /// Use the identical filter for index maintenance and menu navigation.
+    pub fn extensions(&self) -> &[&'a str] {
+        &self.extensions
+    }
+
     /// Games directly under ROMs belong to no system and aren't listed.
     pub(crate) fn remind_loose_games(&self, roms: &Path, menu: &mut Menu) {
         if loose_games(roms, &self.extensions) {

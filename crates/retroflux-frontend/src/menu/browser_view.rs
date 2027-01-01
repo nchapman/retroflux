@@ -16,15 +16,7 @@ pub(super) fn entry_name(entry: &Entry) -> &str {
 }
 
 pub(super) fn location_name(location: &Location) -> &str {
-    match location {
-        Location::Root => "Library",
-        Location::Folder(folder) => &folder.name,
-        Location::AllGames => "All Games",
-        Location::Recent => "Recently Played",
-        Location::Favorites => "Favorites",
-        Location::Collections => "Collections",
-        Location::Playlist(list) => &list.name,
-    }
+    location.label()
 }
 
 // ES-DE 0b2897d RatingComponent::getRatingValue uses half-star increments.
@@ -52,22 +44,9 @@ fn notice_label(notice: Notice) -> &'static str {
         Notice::FavoritesSave => "Could not save favorites",
         Notice::HistoryUnavailable => "History and UI size won't save",
         Notice::PartialRead => "Some gamelists could not be read",
+        Notice::Publication => "Could not export library changes",
+        Notice::ReadOnly => "Library storage unavailable — browsing only",
     }
-}
-
-// Folders and games are sorted independently. Adjacent non-letter initials
-// (including numbers) share a group within each section.
-fn group(entry: &Entry) -> (bool, Option<char>) {
-    let title = match entry {
-        Entry::Game(game) => game.sort_title(),
-        Entry::Folder(location) => location_name(location),
-    };
-    let letter = title
-        .chars()
-        .next()
-        .filter(|c| c.is_alphabetic())
-        .and_then(|c| c.to_lowercase().next());
-    (!matches!(entry, Entry::Game(_)), letter)
 }
 
 #[derive(Default)]
@@ -99,14 +78,12 @@ impl BrowserView {
         movement: Movement,
         repeat: bool,
     ) -> bool {
-        let Listing::Ready(entries) = browser.listing() else {
+        let listing = browser.listing();
+        let Some(count) = listing.count() else {
             return false;
         };
         let cursor = self.cursor(browser);
-        let Some(index) = cursor.selected() else {
-            return false;
-        };
-        if entries.is_empty() || browser.details().is_some() {
+        if cursor.selected().is_none() || count == 0 || browser.details().is_some() {
             return false;
         }
         match movement {
@@ -122,23 +99,8 @@ impl BrowserView {
             Movement::List(_) | Movement::Left | Movement::Right => {
                 movement.apply(cursor, repeat);
             }
-            Movement::PreviousGroup if index > 0 => {
-                // The previous row belongs to the group we want in both cases:
-                // inside a group and already at its first row.
-                let key = group(&entries[index - 1]);
-                let first = entries[..index]
-                    .iter()
-                    .rposition(|e| group(e) != key)
-                    .map_or(0, |i| i + 1);
-                cursor.select(first);
-            }
-            Movement::PreviousGroup => {}
-            Movement::NextGroup => {
-                let key = group(&entries[index]);
-                if let Some(next) = (index + 1..entries.len()).find(|&i| group(&entries[i]) != key)
-                {
-                    cursor.select(next);
-                }
+            Movement::PreviousGroup | Movement::NextGroup => {
+                return browser.jump_group(matches!(movement, Movement::NextGroup));
             }
         }
         browser.select(cursor.selected().unwrap())
@@ -151,6 +113,7 @@ impl BrowserView {
         play: bool,
         header: Header<'_>,
         image: Option<retroflux_browser::Image>,
+        visible: &mut Vec<usize>,
     ) {
         screen.header(Header {
             title: location_name(browser.location()),
@@ -189,7 +152,7 @@ impl BrowserView {
                         .icon(Icon::Reset)
                 });
             }
-            Listing::Ready(entries) if entries.is_empty() => {
+            listing if listing.count() == Some(0) => {
                 screen.list(&mut ListState::default(), 1, |_| {
                     if filtered {
                         CleanRow::new("No matches", Message::Back).icon(Icon::Back)
@@ -199,13 +162,25 @@ impl BrowserView {
                     }
                 });
             }
-            Listing::Ready(entries) => {
-                if !matches!(browser.location(), Location::Root | Location::Collections) {
-                    preview::draw(screen, &entries[browser.index()], image);
+            entries => {
+                if !matches!(browser.location(), Location::Root | Location::Collections)
+                    && let Some(selected) = entries.get(browser.index())
+                {
+                    #[cfg(feature = "artwork-bench")]
+                    if image.is_some()
+                        && let Some(report) = super::ARTWORK_BOUND.get()
+                    {
+                        report(browser.index());
+                    }
+                    preview::draw(screen, selected, image, browser.artwork_pending());
                 }
                 let compact = !screen.stacked_preview();
-                screen.list(self.cursor(browser), entries.len(), |i| {
-                    entry_row(browser, &entries[i], i, compact)
+                screen.list(self.cursor(browser), entries.count().unwrap(), |i| {
+                    visible.push(i);
+                    match entries.get(i) {
+                        Some(entry) => entry_row(browser, entry, i, compact),
+                        None => CleanRow::new("…", Message::PendingRow),
+                    }
                 });
             }
         }
@@ -216,15 +191,16 @@ fn action_label(browser: &Browser, play: bool) -> Option<&'static str> {
     match browser.listing() {
         Listing::Queued | Listing::Reading => None,
         Listing::Failed(_) => Some("Retry"),
-        Listing::Ready(entries) if entries.is_empty() => {
+        listing if listing.count() == Some(0) => {
             Some(if *browser.arrangement() == Arrange::Default {
                 "Refresh"
             } else {
                 "Clear"
             })
         }
-        Listing::Ready(_) if play && browser.game_selected() => Some("Play"),
-        Listing::Ready(_) => Some("Open"),
+        listing if listing.get(browser.index()).is_none() => None,
+        _ if play && browser.game_selected() => Some("Play"),
+        _ => Some("Open"),
     }
 }
 
@@ -315,16 +291,11 @@ pub(super) fn action_rows(
 }
 
 pub(super) fn action_title(browser: &Browser) -> (&str, &str) {
-    if let Listing::Ready(entries) = browser.listing() {
-        match entries.get(browser.index()) {
-            Some(Entry::Game(game)) => return (&game.name, &game.system.name),
-            Some(Entry::Folder(Location::Folder(folder))) => {
-                return (&folder.name, &folder.system.name);
-            }
-            _ => {}
-        }
+    match browser.listing().get(browser.index()) {
+        Some(Entry::Game(game)) => (&game.name, &game.system.name),
+        Some(Entry::Folder(Location::Folder(folder))) => (&folder.name, &folder.system.name),
+        _ => ("Library", "Retroflux"),
     }
-    ("Library", "Retroflux")
 }
 
 #[cfg(test)]

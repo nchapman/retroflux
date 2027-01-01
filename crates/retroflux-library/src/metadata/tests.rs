@@ -1,5 +1,15 @@
 use super::*;
 
+fn import(path: &Path, root: &Path) -> io::Result<Gamelist> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Gamelist::default()),
+        Err(e) => return Err(e),
+    };
+    Gamelist::import(&meta, || fs::File::open(path).map(BufReader::new), root)
+        .map(|(list, _, _)| list)
+}
+
 fn parse(xml: &str) -> Gamelist {
     Gamelist::parse(xml.as_bytes(), Path::new("/roms/test")).unwrap()
 }
@@ -37,7 +47,7 @@ fn indentation_does_not_exhaust_the_budget_for_ten_thousand_scraped_games() {
     }
     writeln!(out, "</gameList>").unwrap();
     out.flush().unwrap();
-    let list = Gamelist::load(&file, dir.path()).unwrap();
+    let list = import(&file, dir.path()).unwrap();
     assert_eq!(list.games.len(), 10_000);
     let last = list.get(Path::new("9999.gb"), false).unwrap();
     assert_eq!(last.get("name"), Some("Game 9999"));
@@ -231,7 +241,7 @@ fn reject_oversized_tokens_fields_nesting_and_record_counts() {
 fn load_distinguishes_absent_or_empty_from_invalid() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gamelist.xml");
-    let load = || Gamelist::load(&path, dir.path());
+    let load = || import(&path, dir.path());
     assert!(load().unwrap().games.is_empty());
     fs::write(&path, "").unwrap();
     assert!(load().unwrap().games.is_empty());
@@ -278,7 +288,7 @@ fn load_rejects_symlinked_gamelists() {
     fs::write(dir.path().join("other"), "<gameList/>").unwrap();
     std::os::unix::fs::symlink("other", &path).unwrap();
     assert_eq!(
-        Gamelist::load(&path, dir.path()).err().unwrap().kind(),
+        import(&path, dir.path()).err().unwrap().kind(),
         io::ErrorKind::InvalidData
     );
 }

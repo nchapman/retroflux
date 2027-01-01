@@ -2,10 +2,8 @@ use super::*;
 
 fn page(listing: Listing) -> Page {
     Page {
-        arrange: Default::default(),
-        location: Location::Root,
-        index: 0,
         listing,
+        ..Page::new(Location::Root)
     }
 }
 
@@ -51,6 +49,26 @@ fn a_new_folder_waits_for_an_abandoned_read_without_blocking_navigation() {
     assert!(matches!(browser.listing(), Listing::Reading));
     browser.back();
     assert!(!browser.loading());
+}
+
+#[test]
+fn drained_listing_does_not_schedule_an_empty_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut browser = Browser {
+        page: page(Listing::Reading),
+        pending: Some(rx),
+        ..start(temp.path())
+    };
+    let (wake, turns) = mpsc::channel();
+    browser.set_waker(move || wake.send(()).unwrap());
+    turns.try_recv().unwrap();
+    tx.send(Err(io::ErrorKind::PermissionDenied.into()))
+        .unwrap();
+    let mut updates = Vec::new();
+    browser.drain_updates(|_, update| updates.push(update));
+    assert_eq!(updates, [Update::Listing]);
+    assert!(turns.try_recv().is_err());
 }
 
 #[test]
@@ -178,6 +196,52 @@ fn a_direct_disc_favorite_still_opens_the_image_after_adding_a_playlist() {
 }
 
 #[test]
+fn managed_favorites_and_recent_keep_the_disc_after_adding_a_playlist() {
+    let home = tempfile::tempdir().unwrap();
+    let base = home.path();
+    let system = games(base, "psx", &["A.chd", "B.chd"]);
+    let start = || {
+        let mut browser = Browser::managed(
+            base.join("roms"),
+            base.into(),
+            EXTENSIONS,
+            Default::default(),
+        );
+        wait_for_page(&mut browser);
+        assert!(browser.manages_catalog());
+        browser
+    };
+    let mut browser = start();
+    enter(&mut browser, 0);
+    let disc = browser.open(0, true).unwrap();
+    assert_eq!(disc.path, system.join("A.chd"));
+    browser.toggle_favorite();
+    browser.played();
+    browser.back();
+    browser.shutdown().unwrap();
+
+    std::fs::write(system.join("Set.m3u"), "A.chd\nB.chd\n").unwrap();
+    let mut browser = start();
+    for (index, location, name) in [
+        (3, Location::AllGames, "Set.m3u"),
+        (2, Location::Favorites, "A.chd"),
+        (0, Location::Recent, "A.chd"),
+    ] {
+        browser.open(index, false);
+        wait_for_page(&mut browser);
+        assert_eq!(browser.location(), &location);
+        assert!(matches!(browser.listing(), Listing::Window(_)));
+        assert_eq!(browser.listing().count(), Some(1), "{location:?}");
+        let game = browser.open(0, true).unwrap();
+        assert_eq!(game.path, system.join(name));
+        assert_eq!(game.is_favorite(), game.path == disc.path);
+        assert_eq!(game.play_count(), u64::from(game.path == disc.path));
+        browser.back();
+    }
+    browser.shutdown().unwrap();
+}
+
+#[test]
 fn startup_unavailable_storage_warns_about_history_without_blocking_browsing() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
@@ -188,6 +252,55 @@ fn startup_unavailable_storage_warns_about_history_without_blocking_browsing() {
     assert_eq!(browser.notice(), Some(Notice::HistoryUnavailable));
     enter(&mut browser, 0);
     assert_eq!(browser.open(0, true).unwrap().name, "A");
+}
+
+#[test]
+fn ignored_navigation_preserves_the_visible_storage_warning() {
+    let temp = tempfile::tempdir().unwrap();
+    games(temp.path(), "gb", &["A.gb"]);
+    std::fs::write(temp.path().join(".retroflux"), []).unwrap();
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    assert_eq!(browser.notice(), Some(Notice::HistoryUnavailable));
+
+    assert!(!browser.jump_group(false));
+    assert_eq!(browser.notice(), Some(Notice::HistoryUnavailable));
+    assert!(browser.open(usize::MAX, true).is_none());
+    assert_eq!(browser.notice(), Some(Notice::HistoryUnavailable));
+    browser.back();
+    assert_eq!(browser.notice(), Some(Notice::HistoryUnavailable));
+
+    assert!(browser.select(1));
+    assert_eq!(browser.notice(), None);
+}
+
+#[test]
+fn root_reload_restores_the_latest_unflushed_cursor() {
+    let temp = tempfile::tempdir().unwrap();
+    games(temp.path(), "gb", &["A.gb"]);
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    assert!(browser.select(1));
+    browser.reload();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.index(), 1);
+}
+
+#[test]
+fn flushed_cursor_failure_is_reported_without_another_move() {
+    let temp = tempfile::tempdir().unwrap();
+    games(temp.path(), "gb", &["A.gb"]);
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    std::fs::write(temp.path().join(".retroflux"), []).unwrap();
+    assert!(browser.select(1));
+    browser.flush_navigation();
+    assert!(browser.polling_history());
+    assert!(browser.history_deadline().is_some());
+    wait_for_page(&mut browser);
+    assert_eq!(browser.notice(), Some(Notice::NavigationSave));
+    assert!(browser.history_deadline().is_none());
+    assert!(!browser.polling_history());
 }
 
 #[test]
@@ -239,12 +352,27 @@ fn failed_favorite_write_keeps_the_existing_listing() {
     let mut browser = start(base);
     wait_for_page(&mut browser);
     enter(&mut browser, 0);
-    std::fs::create_dir_all(base.join("ES-DE/gamelists/gb/gamelist.xml")).unwrap();
+    let path = base.join("ES-DE/gamelists/gb/gamelist.xml");
+    std::fs::create_dir_all(&path).unwrap();
     browser.toggle_favorite();
     wait_for_page(&mut browser);
     assert_eq!(browser.notice(), Some(Notice::FavoritesSave));
     assert_eq!(browser.favorite_selected(), Some(false));
     assert!(matches!(browser.page.selected(), Some(Entry::Game(game)) if game.name == "A"));
+
+    // A failed immediate edit must not survive in the in-memory catalog.
+    std::fs::remove_dir(&path).unwrap();
+    browser.reload();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.favorite_selected(), Some(false));
+    browser.toggle_favorite();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.favorite_selected(), Some(true));
+    assert!(
+        std::fs::read_to_string(path)
+            .unwrap()
+            .contains("<favorite>true</favorite>")
+    );
 }
 
 #[test]
@@ -476,10 +604,13 @@ fn imported_favorites_are_updated_in_place_and_follow_later_external_edits() {
     assert!(browser.select(2));
     browser.toggle_favorite();
     wait_for_page(&mut browser);
-    drop(browser);
+    // An ad-hoc browser publishes before reporting success, not at shutdown.
+    assert!(!browser.catalog.defers_publication());
+    assert!(!browser.catalog.publication_pending().unwrap());
     let saved = std::fs::read_to_string(path).unwrap();
     assert!(!saved.contains("./A.gb"));
     assert!(saved.contains(second) && saved.contains("./C.gb"));
+    browser.shutdown().unwrap();
     gamelist(base, first);
     let mut browser = es_de(base);
     wait_for_page(&mut browser);
@@ -500,12 +631,13 @@ fn imported_favorites_are_readable_with_unavailable_local_storage() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
     games(base, "gb", &["A.gb"]);
-    gamelist(
+    let path = gamelist(
         base,
         "<game><path>./A.gb</path><favorite>true</favorite></game>",
     );
+    let original = std::fs::read(&path).unwrap();
     let data = base.join("custom-data");
-    let mut browser = Browser::new(
+    let mut browser = Browser::managed(
         base.join("roms"),
         data.clone(),
         EXTENSIONS,
@@ -518,11 +650,12 @@ fn imported_favorites_are_readable_with_unavailable_local_storage() {
     enter(&mut browser, 2);
     assert_eq!(browser.location(), &Location::Favorites);
     assert_eq!(browser.favorite_selected(), Some(true));
+    assert_eq!(browser.notice(), Some(Notice::ReadOnly));
     browser.toggle_favorite();
-    wait_for_page(&mut browser);
-    assert_eq!(browser.location(), &Location::Root);
-    assert!(!browser.loading());
-    drop(browser);
+    assert_eq!(browser.favorite_selected(), Some(true));
+    assert_eq!(browser.notice(), Some(Notice::FavoritesSave));
+    browser.shutdown().unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), original);
     assert!(!data.join(".retroflux").exists());
 }
 
@@ -762,6 +895,55 @@ fn folderlink_in_a_cached_ancestor_tracks_the_committed_descendant() {
 }
 
 #[test]
+fn nested_links_and_details_share_commits_without_retargeting_the_cached_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    games(base, "gb/Set/Sub", &["A.gb"]);
+    let mut b = es_de(base);
+    wait_for_page(&mut b);
+    assert_eq!(b.listing().count(), Some(2));
+    // Discover the links after caching a root with no activity shortcuts.
+    gamelist(
+        base,
+        r"<folder><path>./Set</path><folderlink>Sub\A.gb</folderlink></folder>
+        <folder><path>./Set/Sub</path><folderlink>A.gb</folderlink></folder>",
+    );
+    enter(&mut b, 0);
+    enter(&mut b, 0);
+    enter(&mut b, 0);
+    let mut description = b.selected_game().unwrap().clone();
+    description.name = "Downloaded".into();
+    b.toggle_favorite();
+    b.played();
+    b.open(0, false);
+    b.merge_descriptions(&[description]);
+    wait_for_page(&mut b);
+    wait_for_page(&mut b);
+    let expected = b.details().unwrap().clone();
+    assert_eq!(expected.play_count(), 1);
+    assert!(expected.is_favorite());
+    assert_eq!(expected.name, "Downloaded");
+    for _ in 0..3 {
+        b.back();
+        assert_eq!(b.selected_game(), Some(&expected));
+    }
+    b.back();
+    assert_eq!(b.index(), 1);
+    assert!(matches!(
+        b.listing().get(0),
+        Some(Entry::Folder(Location::Recent))
+    ));
+    assert!(matches!(
+        b.listing().get(1),
+        Some(Entry::Folder(Location::Folder(_)))
+    ));
+    assert!(matches!(
+        b.listing().get(2),
+        Some(Entry::Folder(Location::Favorites))
+    ));
+}
+
+#[test]
 fn favorite_selected_tracks_unpolled_toggles_by_path() {
     let temp = tempfile::tempdir().unwrap();
     games(temp.path(), "gb", &["A.gb", "B.gb"]);
@@ -833,4 +1015,27 @@ fn sorted_refresh_preserves_ties_and_follows_selection_across_moves() {
     assert_eq!(browser.index(), 1);
     assert_eq!(browser.open(1, true).unwrap().name, "B");
     assert_eq!(browser.open(2, true).unwrap().name, "A");
+}
+
+impl Browser {
+    pub(super) fn saved(&mut self, saved: retroflux_library::Committed, action: Action) {
+        self.complete_activity(saves::Completion {
+            path: saved.game.path.clone(),
+            action,
+            result: Ok(saved),
+        });
+    }
+
+    pub(super) fn merge_descriptions<'a>(&mut self, games: impl IntoIterator<Item = &'a Game>) {
+        self.complete_metadata(
+            games
+                .into_iter()
+                .map(|game| retroflux_metadata::Change {
+                    path: game.path.clone(),
+                    descriptions: Some(game.clone()),
+                    artwork: false,
+                })
+                .collect(),
+        );
+    }
 }

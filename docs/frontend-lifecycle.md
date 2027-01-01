@@ -33,10 +33,19 @@ These are source comparisons and targeted release tests, not paired device runs.
 The [SDL session test](../apps/retroflux-handheld/tests/session.rs) loses focus,
 finishes a dirty draw and sees a 1,000 ms fallback wait without another redraw.
 A pending presentation retry requests 16 ms, then returns to the idle wait.
-[Shared scheduling tests](../crates/retroflux-frontend/src/application/activity.rs)
-cover stale deadlines and pad polling. SDL2 events can interrupt the wait;
-SDL 1.2 still polls physical input within 8 ms. No power measurement or
-physical controller, display or Android run is implied.
+SDL2 events can interrupt the wait; SDL 1.2 still polls physical input
+within 8 ms.
+
+The [application tests](../crates/retroflux-frontend/src/application/tests.rs)
+exercise [shared scheduling](architecture.md#application-tasks-and-wakes)
+with a one-slot wake channel. A library notification alone doesn't redraw
+gameplay, and a playback notification survives a merged wake. A queued
+draw suppresses an expired game timer, not controller polling or repeats.
+Across all five host layouts, the application discards a finished game's
+pending frame and draws the library instead. Losing focus or a surface
+can't substitute for the neutral pad sample needed to accept another launch.
+These tests don't measure power or exercise physical controllers, displays
+or Android lifecycle delivery.
 
 [RetroArch checks active drivers and suspension](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3110-L3147).
 The [ABI flags](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/crates/retroflux-libretro-sys/libretro.h#L5062-L5099)

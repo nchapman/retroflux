@@ -31,9 +31,6 @@ fn button(key: Keycode) -> Option<Button> {
 impl Host {
     pub(super) fn input(&mut self, app: &AndroidApp, event: &InputEvent) -> InputStatus {
         use InputStatus::{Handled, Unhandled};
-        if !self.focused || !self.resumed || self.surface.is_none() {
-            return Unhandled;
-        }
         match event {
             InputEvent::KeyEvent(key) => {
                 let code = key.key_code();
@@ -49,6 +46,11 @@ impl Host {
                 let Some(b) = button(code) else {
                     return Unhandled;
                 };
+                // The frontend owns repeat timing. In particular, an OS repeat
+                // after focus loss isn't a new press on the cleared pad.
+                if key.action() == KeyAction::Down && key.repeat_count() > 0 {
+                    return Handled;
+                }
                 self.controls.key(b, key.action() == KeyAction::Down);
             }
             InputEvent::MotionEvent(motion) if motion.source() == Source::Joystick => {

@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+artwork-bench = ["retroflux-browser/artwork-bench"]
 default = ["gpu"]
 playback = ["dep:retroflux-audio", "dep:retroflux-libretro", "dep:retroflux-player"]
 device-audio = ["playback", "theme-sounds"]
@@ -25,6 +26,7 @@ chrono.workspace = true
 cpal = { workspace = true, optional = true }
 gif = { version = "=0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
 peniko = "0.6"
+rxrust.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
@@ -48,6 +50,10 @@ retroflux-test-host.workspace = true
 image-webp.workspace = true
 png.workspace = true
 retroflux-ui = { workspace = true, features = ["software"] }
+
+[[example]]
+name = "artwork_bench"
+required-features = ["artwork-bench"]
 
 [[test]]
 name = "playback"
