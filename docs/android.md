@@ -60,13 +60,34 @@ Enable USB debugging and authorize this computer on **one** USB device.
 
 ## Prepare a release APK
 
-This is a **local signing step**, not a publishing command. Use the build
-prerequisites above with Build Tools 36.0.0 (including `zipalign -P 16`),
-a trusted checkout of the intended release revision and its reviewed pins.
-Run `mise run check` and `mise run android:check` first. The existing GitHub
-release workflow does **not** sign or upload APKs.
+The [Release workflow](releases.md#publishing-binaries) builds the ARM64
+APK from the same source archive as the desktop apps. It runs Cargo offline
+but still needs the exact [core ZIPs](releases.md#app-emulator-pins). Set
+the repository Actions variable `RETROFLUX_BUNDLED_MIRROR` to an HTTPS
+directory containing **all** the locked Android ZIPs named by digest if
+the nightly downloads have rotated. Never put credentials in that URL.
 
-1. For the first release, create a dedicated long-lived Android signing key
+- **Rehearsal:** run Release on `main` with an existing tag and **publish**
+  off. The Linux runner builds and checks an unsigned APK without the key.
+- **Publication:** stable tag pushes or an explicit **publish** run on
+  `main` sign on a fresh runner after all builds succeed. The tag must be
+  part of `main`; only `main` supplies the signing and publishing tools.
+  The signing step
+  uses repository Actions secrets `ANDROID_KEYSTORE_BASE64` (single-line
+  base64 PKCS12), `ANDROID_KEYSTORE_PASSWORD` (also the key password),
+  `ANDROID_KEY_ALIAS` and `RETROFLUX_CERT_SHA256`. It verifies the previous
+  stable APK, if any, and the new one against the same fingerprint. Only the
+  signed APK and its checksum join the release assets. The temporary keystore
+  is removed on exit. The historical v0.1.0 and v0.2.0 releases stay desktop-only.
+
+### Local signing and device testing
+
+For a **local** build without publishing, use the prerequisites above with
+Build Tools 36.0.0 (including `zipalign -P 16`), a trusted checkout of the
+intended release revision and its reviewed pins. Run `mise run check` and
+`mise run android:check` first.
+
+1. Use the same dedicated long-lived Android signing key as CI, stored
    outside the checkout. Keep secure offline backups of the keystore and
    password. Record its certificate SHA-256 independently, for example from
    `keytool -list -v -keystore /secure/retroflux.p12 -alias retroflux`.
@@ -91,9 +112,9 @@ release workflow does **not** sign or upload APKs.
    check that the library, preferences and saves survive. Verify the
    [notices and corresponding sources](releases.md#emulator-catalog)
    against what shipped, including third-party components.
-4. After approval, attach the **one APK** and its checksum to the matching
-   stable GitHub release. Include the signing certificate fingerprint and
-   corresponding source downloads in the release notes. Never move a tag or
+4. After approval, publish with Release rather than uploading a second APK.
+   Include the signing certificate fingerprint and corresponding source
+   downloads in the tag notes. Never move a tag or
    replace a published APK. Confirm discovery and upgrade in Obtainium.
    Its [GitHub source at 6d104b8](https://github.com/ImranR98/Obtainium/blob/6d104b8a485e03a9c6d9ef8b6986f55b5291cc2e/lib/app_sources/github.dart#L685-L750)
    filters release assets and reads the tag by default.

@@ -197,6 +197,7 @@ class SourceTests(unittest.TestCase):
             ("librashader-common", "0.12.1", "MPL-2.0 OR GPL-3.0-only"),
             ("rusty_h264-decoder", "0.19.0", "BSD-2-Clause"),
             ("smartstring", "1.0.1", "MPL-2.0+"),
+            ("rsqlite-vfs", "0.2.0", "MIT"),
             ("vec_extract_if_polyfill", "0.1.0", "MIT"),
         ]
         packages = []
@@ -213,6 +214,7 @@ class SourceTests(unittest.TestCase):
             self.assertEqual([call.args[:3] for call in fetch.call_args_list], [
                 ("SnowflakePowered/librashader", "a" * 40, "LICENSE.md"),
                 ("remade-with-rust/rusty_h264", "a" * 40, "LICENSE"),
+                ("Spxg/sqlite-wasm-rs", "a" * 40, "LICENSE"),
             ])
         self.assertIn("vendor/smartstring", (self.src / "notices/DEPENDENCIES.txt").read_text())
         notice = (self.src / "notices/LICENSE-vec_extract_if_polyfill").read_text()

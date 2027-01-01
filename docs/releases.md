@@ -42,8 +42,8 @@ including Musashi, Z80 and Blip Buffer.
 
 Keep each core's library, metadata and notices together. Android downloads
 are ARM64 libretro libraries, **not APKs**. The default Android build uses
-a local development key. [Signing an APK for Obtainium](android.md#prepare-a-release-apk)
-is a separate local step, not part of the release workflow. macOS packages
+a local development key. The [release APK for Obtainium](android.md#prepare-a-release-apk)
+is signed separately by the frontend release workflow. macOS packages
 use ad hoc signing, not Developer ID or notarization.
 
 For each product the matching `-source-vendored.tar.gz` contains the exact
@@ -320,7 +320,8 @@ and the release gates below before shipping any binaries.
 ### Publishing binaries
 
 A stable `vMAJOR.MINOR.PATCH` tag starts the [release workflow](../.github/workflows/release.yml)
-for **separate products only**. Tag pushes also publish those separate releases.
+for the frontend. Tag pushes publish the desktop downloads and **one signed
+Android APK** together. Standalone core releases remain separate.
 Use an annotated tag with public notes. Run qualification **before** pushing:
 the [packaging jobs](../.github/workflows/package-release.yml) are independent of CI.
 
@@ -328,7 +329,9 @@ the [packaging jobs](../.github/workflows/package-release.yml) are independent o
    with vendored dependencies. No private ROMs, firmware or local profiles.
 2. Build offline from that archive on all three desktops. Verify library
    metadata, headless playback and packaged notices. These checks don't
-   substitute for real-device qualification.
+   substitute for real-device qualification. Linux also builds the [Android
+   APK](android.md#prepare-a-release-apk) using the vendored SDK and locked
+   emulator downloads. Check the mirror and signing secrets before tagging.
 3. Verify the complete set and create `SHA256SUMS`. For publication,
    check the tag again and upload source before
    binaries. Check GitHub's asset digests before

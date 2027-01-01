@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import tempfile
@@ -105,6 +106,30 @@ class ReleaseTests(unittest.TestCase):
             path.rename(path.with_name(path.name.replace('retroflux-nes-', 'retroflux-')))
         _, hashes = verify(self.folder, 'retroflux', 'v0.2.0', self.sha)
         self.assertEqual(len(hashes), 5)
+
+    def test_android_release_requires_apk_and_matching_sidecar_in_manifest(self):
+        next(self.folder.glob('*linux-armv7.zip')).unlink()
+        next(self.folder.glob('*android*.zip')).unlink()
+        for path in self.folder.iterdir():
+            path.rename(path.with_name(path.name.replace('retroflux-nes-0.2.0', 'retroflux-0.3.0')))
+        identity = self.folder, 'retroflux', 'v0.3.0', self.sha
+        apk = self.folder / 'Retroflux-0.3.0-arm64-v8a.apk'
+        apk.write_bytes(b'signed bytes')
+        with self.assertRaisesRegex(ValueError, 'missing artifacts'):
+            verify(*identity, android=True)
+        sidecar = apk.with_suffix('.apk.sha256')
+        sidecar.write_bytes(b'wrong')
+        with self.assertRaisesRegex(ValueError, 'incorrect APK checksum'):
+            verify(*identity, android=True)
+        digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+        sidecar.write_text(f'{digest}  {apk.name}\n', encoding='ascii', newline='\n')
+        _, hashes = verify(*identity, android=True)
+        self.assertEqual(hashes[apk.name], digest)
+        self.assertIn(sidecar.name, hashes)
+        self.assertIn(apk.name, (self.folder / 'SHA256SUMS').read_text())
+        notes = release_notes('retroflux', 'Preview', android=True)
+        self.assertIn('Obtainium', notes)
+        self.assertEqual(notes.strip(), release_notes('retroflux', notes, android=True))
 
     def test_core_requires_android_and_rejects_unexpected_files(self):
         next(self.folder.glob('*android*.zip')).rename(self.folder / 'unrelated.zip')

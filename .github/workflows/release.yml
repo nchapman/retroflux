@@ -19,9 +19,14 @@ permissions:
 
 jobs:
   release:
-    if: ${{ !github.event.deleted }}
+    if: ${{ !github.event.deleted && (github.event_name == 'push' || !inputs.publish || github.ref == 'refs/heads/main') }}
     uses: ./.github/workflows/package-release.yml
     with:
       tag: ${{ inputs.tag || github.ref_name }}
       publish: ${{ github.event_name == 'push' || inputs.publish }}
       recipe: ${{ github.sha }}
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      RETROFLUX_CERT_SHA256: ${{ secrets.RETROFLUX_CERT_SHA256 }}

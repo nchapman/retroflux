@@ -57,6 +57,12 @@ add_core() {
 }
 strict=false
 unsigned=
+vendored=false
+if [ "${1:-}" = --vendored-release ]; then
+    vendored=true
+    shift
+    set -- --unsigned-release "$@"
+fi
 if [ "${1:-}" = --unsigned-release ]; then
     [ "$#" -eq 4 ] && [ -n "$4" ] || { echo 'Use mise run android:release' >&2; exit 1; }
     strict=true
@@ -73,7 +79,13 @@ sh tools/fetch-bundled-cores.sh android-arm64 "$stage/bundled"
 for core in "$stage"/bundled/*; do add_core "$core" bundled; done
 
 cargo build --locked --release --target "$target" -p retroflux-android
-python3 -B tools/sdk_cargo.py build --locked --release --target "$target" -p retroflux-pulse-libretro
+if "$vendored"; then
+    # The source archive contains the complete SDK workspace alongside vendor/.
+    cargo build --frozen --manifest-path sdk/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" \
+        --release --target "$target" -p retroflux-pulse-libretro
+else
+    python3 -B tools/sdk_cargo.py build --locked --release --target "$target" -p retroflux-pulse-libretro
+fi
 for lib in libretroflux_android.so libretroflux_pulse_libretro.so; do
     "$bin/llvm-strip" -o "$libs/$lib" "${CARGO_TARGET_DIR:-target}/$target/release/$lib"
 done

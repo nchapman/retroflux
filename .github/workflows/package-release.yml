@@ -2,6 +2,15 @@ name: Package tagged Retroflux source
 
 on:
   workflow_call:
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      RETROFLUX_CERT_SHA256:
+        required: false
     inputs:
       tag:
         required: true
@@ -24,6 +33,7 @@ concurrency:
 env:
   RUSTUP_TOOLCHAIN: '1.99.0'
   PRODUCT: retroflux
+  BUILD_TOOLS: '36.0.0'
   TAG: ${{ inputs.tag }}
 
 defaults:
@@ -37,6 +47,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       revision: ${{ steps.identity.outputs.revision }}
+      android: ${{ steps.identity.outputs.android }}
     steps:
       - name: Accept stable versions only
         run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
@@ -59,6 +70,11 @@ jobs:
             exit 1
           fi
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          # Preserve the exact desktop-only asset sets of historical releases.
+          if [[ "$TAG" != v0.1.0 && "$TAG" != v0.2.0 ]]; then
+            test -f source/tools/release_android.py
+            echo "android=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: nchapman/retroflux
@@ -88,7 +104,7 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, macos-15, windows-2025]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -120,6 +136,27 @@ jobs:
           mkdir dist
           python -B recipe/tools/release_build.py --product "$PRODUCT" --version "${TAG#v}" \
             --source "$PWD/$root" --output "$PWD/dist"
+      - name: Build ARM64 APK from the same archive without signing credentials
+        if: runner.os == 'Linux' && needs.source.outputs.android == 'true'
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          ANDROID_PLATFORM: android-35
+          RETROFLUX_BUNDLED_MIRROR: ${{ vars.RETROFLUX_BUNDLED_MIRROR }}
+        run: |
+          rustup target add aarch64-linux-android
+          ndk=28.2.13676358
+          sdkmanager --install "build-tools;$BUILD_TOOLS" "platforms;$ANDROID_PLATFORM" "ndk;$ndk"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk"
+          export PATH="$ANDROID_HOME/build-tools/$BUILD_TOOLS:$PATH"
+          python -B recipe/tools/release_android_ci.py "$TAG" --source "$PRODUCT-${TAG#v}" --output unsigned.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux' && needs.source.outputs.android == 'true'
+        with:
+          name: android-unsigned
+          path: unsigned.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.runner }}
@@ -130,6 +167,8 @@ jobs:
 
   verify:
     needs: [source, build]
+    env:
+      INCLUDE_APK: ${{ inputs.publish && needs.source.outputs.android == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -138,20 +177,70 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: nchapman/retroflux
-          ref: ${{ inputs.recipe }}
+          # Only main supplies programs on the signing and publication runner.
+          ref: refs/heads/main
+          fetch-depth: 0
           persist-credentials: false
+      - name: Require a published revision to be part of main
+        if: inputs.publish
+        env:
+          REVISION: ${{ needs.source.outputs.revision }}
+        run: |
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$REVISION" HEAD
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: package-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.publish && needs.source.outputs.android == 'true'
+        with:
+          name: android-unsigned
+          path: android
+      - name: Find the last public Android release
+        if: inputs.publish && needs.source.outputs.android == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sdkmanager --install "build-tools;$BUILD_TOOLS"
+          export PATH="$ANDROID_HOME/build-tools/$BUILD_TOOLS:$PATH"
+          python3 -B tools/release_android_ci.py "$TAG" --previous --output previous.apk
+      # Never run Cargo, Gradle or code from the build artifact with the key.
+      - name: Sign and verify the Android update
+        if: inputs.publish && needs.source.outputs.android == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          RETROFLUX_CERT_SHA256: ${{ secrets.RETROFLUX_CERT_SHA256 }}
+        run: |
+          set -eu
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/retroflux.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "${ANDROID_KEYSTORE_BASE64:?}" | base64 --decode > "$key"
+          unset ANDROID_KEYSTORE_BASE64
+          export PATH="$ANDROID_HOME/build-tools/$BUILD_TOOLS:$PATH"
+          prior=(--first)
+          if [[ -f previous.apk ]]; then prior=(--previous previous.apk); fi
+          printf '%s\n' "${ANDROID_KEYSTORE_PASSWORD:?}" | python3 -B tools/release_android.py "$TAG" \
+            --unsigned-apk android/unsigned.apk "${prior[@]}" --keystore "$key" \
+            --alias "${ANDROID_KEY_ALIAS:?}" --certificate "${RETROFLUX_CERT_SHA256:?}"
+          mv "target/android/releases/$TAG/"*.apk{,.sha256} dist/
       - name: Verify the complete set and generate SHA256SUMS
         env:
           REVISION: ${{ needs.source.outputs.revision }}
-        run: python3 -B tools/release_publish.py verify dist "$PRODUCT" "$TAG" "$REVISION"
+        run: |
+          args=()
+          if [[ "$INCLUDE_APK" == true ]]; then args+=(--android); fi
+          python3 -B tools/release_publish.py verify dist "$PRODUCT" "$TAG" "$REVISION" "${args[@]}"
       - name: Publish without overwriting existing downloads
         if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
           REVISION: ${{ needs.source.outputs.revision }}
-        run: python3 -B tools/release_publish.py publish dist "$PRODUCT" "$TAG" "$REVISION"
+        run: |
+          args=()
+          if [[ "$INCLUDE_APK" == true ]]; then args+=(--android); fi
+          python3 -B tools/release_publish.py publish dist "$PRODUCT" "$TAG" "$REVISION" "${args[@]}"
