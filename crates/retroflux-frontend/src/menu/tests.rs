@@ -80,6 +80,26 @@ fn settle(menu: &mut Menu) {
 }
 
 #[test]
+fn cursor_save_settles_before_idle_and_suspension_flushes_it() {
+    let temp = tempfile::tempdir().unwrap();
+    for system in ["gb", "gba"] {
+        let root = temp.path().join("roms").join(system);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(format!("First.{system}")), []).unwrap();
+    }
+    let mut menu = library(temp.path(), true);
+    settle(&mut menu);
+    assert!(menu.browser.as_mut().unwrap().select(1));
+    assert!(menu.deadline().is_some());
+    assert!(!menu.loading());
+    assert!(menu.set_active(false));
+    settle(&mut menu);
+    let mut reopened = library(temp.path(), true);
+    settle(&mut reopened);
+    assert_eq!(reopened.browser.unwrap().index(), 1);
+}
+
+#[test]
 fn ui_size_is_scoped_to_the_storage_directory_for_the_same_library() {
     let roms = tempfile::tempdir().unwrap();
     let private = tempfile::tempdir().unwrap();

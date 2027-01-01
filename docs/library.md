@@ -136,6 +136,9 @@ On restart the launcher reopens the last folder and highlights the last
 selection, without starting a game. It matches opaque IDs from a local
 `.retroflux/library-*.txt` file against discovered entries. A missing folder
 stops restoration at its parent. Delete the file to forget this position.
+The launcher saves the cursor after half a second without movement and
+requests an earlier save on suspension or exit. This delay doesn't apply
+to favorites, play history or UI size.
 If local storage is unavailable or a write fails, the launcher displays a warning. You can still browse and adjust UI size for the current session.
 
 ## All Games and browsing
@@ -206,6 +209,10 @@ the library before adding the title and available details to the system's
 `ES-DE/downloaded_media/<system>/miximages/`, keeping subfolders and the
 original filename stem. It prefers a miximage, then a screenshot, title
 screen or front cover. You can move these files with the library.
+The downloader checks WebP structure and size limits without expanding
+the pixels. Damage inside the compressed image may only become apparent
+when the launcher tries to display it. Even unreadable artwork is never
+automatically replaced.
 Text can appear before the artwork. A private pending record under
 `.retroflux/` lets a later pass finish a missing image without overwriting
 your edits or media. The preview updates in place; sorting and filtering

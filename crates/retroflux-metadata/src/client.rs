@@ -114,9 +114,7 @@ impl Client {
             .header("Accept-Encoding", "identity")
             .call();
         let bytes = read(response, raster::MAX_FILE)?;
-        if !bytes.starts_with(b"RIFF")
-            || raster::decode(&bytes, raster::MAX_SIDE, |_, _| None).is_none()
-        {
+        if !raster::valid_webp_download(&bytes) {
             return Err(());
         }
         Ok(bytes)
@@ -598,6 +596,18 @@ mod tests {
         ]}))
         .unwrap();
         assert_eq!(systems.resolve("b"), None);
+    }
+
+    #[test]
+    fn artwork_checks_structure_but_leaves_pixel_decoding_to_display() {
+        let mut bytes = webp();
+        assert_eq!(&bytes[12..16], b"VP8L");
+        bytes[25..].fill(0); // Keep the lossless header, corrupt the compressed stream.
+        assert!(raster::decode(&bytes, raster::MAX_SIDE, |_, _| None).is_none());
+        let mut client = mock(200, bytes.clone());
+        client.load_systems().unwrap();
+        client.identify_games("snes", &["Example (World)"]).unwrap();
+        assert_eq!(client.artwork("/images/ab/mix.webp").unwrap(), bytes);
     }
 
     #[test]

@@ -110,11 +110,21 @@ impl Catalog {
     }
 
     pub(super) fn excluded(&self, system: &System, relative: &Path) -> io::Result<bool> {
-        Ok(relative
-            .ancestors()
-            .skip(1)
-            .any(|dir| discovery::disabled(&system.root.join(dir)))
-            || media::has_artwork(&self.data, &system.id, relative)?)
+        self.exclusions(system)(relative)
+    }
+
+    pub(super) fn exclusions<'a>(
+        &'a self,
+        system: &'a System,
+    ) -> impl FnMut(&Path) -> io::Result<bool> + 'a {
+        let mut artwork = media::artwork_probe(&self.data, &system.id);
+        move |relative| {
+            Ok(relative
+                .ancestors()
+                .skip(1)
+                .any(|dir| discovery::disabled(&system.root.join(dir)))
+                || artwork(relative)?)
+        }
     }
 
     pub(super) fn stage_artwork(

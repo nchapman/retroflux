@@ -136,8 +136,12 @@ On the Brick's synchronous SD mount, one release run at 640×480 gave:
 | Four-column grid | 59.53 ms | 12.50 / 14.82 ms | 16.47 / 17.79 ms |
 
 Each run took 100 downward steps then alternated between the ends 100 times,
-waiting for pending work including history writes after each input. The
-fixture has **no artwork**. These are not frame times or image-loading costs.
+waiting for pending work including history writes after each input. These
+measurements predate cursor debouncing. With the debounce, median scroll /
+jump times on the Brick were 0.87 / 4.76 ms for Clean and 2.76 / 4.45 ms for
+the grid. The new timings wait for active writes but exclude the half-second
+idle timer, so they measure when navigation settles, not when the cursor is
+saved. The fixture has **no artwork**. These are not frame times.
 
 ### Measure real artwork
 
@@ -173,8 +177,9 @@ with empty application caches, **not** a flushed OS cache. It polls at 5 ms
 intervals while loading. It measures first artwork and the focused image
 through software draw, not display scanout. A settled frame must have the
 right focus and real media on the Clean preview or all 12 grid tiles.
-Settling also waits for history and prefetch. Redraw time includes update,
-layout and software rendering, not idle waits. Decoder counts include
+Settling also waits for active history writes and prefetch, not a pending
+cursor timer. Redraw time includes update, layout and software rendering,
+not idle waits. Decoder counts include
 abandoned work; repeats mean a path was decoded again within that phase.
 
 After opening All Games, advance 100 times (one title in Clean, a four-title
@@ -491,6 +496,15 @@ the grouped desktop run still wrote 4,248 frames. The one-second deadline
 fires more often on the Brick. Automatic WAL checkpoints fell from five
 to one on both machines. Neither the durability setting nor per-image sync
 changed.
+
+A later Brick check (same 1,000-image fixture) measured 67.71 s working /
+84.53 s XML at `f258411`. Omitting both image syncs gave 67.30 / 85.54 s,
+not a consistent gain. Keep syncing before retiring the pending record.
+Reusing media directory checks among siblings within one inspection,
+avoiding a duplicate system scan in the working catalog and skipping
+immediate XML receipt readback gave 61.10 / 77.47 s **with syncs**. These
+are single runs. The synthetic provider supplies ready-made bytes, so these
+times exclude the real client's WebP validation.
 
 On the Brick, the working catalog's final drain and close took 339 ms.
 Favorite and play commits took 23 and 31 ms versus 104 and 455 ms for

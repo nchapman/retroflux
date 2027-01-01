@@ -191,6 +191,35 @@ fn startup_unavailable_storage_warns_about_history_without_blocking_browsing() {
 }
 
 #[test]
+fn root_reload_restores_the_latest_unflushed_cursor() {
+    let temp = tempfile::tempdir().unwrap();
+    games(temp.path(), "gb", &["A.gb"]);
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    assert!(browser.select(1));
+    browser.reload();
+    wait_for_page(&mut browser);
+    assert_eq!(browser.index(), 1);
+}
+
+#[test]
+fn flushed_cursor_failure_is_reported_without_another_move() {
+    let temp = tempfile::tempdir().unwrap();
+    games(temp.path(), "gb", &["A.gb"]);
+    let mut browser = start(temp.path());
+    wait_for_page(&mut browser);
+    std::fs::write(temp.path().join(".retroflux"), []).unwrap();
+    assert!(browser.select(1));
+    browser.flush_navigation();
+    assert!(browser.polling_history());
+    assert!(browser.history_deadline().is_some());
+    wait_for_page(&mut browser);
+    assert_eq!(browser.notice(), Some(Notice::NavigationSave));
+    assert!(browser.history_deadline().is_none());
+    assert!(!browser.polling_history());
+}
+
+#[test]
 fn startup_history_writer_reports_failure_without_losing_zoom() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();

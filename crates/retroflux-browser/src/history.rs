@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fs, io};
 
 use blake3::Hash;
@@ -16,7 +16,8 @@ use super::{Entry, Location, Page};
 // Saved data can only match entries returned by discovery, never supply a path.
 const MAX_BYTES: u64 = 16 * 1024;
 
-#[derive(Ord, PartialOrd, Eq, PartialEq)]
+const NAVIGATION_IDLE: Duration = Duration::from_millis(500);
+
 pub(super) enum File {
     Navigation,
     Zoom,
@@ -24,9 +25,36 @@ pub(super) enum File {
 
 #[derive(Default)]
 struct Writes {
-    latest: BTreeMap<File, String>,
+    navigation: Option<(Instant, String)>,
+    zoom: Option<String>,
     active: bool,
     failure: Option<File>,
+}
+
+impl Writes {
+    fn navigate(&mut self, state: String, now: Instant) {
+        self.navigation = Some((now + NAVIGATION_IDLE, state));
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.navigation.as_ref().map(|(due, _)| *due)
+    }
+
+    fn needs_poll(&self, now: Instant) -> bool {
+        self.active
+            || self.zoom.is_some()
+            || self.failure.is_some()
+            || self.deadline().is_some_and(|due| due <= now)
+    }
+
+    fn take_ready(&mut self, now: Instant) -> Option<(File, String)> {
+        if let Some(text) = self.zoom.take() {
+            return Some((File::Zoom, text));
+        }
+        self.navigation
+            .take_if(|(due, _)| *due <= now)
+            .map(|(_, text)| (File::Navigation, text))
+    }
 }
 
 pub(super) struct History {
@@ -88,24 +116,38 @@ impl History {
         thread::Builder::new()
             .name("retroflux-history".into())
             .spawn(move || {
-                while rx.recv().is_ok() {
-                    // Release the lock before touching the filesystem.
-                    let batch = {
-                        let mut writes = pending.lock().unwrap();
-                        writes.active = true;
-                        std::mem::take(&mut writes.latest)
-                    };
-                    for (file, text) in batch {
-                        let path = match file {
-                            File::Navigation => &navigation,
-                            File::Zoom => &scale,
+                loop {
+                    let mut writes = pending.lock().unwrap();
+                    let Some((file, text)) = writes.take_ready(Instant::now()) else {
+                        let deadline = writes.deadline();
+                        drop(writes);
+                        // Zoom, suspension and shutdown can interrupt the idle wait.
+                        let disconnected = match deadline {
+                            Some(due) => matches!(
+                                rx.recv_timeout(due.saturating_duration_since(Instant::now())),
+                                Err(mpsc::RecvTimeoutError::Disconnected)
+                            ),
+                            None => rx.recv().is_err(),
                         };
-                        if let Err(error) = write(&dir, path, &text) {
-                            eprintln!("Could not save launcher history: {}", error.kind());
-                            pending.lock().unwrap().failure = Some(file);
+                        if disconnected {
+                            break;
                         }
+                        continue;
+                    };
+                    writes.active = true;
+                    drop(writes);
+                    let path = match file {
+                        File::Navigation => &navigation,
+                        File::Zoom => &scale,
+                    };
+                    let result = write(&dir, path, &text).inspect_err(|error| {
+                        eprintln!("Could not save launcher history: {}", error.kind());
+                    });
+                    let mut writes = pending.lock().unwrap();
+                    writes.active = false;
+                    if result.is_err() {
+                        writes.failure = Some(file);
                     }
-                    pending.lock().unwrap().active = false;
                 }
                 let _ = done.send(());
             })?;
@@ -160,35 +202,74 @@ impl History {
             Some(entry) => state.push_str(&self.key(entry).to_hex()),
             None => state.push('-'),
         }
-        self.enqueue(File::Navigation, state);
+        let mut writes = self.writes.lock().unwrap();
+        // An existing timer will recheck the latest deadline when it fires.
+        let wake = writes.navigation.is_none();
+        writes.navigate(state, Instant::now());
+        if wake {
+            self.notify();
+        }
     }
 
     pub fn set_zoom(&mut self, percent: u16) {
         self.zoom = Some(percent);
-        self.enqueue(File::Zoom, percent.to_string());
+        self.writes.lock().unwrap().zoom = Some(percent.to_string());
+        self.notify();
+    }
+
+    pub fn flush_navigation(&self) {
+        if let Some((due, _)) = &mut self.writes.lock().unwrap().navigation {
+            *due = Instant::now();
+            self.notify();
+        }
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        let writes = self.writes.lock().unwrap();
+        let now = Instant::now();
+        // The timer may have expired since the host last polled. Keep a
+        // wake scheduled through completion without spinning on slow storage.
+        if writes.needs_poll(now) {
+            Some(now + Duration::from_millis(30))
+        } else {
+            writes.deadline()
+        }
     }
 
     pub fn needs_poll(&self) -> bool {
-        let writes = self.writes.lock().unwrap();
-        writes.active || !writes.latest.is_empty() || writes.failure.is_some()
+        self.writes.lock().unwrap().needs_poll(Instant::now())
     }
 
     pub fn take_failure(&self) -> Option<File> {
         self.writes.lock().unwrap().failure.take()
     }
 
-    fn enqueue(&self, file: File, state: String) {
-        self.writes.lock().unwrap().latest.insert(file, state);
+    fn notify(&self) {
         let _ = self.wake.as_ref().unwrap().try_send(());
     }
 }
 
 impl Drop for History {
     fn drop(&mut self) {
+        self.flush_navigation();
         self.wake.take();
         // History is best effort. Don't let slow storage hold shutdown hostage.
         let _ = self.finished.recv_timeout(Duration::from_millis(250));
     }
+}
+
+#[test]
+fn cursor_waits_for_idle_after_the_last_move_but_zoom_does_not() {
+    let mut writes = Writes::default();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    writes.navigate("first".into(), start);
+    writes.navigate("last".into(), at(400));
+    writes.zoom = Some("115".into());
+    assert!(matches!(writes.take_ready(at(400)), Some((File::Zoom, _))));
+    assert!(writes.take_ready(at(899)).is_none());
+    assert!(matches!(writes.take_ready(at(900)), Some((File::Navigation, text)) if text == "last"));
+    assert!(writes.take_ready(at(901)).is_none());
 }
 
 #[test]

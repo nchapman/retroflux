@@ -535,6 +535,32 @@ fn working_cleanup_after_lost_batch_never_overwrites_installed_media() -> Result
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_new_ambiguous_system_blocks_install_even_after_publication() -> Result<()> {
+    let dir = fixture()?;
+    let home = dir.path();
+    let catalog = open(home)?;
+    let game = first(&catalog)?;
+    fill(&catalog, &game, home)?;
+    catalog.flush_working()?;
+    let alias = home.join("roms/GB");
+    // Case-insensitive volumes cannot represent two separate directories.
+    if alias.exists() {
+        return Ok(());
+    }
+    fs::create_dir(&alias)?;
+    assert!(
+        catalog
+            .publish_artwork(&game, REMOTE, b"image", home)
+            .is_err()
+    );
+    assert!(!game.system.media.exists());
+    fs::remove_dir(alias)?;
+    assert!(catalog.publish_artwork(&game, REMOTE, b"image", home)?);
+    Ok(())
+}
+
 #[test]
 fn deferred_image_requires_matching_published_description_not_matching_activity() -> Result<()> {
     let dir = fixture()?;

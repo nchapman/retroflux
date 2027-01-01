@@ -72,7 +72,7 @@ fn motion(
 }
 
 // Measure the actual shared navigation, not just SQL reads. Include worker
-// completion, history and artwork in settled times; don't time index building.
+// completion, active writes and artwork, not the cursor idle timer or index build.
 #[cfg(feature = "sqlite-catalog")]
 fn indexed(
     theme: Option<&Path>,

@@ -483,6 +483,9 @@ impl Menu {
         }
         self.suspended = !active;
         if !active {
+            if let Some(browser) = &self.browser {
+                browser.flush_navigation();
+            }
             self.request_metadata(false);
             self.hide_artwork();
         }
@@ -536,6 +539,7 @@ impl Menu {
             .into_iter()
             .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
             .chain(self.browser.as_ref().and_then(Browser::metadata_deadline))
+            .chain(self.browser.as_ref().and_then(Browser::history_deadline))
             .chain(
                 self.browser
                     .as_ref()

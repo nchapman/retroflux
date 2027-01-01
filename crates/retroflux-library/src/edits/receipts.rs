@@ -84,15 +84,8 @@ impl Receipt {
         record.extend_from_slice(self.checksum(fields, remote.as_bytes()).as_bytes());
         record.extend_from_slice(remote.as_bytes());
         file.write_all(&record)?;
-        file.sync_all()?;
-        drop(file);
-        if self.recover(Some(fields))?.as_deref() != Some(remote) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "pending artwork did not round-trip",
-            ));
-        }
-        Ok(())
+        // Authenticate once, when the receipt is actually used.
+        file.sync_all()
     }
 }
 

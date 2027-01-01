@@ -53,8 +53,13 @@ impl Store {
         catalog: &Catalog,
         games: &[Game],
     ) -> io::Result<Vec<MetadataNeed>> {
+        catalog.check_system(&games[0].system)?;
+        self.needs_checked(catalog, games)
+    }
+
+    // Both needs and artwork have checked for ambiguous system aliases.
+    fn needs_checked(&self, catalog: &Catalog, games: &[Game]) -> io::Result<Vec<MetadataNeed>> {
         let system = &games[0].system;
-        catalog.check_system(system)?;
         let gate = self.ensure(catalog, system).map_err(as_io)?;
         let _guard = gate
             .files
@@ -73,16 +78,14 @@ impl Store {
     ) -> Result<Vec<MetadataNeed>> {
         let mut paths = Vec::new();
         let mut available = Vec::new();
+        let present = directory(&system.root)?;
+        let mut excluded = catalog.exclusions(system);
         for game in games {
             if *game.system != *system {
                 return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
             }
             let path = Catalog::game_path(game)?;
-            available.push(
-                directory(&system.root)?
-                    && regular(&system.root, path)?.is_some()
-                    && !catalog.excluded(system, path)?,
-            );
+            available.push(present && regular(&system.root, path)?.is_some() && !excluded(path)?);
             paths.push(path);
         }
         let id = system.id.as_str();
@@ -235,7 +238,7 @@ impl Store {
     ) -> io::Result<bool> {
         let relative = catalog.check_game(game)?;
         let wanted = MetadataNeed::Artwork(remote.to_owned());
-        if self.needs(catalog, std::slice::from_ref(game))?[0] != wanted {
+        if self.needs_checked(catalog, std::slice::from_ref(game))?[0] != wanted {
             return Ok(false);
         }
         let (temp, destination) = catalog.stage_artwork(game, relative, bytes)?;
@@ -283,8 +286,9 @@ impl Store {
         let probes =
             metadata::Eligibility::working(catalog, &system.root, meta.map(|_| path), &paths)?;
         let mut superseded = HashSet::new();
+        let mut excluded = catalog.exclusions(system);
         for (target, probe) in paths.into_iter().zip(probes) {
-            if !probe.eligible() || catalog.excluded(system, target)? {
+            if !probe.eligible() || excluded(target)? {
                 superseded.insert(target.to_owned());
             }
         }

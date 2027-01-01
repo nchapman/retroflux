@@ -181,7 +181,7 @@ impl Catalog {
         #[cfg(test)]
         (self.on_save)(SavePoint::Verified(temp.path()));
         if matches!(update, Update::Enrich(_))
-            && media::has_artwork(&self.data, &system.id, relative)?
+            && media::artwork_probe(&self.data, &system.id)(relative)?
         {
             return Ok(None);
         }

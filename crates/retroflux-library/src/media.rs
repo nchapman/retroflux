@@ -203,29 +203,45 @@ fn has_media(root: PathBuf, extensions: &[&str]) -> bool {
     false
 }
 
-/// Probe all ES-DE image types (including custom) and videos, even if a
-/// candidate is corrupt or a dangling link. Manuals are not artwork.
-pub(super) fn has_artwork(data: &Path, id: &str, relative: &Path) -> io::Result<bool> {
+/// One inspection pass over a single system. Share directory probes between
+/// siblings, never candidate results or observations from before staging.
+pub(super) fn artwork_probe<'a>(
+    data: &'a Path,
+    id: &'a str,
+) -> impl FnMut(&Path) -> io::Result<bool> + 'a {
     use crate::edits::checked_directory;
-    let Some(root) = checked_directory(data, &Path::new("downloaded_media").join(id))? else {
-        return Ok(false);
-    };
-    for kind in VARIANTS.iter().map(|(_, dir)| *dir).chain(["custom"]) {
-        let Some(dir) =
-            checked_directory(&root, &Path::new(kind).join(relative.parent().unwrap()))?
-        else {
-            continue;
-        };
-        let stem = dir.join(crate::content_stem(relative).unwrap());
-        for extension in extensions(kind) {
-            match stem.with_added_extension(extension).symlink_metadata() {
-                Ok(_) => return Ok(true),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e),
+    let mut folder = None;
+    let mut root = None;
+    let mut directories = Vec::new();
+    move |relative| {
+        let parent = relative.parent().unwrap();
+        if folder.as_deref() != Some(parent) {
+            root = checked_directory(data, &Path::new("downloaded_media").join(id))?;
+            folder = Some(parent.to_owned());
+            directories.clear();
+        }
+        let Some(root) = &root else { return Ok(false) };
+        // Include custom artwork, videos and dangling links, but not manuals.
+        // Probe lazily: an existing miximage usually ends the search.
+        let kinds = VARIANTS.iter().map(|(_, dir)| *dir).chain(["custom"]);
+        for (index, kind) in kinds.enumerate() {
+            if index == directories.len() {
+                directories.push(checked_directory(root, &Path::new(kind).join(parent))?);
+            }
+            let Some(dir) = &directories[index] else {
+                continue;
+            };
+            let stem = dir.join(crate::content_stem(relative).unwrap());
+            for extension in extensions(kind) {
+                match stem.with_added_extension(extension).symlink_metadata() {
+                    Ok(_) => return Ok(true),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
+                }
             }
         }
+        Ok(false)
     }
-    Ok(false)
 }
 
 #[cfg(test)]

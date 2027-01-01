@@ -183,7 +183,9 @@ impl Probe {
     }
 
     fn run(&mut self) -> AppResult<()> {
-        println!("640x480 RGB565; median/p95, including local history in settled times");
+        println!(
+            "640x480 RGB565; median/p95, settled includes active writes but not the cursor timer"
+        );
         self.enter()?;
         for (label, count) in [
             ("forward", 100),

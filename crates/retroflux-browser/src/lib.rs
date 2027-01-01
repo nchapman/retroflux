@@ -1,8 +1,9 @@
 //! Optional, UI-independent navigation and local state for [`retroflux_library`].
 //!
 //! Construct a [`Browser`], poll [`Browser::update`] while [`Browser::loading`]
-//! or [`Browser::polling_history`], and render [`Browser::listing`] using the
-//! logical [`Browser::index`]. A restored position can span several page reads.
+//! or [`Browser::polling_history`] and at [`Browser::history_deadline`]. Render
+//! [`Browser::listing`] using the logical [`Browser::index`]. A restored position
+//! can span several page reads.
 //! No layout, emulator or event loop is required.
 
 use std::io;
@@ -380,8 +381,10 @@ impl Browser {
     /// These paths are trusted, not sandboxed against concurrent replacement.
     ///
     /// Saves are best effort. Browsing can continue without storage; see
-    /// [`Self::notice`]. To drain writes, poll until both [`Self::loading`] and
-    /// [`Self::polling_history`] are false. Drop allows up to two seconds for library edits and a short grace period for local state.
+    /// [`Self::notice`]. To drain writes, call [`Self::flush_navigation`] and poll
+    /// until both [`Self::loading`] and [`Self::polling_history`] are false.
+    /// Drop allows up to two seconds for library edits and a short grace period
+    /// for local state.
     pub fn new(
         root: PathBuf,
         local_base: PathBuf,
@@ -421,6 +424,19 @@ impl Browser {
         self.history.is_none()
             && matches!(self.page.location, Location::Root)
             && matches!(self.page.listing, Listing::Queued | Listing::Reading)
+    }
+
+    /// Ask the writer to save the latest position without waiting for idle.
+    pub fn flush_navigation(&self) {
+        if let Some(history) = &self.history {
+            history.flush_navigation();
+        }
+    }
+
+    /// Wake after a navigation burst and while saves or notices are pending.
+    /// The writer runs independently even if the menu is asleep.
+    pub fn history_deadline(&self) -> Option<std::time::Instant> {
+        self.history.as_ref().and_then(History::deadline)
     }
 
     /// Whether history or favorite writes or their failures still need polling. Separate from
@@ -524,6 +540,15 @@ impl Browser {
         }
 
         if matches!(self.page.listing, Listing::Queued) {
+            // A root refresh rereads local preferences. Don't restore a stale cursor.
+            if matches!(self.page.location, Location::Root)
+                && let Some(history) = &self.history
+            {
+                history.flush_navigation();
+                if history.needs_poll() {
+                    return false;
+                }
+            }
             // Only pages that could include an edited game need to wait.
             if self
                 .saves

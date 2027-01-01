@@ -31,6 +31,35 @@ fn need(catalog: &Catalog, game: &Game, state: &Path) -> MetadataNeed {
 mod sqlite_sweep;
 
 #[test]
+fn batch_artwork_checks_follow_each_subfolder_and_refresh_before_publication() {
+    let home = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let catalog = library(home.path(), &["gb/One/A.gb", "gb/One/B.gb", "gb/Two/A.gb"]);
+    let system = first(&catalog).system;
+    let games = ["One/A.gb", "One/B.gb", "Two/A.gb", "One/A.gb"]
+        .map(|name| Game::new(system.root.join(name), system.clone()));
+    let needs = || catalog.metadata_needs(&games, state.path()).unwrap();
+    assert_eq!(needs(), [Identify, Identify, Identify, Identify]);
+    let cover = system.media.join("covers/One");
+    fs::create_dir_all(&cover).unwrap();
+    fs::write(cover.join("B.jpg"), b"user").unwrap();
+    assert_eq!(needs(), [Identify, Present, Identify, Identify]);
+    let videos = system.media.join("videos/Two");
+    fs::create_dir_all(&videos).unwrap();
+    fs::write(videos.join("A.webm"), b"user").unwrap();
+    let updates = games[..3].iter().map(update).collect::<Vec<_>>();
+    let saved = catalog.publish_metadata(&updates, state.path()).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].path, games[0].path);
+    fs::write(cover.join("A.png"), b"user").unwrap();
+    assert!(
+        !catalog
+            .publish_artwork(&games[0], REMOTE, b"new", state.path())
+            .unwrap()
+    );
+}
+
+#[test]
 fn eligibility_is_reused_across_batches_and_images_only_for_one_generation() {
     let home = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();

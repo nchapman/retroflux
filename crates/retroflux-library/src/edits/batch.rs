@@ -116,11 +116,12 @@ impl Catalog {
         let present = directory(&system.root)?;
         let paths: Vec<_> = rows.iter().map(|row| row.relative).collect();
         let probes = self.inspect(&path, existing.as_ref(), &system.root, &paths)?;
+        let mut excluded = self.exclusions(system);
         for (row, probe) in rows.iter_mut().zip(probes) {
             let blocked = probe.blocked
                 || !present
                 || regular(&system.root, row.relative)?.is_none()
-                || self.excluded(system, row.relative)?;
+                || excluded(row.relative)?;
             row.need =
                 if let Some(remote) = row.receipt.recover(probe.saved.filter(|_| !blocked))? {
                     MetadataNeed::Artwork(remote)
@@ -206,8 +207,9 @@ impl Catalog {
         receipts::save_all(state, &pending)?;
         #[cfg(test)]
         (self.on_save)(SavePoint::Verified(temp.path()));
+        let mut excluded = self.exclusions(system);
         for edit in &edits {
-            if self.excluded(system, edit.path)? {
+            if excluded(edit.path)? {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
         }
