@@ -584,10 +584,12 @@
     },
     "dolphin": {
       "name": "Nintendo - GameCube / Wii (Dolphin)",
+      "title": "Dolphin",
+      "authors": "Team Dolphin",
       "license": "GPL-2.0-or-later",
       "repository": "https://github.com/libretro/dolphin",
       "provider": "buildbot",
-      "default": false,
+      "default": true,
       "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
     },
     "dosbox": {
@@ -850,10 +852,12 @@
     },
     "flycast": {
       "name": "Sega - Dreamcast/Naomi (Flycast)",
-      "license": "GPLv2",
+      "title": "Flycast",
+      "authors": "flyinghead and contributors",
+      "license": "GPL-2.0-or-later",
       "repository": "https://github.com/flyinghead/flycast",
       "provider": "buildbot",
-      "default": false,
+      "default": true,
       "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
     },
     "flycast_gles2": {
@@ -1468,10 +1472,12 @@
     },
     "mednafen_psx": {
       "name": "Sony - PlayStation (Beetle PSX)",
-      "license": "GPLv2",
+      "title": "Beetle PSX",
+      "authors": "Mednafen Team",
+      "license": "GPL-2.0-or-later",
       "repository": "https://github.com/libretro/beetle-psx-libretro",
       "provider": "buildbot",
-      "default": false,
+      "default": true,
       "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
     },
     "mednafen_psx_hw": {
@@ -1484,10 +1490,12 @@
     },
     "mednafen_saturn": {
       "name": "Sega - Saturn (Beetle Saturn)",
+      "title": "Beetle Saturn",
+      "authors": "Mednafen Team",
       "license": "GPL-2.0-or-later",
       "repository": "https://github.com/libretro/beetle-saturn-libretro",
       "provider": "buildbot",
-      "default": false,
+      "default": true,
       "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
     },
     "mednafen_snes": {
@@ -1544,10 +1552,12 @@
     },
     "melondsds": {
       "name": "Nintendo - DS (melonDS DS)",
-      "license": "GPLv3+",
+      "title": "melonDS DS",
+      "authors": "Jesse Talavera, the melonDS team",
+      "license": "GPL-3.0-or-later",
       "repository": "https://github.com/JesseTG/melonds-ds",
       "provider": "buildbot",
-      "default": false,
+      "default": true,
       "targets": ["android-arm64", "android-armv7", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
     },
     "mesen": {
@@ -1834,10 +1844,12 @@
     },
     "opera": {
       "name": "The 3DO Company - 3DO (Opera)",
+      "title": "Opera",
+      "authors": "trapexit, JohnnyDude, FreeDO team",
       "license": "LGPL/Non-commercial",
       "repository": "https://github.com/libretro/opera-libretro",
       "provider": "buildbot",
-      "default": false,
+      "default": true,
       "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-armhf", "linux-armv7", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
     },
     "oricutron": {
@@ -1882,10 +1894,12 @@
     },
     "parallel_n64": {
       "name": "Nintendo - Nintendo 64 (ParaLLEl N64)",
+      "title": "ParaLLEl N64",
+      "authors": "Hacktarux, Mupen64Plus Team, TinyTiger, Libretro",
       "license": "GPLv2",
       "repository": "https://github.com/libretro/parallel-n64",
       "provider": "buildbot",
-      "default": false,
+      "default": true,
       "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
     },
     "parallel_n64_debug": {
@@ -1962,10 +1976,12 @@
     },
     "pcsx2": {
       "name": "Sony - PlayStation 2 (ParaLLEl PS2)",
+      "title": "ParaLLEl PS2",
+      "authors": "PCSX2 Team",
       "license": "GPL-3.0-or-later",
       "repository": "https://github.com/libretro/parallel-ps2",
       "provider": "buildbot",
-      "default": false,
+      "default": true,
       "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
     },
     "pcsx_rearmed": {
@@ -2086,10 +2102,12 @@
     },
     "ppsspp": {
       "name": "Sony - PlayStation Portable (PPSSPP)",
-      "license": "GPLv2",
+      "title": "PPSSPP",
+      "authors": "Henrik Rydgård and contributors",
+      "license": "GPL-2.0-or-later",
       "repository": "https://github.com/hrydgard/ppsspp",
       "provider": "buildbot",
-      "default": false,
+      "default": true,
       "targets": ["android-arm64", "android-armv7", "android-x86", "android-x86_64", "linux-arm64", "linux-x86", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86", "windows-x86_64"]
     },
     "prosystem": {

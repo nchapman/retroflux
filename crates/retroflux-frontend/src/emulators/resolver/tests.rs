@@ -338,7 +338,7 @@ fn trusted_extension_mapping_only_supplements_the_known_catalog() {
     let root = dir.path().canonicalize().unwrap();
     let roms = root.join("ROMs");
     fs::create_dir(&roms).unwrap();
-    let extra = install(&root, "flycast");
+    let extra = install(&root, "custom_dc");
     let mapping = Mapping::new(&extra, "gdi,gb", &roms).unwrap();
     let resolver = Resolver::beside_executable(&root.join("host"), &roms, &root, Some(&mapping));
     assert_eq!(
@@ -466,6 +466,96 @@ fn bundled_cores_match_raw_content_only_for_supported_systems_and_formats() {
     install(&package, "pcsx_rearmed");
     assert!(resolver.resolve(&game("psx", "Game.pbp")).is_err());
     assert!(resolver.resolve(&game("nes", "Game.fds")).is_err());
+}
+
+#[test]
+fn curated_card_formats_resolve_with_only_the_shipped_cores() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Root::open(dir.path()).unwrap();
+    let apk = root.path().join("apk");
+    let desktop = root.path().join("desktop");
+    fs::create_dir(&apk).unwrap();
+    for line in include_str!("../../../../../tools/bundled-cores.lock")
+        .lines()
+        .skip(1)
+    {
+        let mut fields = line.split_ascii_whitespace();
+        let (target, id) = (fields.next().unwrap(), fields.next().unwrap());
+        match target {
+            "android-arm64" => fs::write(apk.join(format!("lib{id}_libretro.so")), []).unwrap(),
+            "macos-arm64" => {
+                install(&desktop, id);
+            }
+            _ => panic!("unknown target {target}"),
+        }
+    }
+    let package = Resolver::installed(&InstalledCores::Package(apk), &root).unwrap();
+    let bundle =
+        Resolver::installed(&InstalledCores::Bundled(desktop.join("Cores")), &root).unwrap();
+
+    // Edition 03 folders and formats, including the planned PS2 shelf.
+    // These inert files exercise selection, not emulation or firmware.
+    for (system, file, expected) in [
+        ("3do", "Game.chd", "opera"),
+        ("atari2600", "Game.a26.zst", "stella"),
+        ("atarilynx", "Game.lyx.zst", "handy"),
+        ("dreamcast", "Game.chd", "flycast"),
+        ("dreamcast", "Game.m3u", "flycast"),
+        ("fbneo", "Game.zip", "fbneo"),
+        ("gamegear", "Game.gg.zst", "retroflux_md"),
+        ("gb", "Game.gb.zst", "retroflux_gb"),
+        ("gba", "Game.gba.zst", "retroflux_gba"),
+        ("gbc", "Game.gbc.zst", "retroflux_gb"),
+        ("gc", "Game.rvz", "dolphin"),
+        ("gc", "Game.m3u", "dolphin"),
+        ("genesis", "Game.md.zst", "retroflux_md"),
+        ("mastersystem", "Game.sms.zst", "retroflux_md"),
+        ("n64", "Game.z64.zst", "parallel_n64"),
+        ("nds", "Game.nds.zst", "melondsds"),
+        ("neogeo", "Game.zip", "fbneo"),
+        ("nes", "Game.nes.zst", "retroflux_nes"),
+        ("ngpc", "Game.ngc.zst", "mednafen_ngp"),
+        ("pcengine", "Game.pce.zst", "mednafen_pce"),
+        ("pcenginecd", "Game.chd", "mednafen_pce"),
+        ("pico8", "Game.p8.png", "retroflux_p8"),
+        ("ps2", "Game.chd", "pcsx2"),
+        ("psp", "Game.chd", "ppsspp"),
+        ("psx", "Game.chd", "retroflux_psx"),
+        ("saturn", "Game.chd", "mednafen_saturn"),
+        ("saturn", "Game.m3u", "mednafen_saturn"),
+        ("sega32x", "Game.32x.zst", "picodrive"),
+        ("segacd", "Game.chd", "genesis_plus_gx"),
+        ("snes", "Game.sfc.zst", "retroflux_snes"),
+        ("virtualboy", "Game.vb.zst", "mednafen_vb"),
+        ("wonderswancolor", "Game.wsc.zst", "mednafen_wswan"),
+    ] {
+        let target = game(system, file);
+        for resolver in [&package, &bundle] {
+            assert_eq!(
+                resolver.resolve(&target).unwrap().name,
+                expected,
+                "{system}/{file}"
+            );
+        }
+    }
+
+    // Android needs the software Beetle core for multi-disc PlayStation.
+    let playlist = game("psx", "Set.m3u");
+    for resolver in [&package, &bundle] {
+        assert!(
+            resolver
+                .choices(&playlist)
+                .unwrap()
+                .iter()
+                .any(|id| id == "mednafen_psx")
+        );
+        let expected = if cfg!(any(target_os = "macos", target_os = "linux")) {
+            "retroflux_psx"
+        } else {
+            "mednafen_psx"
+        };
+        assert_eq!(resolver.resolve(&playlist).unwrap().name, expected);
+    }
 }
 
 #[test]

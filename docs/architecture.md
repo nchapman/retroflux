@@ -604,6 +604,15 @@ descriptor's name for a memory core, is `Game.nes`.
 SDK sessions don't unpack archives. Native tools can use the same
 [archive reader](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/native-workloads.md) as the libretro loader, or supply the
 intact archive when that is the core's content format.
+
+One frontend adaptation happens before the SDK sees the game.
+[ParaLLEl N64 2202200d](https://github.com/libretro/parallel-n64/blob/2202200d9f33a79f0975a9bbf4e0483d269efaad/libretro/libretro.c#L1818-L1828)
+asks for intact ZIP and 7z files but reads a loose cartridge as raw bytes.
+When it blocks extraction and doesn't advertise Zstandard, the interactive
+worker decodes a single `.z64.zst`, `.v64.zst` or `.n64.zst` cartridge (up to
+64 MiB) to a temporary file for the session. The browser and save paths
+still refer to the original game. ZIP, 7z and disk images are unchanged.
+
 Path-only cores get a temporary file removed
 after teardown. It keeps the member's filename in a private directory of its own,
 so cores that identify games by filename see the original name.

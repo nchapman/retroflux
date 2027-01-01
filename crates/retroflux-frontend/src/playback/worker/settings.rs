@@ -74,6 +74,18 @@ fn fields(front: &Frontend) -> Choices {
         .collect()
 }
 
+fn core_defaults(name: &str, hardware_contexts: bool, base: &mut Choices) {
+    let (key, value) = match name {
+        // Skip the eight-second overlay before resume, not game warnings.
+        "MAME 2003-Plus" => ("mame2003-plus_skip_disclaimer", "enabled"),
+        // ParaLLEl N64 2202200d, libretro/libretro.c:3391,4458,4617:
+        // the default GPU plugin fails to load without a context.
+        "ParaLLEl N64" if !hardware_contexts => ("parallel-n64-gfxplugin", "angrylion"),
+        _ => return,
+    };
+    base.entry(key.into()).or_insert_with(|| value.into());
+}
+
 impl Settings {
     pub fn open(
         name: &str,
@@ -99,12 +111,10 @@ impl Settings {
                 (directory, folders.saves.as_path(), Choices::new())
             }
         };
-        // MAME 2003-Plus queues an eight-second overlay during content load,
-        // before we can resume. Leave game warnings and saved choices alone.
-        if name == "MAME 2003-Plus" {
-            base.entry("mame2003-plus_skip_disclaimer".into())
-                .or_insert_with(|| "enabled".into());
-        }
+        // SDK a7e2fc8 loader.rs:18: libretro hardware contexts are independent
+        // of the display GPU used to composite menus and software frames.
+        let hardware_contexts = cfg!(any(target_os = "linux", target_os = "macos"));
+        core_defaults(name, hardware_contexts, &mut base);
         let file = OptionFile::open(&directory, identity)?.open_menu()?;
         let mut files = MenuPreferences::open(file, Some(path), base)?;
         let mut front = Frontend::default();
@@ -354,6 +364,19 @@ mod tests {
         std::fs::remove_file(&settings.directory).unwrap();
         assert_eq!(settings.save_edit(true), "Saved for game");
         assert_eq!(open().front.fast, 4);
+    }
+
+    #[test]
+    fn software_only_drivers_default_to_angrylion_without_replacing_user_options() {
+        let key = "parallel-n64-gfxplugin";
+        let mut base = Choices::new();
+        core_defaults("ParaLLEl N64", true, &mut base);
+        assert!(base.is_empty());
+        core_defaults("ParaLLEl N64", false, &mut base);
+        assert_eq!(base[key], "angrylion");
+        base.insert(key.into(), "gliden64".into());
+        core_defaults("ParaLLEl N64", false, &mut base);
+        assert_eq!(base[key], "gliden64");
     }
 
     #[test]

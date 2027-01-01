@@ -129,6 +129,38 @@ checksum differs. Retroflux's own emulators come first, then
 [the other defaults](releases.md#emulator-catalog). A core with an Android
 download in the catalog isn't necessarily included or runnable in the app.
 
+The default bundle covers the **29 system folders** in the curated card
+selections, including the planned PS2 folder. The larger cards use these
+additional cores:
+
+| System | Bundled core | Card format |
+| --- | --- | --- |
+| Nintendo 64 | ParaLLEl N64 | `.z64.zst` |
+| Nintendo DS | melonDS DS | `.nds.zst` |
+| Dreamcast | Flycast | CHD, M3U |
+| PSP | PPSSPP | CHD |
+| Saturn | Beetle Saturn | CHD, M3U |
+| 3DO | Opera | CHD |
+| GameCube | Dolphin | RVZ, M3U |
+| PlayStation 2 | ParaLLEl PS2 (`pcsx2`) | CHD |
+
+The bundle also includes **Beetle PSX** for PlayStation M3U playlists on
+Android. Retroflux PSX still comes first for individual CHDs. Keep the
+playlist and its discs together. Leave the arcade ZIPs intact under
+`fbneo/` so they use FinalBurn Neo rather than the generic arcade default.
+
+**Bundled doesn't mean playable on every device.** The Android loader
+doesn't provide libretro hardware contexts. [Flycast](../crates/retroflux-frontend/licenses/flycast.txt)
+and [Dolphin](../crates/retroflux-frontend/licenses/dolphin.txt) require one;
+Dreamcast and GameCube playback are therefore blocked on Android. ParaLLEl
+N64 defaults to Angrylion when the loader only supports software. Rendering
+speed and controls, including DS touch input, still need device testing.
+
+Supply firmware and core data separately in [`BIOS/`](library.md#launch-games).
+For example, use `sega_101.bin` (Japan) or `mpr-17933.bin` (US/Europe) for
+Saturn, `pcsx2/bios/` for PS2, `PPSSPP/` for PSP assets and `dolphin-emu/Sys/`
+for Dolphin data. These packages don't include your games or system dumps.
+
 To try your own build of one, pass its **Android ARM64** shared object. It replaces
 the bundled one with the same name:
 

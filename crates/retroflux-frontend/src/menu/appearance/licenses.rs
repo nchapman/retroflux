@@ -101,17 +101,26 @@ fn upstream(id: &str) -> &'static str {
     }
     notices!(
         "a5200",
+        "dolphin",
         "fbneo",
+        "flycast",
         "genesis_plus_gx",
         "handy",
         "mame2003_plus",
         "mednafen_ngp",
         "mednafen_pce",
+        "mednafen_psx",
+        "mednafen_saturn",
         "mednafen_vb",
         "mednafen_wswan",
+        "melondsds",
         "neocd",
+        "opera",
+        "parallel_n64",
+        "pcsx2",
         "picodrive",
         "pokemini",
+        "ppsspp",
         "prosystem",
         "stella"
     )
@@ -148,7 +157,7 @@ static INDEX: LazyLock<Index> = LazyLock::new(|| {
         } else {
             entry.notice.push_str("\n\n");
             entry.notice.push_str(upstream(&id));
-            if core.license.starts_with("GPL-2.0") {
+            if core.license.starts_with("GPL-2.0") || core.license == "GPLv2" {
                 entry
                     .files
                     .insert("GNU General Public License v2".into(), gpl2);
