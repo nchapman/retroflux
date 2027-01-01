@@ -407,21 +407,46 @@ impl<B: Backend> Application<B> {
         }
     }
 
+    /// Display a host warning without changing input, playback or sleep readiness.
+    pub fn warn_low_battery(&mut self, percent: u8, shutdown_pending: bool) {
+        let text = if shutdown_pending {
+            format!("Battery {percent}%. Plug in now to avoid shutdown.")
+        } else {
+            format!("Low battery: {percent}%. Plug in.")
+        };
+        self.menu.power.warning = Some((text, Instant::now() + Duration::from_secs(4)));
+        self.repaint = true;
+    }
+
     pub fn update(&mut self) -> bool {
+        let now = Instant::now();
+        let expired = self
+            .menu
+            .power
+            .warning
+            .take_if(|(_, until)| now >= *until)
+            .is_some();
         if self.playing() {
-            return self.menu.live_levels() && self.menu.poll_levels(Instant::now());
+            return (self.menu.live_levels() && self.menu.poll_levels(now)) || expired;
         }
         let (changed, structural) = self.menu.poll_updates();
         if structural {
             self.invalidate();
-        } else if changed {
+        } else if changed || expired {
             // Keep the visible hit targets live until the host draws again.
             self.repaint = true;
         }
-        changed
+        changed || expired
     }
 
     pub fn deadline(&mut self) -> Option<Instant> {
+        self.screen_deadline()
+            .into_iter()
+            .chain(self.menu.power.warning.as_ref().map(|(_, until)| *until))
+            .min()
+    }
+
+    fn screen_deadline(&mut self) -> Option<Instant> {
         if let Some(game) = &mut self.game {
             let screen = game.screen()?;
             let power = screen

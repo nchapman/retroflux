@@ -383,6 +383,21 @@ playing or waiting for wake requires an SDL thread acknowledgement. After
 restore the client sends `listening` with the next ticket only when input
 is ready. This is backlight-off standby, **not kernel suspend**.
 
+### Standalone low battery warnings
+
+The supervisor can include a warning on an awake heartbeat, for example
+`{"v":1,"op":"heartbeat","id":1,"low_battery":5,"shutdown_pending":true}`.
+`low_battery` is an integer from 0 through 24. `shutdown_pending` is an
+optional boolean, true only at 5% or below. Missing or invalid warning data
+leaves the heartbeat and its ticket unchanged. The SDL thread acknowledges
+before drawing. Bare heartbeats neither dismiss nor extend a warning.
+
+For about four seconds, the warning shows the percentage and asks you to
+plug in. It appears in the library, in play or over Pause, including a paused boot.
+**Plug in now to avoid shutdown** means the supervisor may soon send `close`.
+Only the supervisor samples for warnings, issues reminders and decides to
+close. The warning itself never resumes a game or prevents standby.
+
 ### Standalone Power shutdown and paused boot
 
 In `watch-live`, holding Power while awake can answer the current

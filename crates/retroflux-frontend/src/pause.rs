@@ -120,6 +120,7 @@ pub struct Menu {
     pub(crate) zoom: f32,
     pub(crate) system: Option<String>,
     pub(crate) battery: Option<crate::power::Battery>,
+    pub(crate) warning: Option<String>,
     panel: Panel,
     parents: Vec<Panel>,
     settings: Option<Arc<Snapshot>>,
@@ -209,6 +210,7 @@ impl Menu {
             zoom: 1.,
             system: None,
             battery: None,
+            warning: None,
             panel: Panel::new(
                 game_title.into(),
                 Page::Pause,

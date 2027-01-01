@@ -1683,6 +1683,8 @@ fn cold_resume_uses_the_selected_game_and_never_primes_pulse() {
         assert_eq!(panel.recv_timeout(TIMEOUT).unwrap(), None);
         assert_eq!(panel.recv_timeout(TIMEOUT).unwrap(), Some(3));
         app.draw(&mut display, (640, 480), || {}).unwrap();
+        app.warn_low_battery(5, true);
+        app.draw(&mut display, (640, 480), || {}).unwrap();
         assert!(display.column.is_none());
         let game = app.game().unwrap();
         assert!(game.menu_open() && !game.running() && !game.transitioning());

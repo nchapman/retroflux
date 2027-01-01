@@ -318,3 +318,74 @@ fn missing_failed_blocked_or_late_checkpoints_are_not_prepared() {
     drop(reply);
     assert_eq!(outcome(request, Instant::now() + IO), "failed");
 }
+
+#[test]
+fn live_warnings_are_optional_and_acknowledged_without_drawing_or_sampling_input() {
+    let (stream, mut server) = UnixStream::pair().unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut client = Some(
+        Client::start(stream, move || {
+            let _ = wake.send(());
+        })
+        .unwrap(),
+    );
+    let mut host = Session::new(
+        Application::new(Platform::Rg40xxV, Menu::default()),
+        (640, 480),
+        None,
+        |_| unreachable!(),
+    );
+    server.set_read_timeout(Some(IO)).unwrap();
+    assert_eq!(read(&server).trim(), r#"{"v":1,"op":"hello"}"#);
+    server
+        .write_all(b"{\"v\":1,\"op\":\"watch-live\"}\n")
+        .unwrap();
+    let listening = r#"{"v":1,"op":"listening","id":1}"#;
+    assert_eq!(read(&server).trim(), listening);
+    for (metadata, redraw) in [
+        ("", false),
+        (r#", "low_battery":-1"#, false),
+        (r#", "low_battery":25"#, false),
+        (r#", "low_battery":256"#, false),
+        (r#", "low_battery":4.5"#, false),
+        (r#", "low_battery":"4""#, false),
+        (r#", "shutdown_pending":true"#, false),
+        (r#", "low_battery":6,"shutdown_pending":true"#, false),
+        (r#", "low_battery":4,"shutdown_pending":null"#, false),
+        (r#", "low_battery":4,"shutdown_pending":1"#, false),
+        (r#", "low_battery":24"#, true),
+        (r#", "low_battery":5,"shutdown_pending":false"#, true),
+        (r#", "low_battery":5,"shutdown_pending":true"#, true),
+        (r#", "low_battery":0,"shutdown_pending":true"#, true),
+        ("", false),
+    ] {
+        host.dirty = false;
+        writeln!(server, r#"{{"v":1,"op":"heartbeat","id":1{metadata}}}"#).unwrap();
+        wakes.recv_timeout(IO).unwrap();
+        assert!(Client::service(&mut client, &mut host, true, || unreachable!()).unwrap());
+        assert_eq!(read(&server).trim(), listening);
+        assert_eq!(host.dirty, redraw, "{metadata}");
+        assert!(!host.inhibited());
+    }
+
+    // A displayed warning must not make the next checkpoint busy. Once
+    // inhibited, even a decorated heartbeat is only a liveness check.
+    for (op, expected) in [
+        ("doze", "quiet"),
+        ("prepare", "prepared"),
+        ("heartbeat", "listening"),
+    ] {
+        host.dirty = false;
+        writeln!(server, r#"{{"v":1,"op":"{op}","id":1,"low_battery":3}}"#).unwrap();
+        wakes.recv_timeout(IO).unwrap();
+        assert!(Client::service(&mut client, &mut host, true, || unreachable!()).unwrap());
+        assert_eq!(
+            read(&server).trim(),
+            format!(r#"{{"v":1,"op":"{expected}","id":1}}"#)
+        );
+        assert!(host.inhibited());
+        if op == "heartbeat" {
+            assert!(!host.dirty);
+        }
+    }
+}

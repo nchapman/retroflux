@@ -252,10 +252,16 @@ impl<C: Control> GameScreen<C> {
         self.update(now);
         // Queued input can open Pause during this update. Share the library's
         // latest reading immediately, without polling during active gameplay.
-        if let (Some(pause), Some(power)) = (&mut self.menu, power) {
-            power.update(now);
-            pause.battery = power.battery;
-        }
+        let warning = if let Some(power) = power {
+            if let Some(pause) = &mut self.menu {
+                power.update(now);
+                pause.battery = power.battery;
+                pause.warning = power.warning.as_ref().map(|(text, _)| text.clone());
+            }
+            power.warning.as_ref().map(|(text, _)| text.as_str())
+        } else {
+            None
+        };
         if self.video != self.applied
             && let Some(next) = self.video
         {
@@ -263,7 +269,11 @@ impl<C: Control> GameScreen<C> {
             self.applied = self.video;
         }
         let label = self.overlay.label(now);
-        let notification = if self.menu.is_none() { label } else { None };
+        let notification = if self.menu.is_none() {
+            warning.or(label)
+        } else {
+            None
+        };
         if self.notification.as_deref() != notification {
             self.toast = None;
             self.control.label(notification);

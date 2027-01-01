@@ -12,6 +12,8 @@ pub struct Battery {
 #[derive(Default)]
 pub(super) struct Monitor {
     pub battery: Option<Battery>,
+    // Supervisor warnings are independent of the periodic header sample.
+    pub warning: Option<(String, Instant)>,
     pub reader: Option<Arc<dyn Fn() -> Option<Battery> + Send + Sync>>,
     pending: Option<(Receiver<Option<Battery>>, Instant)>,
     due: Option<Instant>,

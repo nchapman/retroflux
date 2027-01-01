@@ -97,7 +97,7 @@ impl Menu {
             } else {
                 Icon::Cartridge
             },
-            ..if toast.is_some() {
+            ..if toast.is_some() || self.warning.is_some() {
                 Header::default()
             } else {
                 crate::ui::status(self.battery, &clock)
@@ -177,9 +177,17 @@ impl Menu {
         }
         if let Some(title) = confirmation {
             screen.confirm(title, "", Hit::Key(Key::Back), Hit::Key(Key::Accept));
-        } else if let Some(text) = toast {
+        } else if let Some(text) = toast.filter(|_| self.warning.is_none()) {
             screen.toast(text, crate::ui::toast_icon(text));
         }
-        self.frame = Some(screen.finish());
+        let mut frame = screen.finish();
+        if let Some(text) = &self.warning {
+            // Use the wider non-interactive overlay even above a confirmation.
+            let mut overlay =
+                Screen::with_accent(&mut self.ui, viewport, Style::Overlay, self.accent);
+            overlay.toast(text, Icon::Info);
+            frame.overlay(overlay.finish());
+        }
+        self.frame = Some(frame);
     }
 }

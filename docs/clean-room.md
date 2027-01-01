@@ -511,7 +511,11 @@ requirement or evidence that every core accepts a pre-step load. Our
 [standalone trial](handheld.md#standalone-power-shutdown-and-paused-boot)
 starts without a cached image. [Pulse](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/cores/pulse/src/lib.rs#L128-L145)
 restores its column independently of rendering. The [playback test](../crates/retroflux-frontend/tests/playback.rs)
-checks its run counter against the restored column and watches audio opens.
+checks its run counter against the restored column and watches audio opens,
+including a [standalone battery warning](handheld.md#standalone-low-battery-warnings)
+before the first step. Like the cached redraw above, a notification needs
+no core execution. The supervisor heartbeat and four-second overlay are
+Retroflux policy, not a libretro callback.
 
 ### Desktop playback controls
 

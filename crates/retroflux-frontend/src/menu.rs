@@ -1028,7 +1028,12 @@ impl Menu {
     /// Lay out a browser frame, including the optional absolute theme layer.
     pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
         let mut frame = self.library_layout(ui, viewport);
-        if let Some((text, icon)) = self.device_label() {
+        let warning = self
+            .power
+            .warning
+            .as_ref()
+            .map(|(text, _)| (text.clone(), Icon::Info));
+        if let Some((text, icon)) = warning.or_else(|| self.device_label()) {
             let mut overlay = Screen::with_accent(ui, viewport, Style::Overlay, self.accent());
             overlay.toast(&text, icon);
             frame.overlay(overlay.finish());
@@ -1067,7 +1072,7 @@ impl Menu {
         let percent = self.percent();
         let clock = chrono::Local::now().format("%H:%M").to_string();
         // The temporary device overlay occupies the clock and battery area.
-        let header = if self.device_notice.is_some() {
+        let header = if self.device_notice.is_some() || self.power.warning.is_some() {
             Header::default()
         } else {
             crate::ui::status(self.power.battery, &clock)

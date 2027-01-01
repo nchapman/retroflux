@@ -1671,3 +1671,62 @@ fn device_rows_keep_focus_and_step_independently_across_a_brightness_failure() {
         [None, Some(1), Some(2)]
     );
 }
+
+#[test]
+fn battery_warning_survives_launch_and_pause_then_expires_without_device_controls() {
+    for platform in [Platform::Desktop, Platform::Rg40xxV] {
+        let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
+        let mut surface = Surface {
+            capture: Some(vec![0; 640 * 480]),
+            ..Default::default()
+        };
+        let mut draw = |app: &mut Application<GameScreen<Recorder>>| {
+            surface.capture.as_mut().unwrap().fill(0);
+            app.draw(&mut surface, (640, 480), || {}).unwrap();
+            surface.capture.as_ref().unwrap()[..640 * 115].to_vec()
+        };
+        draw(&mut app);
+        app.warn_low_battery(23, false);
+        let library = draw(&mut app);
+        let start = Instant::now();
+        app.warn_low_battery(24, false);
+        let end = app.deadline().unwrap();
+        assert!(
+            (start + Duration::from_secs(4)..=Instant::now() + Duration::from_secs(4))
+                .contains(&end)
+        );
+        assert!(draw(&mut app) != library);
+        let _video = start_game(&mut app);
+        draw(&mut app);
+        assert_eq!(app.deadline(), Some(end));
+        assert_eq!(
+            app.game()
+                .unwrap()
+                .control
+                .labels
+                .last()
+                .unwrap()
+                .as_deref(),
+            Some("Low battery: 24%. Plug in.")
+        );
+        app.warn_low_battery(0, true);
+        draw(&mut app);
+        let control = &app.game().unwrap().control;
+        assert_eq!(
+            control.labels.last().unwrap().as_deref(),
+            Some("Battery 0%. Plug in now to avoid shutdown.")
+        );
+        assert!(control.paused.is_empty() && control.actions.is_empty());
+        app.input(Event::Back);
+        let warned = draw(&mut app);
+        app.warn_low_battery(5, true);
+        assert!(draw(&mut app) != warned);
+        app.menu.power.warning.as_mut().unwrap().1 = Instant::now();
+        assert!(app.update());
+        assert!(draw(&mut app) != warned);
+        assert!(app.deadline().is_none());
+        let game = app.game().unwrap();
+        assert!(game.menu_open() && game.control.actions.is_empty());
+        assert_eq!(game.control.paused, [true]);
+    }
+}

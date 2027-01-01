@@ -22,7 +22,10 @@ enum Stage {
 }
 
 enum Event {
-    Heartbeat(SyncSender<()>),
+    Heartbeat {
+        warning: Option<Warning>,
+        ack: SyncSender<()>,
+    },
     RestoreLive {
         user_wake: bool,
         ack: SyncSender<()>,
@@ -35,6 +38,27 @@ enum Event {
         user_wake: bool,
     },
     Close,
+}
+
+struct Warning {
+    percent: u8,
+    shutdown_pending: bool,
+}
+
+// Optional metadata cannot invalidate the heartbeat or authorize a close.
+fn warning(response: &serde_json::Value) -> Option<Warning> {
+    let percent = response.get("low_battery")?.as_u64()?;
+    let shutdown_pending = match response.get("shutdown_pending") {
+        Some(value) => value.as_bool()?,
+        None => false,
+    };
+    if percent > 24 || (shutdown_pending && percent > 5) {
+        return None;
+    }
+    Some(Warning {
+        percent: percent as u8,
+        shutdown_pending,
+    })
 }
 
 struct Restoring {
@@ -108,8 +132,13 @@ impl Client {
                     let _ = reply.send(barrier);
                     return Ok(true);
                 }
-                Ok(Event::Heartbeat(ack)) => {
+                Ok(Event::Heartbeat { warning, ack }) => {
                     let _ = ack.send(());
+                    if let Some(warning) = warning.filter(|_| !host.inhibited()) {
+                        host.app
+                            .warn_low_battery(warning.percent, warning.shutdown_pending);
+                        host.dirty = true;
+                    }
                     return Ok(true);
                 }
                 Ok(Event::RestoreLive { user_wake, ack }) => {
@@ -267,7 +296,10 @@ fn wait_live(
             return Some(response);
         }
         let (ack, alive) = mpsc::sync_channel(1);
-        notify(Event::Heartbeat(ack))?;
+        notify(Event::Heartbeat {
+            warning: warning(&response),
+            ack,
+        })?;
         alive.recv_timeout(Duration::from_secs(5)).ok()?;
         op = "listening";
     }
