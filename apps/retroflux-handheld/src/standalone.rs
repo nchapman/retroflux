@@ -90,7 +90,7 @@ fn no_output_survives_a_library_or_failed_exit() {
     for failed in [false, true] {
         publish(root, "old").unwrap();
         assert!(prepare(root).unwrap().is_none());
-        let mut app = Application::new(Platform::Rg40xxV, Menu::default());
+        let mut app = Application::new(Platform::Handheld, Menu::default());
         let result = if failed {
             Err("host error".into())
         } else {

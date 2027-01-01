@@ -161,7 +161,9 @@ advance battery RAM just to animate the return.
   owns the window and event loop and opens system screens. A worker drives a packaged libretro core,
   samples the latest pad state and wakes the activity on frame publication.
 - **`retroflux-handheld`** runs on [Linux handhelds](handheld.md), directly or
-  as a LessUI Tool. The Brick and RG40XX V use SDL2 for the event loop,
+  as a LessUI Tool. Boot supplies the [panel and raw controller layout](handheld.md#launch-directly-on-linux)
+  for new devices. The host validates the profile; the shared application
+  sees handheld input, not a model or firmware. The host uses SDL2 for the event loop,
   joystick events and window creation. With Vulkan the host can also
   present without an SDL window via `VK_KHR_display`. The library and software games
   use the preferred available API. The [session driver](../apps/retroflux-handheld/src/drivers.rs)

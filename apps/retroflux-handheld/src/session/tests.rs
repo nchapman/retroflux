@@ -194,6 +194,14 @@ fn brightness_fixture() -> [&'static str; 6] {
 }
 
 #[test]
+fn live_brightness_is_independent_of_speaker_access() {
+    let (live, _peer) = pair_with(Some("live"), None);
+    assert!(live.has_brightness && live.live_brightness && !live.has_speaker_volume);
+    let (library, _peer) = pair_with(Some("1"), Some("live"));
+    assert!(library.has_brightness && !library.live_brightness && library.live_volume);
+}
+
+#[test]
 fn brightness_requires_an_explicit_grant() {
     for flag in [None, Some("0"), Some("true"), Some("1 ")] {
         let (reader, mut peer) = pair_with(flag, Some("1"));

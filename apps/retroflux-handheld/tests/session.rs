@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy)]
 struct TestDevice;
 impl Profile for TestDevice {
-    fn data_directory(self) -> &'static str {
+    fn data_directory(&self) -> &str {
         "data"
     }
-    fn platform(self) -> retroflux_frontend::Platform {
+    fn platform(&self) -> retroflux_frontend::Platform {
         retroflux_frontend::Platform::TrimuiBrick
     }
 }

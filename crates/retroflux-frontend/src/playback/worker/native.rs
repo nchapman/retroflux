@@ -588,8 +588,8 @@ mod tests {
             worker: None,
         };
         let (_, frames) = Player::new(std::time::Instant::now());
-        let mut app = Application::new(Platform::Rg40xxV, Menu::default());
-        let mut game = Game::new(Platform::Rg40xxV, "Pulse".into(), playback, frames);
+        let mut app = Application::new(Platform::Handheld, Menu::default());
+        let mut game = Game::new(Platform::Handheld, "Pulse".into(), playback, frames);
         game.menu_key(Key::Toggle);
         game.set_active(true);
         app.start(Ok(game));

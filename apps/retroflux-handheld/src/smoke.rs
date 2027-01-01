@@ -12,7 +12,7 @@ use retroflux_video::{FrameReceiver, Scale, SoftwareVideo};
 
 use crate::drivers::{self, Screens};
 use crate::renderer::Renderer;
-use crate::{Device, Storage, host};
+use crate::{Profile, Storage, host};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -42,19 +42,21 @@ fn check_frame(screens: &Screens, mode: &Mode) -> AppResult<()> {
 
 pub fn run(
     mode: Mode,
-    fullscreen: Option<Device>,
+    fullscreen: Option<Profile>,
     session: Option<crate::session::Reader>,
 ) -> AppResult<()> {
     let window = mode != Mode::Headless;
     let sdl = sdl2::init()?;
     let temp = tempfile::tempdir()?;
-    let storage = Storage::local(fullscreen.unwrap_or(Device::Brick), temp.path())?;
+    let is_fullscreen = fullscreen.is_some();
+    let storage = Storage::local(fullscreen.unwrap_or(Profile::Brick), temp.path())?;
+    let display = storage.device.display();
     let mut library = storage.application([])?;
     if let Some(reader) = session {
         library.set_battery_reader(move || reader.battery());
     }
     let mut screens = window
-        .then(|| Screens::open(storage.device, fullscreen.is_some(), &mut library))
+        .then(|| Screens::open(display, is_fullscreen, &mut library))
         .transpose()?;
     if let Some(screens) = &mut screens
         && mode == Mode::Offscreen
@@ -68,7 +70,7 @@ pub fn run(
     let wakes = host::Wakes::default();
     let mut pump = sdl.event_pump()?;
     let end = Instant::now() + Duration::from_secs(30);
-    let size = storage.device.size();
+    let size = display.size();
     let wait = || {
         pump.wait_event_timeout(10);
     };

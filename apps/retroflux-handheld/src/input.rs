@@ -2,24 +2,24 @@ use retroflux_frontend::DeviceKey;
 use retroflux_input::{Button, Pad, Trigger};
 use sdl2::{event::Event, joystick::HatState, keyboard::Keycode};
 
-use crate::Device;
+use crate::profile::{Key, Layout};
 
 use retroflux_handheld::Action;
 
-pub(super) struct Controls {
-    device: Device,
-    pub device_keys: bool,
+pub(super) struct Controls<'a> {
+    layout: Option<&'a Layout>,
+    device_keys: bool,
     keyboard: Pad,
     joystick: Pad,
     volume: [bool; 2],
     menu_pending: bool,
 }
 
-impl Controls {
-    pub fn new(device: Device) -> Self {
+impl<'a> Controls<'a> {
+    pub fn new(layout: Option<&'a Layout>, device_keys: bool) -> Self {
         Self {
-            device,
-            device_keys: false,
+            layout,
+            device_keys,
             keyboard: Pad::default(),
             joystick: Pad::default(),
             volume: [false; 2],
@@ -28,10 +28,7 @@ impl Controls {
     }
 
     pub fn reset(&mut self) {
-        *self = Self {
-            device_keys: self.device_keys,
-            ..Self::new(self.device)
-        };
+        *self = Self::new(self.layout, self.device_keys);
     }
 
     pub fn handle(&mut self, event: &Event, joystick: Option<u32>) -> Option<Action> {
@@ -72,58 +69,56 @@ impl Controls {
                 which, button_idx, ..
             } if Some(which) == joystick => {
                 let down = matches!(event, Event::JoyButtonDown { .. });
-                // Raw SDL joystick indices, not GameController bindings. ANBERNIC-keys
-                // reports A/B/Y/X as Linux codes 304..307 and L2/R2 as buttons.
-                let button = match button_idx {
-                    0 if self.device == Device::Rg40xxV => Button::A,
-                    1 if self.device == Device::Rg40xxV => Button::B,
-                    0 => Button::B,
-                    1 => Button::A,
-                    2 => Button::Y,
-                    3 => Button::X,
-                    4 => Button::L,
-                    5 => Button::R,
-                    6 => Button::Select,
-                    7 => Button::Start,
-                    // SDL 2.26.1 Linux enumerates codes >= BTN_JOYSTICK first,
-                    // then ESC, VOLUMEDOWN and VOLUMEUP on this 17-button pad.
-                    8 if self.device_keys => return Some(Action::Device(DeviceKey::Menu, down)),
-                    15 if self.device_keys => {
-                        return Some(Action::Device(DeviceKey::VolumeDown, down));
+                let button = if let Some(layout) = self.layout {
+                    match layout.binding(button_idx)? {
+                        Key::Pad(button) => button,
+                        Key::Device(key) if self.device_keys => {
+                            return Some(Action::Device(key, down));
+                        }
+                        Key::Device(DeviceKey::Menu) => return down.then_some(Action::Menu),
+                        Key::Device(_) => return None,
                     }
-                    16 if self.device_keys => {
-                        return Some(Action::Device(DeviceKey::VolumeUp, down));
-                    }
-                    8 if self.device == Device::Rg40xxV => return down.then_some(Action::Menu),
-                    8 => {
-                        // Wait for release: LessUI owns Menu + volume for brightness.
-                        if down {
-                            self.menu_pending = !self.volume.contains(&true);
+                } else {
+                    // Built-in Brick layout, including LessUI-owned shortcuts.
+                    match button_idx {
+                        0 => Button::B,
+                        1 => Button::A,
+                        2 => Button::Y,
+                        3 => Button::X,
+                        4 => Button::L,
+                        5 => Button::R,
+                        6 => Button::Select,
+                        7 => Button::Start,
+                        8 => {
+                            // Wait for release: LessUI owns Menu + volume for brightness.
+                            if down {
+                                self.menu_pending = !self.volume.contains(&true);
+                                return None;
+                            }
+                            return std::mem::take(&mut self.menu_pending).then_some(Action::Menu);
+                        }
+                        9 => Button::L3,
+                        10 => Button::R3,
+                        13 | 14 => {
+                            self.volume[(button_idx - 13) as usize] = down;
+                            if down {
+                                self.menu_pending = false;
+                            }
                             return None;
                         }
-                        return std::mem::take(&mut self.menu_pending).then_some(Action::Menu);
+                        _ => return None,
                     }
-                    9 => Button::L3,
-                    10 if self.device == Device::Rg40xxV => Button::L2,
-                    11 if self.device == Device::Rg40xxV => Button::R2,
-                    10 => Button::R3,
-                    13 | 14 if self.device == Device::Brick => {
-                        self.volume[(button_idx - 13) as usize] = down;
-                        if down {
-                            self.menu_pending = false;
-                        }
-                        return None;
-                    }
-                    _ => return None,
                 };
                 self.joystick.buttons[button as usize] = down;
             }
             Event::JoyHatMotion {
                 which,
-                hat_idx: 0,
+                hat_idx,
                 state,
                 ..
-            } if Some(which) == joystick => {
+            } if Some(which) == joystick
+                && hat_idx == self.layout.map_or(0, |layout| layout.dpad) =>
+            {
                 for (direction, button) in [
                     (HatState::Up, Button::Up),
                     (HatState::Down, Button::Down),
@@ -139,7 +134,7 @@ impl Controls {
                 axis_idx,
                 value,
                 ..
-            } if Some(which) == joystick && self.device == Device::Brick => {
+            } if Some(which) == joystick && self.layout.is_none() => {
                 let trigger = match axis_idx {
                     2 => Trigger::Left,
                     5 => Trigger::Right,
@@ -213,7 +208,7 @@ mod tests {
 
     #[test]
     fn overlapping_inputs_release_only_when_both_sources_let_go() {
-        let mut controls = Controls::new(Device::Brick);
+        let mut controls = Controls::new(None, false);
         assert_eq!(controls.handle(&press(1), None), None);
         assert_eq!(controls.handle(&press(1), Some(0)), None);
         assert_eq!(
@@ -236,7 +231,7 @@ mod tests {
     #[test]
     fn brick_maps_face_buttons_shoulders_and_system_buttons() {
         use Button::*;
-        let mut controls = Controls::new(Device::Brick);
+        let mut controls = Controls::new(None, false);
         for (index, button) in [B, A, Y, X, L, R, Select, Start].into_iter().enumerate() {
             assert_eq!(
                 controls.handle(&press(index as u8), Some(42)),
@@ -248,7 +243,7 @@ mod tests {
 
     #[test]
     fn hat_replaces_both_directions_without_disturbing_triggers() {
-        let mut controls = Controls::new(Device::Brick);
+        let mut controls = Controls::new(None, false);
         let mut send = |event| controls.handle(&event, Some(42));
         let hat = |state| Event::JoyHatMotion {
             timestamp: 0,
@@ -295,34 +290,29 @@ mod tests {
     }
 
     #[test]
-    fn anbernic_keys_use_a_hat_digital_triggers_and_dedicated_menu() {
-        let mut controls = Controls::new(Device::Rg40xxV);
+    fn supplied_layout_selects_hat_digital_triggers_and_dedicated_menu() {
+        let profile = crate::profile::example();
+        let mut controls = Controls::new(profile.layout(), false);
         let mut send = |event| controls.handle(&event, Some(42));
         for (index, button) in [
-            (0, Button::A),
-            (1, Button::B),
-            (2, Button::Y),
-            (3, Button::X),
-            (4, Button::L),
-            (5, Button::R),
-            (6, Button::Select),
-            (7, Button::Start),
-            (9, Button::L3),
-            (10, Button::L2),
-            (11, Button::R2),
+            (2, Button::A),
+            (3, Button::B),
+            (4, Button::X),
+            (5, Button::Y),
+            (7, Button::L2),
+            (1, Button::R2),
         ] {
             assert_eq!(send(press(index)), pad(&[button]));
             assert_eq!(send(release(index)), pad(&[]));
         }
-        assert_eq!(
-            send(Event::JoyHatMotion {
-                timestamp: 0,
-                which: 42,
-                hat_idx: 0,
-                state: HatState::RightDown
-            }),
-            pad(&[Button::Down, Button::Right])
-        );
+        let hat = |hat_idx| Event::JoyHatMotion {
+            timestamp: 0,
+            which: 42,
+            hat_idx,
+            state: HatState::RightDown,
+        };
+        assert_eq!(send(hat(0)), None);
+        assert_eq!(send(hat(1)), pad(&[Button::Down, Button::Right]));
         assert_eq!(
             send(Event::JoyAxisMotion {
                 timestamp: 0,
@@ -332,17 +322,17 @@ mod tests {
             }),
             None
         );
-        assert_eq!(send(press(13)), None);
-        assert_eq!(send(press(8)), Some(Action::Menu));
-        assert_eq!(send(release(8)), None);
+        assert_eq!(send(press(8)), None);
+        assert_eq!(send(press(0)), Some(Action::Menu));
+        assert_eq!(send(release(0)), None);
     }
 
     #[test]
-    fn supervised_anbernic_keys_only_forward_edges_from_the_known_pad() {
+    fn supervised_layout_forwards_shortcut_edges_only_from_the_selected_pad() {
         use retroflux_frontend::DeviceKey::*;
-        let mut controls = Controls::new(Device::Rg40xxV);
-        controls.device_keys = true;
-        for (index, key) in [(8, Menu), (15, VolumeDown), (16, VolumeUp)] {
+        let profile = crate::profile::example();
+        let mut controls = Controls::new(profile.layout(), true);
+        for (index, key) in [(0, Menu), (9, VolumeDown), (8, VolumeUp)] {
             assert_eq!(controls.handle(&press(index), Some(43)), None);
             assert_eq!(
                 controls.handle(&press(index), Some(42)),
@@ -353,16 +343,16 @@ mod tests {
                 Some(Action::Device(key, false))
             );
         }
-        for index in [13, 14] {
+        for index in [6, 10] {
             assert_eq!(controls.handle(&press(index), Some(42)), None);
         }
-        assert_eq!(controls.handle(&press(0), Some(42)), pad(&[Button::A]));
-        assert_eq!(controls.handle(&release(0), Some(42)), pad(&[]));
+        assert_eq!(controls.handle(&press(2), Some(42)), pad(&[Button::A]));
+        assert_eq!(controls.handle(&release(2), Some(42)), pad(&[]));
     }
 
     #[test]
     fn brightness_chords_cancel_menu_in_either_order() {
-        let mut controls = Controls::new(Device::Brick);
+        let mut controls = Controls::new(None, false);
         let mut send = |event| controls.handle(&event, Some(42));
         for event in [
             press(8),
@@ -383,7 +373,7 @@ mod tests {
 
     #[test]
     fn desktop_shortcuts_ignore_repeat() {
-        let mut controls = Controls::new(Device::Brick);
+        let mut controls = Controls::new(None, false);
         for (code, action) in [
             (Keycode::Escape, Action::Menu),
             (Keycode::F1, Action::Menu),

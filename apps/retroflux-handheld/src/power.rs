@@ -52,7 +52,7 @@ fn warning(response: &serde_json::Value) -> Option<Warning> {
         Some(value) => value.as_bool()?,
         None => false,
     };
-    if percent > 24 || (shutdown_pending && percent > 5) {
+    if percent > 100 {
         return None;
     }
     Some(Warning {

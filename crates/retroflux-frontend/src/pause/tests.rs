@@ -69,7 +69,7 @@ fn frontend_offers_scaling_sound_and_speed_on_every_host() {
         Platform::Desktop,
         Platform::Android,
         Platform::TrimuiBrick,
-        Platform::Rg40xxV,
+        Platform::Handheld,
         Platform::MiyooMini,
     ] {
         let rows = pages::rows(
@@ -720,7 +720,7 @@ fn pause_menu_offers_player_actions_on_every_host() {
         Platform::Desktop,
         Platform::Android,
         Platform::TrimuiBrick,
-        Platform::Rg40xxV,
+        Platform::Handheld,
         Platform::MiyooMini,
     ] {
         let mut menu = Menu::new("Test Game", platform);

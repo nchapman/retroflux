@@ -6,9 +6,9 @@ use crate::{AppResult, Application, Library, menu::Menu, playback::Game};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub trait Profile: Copy {
-    fn data_directory(self) -> &'static str;
-    fn platform(self) -> crate::Platform;
+pub trait Profile {
+    fn data_directory(&self) -> &str;
+    fn platform(&self) -> crate::Platform;
 }
 
 pub struct Storage<D> {
@@ -115,10 +115,10 @@ mod tests {
     #[derive(Clone, Copy)]
     struct TestDevice;
     impl Profile for TestDevice {
-        fn data_directory(self) -> &'static str {
+        fn data_directory(&self) -> &str {
             "data/device/Retroflux"
         }
-        fn platform(self) -> crate::Platform {
+        fn platform(&self) -> crate::Platform {
             crate::Platform::TrimuiBrick
         }
     }

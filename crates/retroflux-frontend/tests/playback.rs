@@ -544,7 +544,7 @@ fn first_software_frame_uses_the_presenters_storage_not_the_platform() {
     for platform in [
         Platform::MiyooMini,
         Platform::TrimuiBrick,
-        Platform::Rg40xxV,
+        Platform::Handheld,
         Platform::Android,
         Platform::Desktop,
     ] {
@@ -830,7 +830,7 @@ fn power_checkpoint_rejects_a_conflict_without_overwriting_the_other_save() {
     std::fs::write(&rom, [3]).unwrap();
     let ram = files(&dir.0, &rom).ram(1).unwrap().path().to_owned();
     let (wake, wakes) = mpsc::channel();
-    let mut app = Application::new(Platform::Rg40xxV, Menu::default());
+    let mut app = Application::new(Platform::Handheld, Menu::default());
     app.start(Game::start_libretro_with_audio(
         launch(&rom),
         &dir.0,
@@ -1620,11 +1620,11 @@ fn pulse_card(root: &Path) -> (Storage<impl Profile>, PathBuf, Resolver) {
     #[derive(Clone, Copy)]
     struct Card;
     impl Profile for Card {
-        fn data_directory(self) -> &'static str {
+        fn data_directory(&self) -> &str {
             "data"
         }
-        fn platform(self) -> Platform {
-            Platform::Rg40xxV
+        fn platform(&self) -> Platform {
+            Platform::Handheld
         }
     }
     let card = Storage::local(Card, root).unwrap();

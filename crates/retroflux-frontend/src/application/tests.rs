@@ -174,10 +174,10 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
         Platform::Desktop,
         Platform::Android,
         Platform::TrimuiBrick,
-        Platform::Rg40xxV,
+        Platform::Handheld,
         Platform::MiyooMini,
     ] {
-        let size = if matches!(platform, Platform::Rg40xxV | Platform::MiyooMini) {
+        let size = if matches!(platform, Platform::Handheld | Platform::MiyooMini) {
             (640, 480)
         } else {
             (1024, 768)
@@ -932,7 +932,7 @@ fn menu_reset_waits_for_the_worker_on_every_host() {
         Platform::Desktop,
         Platform::Android,
         Platform::TrimuiBrick,
-        Platform::Rg40xxV,
+        Platform::Handheld,
         Platform::MiyooMini,
     ] {
         let (_video, frames) = frame_channel();
@@ -984,7 +984,7 @@ fn menu_load_resumes_only_after_success_on_every_host() {
         Platform::Desktop,
         Platform::Android,
         Platform::TrimuiBrick,
-        Platform::Rg40xxV,
+        Platform::Handheld,
         Platform::MiyooMini,
     ] {
         let (_video, frames) = frame_channel();
@@ -1162,7 +1162,7 @@ fn device_information_needs_no_write_grant_and_retains_focus_across_refreshes() 
         firmware: "Example OS".into(),
         library_renderer,
     };
-    for platform in [Platform::Desktop, Platform::Rg40xxV] {
+    for platform in [Platform::Desktop, Platform::Handheld] {
         let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
         app.size = (640, 480);
         app.set_device_info(details("First"));
@@ -1202,7 +1202,7 @@ fn device_information_needs_no_write_grant_and_retains_focus_across_refreshes() 
 #[test]
 fn device_details_do_not_adjust_the_control_above_them() {
     use crate::menu::{DeviceDetail, DeviceInfo};
-    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Rg40xxV, Menu::default());
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
     app.size = (640, 480);
     app.set_brightness_provider(|_| Some((7, 10)));
     app.set_device_info(DeviceInfo {
@@ -1257,7 +1257,7 @@ fn device_keys_suppress_conflicts_duplicates_and_chord_menu_releases() {
 
 #[test]
 fn device_notice_replaces_the_status_area_then_returns_it_to_the_battery() {
-    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Rg40xxV, Menu::default());
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
     app.set_brightness_provider(|_| Some((10, 10)));
     let mut surface = Surface {
         capture: Some(vec![0; 640 * 480]),
@@ -1304,7 +1304,7 @@ fn device_notice_replaces_the_status_area_then_returns_it_to_the_battery() {
 #[test]
 fn device_keys_share_confirmed_rows_without_changing_focus() {
     use DeviceKey::{Menu as Modifier, VolumeDown, VolumeUp};
-    for platform in [Platform::Desktop, Platform::Rg40xxV] {
+    for platform in [Platform::Desktop, Platform::Handheld] {
         let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
         app.size = (640, 480);
         let (tx, volume) = std::sync::mpsc::channel();
@@ -1356,7 +1356,7 @@ fn device_keys_share_confirmed_rows_without_changing_focus() {
 #[test]
 fn live_brightness_shows_confirmed_steps_without_volume_or_game_commands() {
     use DeviceKey::{Menu as Modifier, VolumeDown, VolumeUp};
-    for platform in [Platform::Desktop, Platform::Rg40xxV] {
+    for platform in [Platform::Desktop, Platform::Handheld] {
         let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
         let (tx, panel) = std::sync::mpsc::channel();
         app.set_live_brightness_provider(move |level| {
@@ -1403,7 +1403,7 @@ fn live_brightness_shows_confirmed_steps_without_volume_or_game_commands() {
 fn live_volume_does_not_grant_brightness_or_receive_chords() {
     use DeviceKey::{Menu as Modifier, VolumeDown};
     for library_only in [false, true] {
-        let mut app = Application::<GameScreen<Recorder>>::new(Platform::Rg40xxV, Menu::default());
+        let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
         if library_only {
             app.set_brightness_provider(|_| Some((4, 10)));
         }
@@ -1423,7 +1423,7 @@ fn live_volume_does_not_grant_brightness_or_receive_chords() {
 
 #[test]
 fn live_volume_shows_readback_in_game_then_restores_the_worker_indicator() {
-    for platform in [Platform::Desktop, Platform::Rg40xxV] {
+    for platform in [Platform::Desktop, Platform::Handheld] {
         let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
         let (tx, volume) = std::sync::mpsc::channel();
         app.set_live_speaker_volume_provider(move |level| {
@@ -1484,7 +1484,7 @@ fn live_volume_shows_readback_in_game_then_restores_the_worker_indicator() {
 #[test]
 fn device_keys_cannot_write_during_play_or_carry_across_activity_changes() {
     use DeviceKey::{VolumeDown, VolumeUp};
-    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Rg40xxV, Menu::default());
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
     app.size = (640, 480);
     let (tx, volume) = std::sync::mpsc::channel();
     app.set_speaker_volume_provider(move |level| {
@@ -1521,7 +1521,7 @@ fn brightness_is_opt_in_and_updates_the_focused_device_row_off_thread() {
     );
     assert!(app.deadline().is_none());
 
-    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Rg40xxV, Menu::default());
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
     let (tx, rx) = std::sync::mpsc::channel();
     let caller = std::thread::current().id();
     let replies = std::sync::Mutex::new(
@@ -1637,7 +1637,7 @@ fn speaker_volume_alone_wraps_to_device_and_retries_invalid_writes_by_reading() 
 
 #[test]
 fn device_rows_keep_focus_and_step_independently_across_a_brightness_failure() {
-    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Rg40xxV, Menu::default());
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
     let (tx, volume) = std::sync::mpsc::channel();
     app.set_speaker_volume_provider(move |request| {
         tx.send(request).unwrap();
@@ -1674,7 +1674,7 @@ fn device_rows_keep_focus_and_step_independently_across_a_brightness_failure() {
 
 #[test]
 fn battery_warning_survives_launch_and_pause_then_expires_without_device_controls() {
-    for platform in [Platform::Desktop, Platform::Rg40xxV] {
+    for platform in [Platform::Desktop, Platform::Handheld] {
         let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
         let mut surface = Surface {
             capture: Some(vec![0; 640 * 480]),
@@ -1689,7 +1689,7 @@ fn battery_warning_survives_launch_and_pause_then_expires_without_device_control
         app.warn_low_battery(23, false);
         let library = draw(&mut app);
         let start = Instant::now();
-        app.warn_low_battery(24, false);
+        app.warn_low_battery(0, false);
         let end = app.deadline().unwrap();
         assert!(
             (start + Duration::from_secs(4)..=Instant::now() + Duration::from_secs(4))
@@ -1707,19 +1707,19 @@ fn battery_warning_survives_launch_and_pause_then_expires_without_device_control
                 .last()
                 .unwrap()
                 .as_deref(),
-            Some("Low battery: 24%. Plug in.")
+            Some("Low battery: 0%. Plug in.")
         );
-        app.warn_low_battery(0, true);
+        app.warn_low_battery(100, true);
         draw(&mut app);
         let control = &app.game().unwrap().control;
         assert_eq!(
             control.labels.last().unwrap().as_deref(),
-            Some("Battery 0%. Plug in now to avoid shutdown.")
+            Some("Battery 100%. Plug in now to avoid shutdown.")
         );
         assert!(control.paused.is_empty() && control.actions.is_empty());
         app.input(Event::Back);
         let warned = draw(&mut app);
-        app.warn_low_battery(5, true);
+        app.warn_low_battery(42, true);
         assert!(draw(&mut app) != warned);
         app.menu.power.warning.as_mut().unwrap().1 = Instant::now();
         assert!(app.update());

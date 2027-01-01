@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::drivers::{self, Pending, Screens};
 use crate::input::Controls;
 use crate::renderer::Renderer;
-use crate::{Device, Storage, standalone};
+use crate::{Storage, profile::Layout, standalone};
 use retroflux_handheld::{Mapping, Session};
 use retroflux_libretro::HardwareApi;
 
@@ -87,41 +87,22 @@ impl Wakes {
 }
 
 // Never substitute an arbitrary USB pad for the only way back to the launcher.
-fn accepts_pad(device: Device, name: &str, buttons: u32, hats: u32) -> bool {
-    match device {
-        Device::Brick => true,
-        Device::Rg40xxV => name.contains("ANBERNIC-keys") && buttons >= 9 && hats > 0,
-    }
-}
-
-fn device_keys(
-    device: Device,
-    granted: bool,
-    name: &str,
-    buttons: u32,
-    axes: u32,
-    hats: u32,
-) -> bool {
-    granted
-        && device == Device::Rg40xxV
-        && name == "ANBERNIC-keys"
-        && (buttons, axes, hats) == (17, 4, 1)
-}
-
-fn open(device: Device, joysticks: &sdl2::JoystickSubsystem, index: u32) -> Option<Joystick> {
+fn open(
+    layout: Option<&Layout>,
+    joysticks: &sdl2::JoystickSubsystem,
+    index: u32,
+) -> Option<Joystick> {
     match joysticks.open(index) {
         Ok(stick) => {
             let name = stick.name();
             let buttons = stick.num_buttons();
             let hats = stick.num_hats();
             eprintln!(
-                "{device:?} input: {name:?} ({buttons} buttons, {} axes, {hats} hats)",
+                "SDL input: {name:?} ({buttons} buttons, {} axes, {hats} hats)",
                 stick.num_axes()
             );
-            if !accepts_pad(device, &name, buttons, hats) {
-                eprintln!(
-                    "Skipping joystick {index}: expected ANBERNIC-keys with MENU (8) and a hat"
-                );
+            if layout.is_some_and(|pad| !pad.matches(&name, buttons, stick.num_axes(), hats)) {
+                eprintln!("Skipping joystick {index}: does not match the supplied layout");
                 return None;
             }
             Some(stick)
@@ -167,7 +148,8 @@ pub fn run(
     session: Option<crate::session::Reader>,
     power: Option<std::os::unix::net::UnixStream>,
 ) -> AppResult<()> {
-    let device = storage.device;
+    let device = storage.device.display();
+    let layout = storage.device.layout();
     eprintln!("Retroflux device: {device:?}");
     let sdl = sdl2::init()?;
     let mapping = trusted
@@ -180,7 +162,7 @@ pub fn run(
     let events = sdl.event()?;
     let mut pump = sdl.event_pump()?;
     let joysticks = sdl.joystick()?;
-    let mut stick = (0..joysticks.num_joysticks()?).find_map(|i| open(device, &joysticks, i));
+    let mut stick = (0..joysticks.num_joysticks()?).find_map(|i| open(layout, &joysticks, i));
     if fullscreen && stick.is_none() {
         return Err(format!("Missing {device:?} controller").into());
     }
@@ -207,20 +189,7 @@ pub fn run(
     let granted = session
         .as_ref()
         .is_some_and(|reader| reader.has_brightness || reader.has_speaker_volume);
-    let shortcuts = |pad: Option<&Joystick>| {
-        pad.is_some_and(|pad| {
-            device_keys(
-                device,
-                granted,
-                &pad.name(),
-                pad.num_buttons(),
-                pad.num_axes(),
-                pad.num_hats(),
-            )
-        })
-    };
-    let mut controls = Controls::new(device);
-    controls.device_keys = shortcuts(stick.as_ref());
+    let mut controls = Controls::new(layout, granted);
     let start = |plan| -> Result<Game, String> {
         let (game, display) = drivers::start(plan, library_vulkan.get(), wakes.sender(&events))?;
         started.send(display).map_err(|_| "display closed")?;
@@ -250,7 +219,7 @@ pub fn run(
         if reader.has_brightness {
             let brightness = reader.clone();
             let provider = move |level| brightness.brightness(level);
-            if standalone.is_some() {
+            if reader.live_brightness {
                 host.app.set_live_brightness_provider(provider);
             } else {
                 host.app.set_brightness_provider(provider);
@@ -424,8 +393,7 @@ pub fn run(
                         host.reset();
                     }
                     SdlEvent::JoyDeviceAdded { which, .. } if stick.is_none() => {
-                        stick = open(device, &joysticks, which);
-                        controls.device_keys = shortcuts(stick.as_ref());
+                        stick = open(layout, &joysticks, which);
                     }
                     _ if wakes.received(&event) => host.dirty |= host.app.playing(),
                     _ if !wait_release && host.focused() && !host.inhibited() => {
@@ -552,26 +520,15 @@ mod tests {
     }
 
     #[test]
-    fn anbernic_requires_its_builtin_pad_with_menu_and_dpad() {
-        let device = Device::Rg40xxV;
-        assert!(accepts_pad(device, "ANBERNIC-keys", 12, 1));
-        assert!(!accepts_pad(device, "USB gamepad", 12, 1));
-        assert!(!accepts_pad(device, "ANBERNIC-keys", 8, 1));
-        assert!(!accepts_pad(device, "ANBERNIC-keys", 12, 0));
-        assert!(accepts_pad(Device::Brick, "USB gamepad", 8, 0));
-    }
-
-    #[test]
-    fn device_keys_require_the_supervised_controller_layout() {
-        let v = Device::Rg40xxV;
-        let name = "ANBERNIC-keys";
-        assert!(device_keys(v, true, name, 17, 4, 1));
-        assert!(!device_keys(v, false, name, 17, 4, 1));
-        assert!(!device_keys(Device::Brick, true, name, 17, 4, 1));
-        assert!(!device_keys(v, true, "ANBERNIC-keys USB", 17, 4, 1));
-        assert!(!device_keys(v, true, name, 18, 4, 1));
-        assert!(!device_keys(v, true, name, 17, 2, 1));
-        assert!(!device_keys(v, true, name, 17, 4, 2));
+    fn supplied_layout_requires_the_declared_controller_on_every_open() {
+        let profile = crate::profile::example();
+        let pad = profile.layout().unwrap();
+        let name = "Example pad";
+        assert!(pad.matches(name, 10, 2, 2));
+        assert!(!pad.matches("Example pad USB", 10, 2, 2));
+        assert!(!pad.matches(name, 9, 2, 2));
+        assert!(!pad.matches(name, 10, 3, 2));
+        assert!(!pad.matches(name, 10, 2, 1));
     }
 
     #[test]

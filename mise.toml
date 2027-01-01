@@ -149,13 +149,13 @@ description = "Lint the AArch64 handheld host against the LessUI SDK"
 run = "sh tools/handheld-build.sh check"
 
 [tasks."handheld:build"]
-description = "Build Retroflux Handheld for a specific Linux handheld"
+description = "Build Retroflux Handheld for AArch64 Linux with Brick or versioned ALSA"
 usage = '''
-arg "<device>" help="Target device" {
-    choices "brick" "rg40xxv"
+arg "<variant>" help="ALSA link variant" {
+    choices "brick" "alsa"
 }
 '''
-run = 'sh tools/handheld-build.sh build "${usage_device?}"'
+run = 'sh tools/handheld-build.sh build "${usage_variant?}"'
 
 [tasks."handheld:audio"]
 description = "Build the silent audio startup comparison for the Brick"

@@ -106,7 +106,7 @@ same decisions with equivalent facts from different host layouts.
   Review each batch and record any remaining blockers here.
 
   A1–A4: Linux desktop launcher and handheld tests passed, including separate
-  Mesa Vulkan, GLES and software fallback probes. Brick and RG40XX V cross-builds
+  Mesa Vulkan, GLES and software fallback probes. Brick and versioned ALSA cross-builds
   and the QEMU smoke check passed. Android lint passed with NDK 28.2 via
   `ANDROID_NDK_HOME`. These checks do not cover physical handhelds or Android
   devices. B1–B4 repeated these gates with 90.7% workspace line coverage.
@@ -134,7 +134,7 @@ same decisions with equivalent facts from different host layouts.
     and all four `vulkan:bench` tests passed. The synthetic 1280×960 GPU
     transfer run presented 210 GL frames with no readbacks or stalls.
     These are device observations, not general performance guarantees.
-  - Brick and RG40XX V cross-builds passed without a dynamic Vulkan dependency.
+  - Brick and versioned ALSA cross-builds passed without a dynamic Vulkan dependency.
     The QEMU smoke run and Android NDK 28.2 lint passed. No physical Android
     or handheld run, motor feedback, power measurement or actual GPU reset
     is claimed. Device loss tests inject failures.

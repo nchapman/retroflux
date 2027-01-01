@@ -1,13 +1,13 @@
 #!/bin/sh
-# Run the real host against stock AArch64 ALSA, without any sound device.
+# Run the real host against the target AArch64 ALSA runtime, without any sound device.
 set -eu
-runtime=$PWD/target/rg40xxv/runtime
 app=${1:?expected an AArch64 executable}
 sdl=${2:?expected the SDK SDL2 library}
 pulse=${3:?expected the AArch64 Pulse library}
+runtime=${4:?expected the AArch64 runtime directory}
 
-# A bare null PCM accepts float, bypassing the format discovery that failed
-# on stock firmware. Force integer negotiation before discarding samples.
+# A bare null PCM accepts float, bypassing format discovery. Force integer
+# negotiation before discarding samples.
 config=$(mktemp)
 trap 'rm -f "$config"' EXIT
 printf '%s\n' 'pcm.!default { type linear slave { pcm { type null } format S16_LE } }' >"$config"

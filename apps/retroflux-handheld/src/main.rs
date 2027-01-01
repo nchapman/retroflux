@@ -6,6 +6,7 @@ mod input;
 #[cfg(all(test, feature = "parity"))]
 mod parity;
 mod power;
+mod profile;
 mod renderer;
 mod session;
 mod smoke;
@@ -15,64 +16,9 @@ mod vulkan;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-type Storage = retroflux_handheld::Storage<Device>;
-use retroflux_frontend::{AppResult, Platform};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Device {
-    Brick,
-    Rg40xxV,
-}
-
-impl Device {
-    const fn title(self) -> &'static str {
-        match self {
-            Self::Brick => "Retroflux — TrimUI Brick",
-            Self::Rg40xxV => "Retroflux — Anbernic RG40XX V",
-        }
-    }
-
-    const fn size(self) -> (u32, u32) {
-        match self {
-            Self::Brick => (1024, 768),
-            Self::Rg40xxV => (640, 480),
-        }
-    }
-}
-
-impl retroflux_handheld::Profile for Device {
-    fn data_directory(self) -> &'static str {
-        match self {
-            Self::Brick => ".userdata/tg5040/Retroflux",
-            Self::Rg40xxV => ".userdata/anbernic/Retroflux",
-        }
-    }
-    fn platform(self) -> Platform {
-        match self {
-            Self::Brick => Platform::TrimuiBrick,
-            Self::Rg40xxV => Platform::Rg40xxV,
-        }
-    }
-}
-
-impl Device {
-    fn parse(device: Option<&OsStr>) -> AppResult<Self> {
-        match device.and_then(OsStr::to_str) {
-            Some("brick") => Ok(Self::Brick),
-            Some("rg40xxv") => Ok(Self::Rg40xxV),
-            _ => Err("--device requires RETROFLUX_DEVICE=brick or rg40xxv".into()),
-        }
-    }
-
-    fn storage(device: Option<&OsStr>, root: Option<&OsStr>) -> AppResult<Storage> {
-        let device = Self::parse(device)?;
-        let root = Path::new(root.ok_or("Missing RETROFLUX_STORAGE")?);
-        if !root.is_absolute() {
-            return Err("RETROFLUX_STORAGE must be an absolute card root".into());
-        }
-        Storage::card(device, root)
-    }
-}
+type Storage = retroflux_handheld::Storage<Profile>;
+use profile::{Device, Profile};
+use retroflux_frontend::AppResult;
 
 fn ready_marker(path: OsString) -> Option<PathBuf> {
     let path = PathBuf::from(path);
@@ -86,7 +32,8 @@ fn ready_marker(path: OsString) -> Option<PathBuf> {
 fn diagnostic(
     args: &[OsString],
     model: Option<&OsStr>,
-) -> AppResult<Option<(smoke::Mode, Option<Device>)>> {
+    profile: Option<&OsStr>,
+) -> AppResult<Option<(smoke::Mode, Option<Profile>)>> {
     let (flag, fullscreen) = match args {
         [flag] => (flag, false),
         [prefix, flag] if prefix == "--device" => (flag, true),
@@ -99,19 +46,22 @@ fn diagnostic(
         Some("--probe-software") => smoke::Mode::Software,
         _ => return Ok(None),
     };
-    let device = fullscreen.then(|| Device::parse(model)).transpose()?;
+    let device = fullscreen
+        .then(|| Profile::parse(model, profile))
+        .transpose()?;
     Ok(Some((mode, device)))
 }
 
 fn main() -> AppResult<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let model = std::env::var_os("RETROFLUX_DEVICE");
+    let profile = std::env::var_os("RETROFLUX_PROFILE");
     let session = if args.first().is_some_and(|arg| arg == "--device") {
         session::inherited()
     } else {
         None
     };
-    if let Some((mode, device)) = diagnostic(&args, model.as_deref())? {
+    if let Some((mode, device)) = diagnostic(&args, model.as_deref(), profile.as_deref())? {
         return smoke::run(mode, device, session);
     }
     let power = if session.is_some() {
@@ -132,18 +82,16 @@ fn main() -> AppResult<()> {
             if std::env::var("LESSUI_DEVICE").as_deref() != Ok("brick") {
                 return Err("This build requires a TrimUI Brick".into());
             }
-            (retroflux_handheld::lessui(Device::Brick)?, true, None)
+            (retroflux_handheld::lessui(Profile::Brick)?, true, None)
         }
         Some("--device") => (
-            Device::storage(
-                model.as_deref(),
-                std::env::var_os("RETROFLUX_STORAGE").as_deref(),
-            )?,
+            Profile::parse(model.as_deref(), profile.as_deref())?
+                .storage(std::env::var_os("RETROFLUX_STORAGE").as_deref())?,
             true,
             std::env::var_os("RETROFLUX_READY").and_then(ready_marker),
         ),
         Some("--local") => (
-            Storage::local(Device::Brick, Path::new(&args.next().ok_or(usage)?))?,
+            Storage::local(Profile::Brick, Path::new(&args.next().ok_or(usage)?))?,
             false,
             None,
         ),
@@ -181,43 +129,53 @@ mod tests {
             ("--probe-offscreen", Mode::Offscreen),
         ] {
             let args = ["--device".into(), flag.into()];
-            assert!(diagnostic(&args, None).is_err());
-            assert!(diagnostic(&args, Some(OsStr::new("unknown"))).is_err());
-            for (model, device) in [("brick", Device::Brick), ("rg40xxv", Device::Rg40xxV)] {
+            assert!(diagnostic(&args, None, None).is_err());
+            assert!(diagnostic(&args, Some(OsStr::new("unknown")), None).is_err());
+            for (model, json, device) in [
+                ("brick", None, Profile::Brick),
+                (
+                    "example",
+                    Some(OsStr::new(profile::EXAMPLE)),
+                    profile::example(),
+                ),
+            ] {
                 let model = Some(OsStr::new(model));
-                assert_eq!(diagnostic(&args, model)?, Some((mode, Some(device))));
-                assert_eq!(diagnostic(&args[1..], model)?, Some((mode, None)));
+                assert_eq!(diagnostic(&args, model, json)?, Some((mode, Some(device))));
+                assert_eq!(diagnostic(&args[1..], model, json)?, Some((mode, None)));
             }
         }
         let smoke = ["--device".into(), "--smoke".into()];
-        assert_eq!(diagnostic(&smoke[..1], None)?, None);
-        assert_eq!(diagnostic(&smoke, None)?, None);
-        assert_eq!(diagnostic(&smoke[1..], None)?, Some((Mode::Headless, None)));
+        assert_eq!(diagnostic(&smoke[..1], None, None)?, None);
+        assert_eq!(diagnostic(&smoke, None, None)?, None);
+        assert_eq!(
+            diagnostic(&smoke[1..], None, None)?,
+            Some((Mode::Headless, None))
+        );
         Ok(())
     }
 
     #[test]
     fn device_requires_a_known_model_and_an_absolute_card_root() {
-        let brick = Some(OsStr::new("brick"));
-        let root = Some(OsStr::new("/card"));
-        assert!(Device::storage(None, root).is_err());
-        assert!(Device::storage(Some(OsStr::new("smartpro")), root).is_err());
-        assert!(Device::storage(brick, None).is_err());
-        assert!(Device::storage(brick, Some(OsStr::new(""))).is_err());
-        assert!(Device::storage(brick, Some(OsStr::new("card"))).is_err());
+        assert!(Profile::parse(None, None).is_err());
+        assert!(Profile::parse(Some(OsStr::new("unknown")), None).is_err());
+        assert!(Profile::Brick.storage(None).is_err());
+        assert!(Profile::Brick.storage(Some(OsStr::new(""))).is_err());
+        assert!(
+            profile::example()
+                .storage(Some(OsStr::new("card")))
+                .is_err()
+        );
     }
 
     #[test]
-    fn rg40xxv_uses_the_supplied_library_and_its_own_data_directory() -> AppResult<()> {
+    fn supplied_profile_uses_the_shared_library_and_its_own_data_directory() -> AppResult<()> {
         let card = tempfile::tempdir()?;
         let root = card.path();
-        let model = Some(OsStr::new("rg40xxv"));
-        assert!(Device::storage(model, Some(OsStr::new("card"))).is_err());
-        let storage = Device::storage(model, Some(root.as_os_str()))?;
-        assert_eq!(storage.device.size(), (640, 480));
+        let storage = profile::example().storage(Some(root.as_os_str()))?;
+        assert_eq!(storage.device.display().size(), (800, 600));
         assert_eq!(storage.roms, root.join("ROMs"));
         assert_eq!(storage.saves, root.join("Saves/Retroflux"));
-        assert_eq!(storage.data, root.join(".userdata/anbernic/Retroflux"));
+        assert_eq!(storage.data, root.join(".userdata/test-card/Retroflux"));
         assert!(storage.application([]).is_err());
         std::fs::create_dir_all(storage.roms.join("pulse"))?;
         std::fs::write(storage.roms.join("pulse/Pulse.pulse"), [0])?;
@@ -227,13 +185,13 @@ mod tests {
         let launch = smoke::fixture_launch(
             &mut app,
             &mut smoke::Headless,
-            storage.device.size(),
+            storage.device.display().size(),
             deadline,
             std::thread::yield_now,
         )?;
         assert!(app.playable());
         assert!(app.can_go_back());
-        assert_eq!(launch.platform, Platform::Rg40xxV);
+        assert_eq!(launch.platform, retroflux_frontend::Platform::Handheld);
         assert_eq!(launch.game.name, "Pulse");
         assert!(storage.saves.is_dir() && storage.data.is_dir());
         Ok(())
@@ -250,8 +208,8 @@ mod tests {
     fn only_local_seeds_the_card() -> AppResult<()> {
         let card = tempfile::tempdir()?;
         let root = card.path();
-        let device = Device::storage(Some(OsStr::new("brick")), Some(root.as_os_str()))?;
-        assert_eq!(device.device.size(), (1024, 768));
+        let device = Profile::Brick.storage(Some(root.as_os_str()))?;
+        assert_eq!(device.device.display().size(), (1024, 768));
         assert_eq!(device.roms, root.join("ROMs"));
         assert_eq!(device.saves, root.join("Saves/Retroflux"));
         assert_eq!(device.data, root.join(".userdata/tg5040/Retroflux"));
@@ -262,7 +220,7 @@ mod tests {
         drop(device.application([])?);
         assert!(device.roms.read_dir()?.next().is_none());
         assert!(device.saves.is_dir() && device.data.is_dir());
-        let local = Storage::local(Device::Brick, root)?;
+        let local = Storage::local(Profile::Brick, root)?;
         assert_eq!(std::fs::read(local.roms.join("pulse/Pulse.pulse"))?, [0]);
         Ok(())
     }
@@ -270,7 +228,7 @@ mod tests {
     #[test]
     fn complete_playlist_groups_individual_discs() -> AppResult<()> {
         let root = tempfile::tempdir()?;
-        let storage = Storage::card(Device::Brick, root.path())?;
+        let storage = Storage::card(Profile::Brick, root.path())?;
         let system = storage.roms.join("psx");
         std::fs::create_dir_all(&system)?;
         std::fs::write(system.join("First.chd"), [])?;

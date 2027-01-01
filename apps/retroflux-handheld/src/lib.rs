@@ -465,7 +465,7 @@ mod tests {
     #[test]
     fn doze_blocks_input_and_drawing_until_wake_or_cancellation() {
         use retroflux_frontend::{Platform, menu::Menu};
-        let app = Application::new(Platform::Rg40xxV, Menu::default());
+        let app = Application::new(Platform::Handheld, Menu::default());
         let mut host = Session::new(app, (640, 480), None, |_| unreachable!());
         assert!(host.deepen_doze().is_none());
         host.set_focused(false);

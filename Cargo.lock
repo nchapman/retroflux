@@ -2910,6 +2910,7 @@ dependencies = [
  "retroflux-ui",
  "retroflux-video",
  "sdl2",
+ "serde",
  "serde_json",
  "tempfile",
  "wgpu",

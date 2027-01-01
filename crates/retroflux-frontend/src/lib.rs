@@ -41,7 +41,7 @@ pub enum Platform {
     Desktop,
     Android,
     TrimuiBrick,
-    Rg40xxV,
+    Handheld,
     MiyooMini,
 }
 
@@ -57,7 +57,7 @@ impl Platform {
             menu_hint: match self {
                 Self::Desktop => "Both stick clicks and F1 always work.",
                 Self::Android => "Both stick clicks and Android Back always work.",
-                Self::TrimuiBrick | Self::Rg40xxV | Self::MiyooMini => {
+                Self::TrimuiBrick | Self::Handheld | Self::MiyooMini => {
                     "The Menu button always works."
                 }
             },

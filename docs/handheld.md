@@ -14,10 +14,10 @@ ALSA interfaces. The Mini uses a separate ARM32 binary without ALSA or GLES.
 | Device | Build task | Output |
 | --- | --- | --- |
 | [TrimUI Brick](#build-for-the-trimui-brick) (1024×768) | `mise run handheld:build -- brick` | `target/brick/retroflux-handheld` |
-| [Anbernic RG40XX V](#build-for-the-anbernic-rg40xx-v) (640×480) | `mise run handheld:build -- rg40xxv` | `target/rg40xxv/retroflux-handheld` |
+| [AArch64 Linux with versioned ALSA](#build-for-aarch64-linux-with-versioned-alsa) | `mise run handheld:build -- alsa` | `target/alsa/retroflux-handheld` |
 | [Miyoo Mini / Plus](miyoo-mini.md) (640×480 or 752×560) | `mise run miyoo:build` | `target/miyoo/retroflux-miyoo` |
 
-The Brick and RG40XX V accept [direct Linux launches](#launch-directly-on-linux).
+Both SDL2 builds accept [direct Linux launches](#launch-directly-on-linux).
 The Brick and Mini have [LessUI](https://github.com/LessUI-hq/LessUI) Tool packages.
 Local and QEMU tests don't establish compatibility with physical hardware.
 For Mini controls and testing, follow the [Miyoo Mini guide](miyoo-mini.md).
@@ -102,9 +102,7 @@ ends rendering rather than relaunching the core.
 | Environment | Evidence |
 | --- | --- |
 | Linux Wayland, Intel Lunar Lake, Mesa 26.3.3 | 180 Pulse game presentations per probe, both switch directions, pause, unfiltered preview, load and library restore. Not physical scanout verification. |
-| Stock RG40XX V | [Earlier probe](https://github.com/nchapman/retroflux/issues/32) found only CPU Lavapipe. Expect GLES; not tested on device here. |
 | Stock Brick | Earlier GE8300 device creation was headless. Presentation and EGL pbuffer compatibility unverified. |
-| H700 with [BaseOS](https://github.com/pvaibhav/BaseOS/blob/9ec61bc4e829acc2b619063d4eb0bc12c6fd8de5/docs/13-vulkan.md) | PanVK fbdev display is a target, not a verified result. No DRM acquisition extension required. |
 
 For device verification, start normally with a disposable card, check the
 reported renderer, and **look at the panel**. Check library artwork, launch,
@@ -206,8 +204,27 @@ the audio device open can affect timings.
 ## Launch directly on Linux
 
 A Linux launcher can start `retroflux-handheld --device` fullscreen without
-LessUI. Set `RETROFLUX_DEVICE` to `brick` or `rg40xxv` and `RETROFLUX_STORAGE`
-to the absolute path of the card or isolated trial root, not `ROMs` itself.
+LessUI. Set `RETROFLUX_STORAGE` to the absolute path of the card or isolated
+trial root, not `ROMs` itself. The built-in Brick profile needs just
+`RETROFLUX_DEVICE=brick`. For other devices the trusted launcher supplies
+an opaque `RETROFLUX_DEVICE` ID and a matching `RETROFLUX_PROFILE` JSON
+string. For example:
+
+```json
+{"v":1,"device":"example","size":[800,600],"userdata":"test-card",
+ "pad":{"name":"Example pad","buttons":["Menu","R2","A","B","X","Y",null,"L2","VolumeUp","VolumeDown"],"axes":2,"hats":2,"dpad":1}}
+```
+
+Boot owns the real profiles. The SDL host validates the version, ID, panel
+width and height (1–8192 each), and preferences namespace (1–64 ASCII
+letters, digits, underscores or hyphens). Use at most 4096 bytes. The
+joystick name and button, axis and hat counts must match exactly, including
+after reconnect. `dpad` selects a zero-based SDL hat. Each entry in `buttons`
+maps that raw SDL index to a unique action or `null` for unused. Supply
+A, B and Menu; optionally X, Y, Start, Select, L, R, L2, R2, L3, R3,
+VolumeDown and VolumeUp. This profile supports digital triggers, not axis
+bindings. Neither the model ID nor the profile grants device access.
+
 Like `--lessui`, this mode requires a controller and an existing library.
 It never adds Pulse.
 Paths relative to the card root are:
@@ -215,8 +232,8 @@ Paths relative to the card root are:
 - `ROMs/` — [system directories](library.md#library-layout), with favorites and play statistics in sibling `ES-DE/` data.
 - `Saves/Retroflux/` — [battery saves](library.md#find-and-move-saves) in
   `Saves/`, states in `States/` and session settings in `.retroflux/`.
-- `.userdata/tg5040/Retroflux/` (Brick) or `.userdata/anbernic/Retroflux/`
-  (RG40XX V) — navigation history, UI size and theme settings.
+- `.userdata/<userdata>/Retroflux/` (`tg5040` on Brick) — navigation history,
+  UI size and theme settings.
 
 Install trusted [themes](emulationstation-themes.md#using-a-theme) in `Theme/`
 (default) or `Themes/<name>/` under that device's Retroflux data directory
@@ -256,7 +273,8 @@ keeps the reader and result in the application's own asynchronous monitor.
 ### Adjust session brightness
 
 With a valid session stream, an interactive `--device` supervisor can grant
-`RETROFLUX_SESSION_BRIGHTNESS=1`. From the library press **Start → L** to
+`RETROFLUX_SESSION_BRIGHTNESS=1` (library only) or `live` (also during
+play and Pause). From the library press **Start → L** to
 wrap to **Device**. Left and Right change Brightness one step at a time.
 The value is a confirmed level / maximum, not a percentage. The number
 and arrows stay in place while waiting for a reply. Steps don't queue. If unavailable, **A** requests a fresh reading, never a replay
@@ -321,10 +339,10 @@ Like [RetroArch v1.22.2's system information](https://github.com/libretro/RetroA
 these are frontend facts, not a libretro or SDK extension. Other interactive
 hosts don't currently supply this optional information.
 
-### Use the RG40XX V library shortcuts
+### Use supervised shortcuts
 
-In a supervised library session with the matching 17-button `ANBERNIC-keys`
-layout and at least one level grant, tap **Volume −/+** for speaker volume
+With mapped volume buttons and at least one level grant,
+tap **Volume −/+** for speaker volume
 or hold **Menu** and tap **Volume −/+** for brightness. Release either key
 first. Menu alone acts on release. A chord never opens the menu or falls
 back to the other control if its provider is absent. Pressing both volume
@@ -334,18 +352,15 @@ Each release requests at most one step. The temporary indicator uses the
 same readback as **Device** and doesn't move focus. Wait for confirmation
 before stepping again. An unavailable control retries the read, not the
 write. With the explicit `live` grant, **Volume −/+** also works in a game
-and on pause. In [standalone sessions](#standalone-power-shutdown-and-paused-boot),
-`RETROFLUX_SESSION_BRIGHTNESS=1` also enables **Menu + Volume −/+** in play
-and Pause, even before Pulse's first frame. No speaker grant is needed.
-In other sessions brightness stays library-only. The game overlay returns
+and on pause. `RETROFLUX_SESSION_BRIGHTNESS=live` independently enables
+**Menu + Volume −/+** in play and Pause, even before the first game frame.
+No speaker grant is needed. The game overlay returns
 to the previous status after 1.5 s; a reset confirmation takes priority.
 Stock launches keep their existing input handling.
 
 The SDL host supplies edges, not actions for cores. The shared frontend
 excludes simultaneous directions like [RetroArch v1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L6373-L6403),
 but doesn't accelerate holds. Desktop and Android don't supply this grant.
-The V's physical volume buttons worked in-game during an attended session
-at low volume. That session did not verify the full 0–30 range.
 
 ### Exercise power coordination without suspending
 
@@ -367,7 +382,7 @@ released before input is accepted. This is not a real kernel suspend test.
 
 The [button trial](../apps/retroflux-handheld/tests/fixtures/power-button-v1.jsonl)
 negotiates `watch` instead of a timer. The supervisor owns Power input,
-backlight recovery and the five-second grace period. On `doze` the shared
+backlight recovery and the grace period. On `doze` the shared
 frontend opens Pause and checkpoints with the stream still available for
 quick resume. Only `quiet` permits `prepare` to close audio and checkpoint
 again. A second tap can skip that stage. Only a confirmed user `wake`
@@ -387,10 +402,11 @@ is ready. This is backlight-off standby, **not kernel suspend**.
 
 The supervisor can include a warning on an awake heartbeat, for example
 `{"v":1,"op":"heartbeat","id":1,"low_battery":5,"shutdown_pending":true}`.
-`low_battery` is an integer from 0 through 24. `shutdown_pending` is an
-optional boolean, true only at 5% or below. Missing or invalid warning data
-leaves the heartbeat and its ticket unchanged. The SDL thread acknowledges
-before drawing. Bare heartbeats neither dismiss nor extend a warning.
+`low_battery` is an integer from 0 through 100. `shutdown_pending` is an
+optional boolean that defaults to false. The supervisor can request either
+warning at any percentage. Missing or invalid warning data leaves the heartbeat
+and its ticket unchanged. The SDL thread acknowledges before drawing. Bare
+heartbeats neither dismiss nor extend a warning.
 
 For about four seconds, the warning shows the percentage and asks you to
 plug in. It appears in the library, in play or over Pause, including a paused boot.
@@ -400,8 +416,8 @@ close. The warning itself never resumes a game or prevents standby.
 
 ### Standalone Power shutdown and paused boot
 
-On the standalone card, waking the handheld never resumes play. A second
-tap during the five-second grace period and a wake after suspend both
+In standalone mode, waking the handheld never resumes play. A second
+tap during the grace period and a wake after suspend both
 return to **Pause**. Choose **Resume** to continue. If Pause was already
 open, it stays on the same page. Sleeping in the library returns to the
 library. During the grace period the retained audio stream stays silent;
@@ -473,13 +489,9 @@ or `first frame published`, neither of which should appear until Resume.
 ### Probe a fullscreen device without a library
 
 Run the device build with its bundled `Cores/` beside it. Turn down the volume
-first. For example, on an RG40XX V:
-
-```sh
-RETROFLUX_DEVICE=rg40xxv ./retroflux-handheld --device --probe
-```
-
-Use `brick` for 1024×768 or `rg40xxv` for 640×480. The probe uses the same
+first. Set the same device ID and profile as for a
+[direct launch](#launch-directly-on-linux), then run
+`./retroflux-handheld --device --probe`. The probe uses the same
 fullscreen presenter as interactive `--device`, but creates a temporary card
 with a one-byte Pulse cartridge. It ignores `RETROFLUX_STORAGE` and
 `RETROFLUX_READY`, needs no controller and removes the card on normal exit.
@@ -505,8 +517,8 @@ the missing file. No core is downloaded or discovered by scanning `ROMs/`.
 
 Pulse is built separately and staged automatically. To add compatible cores
 to a device build or LessUI package, set `RETROFLUX_HANDHELD_CORES` to a trusted
-directory of libraries cross-compiled for **that target** (AArch64 for Brick
-and RG40XX V, ARMv7 hard-float for Miyoo). For example:
+directory of libraries cross-compiled for **that target** (AArch64 for the SDL2
+host, ARMv7 hard-float for Miyoo). For example:
 
 ```sh
 RETROFLUX_HANDHELD_CORES=/path/to/brick-cores mise run handheld:package
@@ -610,32 +622,35 @@ an older binary under its previous name or a locally added core. Move it aside a
 `handheld:package` to create a clean copy. Keep customized launchers outside the
 staging directory; packaging replaces `launch.sh`, the binary and requested cores.
 
-## Build for the Anbernic RG40XX V
+## Build for AArch64 Linux with versioned ALSA
 
 Use the same SDK prerequisites as above, plus Bubblewrap, QEMU, `timeout`
-and `readelf`. The RG build and its audio check are opt-in, not part of
-`check` or `handheld:test`, because they require local firmware libraries.
-From a trusted stock RG40XX V image (tested with the Ubuntu 22.04 runtime), copy
-these **AArch64 files**, following symlinks, from `/usr/lib/aarch64-linux-gnu/`
-into `target/rg40xxv/runtime/` under the names shown:
+and `readelf`. This build and its audio check are opt-in, not part of
+`check` or `handheld:test`, because they require a trusted target runtime.
+Copy these **AArch64 files** from that runtime, following symlinks, into
+`target/alsa/runtime/` under the names shown:
 
 ```text
 ld-linux-aarch64.so.1  libasound.so.2  libc.so.6  libdl.so.2
 libgcc_s.so.1          libm.so.6       libpthread.so.0
 ```
 
-Run `mise run handheld:build -- rg40xxv`. Copy **only**
-`target/rg40xxv/retroflux-handheld` and its sibling `Cores/` to the device and use the
-[direct launch settings](#launch-directly-on-linux) for `rg40xxv`.
-Keep the runtime files local, out of Git and off the card. The handheld already provides them.
+Run `mise run handheld:build -- alsa`. To reuse an existing runtime without
+copying it, supply its absolute directory path instead:
 
-The Brick SDK's ALSA library exports unversioned symbols. On the Anbernic,
-those imports can bind to legacy ALSA functions with different calling
-conventions, leaving channel counts unset. The RG build links against the
-versioned `libasound.so.2` and verifies the channel query ABI. It then runs
-`--smoke` in Bubblewrap with the target loader and runtime, SDK SDL2 and an
-integer-only ALSA null output. This exercises format negotiation without
-opening a real device. It cannot verify speaker routing or volume controls.
+```sh
+RETROFLUX_ALSA_RUNTIME=/path/to/runtime mise run handheld:build -- alsa
+```
+
+Deploy only `target/alsa/retroflux-handheld` and its sibling `Cores/`.
+Keep the runtime files local, out of Git and off the card.
+
+The Brick SDK's unversioned imports can bind to legacy ALSA functions with
+different calling conventions. This build links against the target's versioned
+`libasound.so.2` and verifies the channel query ABI. It then runs `--smoke`
+in Bubblewrap with the target loader and runtime, SDK SDL2 and an integer-only
+ALSA null output. This exercises format negotiation without opening a real
+device. It cannot verify speaker routing or volume controls.
 
 ## Check the Brick LessUI package on hardware
 

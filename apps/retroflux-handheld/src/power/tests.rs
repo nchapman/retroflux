@@ -21,7 +21,7 @@ fn trial_drains_input_until_a_matching_wake_and_neutral_pad() {
         .unwrap(),
     );
     let mut host = Session::new(
-        Application::new(Platform::Rg40xxV, Menu::default()),
+        Application::new(Platform::Handheld, Menu::default()),
         (640, 480),
         None,
         |_| unreachable!(),
@@ -60,7 +60,7 @@ fn button_trial_requires_quiet_before_deepening_and_allows_early_wake() {
             .unwrap(),
         );
         let mut host = Session::new(
-            Application::new(Platform::Rg40xxV, Menu::default()),
+            Application::new(Platform::Handheld, Menu::default()),
             (640, 480),
             None,
             |_| unreachable!(),
@@ -96,7 +96,7 @@ fn live_power_keeps_the_same_session_across_standby_and_quick_wake() {
         .unwrap(),
     );
     let mut host = Session::new(
-        Application::new(Platform::Rg40xxV, Menu::default()),
+        Application::new(Platform::Handheld, Menu::default()),
         (640, 480),
         None,
         |_| unreachable!(),
@@ -234,7 +234,7 @@ fn idle_loses_to_a_new_press_even_after_the_timer_fires() {
     .unwrap();
     client.as_mut().unwrap().interaction();
     let mut host = Session::new(
-        Application::new(Platform::Rg40xxV, Menu::default()),
+        Application::new(Platform::Handheld, Menu::default()),
         (640, 480),
         None,
         |_| unreachable!(),
@@ -257,7 +257,7 @@ fn cancelled_busy_live_cycle_rearms_only_when_ready_and_neutral() {
         restoring: None,
     });
     let mut host = Session::new(
-        Application::new(Platform::Rg40xxV, Menu::default()),
+        Application::new(Platform::Handheld, Menu::default()),
         (640, 480),
         None,
         |_| unreachable!(),
@@ -293,7 +293,7 @@ fn missing_controller_on_restore_fails_closed_instead_of_waiting_forever() {
         }),
     });
     let mut host = Session::new(
-        Application::new(Platform::Rg40xxV, Menu::default()),
+        Application::new(Platform::Handheld, Menu::default()),
         (640, 480),
         None,
         |_| unreachable!(),
@@ -334,7 +334,7 @@ fn live_warnings_are_optional_and_acknowledged_without_drawing_or_sampling_input
         .unwrap(),
     );
     let mut host = Session::new(
-        Application::new(Platform::Rg40xxV, Menu::default()),
+        Application::new(Platform::Handheld, Menu::default()),
         (640, 480),
         None,
         |_| unreachable!(),
@@ -349,17 +349,16 @@ fn live_warnings_are_optional_and_acknowledged_without_drawing_or_sampling_input
     for (metadata, redraw) in [
         ("", false),
         (r#", "low_battery":-1"#, false),
-        (r#", "low_battery":25"#, false),
+        (r#", "low_battery":101"#, false),
         (r#", "low_battery":256"#, false),
         (r#", "low_battery":4.5"#, false),
         (r#", "low_battery":"4""#, false),
         (r#", "shutdown_pending":true"#, false),
-        (r#", "low_battery":6,"shutdown_pending":true"#, false),
         (r#", "low_battery":4,"shutdown_pending":null"#, false),
         (r#", "low_battery":4,"shutdown_pending":1"#, false),
-        (r#", "low_battery":24"#, true),
-        (r#", "low_battery":5,"shutdown_pending":false"#, true),
-        (r#", "low_battery":5,"shutdown_pending":true"#, true),
+        (r#", "low_battery":100"#, true),
+        (r#", "low_battery":0,"shutdown_pending":false"#, true),
+        (r#", "low_battery":100,"shutdown_pending":true"#, true),
         (r#", "low_battery":0,"shutdown_pending":true"#, true),
         ("", false),
     ] {
@@ -405,7 +404,7 @@ fn only_standalone_live_disk_doze_returns_a_library_hint_and_only_on_quiet() {
             })
             .unwrap(),
         );
-        let mut app = Application::new(Platform::Rg40xxV, Menu::default());
+        let mut app = Application::new(Platform::Handheld, Menu::default());
         if standalone {
             app.require_resume_after_wake();
         }
@@ -456,7 +455,7 @@ fn live_close_while_inhibited_requires_durable_deep_preparation() {
             })
             .unwrap(),
         );
-        let mut app = Application::new(Platform::Rg40xxV, Menu::default());
+        let mut app = Application::new(Platform::Handheld, Menu::default());
         if standalone {
             app.require_resume_after_wake();
         }
