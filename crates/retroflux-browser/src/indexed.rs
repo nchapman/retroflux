@@ -96,6 +96,8 @@ pub(super) struct Indexed {
     retries: usize,
     pending: Option<Target>,
     last: Anchor,
+    last_index: usize,
+    pending_group: Option<bool>,
     visible: Vec<usize>,
 }
 
@@ -155,6 +157,8 @@ impl Indexed {
             retries: 0,
             pending: None,
             last: Anchor::First,
+            last_index: 0,
+            pending_group: None,
             visible: Vec::new(),
         }
     }
@@ -245,6 +249,7 @@ impl Browser {
             })
             .unwrap_or(Anchor::First);
         let state = self.indexed.as_mut().unwrap();
+        state.pending_group = None;
         state.last = anchor.clone();
         state.submit(Target::Open(anchor));
         self.page.listing = Listing::Reading;
@@ -255,6 +260,7 @@ impl Browser {
         if let Some(Entry::Game(game)) = self.page.selected()
             && let Some(state) = &mut self.indexed
         {
+            state.last_index = self.page.index;
             state.last = Anchor::Identity(
                 game.system.id.clone(),
                 game.path
@@ -272,6 +278,7 @@ impl Browser {
         self.anchor();
         // A direct move supersedes a group jump. A fill never moves focus.
         let state = self.indexed.as_mut().unwrap();
+        state.pending_group = None;
         match state.pending {
             Some(Target::Group { .. }) => state.pending = None,
             Some(Target::Open(_)) => state.submit(Target::Open(state.last.clone())),
@@ -323,10 +330,11 @@ impl Browser {
             return false;
         }
         let state = self.indexed.as_mut().unwrap();
-        if matches!(state.pending, Some(Target::Open(_))) {
-            return false;
+        // A refresh can replace the worker request, but not the jump.
+        state.pending_group = Some(forward);
+        if !matches!(state.pending, Some(Target::Open(_))) {
+            state.submit(Target::Group { index, forward });
         }
-        state.submit(Target::Group { index, forward });
         true
     }
 
@@ -375,16 +383,46 @@ impl Browser {
                 self.failed(io::ErrorKind::NotFound);
                 return Some(Update::Listing);
             }
+            // A jump to an unloaded row has no identity yet. Replay the
+            // movement from the restored game, not from its obsolete offset.
+            let mut focus = index;
+            if !initial && matches!(target, Target::Open(_)) {
+                let movement = self.page.index as isize - state.last_index as isize;
+                state.last_index = index;
+                let end = batch.listing.count().unwrap().saturating_sub(1);
+                focus = index.saturating_add_signed(movement).min(end);
+            }
             self.restoring = false;
-            self.page.index = index;
+            self.page.index = focus;
             self.page.listing = batch.listing;
             if batch.partial {
                 self.notice = Some(Notice::PartialRead);
             }
-            self.anchor();
-            if !initial {
-                self.remember();
+            // Continue on the new view without resetting the stale-read
+            // retry budget. A newer direct move cancels either continuation.
+            if matches!(self.page.listing, Listing::Window(_))
+                && matches!(target, Target::Open(_))
+                && let Some(forward) = state.pending_group
+            {
+                state.send(Target::Group {
+                    index: focus,
+                    forward,
+                });
+            } else if let Listing::Window(window) = &self.page.listing
+                && self.page.selected().is_none()
+                && window.total > 0
+            {
+                let indices = halo(focus, window.total, HALO)
+                    .filter(|i| !window.rows.contains_key(i))
+                    .collect();
+                state.send(Target::Fill(indices));
+            } else {
+                state.pending_group = None;
+                if !initial {
+                    self.remember();
+                }
             }
+            self.anchor();
             return Some(Update::Listing);
         }
         let Listing::Window(window) = &mut self.page.listing else {

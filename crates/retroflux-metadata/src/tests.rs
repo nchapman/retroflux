@@ -8,6 +8,8 @@ use std::thread;
 struct Database {
     requests: Arc<Mutex<Vec<Vec<String>>>>,
     fail_images: Arc<AtomicBool>,
+    image_requests: Arc<Mutex<Vec<String>>>,
+    on_first_image: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Provider for Database {
@@ -35,7 +37,14 @@ impl Provider for Database {
             .collect())
     }
 
-    fn artwork(&self, _: &str) -> io::Result<Vec<u8>> {
+    fn artwork(&self, remote: &str) -> io::Result<Vec<u8>> {
+        let mut requests = self.image_requests.lock().unwrap();
+        requests.push(remote.to_owned());
+        if requests.len() == 1
+            && let Some(change) = &self.on_first_image
+        {
+            change();
+        }
         if self.fail_images.load(Ordering::Relaxed) {
             return Err(io::Error::other("offline"));
         }
@@ -188,6 +197,38 @@ fn shutdown_publishes_pending_edits_and_allows_immediate_reopen() {
     drop(f.catalog);
     f.catalog = open().unwrap();
     assert!(f.games()[0].is_favorite());
+}
+
+#[test]
+fn image_retry_rechecks_local_art_and_matching_description_and_stops_after_one_retry() {
+    for change in ["none", "description", "art"] {
+        let mut f = Fixture::new(&["gb/A.gb"]);
+        let data = f.catalog.data_dir().to_owned();
+        f.db.fail_images.store(true, Ordering::Relaxed);
+        f.db.on_first_image = Some(Arc::new(move || match change {
+            "art" => {
+                let dir = data.join("downloaded_media/gb/covers");
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join("A.png"), b"local").unwrap();
+            }
+            "description" => {
+                let path = data.join("gamelists/gb/gamelist.xml");
+                let xml = fs::read_to_string(&path).unwrap();
+                fs::write(path, xml.replace("Example description", "Edited")).unwrap();
+            }
+            _ => (),
+        }));
+        let service = f.service(Mode::Jobs);
+        let p = finished(&service, ack(service.download(Scope::Library)));
+        let requests = f.db.image_requests.lock().unwrap();
+        if change == "none" {
+            assert_eq!(*requests, ["/A.webp", "/A.webp"]);
+            assert_eq!(p.failed, 1);
+        } else {
+            assert_eq!(*requests, ["/A.webp"], "{change}");
+            assert_eq!(p.present, 1);
+        }
+    }
 }
 
 #[test]

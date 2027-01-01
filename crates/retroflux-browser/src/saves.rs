@@ -4,7 +4,7 @@ use super::*;
 use retroflux_library::Committed;
 use std::collections::VecDeque;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub(super) fn failure(action: Action) -> Notice {
@@ -20,39 +20,57 @@ pub(super) struct Completion {
     pub result: io::Result<Committed>,
 }
 
+#[derive(Default)]
+struct Publication {
+    outstanding: usize,
+    failed: bool,
+    changed: bool,
+}
+
+impl Publication {
+    fn report(&mut self, failed: bool) {
+        self.changed |= self.failed != failed;
+        self.failed = failed;
+    }
+}
+
 pub(super) struct Saves {
     send: Option<mpsc::Sender<(Game, Action)>>,
     pending: VecDeque<(PathBuf, String, Action)>,
     results: Receiver<io::Result<Committed>>,
     workers: Vec<Receiver<()>>,
-    failed: Arc<AtomicBool>,
+    publication: Arc<Mutex<Publication>>,
 }
 
 // A slow portable write must not hold up the next local commit. One queued
 // timestamp covers all commits arriving while a checkpoint is in progress.
-fn publish(catalog: Catalog, changes: Receiver<Instant>, failed: Arc<AtomicBool>) {
+fn publish(catalog: Catalog, changes: Receiver<Instant>, publication: Arc<Mutex<Publication>>) {
     while let Ok(first) = changes.recv() {
+        let mut batch = 1;
         let deadline = first + Duration::from_millis(500);
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             match changes.recv_timeout(left) {
-                Ok(_) => continue,
+                Ok(_) => batch += 1,
                 Err(mpsc::RecvTimeoutError::Timeout) => break,
                 // The owner flushes the final batch after all producers stop.
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
         }
-        failed.store(catalog.checkpoint().is_err(), Ordering::Relaxed);
+        let failed = catalog.checkpoint().is_err();
+        let mut status = publication.lock().unwrap();
+        status.outstanding -= batch;
+        status.report(failed);
     }
 }
 
 impl Saves {
     pub fn new(catalog: Catalog, managed: bool) -> io::Result<Self> {
         let mut workers = Vec::new();
-        let failed = Arc::new(AtomicBool::new(false));
+        let publication = Arc::new(Mutex::new(Publication::default()));
         let notify = if managed && catalog.defers_publication() {
             let (notify, changes) = mpsc::sync_channel(1);
             let publisher = catalog.clone();
-            let status = failed.clone();
+            let status = publication.clone();
             let (done, finished) = mpsc::channel();
             thread::Builder::new()
                 .name("retroflux-publication".into())
@@ -67,23 +85,30 @@ impl Saves {
         };
         let (send, jobs) = mpsc::channel::<(Game, Action)>();
         let (done, results) = mpsc::channel();
-        let status = failed.clone();
+        let status = publication.clone();
         let (stopped, finished) = mpsc::channel();
         thread::Builder::new()
             .name("retroflux-library".into())
             .spawn(move || {
                 for (game, action) in jobs {
                     let result = catalog.commit(&game, action);
-                    let committed = result.is_ok();
+                    // Account for the checkpoint before the UI can consume the
+                    // last commit. A full channel already covers this edit.
+                    if result.is_ok()
+                        && let Some(notify) = &notify
+                    {
+                        let mut status = status.lock().unwrap();
+                        match notify.try_send(Instant::now()) {
+                            Ok(()) => status.outstanding += 1,
+                            Err(mpsc::TrySendError::Full(_)) => (),
+                            Err(mpsc::TrySendError::Disconnected(_)) => {
+                                status.outstanding = 0;
+                                status.report(true);
+                            }
+                        }
+                    }
                     // Even after a timeout, finish every accepted edit.
                     let _ = done.send(result);
-                    if committed
-                        && let Some(notify) = &notify
-                        && let Err(mpsc::TrySendError::Disconnected(_)) =
-                            notify.try_send(Instant::now())
-                    {
-                        status.store(true, Ordering::Relaxed);
-                    }
                 }
                 drop(notify);
                 drop(catalog);
@@ -95,12 +120,21 @@ impl Saves {
             pending: VecDeque::new(),
             results,
             workers,
-            failed,
+            publication,
         })
     }
 
     pub fn publication_failed(&self) -> bool {
-        self.failed.load(Ordering::Relaxed)
+        self.publication.lock().unwrap().failed
+    }
+
+    pub fn needs_poll(&self) -> bool {
+        let status = self.publication.lock().unwrap();
+        self.busy() || status.outstanding != 0 || status.changed
+    }
+
+    pub fn take_publication_change(&mut self) -> bool {
+        std::mem::take(&mut self.publication.lock().unwrap().changed)
     }
 
     #[cfg(test)]
@@ -196,7 +230,7 @@ fn shutdown_stops_waiting_when_a_write_is_stuck() {
             pending: [(PathBuf::from("A.gb"), "gb".into(), Action::Favorite(true))].into(),
             results,
             workers: Vec::new(),
-            failed: Arc::default(),
+            publication: Arc::default(),
         });
         let _ = done.send(());
     });
@@ -281,7 +315,8 @@ mod tests {
         assert!(second.game.is_favorite());
         assert_eq!(second.game.play_count(), 1);
         assert!(catalog.publication_pending()?);
-        wait(|| !catalog.publication_pending().unwrap());
+        wait(|| !saves.needs_poll());
+        assert!(!catalog.publication_pending()?);
         let xml = fs::read_to_string(home.path().join("ES-DE/gamelists/gb/gamelist.xml"))?;
         assert!(xml.contains("<favorite>true</favorite>"));
         assert!(xml.contains("<playcount>1</playcount>"));

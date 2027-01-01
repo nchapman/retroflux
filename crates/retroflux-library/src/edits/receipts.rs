@@ -106,7 +106,7 @@ fn incomplete_receipt_batches_remove_only_their_own_files() -> io::Result<()> {
     fs::create_dir(state.join(DIRECTORY))?;
     b.save(fields, "prior")?;
     let pending = [(a, fields, "first"), (b, fields, "second")];
-    assert!(save_all(state, &pending).is_err());
+    assert!(Batch::new(state, &pending).stage().is_err());
     assert!(!pending[0].0.exists()?);
     assert_eq!(
         pending[1].0.recover(Some(fields))?.as_deref(),
@@ -123,45 +123,66 @@ pub(super) fn check(state: &Path) -> io::Result<bool> {
     Ok(checked_directory(state, Path::new(DIRECTORY))?.is_some())
 }
 
-pub(super) fn save_all(state: &Path, pending: &[(Receipt, blake3::Hash, &str)]) -> io::Result<()> {
-    if pending.is_empty() {
-        return Ok(());
-    }
+// An ordinary failed export rolls back its own sidecars. A crash leaves
+// them for recovery against the description actually found on disk.
+pub(super) struct Batch<'a> {
+    state: &'a Path,
+    pending: &'a [(Receipt, blake3::Hash, &'a str)],
+    written: usize,
+}
 
-    let dir = state.join(DIRECTORY);
-    match fs::create_dir(&dir) {
-        Ok(()) => (),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && directory(&dir)? => (),
-        Err(e) => return Err(e),
-    }
-    // A failed directory sync must also be retried on the next attempt.
-    #[cfg(unix)]
-    fs::File::open(state)?.sync_all()?;
-    let mut total = pending.len();
-    for entry in fs::read_dir(&dir)? {
-        entry?;
-        total += 1;
-        if total > MAX_RECEIPTS {
-            break;
-        }
-    }
-    if total > MAX_RECEIPTS {
-        return Err(io::Error::other("too many pending artwork downloads"));
-    }
-    // The caller discards its private SQLite snapshot on failure. Roll
-    // back only the receipts we created, never an existing or competing one.
-    let mut written = 0;
-    let result = (|| {
-        for (receipt, fields, remote) in pending {
-            receipt.save(*fields, remote)?;
-            written += 1;
-        }
-        platform::sync_directory(&dir)
-    })();
-    if result.is_err() {
-        for (receipt, _, _) in &pending[..written] {
+impl Drop for Batch<'_> {
+    fn drop(&mut self) {
+        for (receipt, _, _) in &self.pending[..self.written] {
             let _ = receipt.clear();
         }
     }
-    result
+}
+
+impl<'a> Batch<'a> {
+    pub fn new(state: &'a Path, pending: &'a [(Receipt, blake3::Hash, &'a str)]) -> Self {
+        Self {
+            state,
+            pending,
+            written: 0,
+        }
+    }
+
+    pub fn commit(mut self) {
+        self.written = 0;
+    }
+
+    pub fn stage(&mut self) -> io::Result<()> {
+        let state = self.state;
+        let pending = self.pending;
+        if pending.is_empty() {
+            return Ok(());
+        }
+
+        let dir = state.join(DIRECTORY);
+        match fs::create_dir(&dir) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && directory(&dir)? => (),
+            Err(e) => return Err(e),
+        }
+        // A failed directory sync must also be retried on the next attempt.
+        #[cfg(unix)]
+        fs::File::open(state)?.sync_all()?;
+        let mut total = pending.len();
+        for entry in fs::read_dir(&dir)? {
+            entry?;
+            total += 1;
+            if total > MAX_RECEIPTS {
+                break;
+            }
+        }
+        if total > MAX_RECEIPTS {
+            return Err(io::Error::other("too many pending artwork downloads"));
+        }
+        for (receipt, fields, remote) in pending {
+            receipt.save(*fields, remote)?;
+            self.written += 1;
+        }
+        platform::sync_directory(&dir)
+    }
 }

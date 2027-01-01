@@ -137,6 +137,55 @@ fn failed_rename_leaves_the_previous_file_and_a_retry_counts_once() {
 }
 
 #[test]
+fn synchronous_play_is_committed_even_if_the_file_goes_offline_after_rename() {
+    let home = tempfile::tempdir().unwrap();
+    let mut catalog = library(home.path(), &["gb/Set/A.gb"]);
+    let game = first(&catalog);
+    catalog.on_save = |point| {
+        if let SavePoint::Replaced(path) = point {
+            fs::rename(path, path.with_extension("offline")).unwrap();
+        }
+    };
+    let saved = catalog.record_play(&game, SystemTime::now()).unwrap();
+    assert_eq!(saved.play_count(), 1);
+    let path = home.path().join(LIST);
+    fs::rename(path.with_extension("offline"), &path).unwrap();
+    assert_eq!(first(&catalog), saved);
+    assert_eq!(
+        first(&Catalog::new(catalog.root, Default::default())),
+        saved
+    );
+}
+
+#[test]
+fn activity_replaces_noncanonical_imported_flags_and_timestamps() {
+    for persistent in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let mut catalog = library(home.path(), &["gb/Set/A.gb"]);
+        gamelist(
+            home.path(),
+            "<game><path>./Set/A.gb</path><favorite>1</favorite><lastplayed>unknown</lastplayed></game>\
+            <folder><path>./Set</path><lastplayed>never</lastplayed></folder>",
+        );
+        if persistent {
+            catalog =
+                Catalog::open_working(catalog.root, Default::default(), state.path()).unwrap();
+        }
+        let game = first(&catalog);
+        assert!(catalog.set_favorite(&game, true).unwrap().is_favorite());
+        let saved = catalog.record_play(&game, SystemTime::now()).unwrap();
+        catalog.flush_working().unwrap();
+        drop(catalog);
+        let imported = first(&library(home.path(), &[]));
+        assert!(imported.is_favorite());
+        assert_eq!(imported.play_count(), 1);
+        assert!(imported.last_played().is_some());
+        assert_eq!(imported.last_played(), saved.last_played());
+    }
+}
+
+#[test]
 fn restart_after_interrupted_save() {
     const PHASE: &str = "RETROFLUX_TEST_GAMELIST_INTERRUPTION";
     const INTERRUPTED: i32 = 76;
@@ -150,7 +199,7 @@ fn restart_after_interrupted_save() {
                 }
             },
             "after" => |point| {
-                if matches!(point, SavePoint::Replaced) {
+                if matches!(point, SavePoint::Replaced(_)) {
                     process::exit(INTERRUPTED);
                 }
             },

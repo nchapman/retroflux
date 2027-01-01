@@ -373,7 +373,7 @@ impl Store {
                 .files
                 .lock()
                 .map_err(|_| invalid("interrupted publication"))?;
-            self.publish_prefix(catalog, system, None)?;
+            self.publish_prefix(catalog, system, None, None)?;
         }
         Ok(())
     }
@@ -383,7 +383,8 @@ impl Store {
         catalog: &Catalog,
         system: &System,
         artwork: Option<(NamedTempFile, PathBuf)>,
-    ) -> Result<()> {
+        mut receipts: Option<receipts::Batch<'_>>,
+    ) -> Result<Gamelist> {
         let id = system.id.as_str();
         let (prior, patches) = {
             let db = self.db()?;
@@ -395,7 +396,8 @@ impl Store {
             }
             if prior.prepared.is_some() {
                 drop(db);
-                return self.refresh(catalog, system, Refresh::Force);
+                self.refresh(catalog, system, Refresh::Force)?;
+                return Ok(Gamelist::default());
             }
             let patches = journal::reduce(&db, id, prior.revision)?;
             (prior, patches)
@@ -409,7 +411,7 @@ impl Store {
         }
         let n = prior.revision;
         if n == prior.published {
-            return Ok(());
+            return Ok(Gamelist::default());
         }
         let dir = Path::new("gamelists").join(id);
         let (path, existing) = catalog.list_metadata(&dir)?;
@@ -436,12 +438,15 @@ impl Store {
             )?)?;
             retire(&tx, id, n)?;
             tx.commit()?;
-            return Ok(());
+            return Ok(Gamelist::default());
         }
         catalog.writable_directory(&dir)?;
         let mut edits = patch_edits(&patches);
         let (temp, changes, hash) =
             catalog.stage(&path, existing.as_ref(), &system.root, &mut edits)?;
+        if let Some(batch) = &mut receipts {
+            batch.stage()?;
+        }
         #[cfg(test)]
         (catalog.on_save)(SavePoint::Verified(temp.path()));
         if !catalog.defers_publication() {
@@ -470,18 +475,24 @@ impl Store {
             if let Some(image) = publish(temp, &path, existing.as_ref(), artwork)? {
                 sync_directory(image.parent().unwrap());
             }
-            if !catalog.defers_publication() {
-                catalog.invalidate();
-            }
             #[cfg(feature = "metadata-bench")]
             crate::acquisition_stats::replaced();
             #[cfg(test)]
-            (catalog.on_save)(SavePoint::Replaced);
+            (catalog.on_save)(SavePoint::Replaced(&path));
             if catalog.defers_publication() {
                 sync(&path)?;
             } else {
                 sync_directory(path.parent().unwrap());
             }
+        }
+        if !catalog.defers_publication() {
+            // The rename commits a synchronous edit. Nothing after it can
+            // fail and invite a duplicate increment. Reimport on next use.
+            if let Some(batch) = receipts {
+                batch.commit();
+            }
+            catalog.invalidate();
+            return Ok(changes);
         }
         let stamp = Stamp::read(&path.symlink_metadata()?);
         self.check(catalog)?;
@@ -537,7 +548,7 @@ impl Store {
         replay(&tx, id)?;
         tx.commit()?;
         self.changed(id);
-        Ok(())
+        Ok(changes)
     }
 }
 

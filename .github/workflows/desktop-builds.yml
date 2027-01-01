@@ -70,7 +70,7 @@ jobs:
         run: |
           mise exec -- cargo test --locked --release --target "$TARGET" -p retroflux-library --lib edits::platform::tests
           mise exec -- cargo test --locked --release --target "$TARGET" -p retroflux-library --lib edits::working::
-          mise exec -- cargo test --locked --release --target "$TARGET" -p retroflux-browser --lib session::tests
+          mise exec -- cargo test --locked --release --target "$TARGET" -p retroflux-browser --lib -- session::tests history::managed_storage_rejects_junctions
 
       - name: Check launcher help, Pulse conformance and headless playback
         shell: bash

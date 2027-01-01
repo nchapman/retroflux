@@ -78,3 +78,57 @@ fn a_stalled_reply_cannot_strand_the_owner_after_the_worker_released_its_catalog
     assert!(next.manages_catalog());
     next.shutdown().unwrap();
 }
+
+#[test]
+fn failed_index_start_releases_working_catalog_for_retry() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("roms");
+    fs::create_dir_all(root.join("gb")).unwrap();
+    let mut browser = Browser::managed(root, home.path().into(), &["gb"], Default::default());
+    let opened = open(browser.catalog.clone(), browser.base.clone())
+        .unwrap()
+        .unwrap();
+    assert!(browser.finish_open(Ok(Some(opened)), |browser| {
+        assert!(browser.catalog.defers_publication());
+        Err(io::ErrorKind::ResourceBusy.into())
+    }));
+    assert!(matches!(
+        browser.listing(),
+        Listing::Failed(io::ErrorKind::ResourceBusy)
+    ));
+    assert!(!browser.writable());
+    assert!(!browser.catalog.defers_publication());
+    browser.reload();
+    settle(&mut browser);
+    assert!(browser.manages_catalog());
+    browser.shutdown().unwrap();
+}
+
+#[test]
+fn idle_browser_repaints_on_publication_failure_and_recovery() {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir(home.path().join("ES-DE")).unwrap();
+    let mut browser = managed(home.path(), home.path());
+    let game = browser.catalog.games(&["gb"]).next().unwrap().unwrap();
+    let obstacle = home.path().join("ES-DE/gamelists");
+    fs::write(&obstacle, []).unwrap();
+    for favorite in [true, false] {
+        if !favorite {
+            fs::remove_file(&obstacle).unwrap();
+        }
+        browser.save(game.clone(), Action::Favorite(favorite));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut updates = Vec::new();
+        while browser.polling_history() {
+            assert!(Instant::now() < deadline);
+            assert!(!browser.loading());
+            if let Some(update) = browser.poll() {
+                updates.push(update);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(updates, [Update::Listing, Update::Notice]);
+        assert_eq!(browser.notice(), favorite.then_some(Notice::Publication));
+    }
+    browser.shutdown().unwrap();
+}

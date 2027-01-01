@@ -49,6 +49,16 @@ fn valid_text(value: &str) -> bool {
         && value.chars().all(|c| matches!(c, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..))
 }
 
+// Keep imported spellings in the projection, but journal set operations
+// against their logical values. Counters still require a valid operand.
+fn before_value<'a>(field: &str, literal: &'a str) -> &'a str {
+    match field {
+        "favorite" if literal != "true" => "false",
+        "lastplayed" if !timestamp(literal) => "0",
+        _ => literal,
+    }
+}
+
 // The schema restricts the vocabulary, but a recovered journal must also
 // contain values we could actually have authored.
 fn apply(folder: bool, field: &str, op: &str, before: &str, value: &str) -> Result<String> {
@@ -114,26 +124,30 @@ pub(super) fn append(
     let folder = edit.folder;
     let base = projection::get(db, system, path, folder)?;
     let op = if fill { "fill" } else { "set" };
-    let mut operations = edit
+    if fill && edit.increment.is_some() {
+        return Err("counter increment in a fill".into());
+    }
+    if (edit.fields.is_empty() && edit.increment.is_none()) || revision <= 0 {
+        return Err("invalid journal revision or empty edit".into());
+    }
+    let delta = edit
+        .increment
+        .map(|(name, amount)| (name, amount.to_string()));
+    let operations = edit
         .fields
         .iter()
         .map(|(name, value)| (*name, op, value.as_str()))
-        .collect::<Vec<_>>();
-    let delta;
-    if let Some((name, amount)) = edit.increment {
-        if fill {
-            return Err("counter increment in a fill".into());
-        }
-        delta = amount.to_string();
-        operations.push((name, "add", &delta));
-    }
-    if operations.is_empty() || revision <= 0 {
-        return Err("invalid journal revision or empty edit".into());
-    }
+        .chain(
+            delta
+                .as_ref()
+                .map(|(name, value)| (*name, "add", value.as_str())),
+        );
     let mut fields = Vec::new();
-    for &(name, op, value) in &operations {
-        let before = base.get(name).ok_or("invalid journal field")?;
+    let mut journal = Vec::new();
+    for (name, op, value) in operations {
+        let before = before_value(name, base.get(name).ok_or("invalid journal field")?);
         fields.push((name, apply(folder, name, op, before, value)?));
+        journal.push((name, op, before, value));
     }
     let updated = apply_fields(db, system, path, folder, &base, &fields)?;
     let entry_id = entry_id(db, system, path, folder)?;
@@ -141,16 +155,8 @@ pub(super) fn append(
         "INSERT INTO edits(system,revision,entry_id,field,operation,before_value,value)
          VALUES (?,?,?,?,?,?,?)",
     )?;
-    for (name, op, value) in operations {
-        insert.execute(params![
-            system,
-            revision,
-            entry_id,
-            name,
-            op,
-            base.get(name),
-            value
-        ])?;
+    for (name, op, before, value) in journal {
+        insert.execute(params![system, revision, entry_id, name, op, before, value])?;
     }
     Ok(updated)
 }
@@ -205,6 +211,7 @@ fn fold(db: &Connection, system: &str, through: i64, rebase: bool) -> Result<Vec
             let external = fresh
                 .as_ref()
                 .and_then(|m| m.get(field))
+                .map(|literal| before_value(field, literal))
                 .unwrap_or(&initial);
             let mut original = initial.clone();
             let mut current = external.to_owned();
@@ -345,6 +352,24 @@ mod tests {
         )?;
         assert!(reduce(&db, "gb", 2).is_err());
         assert!(rebase(&db, "gb").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_valid_timestamps_can_win_a_rebase() -> Result<()> {
+        let db = database()?;
+        append(&db, "gb", 1, &activity(EARLY, "playcount", 1), false)?;
+        set_base(&db, &[("lastplayed", "unknown".into())])?;
+        rebase(&db, "gb")?;
+        assert_eq!(
+            projection::get(&db, "gb", "A.gb", false)?.get("lastplayed"),
+            Some(EARLY)
+        );
+        db.execute(
+            "UPDATE edits SET value='unknown' WHERE field='lastplayed'",
+            [],
+        )?;
+        assert!(reduce(&db, "gb", 1).is_err());
         Ok(())
     }
 

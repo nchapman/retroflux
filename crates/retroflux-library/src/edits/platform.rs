@@ -2,7 +2,7 @@
 //! handle-based file identities and MoveFileExW. Catalog publication additionally
 //! needs write-through and an exclusive create mode.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 use tempfile::NamedTempFile;
 
@@ -49,13 +49,28 @@ fn directory_info(path: &Path) -> io::Result<winapi_util::file::Information> {
     Ok(info)
 }
 
+// Unix working catalogs historically follow root symlinks. On Windows inspect
+// the supplied directory itself before canonicalization can hide a junction.
+#[cfg(not(windows))]
+pub(super) fn storage_root(path: &Path) -> io::Result<(PathBuf, Vec<u8>)> {
+    let path = path.canonicalize()?;
+    let id = identity(&path)?;
+    Ok((path, id))
+}
+
 #[cfg(windows)]
-pub(super) fn identity(path: &Path) -> io::Result<Vec<u8>> {
+pub(super) fn storage_root(path: &Path) -> io::Result<(PathBuf, Vec<u8>)> {
     let info = directory_info(path)?;
+    let path = path.canonicalize()?;
     let mut id = info.volume_serial_number().to_le_bytes().to_vec();
     id.extend(info.file_index().to_le_bytes());
-    id.extend(path.canonicalize()?.as_os_str().as_encoded_bytes());
-    Ok(id)
+    id.extend(path.as_os_str().as_encoded_bytes());
+    Ok((path, id))
+}
+
+#[cfg(windows)]
+pub(super) fn identity(path: &Path) -> io::Result<Vec<u8>> {
+    storage_root(path).map(|(_, id)| id)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -185,6 +200,8 @@ mod tests {
             identity(&link).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+        #[cfg(unix)]
+        assert_eq!(storage_root(&link)?, storage_root(root.path())?);
         Ok(())
     }
 

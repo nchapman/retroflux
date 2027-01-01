@@ -45,10 +45,12 @@ pub mod virtual_list;
 #[cfg(test)]
 mod tests;
 
-/// Whether a refresh can change row identity or only the selected game's image.
+/// Only a listing refresh can change the identity of existing rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Update {
     Listing,
+    /// A warning appeared or cleared without moving rows.
+    Notice,
     Artwork,
     /// More rows arrived in the same logical order.
     Rows,
@@ -445,10 +447,10 @@ impl Browser {
         self.history.as_ref().and_then(History::deadline)
     }
 
-    /// Whether history or favorite writes or their failures still need polling. Separate from
-    /// [`Self::loading`] so a slow save need not delay presenting a page.
+    /// Whether history, activity or deferred publication still needs polling.
+    /// Separate from [`Self::loading`] so a slow save need not delay presenting a page.
     pub fn polling_history(&self) -> bool {
-        self.saves.as_ref().is_some_and(Saves::busy)
+        self.saves.as_ref().is_some_and(Saves::needs_poll)
             || self.history.as_ref().is_some_and(History::needs_poll)
     }
 
@@ -495,6 +497,13 @@ impl Browser {
                 self.notice = Some(saves::failure(done.action));
             }
             return Some(Update::Listing);
+        }
+        if self
+            .saves
+            .as_mut()
+            .is_some_and(Saves::take_publication_change)
+        {
+            return Some(Update::Notice);
         }
         if let Some(update) = self.poll_indexed() {
             return Some(update);

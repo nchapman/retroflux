@@ -127,8 +127,11 @@ impl Catalog {
         if slot.is_none() {
             *slot = Some(Store::memory(self.ownership()?.clone()).map_err(as_io)?);
         }
+        let generation = &self.ownership()?.generation;
+        let epoch = generation.load(Ordering::Acquire);
         let result = run(slot.as_ref().unwrap());
-        if result.is_err() {
+        // Synchronous publication invalidates the now-redundant journal.
+        if result.is_err() || epoch != generation.load(Ordering::Acquire) {
             *slot = None;
         }
         result
@@ -155,9 +158,13 @@ impl Catalog {
 
 impl Store {
     fn open(catalog: &Catalog, state: &Path, session: Session, mode: &str) -> Result<Self> {
-        let state = state.canonicalize()?;
-        let roms = catalog.root.canonicalize()?;
-        let data = catalog.data.canonicalize()?;
+        // Keep the supplied Windows location for subsequent no-follow checks,
+        // independent of any later change to the working directory.
+        #[cfg(windows)]
+        let state_root = std::path::absolute(state)?;
+        let (state, state_id) = platform::storage_root(state)?;
+        let (roms, roms_id) = platform::storage_root(&catalog.root)?;
+        let (data, data_id) = platform::storage_root(&catalog.data)?;
         if state.starts_with(&roms)
             || state.starts_with(&data)
             || roms.starts_with(&state)
@@ -167,7 +174,7 @@ impl Store {
         {
             return Err(invalid("catalog directories must be disjoint").into());
         }
-        let roots = [identity(&roms)?, identity(&data)?, identity(&state)?];
+        let roots = [roms_id, data_id, state_id];
         let lock = fs::File::options()
             .create(true)
             .truncate(false)
@@ -208,6 +215,8 @@ impl Store {
             lock.sync_all()?;
             platform::sync_directory(&state)?;
         }
+        #[cfg(windows)]
+        let state = state_root;
         Self::initialize(db, session, state, roots, Some(lock))
     }
 
@@ -258,8 +267,8 @@ impl Store {
         if self.session.exclusive
             && self.roots
                 != [
-                    identity(&catalog.root.canonicalize()?)?,
-                    identity(&catalog.data.canonicalize()?)?,
+                    platform::storage_root(&catalog.root)?.1,
+                    platform::storage_root(&catalog.data)?.1,
                     identity(&self.state)?,
                 ]
         {
@@ -429,18 +438,21 @@ impl Store {
             }
         };
         if !catalog.defers_publication() {
-            self.publish_prefix(catalog, &game.system, image)
+            let path = Catalog::game_path(game)?;
+            let changes = self
+                .publish_prefix(catalog, &game.system, image, None)
                 .map_err(as_io)?;
             // Export may introduce the ES-DE default name for a new record.
             if let Some(saved) = &mut committed {
-                let db = self.db().map_err(as_io)?;
-                let path = Catalog::game_path(game)?;
-                saved.game.metadata = projection::get(&db, &game.system.id, &key(path)?, false)
-                    .map_err(io::Error::other)?;
+                saved.game.metadata = changes
+                    .get(path, false)
+                    .cloned()
+                    .unwrap_or_else(|| Metadata::empty(false));
                 if let Some(parent) = &mut saved.parent {
-                    parent.metadata =
-                        projection::get(&db, &game.system.id, &key(path.parent().unwrap())?, true)
-                            .map_err(io::Error::other)?;
+                    parent.metadata = changes
+                        .get(path.parent().unwrap(), true)
+                        .cloned()
+                        .unwrap_or_else(|| Metadata::empty(true));
                 }
             }
         }

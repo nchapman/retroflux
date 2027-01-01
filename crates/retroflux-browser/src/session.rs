@@ -109,10 +109,22 @@ impl Browser {
             },
             _ => return false,
         };
+        self.finish_open(result, Self::enable_managed_index)
+    }
+
+    fn finish_open(
+        &mut self,
+        result: io::Result<Option<Catalog>>,
+        enable_index: fn(&mut Self) -> io::Result<()>,
+    ) -> bool {
         let result = result.and_then(|catalog| {
             if let Some(catalog) = catalog {
-                self.catalog = catalog;
-                self.enable_managed_index()?;
+                let paths = std::mem::replace(&mut self.catalog, catalog);
+                if let Err(error) = enable_index(self) {
+                    // Release the working lock before a retry opens the same library.
+                    self.catalog = paths;
+                    return Err(error);
+                }
                 let (source, drained) = summary::SurveySource::new(self.catalog.clone());
                 self.managed = Some(Managed::Ready(source, drained));
             } else {

@@ -24,7 +24,7 @@ pub(super) enum SavePoint<'a> {
     Written(&'a Path),
     Verified(&'a Path),
     Prepared,
-    Replaced,
+    Replaced(&'a Path),
 }
 
 pub(super) const TIMESTAMP: &str = "%Y%m%dT%H%M%S";

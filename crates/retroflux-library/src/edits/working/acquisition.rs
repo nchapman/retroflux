@@ -223,21 +223,15 @@ impl Store {
         if updates.iter().any(|(_, data, _)| data.artwork.is_some()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let saved = self
-            .fill(
-                catalog,
-                &updates[0].0.system,
-                updates
-                    .iter()
-                    .map(|(game, data, remote)| (game, data, remote.as_deref())),
-                state,
-            )
-            .map_err(as_io)?;
-        if state.is_some() && !saved.is_empty() {
-            self.publish_prefix(catalog, &updates[0].0.system, None)
-                .map_err(as_io)?;
-        }
-        Ok(saved)
+        self.fill(
+            catalog,
+            &updates[0].0.system,
+            updates
+                .iter()
+                .map(|(game, data, remote)| (game, data, remote.as_deref())),
+            state,
+        )
+        .map_err(as_io)
     }
 
     pub(in crate::edits) fn fill<'a>(
@@ -308,7 +302,12 @@ impl Store {
         self.changed(id);
         drop(db);
         if let Some(state) = state {
-            receipts::save_all(state, &pending)?;
+            self.publish_prefix(
+                catalog,
+                system,
+                None,
+                Some(receipts::Batch::new(state, &pending)),
+            )?;
         }
         Ok(saved)
     }

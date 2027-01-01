@@ -22,6 +22,42 @@ fn open(home: &Path) -> io::Result<Catalog> {
     )
 }
 
+#[cfg(windows)]
+#[test]
+fn working_catalog_rejects_directory_junctions() -> Result<()> {
+    for name in ["roms", "ES-DE", "private"] {
+        let dir = fixture()?;
+        let home = dir.path();
+        // Unlike symlinks, junctions need neither elevation nor developer mode.
+        let output = process::Command::new("cmd.exe")
+            .current_dir(home)
+            .args(["/d", "/c", "mklink", "/J", "alias", name])
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        let path = |root| home.join(if root == name { "alias" } else { root });
+        let result = Catalog::open_working(
+            path("roms"),
+            ListingOptions {
+                data_dir: Some(path("ES-DE")),
+            },
+            &path("private"),
+        );
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
+        assert!(!home.join("private/catalog.lock").try_exists()?);
+
+        // Rechecking must reject even an alias to the very same directory.
+        let mut catalog = open(home)?;
+        catalog.root = path("roms");
+        catalog.data = path("ES-DE");
+        let Storage::Persistent(store) = &mut catalog.storage else {
+            unreachable!()
+        };
+        Arc::get_mut(store).unwrap().state = path("private");
+        assert!(catalog.persistent().unwrap().check(&catalog).is_err());
+    }
+    Ok(())
+}
+
 fn external(home: &Path, fields: &str) -> io::Result<()> {
     let file = home.join(LIST);
     fs::create_dir_all(file.parent().unwrap())?;
@@ -309,7 +345,7 @@ fn crash_at_rename() -> Result<()> {
                 }
             },
             _ => |p| {
-                if matches!(p, SavePoint::Replaced) {
+                if matches!(p, SavePoint::Replaced(_)) {
                     process::exit(76)
                 }
             },

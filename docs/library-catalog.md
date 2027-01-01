@@ -60,10 +60,13 @@ after closing the database, then reopens, changes one system externally and
 reattaches a missing game. `mise run library:check` includes the catalog tests.
 
 For short-lived tools, `Catalog::new` opens SQLite lazily in memory with the
-same schema and edit journal. Edits export synchronously before returning
-success. A failed operation discards the in-memory snapshot rather than
-replaying unexported edits later. The batch metadata API saves pending image
-receipts in private sidecar files so they can survive a restart.
+same schema and edit journal. Edits export synchronously. Successful XML
+replacement commits the edit; the caller gets the verified result without a
+second read that could fail and invite a duplicate increment. A failed export
+discards the in-memory snapshot rather than replaying unexported edits later.
+The batch metadata API stages private image receipts after XML verification
+and rolls them back on failure. After a crash, recovery checks them against
+the description on disk.
 
 For a persistent session, call `Catalog::open_working` on a worker with
 existing, disjoint ROM, ES-DE and dedicated private state directories.
@@ -588,9 +591,13 @@ Use a private database per physical library. Verify the ROM, ES-DE and private
 state directories before resuming writes. The platform adapter
 binds each path to its device and inode on Unix. On Windows it combines the
 canonical path with the volume serial number and file index from a directory
-handle, rejecting reparse points and zero file indexes. A reused mount point is not proof
-of identity. Don't silently start a new database over pending edits, discard an
-unreadable journal or move unflushed work to a different card. Make pending,
+handle. It rejects a reparse point at any of the three supplied directory
+roots before canonicalization and rejects zero file indexes. As on Unix,
+the host must trust the parent paths and keep them stable during use. These
+identity checks do not protect against concurrent directory substitution.
+A reused mount point is not proof of identity. Don't silently start a new
+database over pending edits, discard an unreadable journal or move unflushed
+work to a different card. Make pending,
 failed and **portable** (flushed) states distinguishable to callers. Never treat
 an ordinary copy of an open SQLite file as a backup.
 

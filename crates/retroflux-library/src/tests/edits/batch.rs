@@ -284,7 +284,7 @@ fn batch_rechecks_current_records_and_media_with_one_replacement() {
     files(&b.system.media, &["videos/B.mp4"]);
     fs::remove_file(&d.path).unwrap();
     catalog.on_save = |point| {
-        if matches!(point, SavePoint::Replaced) {
+        if matches!(point, SavePoint::Replaced(_)) {
             REPLACEMENTS.fetch_add(1, Ordering::Relaxed);
         }
     };
@@ -320,6 +320,37 @@ fn batch_rechecks_current_records_and_media_with_one_replacement() {
 }
 
 #[test]
+fn failed_text_exports_do_not_consume_artwork_receipts() {
+    for after_verification in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let mut catalog = library(home.path(), &["gb/A.gb"]);
+        let game = first(&catalog);
+        catalog.on_save = if after_verification {
+            |point| {
+                if let SavePoint::Verified(temp) = point {
+                    fs::remove_file(temp).unwrap();
+                }
+            }
+        } else {
+            |point| {
+                if let SavePoint::Written(temp) = point {
+                    fs::write(temp, "truncated").unwrap();
+                }
+            }
+        };
+        assert!(
+            catalog
+                .publish_metadata(&[update(&game)], state.path())
+                .is_err()
+        );
+        let receipts = state.path().join("pending-art");
+        assert!(!receipts.exists() || fs::read_dir(receipts).unwrap().next().is_none());
+        assert_eq!(need(&catalog, &game, state.path()), Identify);
+    }
+}
+
+#[test]
 fn restart_on_either_side_of_text_publication() {
     const PHASE: &str = "RETROFLUX_TEST_BATCH_INTERRUPTION";
     if let Ok(phase) = env::var(PHASE) {
@@ -332,7 +363,7 @@ fn restart_on_either_side_of_text_publication() {
                 }
             },
             "after" => |point| {
-                if matches!(point, SavePoint::Replaced) {
+                if matches!(point, SavePoint::Replaced(_)) {
                     process::exit(77)
                 }
             },

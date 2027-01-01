@@ -376,6 +376,41 @@ fn shutdown_does_not_wait_forever_for_history_storage() {
     assert!(result.is_ok());
 }
 
+#[cfg(windows)]
+#[test]
+fn managed_storage_rejects_junctions_before_creating_catalogs() -> io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = home.path().join("roms");
+    let data = home.path().join("data");
+    fs::create_dir(&root)?;
+    fs::create_dir(&data)?;
+    fs::create_dir(home.path().join("target"))?;
+    for alias in ["base", ".retroflux"] {
+        let output = std::process::Command::new("cmd.exe")
+            .current_dir(home.path())
+            .args(["/d", "/c", "mklink", "/J", alias, "target"])
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        let base = home.path().join(if alias == "base" { "base" } else { "." });
+        assert!(LocalDir::new(&root, &base, &data).is_err());
+    }
+    Ok(())
+}
+
+// A Windows junction can look like a directory without being a symlink.
+fn plain_directory(path: &Path) -> io::Result<bool> {
+    let metadata = path.symlink_metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(metadata.is_dir())
+}
+
 pub(super) struct LocalDir {
     dir: PathBuf,
     id: Hash,
@@ -383,11 +418,15 @@ pub(super) struct LocalDir {
 
 impl LocalDir {
     pub fn new(root: &Path, base: &Path, data: &Path) -> io::Result<Self> {
+        #[cfg(windows)]
+        if !plain_directory(base)? {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let library = root.canonicalize()?;
         let dir = base.canonicalize()?.join(".retroflux");
         if dir.starts_with(&library)
             || (data.try_exists()? && dir.starts_with(data.canonicalize()?))
-            || (dir.try_exists()? && !dir.symlink_metadata()?.is_dir())
+            || (dir.try_exists()? && !plain_directory(&dir)?)
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -396,6 +435,10 @@ impl LocalDir {
     }
 
     pub(super) fn catalog_dir(&self, root: &Path, data: &Path) -> io::Result<Option<PathBuf>> {
+        #[cfg(windows)]
+        if !plain_directory(root)? || (data.try_exists()? && !plain_directory(data)?) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let root = root.canonicalize()?;
         if root.starts_with(&self.dir) {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -412,7 +455,7 @@ impl LocalDir {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
                 Err(e) => return Err(e),
             }
-            if !path.symlink_metadata()?.is_dir() {
+            if !plain_directory(path)? {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             Ok(())
@@ -443,7 +486,7 @@ impl LocalDir {
         if !state.try_exists()? && (create(&self.dir).is_err() || create(&state).is_err()) {
             return Ok(None);
         }
-        if !state.symlink_metadata()?.is_dir() {
+        if !plain_directory(&state)? {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(Some(state))
@@ -482,7 +525,7 @@ fn read(path: &Path) -> Option<(VecDeque<Hash>, Option<Hash>)> {
 
 fn write(dir: &Path, path: &Path, state: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    if !dir.symlink_metadata()?.is_dir() {
+    if !plain_directory(dir)? {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let mut temp = NamedTempFile::new_in(dir)?;

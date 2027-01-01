@@ -484,6 +484,32 @@ impl Session<'_> {
         let paths = self.queue.ready(true, now);
         for (lane, path) in self.images.iter_mut().filter(|l| !l.busy).zip(paths) {
             let work = self.queue.items.get_mut(&path).unwrap();
+            if work.retry.is_some() {
+                // Backoff can outlive the fill that authorized this remote. Keep
+                // the retry marker so another failure is terminal.
+                drop(state);
+                let needs = self
+                    .config
+                    .catalog
+                    .metadata_needs(std::slice::from_ref(&work.game), self.directory);
+                state = self.shared.lock().unwrap();
+                if state.closed || !state.active || state.viewport.is_some() {
+                    return Ok(true);
+                }
+                match (&work.stage, needs.as_deref()) {
+                    (Stage::Image(remote), Ok([MetadataNeed::Artwork(current)]))
+                        if current == remote => {}
+                    (_, result) => {
+                        let outcome = if result.is_ok() {
+                            Outcome::Present
+                        } else {
+                            Outcome::Failed
+                        };
+                        self.queue.finish(&path, outcome);
+                        return Ok(true);
+                    }
+                }
+            }
             let Stage::Image(remote) = std::mem::replace(&mut work.stage, Stage::Fetching) else {
                 unreachable!()
             };

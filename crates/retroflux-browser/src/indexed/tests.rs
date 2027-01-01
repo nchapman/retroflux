@@ -103,6 +103,92 @@ fn rapid_jumps_only_resolve_resident_games_and_back_discards_unpolled_work() {
     assert_eq!(browser.index(), 90);
 }
 
+fn favorite_during_jump(group: bool, save_first: bool) {
+    let (home, catalog) = setup();
+    catalog.index_all_games(&["gb"]).unwrap();
+    let mut browser = start(&home, &catalog);
+    all(&mut browser);
+    let action = Action::Favorite(true);
+    let saved = catalog
+        .commit(&browser.open(0, true).unwrap(), action)
+        .unwrap();
+    let complete = |browser: &mut Browser| browser.saved(saved.game, action, saved.parent);
+    let jump = |browser: &mut Browser| {
+        if group {
+            assert!(browser.window_group(true));
+        } else {
+            assert!(browser.select(123));
+        }
+    };
+    // Deliver the save completion on either side of the jump, without
+    // polling the list worker in between, regardless of thread timing.
+    if save_first {
+        complete(&mut browser);
+        jump(&mut browser);
+    } else {
+        jump(&mut browser);
+        complete(&mut browser);
+    }
+    settle(&mut browser);
+    assert_eq!(browser.index(), if group { 90 } else { 123 });
+    assert!(browser.game_selected());
+    assert!(browser.select(0));
+    settle(&mut browser);
+    assert_eq!(browser.favorite_selected(), Some(true));
+}
+
+#[test]
+fn favorite_completion_preserves_unloaded_jump() {
+    favorite_during_jump(false, false);
+    favorite_during_jump(false, true);
+}
+
+#[test]
+fn favorite_completion_preserves_title_jump() {
+    favorite_during_jump(true, false);
+    favorite_during_jump(true, true);
+}
+
+#[test]
+fn title_jump_rebases_its_source_after_reordering() {
+    let (home, catalog) = setup();
+    catalog.index_all_games(&["gb"]).unwrap();
+    let mut browser = start(&home, &catalog);
+    all(&mut browser);
+    fs::write(catalog.root().join("gb/0.gb"), []).unwrap();
+    catalog.index_game_system("gb", &["gb"]).unwrap();
+    assert!(browser.window_group(true));
+    browser.refresh_indexed();
+    settle(&mut browser);
+    assert_eq!(browser.index(), 91);
+    assert_eq!(browser.open(91, true).unwrap().name, "B090");
+}
+
+#[test]
+fn stale_jump_replays_the_latest_move_from_the_restored_game() {
+    let (home, catalog) = setup();
+    catalog.index_all_games(&["gb"]).unwrap();
+    let mut browser = start(&home, &catalog);
+    all(&mut browser);
+    assert!(browser.select(12));
+    fs::write(catalog.root().join("gb/0.gb"), []).unwrap();
+    catalog.index_game_system("gb", &["gb"]).unwrap();
+    assert!(browser.window_group(true));
+    browser.refresh_indexed();
+    assert!(browser.select(123));
+    settle(&mut browser);
+    assert_eq!(browser.index(), 124);
+    assert_eq!(browser.open(124, true).unwrap().name, "B123");
+
+    fs::remove_file(catalog.root().join("gb/0.gb")).unwrap();
+    catalog.index_game_system("gb", &["gb"]).unwrap();
+    assert!(browser.select(31)); // A030 before removing the leading row.
+    // No explicit refresh: the stale fill must also trigger a replay.
+    settle(&mut browser);
+    assert_eq!(browser.index(), 30);
+    assert_eq!(browser.open(30, true).unwrap().name, "A030");
+}
+
 #[test]
 fn activity_and_history_follow_identity_across_reindex_and_filter_changes() {
     let (home, catalog) = setup();
