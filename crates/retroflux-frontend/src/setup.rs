@@ -132,7 +132,7 @@ impl Setup {
             note: None,
             cursor: ListState::default(),
         };
-        setup.publish();
+        setup.set_waiting(None);
         setup.note = note.map(str::to_owned);
         // Without access Android can still list folders but hides the games.
         if setup.location.is_some() && !setup.installation.storage_access {
@@ -227,7 +227,33 @@ impl Setup {
 
     fn set_waiting(&mut self, waiting: Option<Waiting>) {
         self.waiting = waiting;
+        self.observe_home();
         self.publish();
+    }
+
+    // Observe on entry, return from a picker, resume or a storage notice.
+    // A resize or a cursor movement must never probe the filesystem.
+    fn observe_home(&mut self) -> bool {
+        if !self.visible
+            || self.waiting.is_some()
+            || !matches!(self.page, Page::Start)
+            || self.location.is_some()
+        {
+            return false;
+        }
+        // An inaccessible folder isn't evidence that it disappeared.
+        let Ok(found) = has_roms(&self.installation.home) else {
+            return false;
+        };
+        std::mem::replace(&mut self.found, found) != found
+    }
+
+    pub fn refresh_home(&mut self) -> bool {
+        if !self.observe_home() {
+            return false;
+        }
+        self.publish();
+        true
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -235,6 +261,9 @@ impl Setup {
     }
 
     pub fn back(&mut self) -> Outcome {
+        if !self.can_go_back() {
+            return Outcome::Ignored;
+        }
         if self.waiting.is_some() {
             self.set_waiting(None);
         } else if matches!(self.page, Page::Ready) {
@@ -262,7 +291,7 @@ impl Setup {
 
     pub fn apply(&mut self, action: Action) -> Outcome {
         if self.waiting.is_some() {
-            return Outcome::None;
+            return Outcome::Ignored;
         }
         let action = match (&self.page, action) {
             (Page::Access(next, _), Action::Allow) => {
@@ -285,7 +314,17 @@ impl Setup {
                 self.set_waiting(Some(Waiting::Folder { new }));
                 Outcome::Request(Request::ChooseFolder)
             }
-            Action::Found => self.adopt(self.installation.home.clone()),
+            // The welcome page can outlive the mount or permission that
+            // made it visible. Recheck before adopt can create any folders.
+            Action::Found => match has_roms(&self.installation.home) {
+                Ok(true) => self.adopt(self.installation.home.clone()),
+                Ok(false) => {
+                    self.found = false;
+                    self.publish();
+                    self.reject("The Retroflux folder is no longer available.".into())
+                }
+                Err(error) => self.finish(Err(error)),
+            },
             Action::Create => match &self.page {
                 Page::Confirm(folder) => self.adopt(folder.clone()),
                 _ => Outcome::None,
@@ -348,7 +387,11 @@ impl Setup {
     pub fn access(&mut self, granted: bool) -> Outcome {
         self.installation.storage_access = granted;
         let Some(Waiting::Access(next)) = self.waiting else {
-            return Outcome::Ignored;
+            return if self.refresh_home() {
+                Outcome::None
+            } else {
+                Outcome::Ignored
+            };
         };
         if granted {
             let page = match std::mem::take(&mut self.page) {
@@ -527,15 +570,6 @@ impl Setup {
         accent: Color,
         header: Header<'_>,
     ) -> Frame<Message> {
-        // Storage can change between layouts. Share one observation between
-        // the welcome text and the actions, without restarting the visit.
-        if self.waiting.is_none() && matches!(self.page, Page::Start) && self.location.is_none() {
-            let found = has_roms(&self.installation.home).unwrap_or(false);
-            if self.found != found {
-                self.found = found;
-                self.publish();
-            }
-        }
         let mut screen = Screen::with_accent(ui, viewport, Style::Settings, accent);
         let (title, text) = self.text();
         screen.header(Header {

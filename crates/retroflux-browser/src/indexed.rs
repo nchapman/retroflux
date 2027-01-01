@@ -281,7 +281,7 @@ impl Browser {
         }
     }
 
-    pub(super) fn update_indexed_descriptions(&mut self, games: impl Iterator<Item = Game>) {
+    pub(super) fn update_indexed_descriptions(&mut self) {
         let Listing::Window(window) = &self.page.listing else {
             return;
         };
@@ -290,7 +290,9 @@ impl Browser {
         if window.revision.is_some() && !matches!(self.page.arrange, Arrange::Search(_)) {
             return;
         }
-        let changes: Arc<[_]> = games
+        let changes: Arc<[_]> = self
+            .commits
+            .take_descriptions()
             .filter(|g| self.page.location.contains_games_from(&g.path))
             .collect();
         if !changes.is_empty() {

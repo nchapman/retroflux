@@ -1279,6 +1279,72 @@ fn unrelated_load_notice_keeps_shortcuts_blocked_until_explicit_resume() {
 }
 
 #[test]
+fn interactive_hosts_finish_before_presenting_a_pending_frame() {
+    for platform in [
+        Platform::Desktop,
+        Platform::Android,
+        Platform::TrimuiBrick,
+        Platform::Rg40xxV,
+        Platform::MiyooMini,
+    ] {
+        let mut app = Application::new(platform, Menu::default());
+        let mut video = start_game(&mut app);
+        publish(&mut video);
+        let mut surface = Surface::default();
+        assert!(!app.finish_if_ready(Some(&mut surface), |_| false));
+        assert!(!surface.cleared);
+        assert!(app.finish_if_ready(Some(&mut surface), |_| true));
+        assert!(!app.finish_if_ready(Some(&mut surface), |_| panic!("already joined")));
+        app.update();
+        app.draw(&mut surface, (640, 480), || {}).unwrap();
+        assert!(surface.cleared);
+        assert_eq!(surface.video_draws, 0);
+        assert_eq!(surface.draws, 1);
+    }
+}
+
+#[test]
+fn interactive_hosts_keep_the_return_barrier_until_an_active_sample() {
+    let now = Instant::now();
+    let mut held = Pad::default();
+    held.buttons[Button::A as usize] = true;
+    let active = Activity::window(true, true);
+    for platform in [
+        Platform::Desktop,
+        Platform::Android,
+        Platform::TrimuiBrick,
+        Platform::Rg40xxV,
+        Platform::MiyooMini,
+    ] {
+        let mut app = Application::new(platform, Menu::default());
+        let _video = start_game(&mut app);
+        app.set_activity(Activity::window(false, true));
+        assert!(app.reset_event_input(|_, pad| pad == Pad::default()));
+        assert!(app.finish_if_ready(None::<&mut Surface>, |_| true));
+        for inactive in [
+            Activity::window(false, true),
+            Activity {
+                surface_ready: false,
+                ..active
+            },
+        ] {
+            app.set_activity(inactive);
+            assert!(!app.reset_event_input(|_, _| panic!("no game")));
+            assert!(!app.sample_pad(now, inactive, false));
+            assert!(!app.sample_pad(now, inactive, true));
+        }
+        app.set_activity(active);
+        assert!(app.poll(now, held).is_none());
+        assert!(app.sample_pad(now, active, false));
+        assert!(app.poll(now, Pad::default()).is_none());
+        assert!(matches!(
+            app.poll(now, held),
+            Some(Event::Button(Button::A, false))
+        ));
+    }
+}
+
+#[test]
 fn returning_to_the_library_requires_a_neutral_pad_before_confirm() {
     let (mut app, _) = running_game();
     let now = Instant::now();

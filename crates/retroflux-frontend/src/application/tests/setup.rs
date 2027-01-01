@@ -511,6 +511,8 @@ fn storage_changes_refresh_welcome_rows_without_restarting_selection() {
     assert_eq!(selected(&mut app, (640, 480)), Message::Setup(Action::New));
     app.input(Event::Button(Button::Down, false));
     host.games("Retroflux/ROMs");
+    app.input(Event::StorageAccess(true));
+    assert_eq!(app.menu.damage(), Damage::Targets);
     assert_eq!(selected(&mut app, (720, 720)), Message::Setup(EXISTING));
     app.input(Event::Button(Button::Up, false));
     assert_eq!(
@@ -518,7 +520,52 @@ fn storage_changes_refresh_welcome_rows_without_restarting_selection() {
         Message::Setup(Action::Found)
     );
     fs::rename(host.path("Retroflux"), host.path("Away")).unwrap();
+    assert_eq!(
+        selected(&mut app, (640, 480)),
+        Message::Setup(Action::Found),
+        "layout reads the last observation"
+    );
+    app.set_menu_active(false);
+    assert!(app.set_menu_active(true));
     assert_eq!(selected(&mut app, (640, 480)), Message::Setup(Action::New));
+    app.input(Event::Back);
+    assert_eq!(app.menu.damage(), Damage::None);
+}
+
+#[test]
+fn confirming_an_old_welcome_choice_does_not_recreate_a_missing_library() {
+    let host = Host::new(false);
+    host.games("Retroflux/ROMs");
+    let mut app = host.start();
+    assert_eq!(
+        selected(&mut app, (640, 480)),
+        Message::Setup(Action::Found)
+    );
+    fs::rename(host.path("Retroflux"), host.path("Away")).unwrap();
+    app.input(Event::Button(Button::A, false));
+    assert!(!host.path("Retroflux").exists());
+    assert_eq!(selected(&mut app, (640, 480)), Message::Setup(Action::New));
+}
+
+#[test]
+fn failed_home_probe_keeps_the_last_confirmed_welcome_choice() {
+    let host = Host::new(false);
+    host.games("Retroflux/ROMs");
+    let mut app = host.start();
+    let size = (640, 480);
+    assert_eq!(selected(&mut app, size), Message::Setup(Action::Found));
+
+    let home = host.path("Retroflux");
+    fs::rename(&home, host.path("Away")).unwrap();
+    fs::write(&home, []).unwrap();
+    assert!(crate::environment::location::has_roms(&home).is_err());
+    app.input(Event::StorageAccess(true));
+    assert_eq!(app.menu.damage(), Damage::None);
+    assert_eq!(selected(&mut app, size), Message::Setup(Action::Found));
+
+    fs::remove_file(&home).unwrap();
+    app.input(Event::StorageAccess(true));
+    assert_eq!(selected(&mut app, size), Message::Setup(Action::New));
 }
 
 #[test]

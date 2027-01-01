@@ -2,6 +2,7 @@
 //! and SystemStatusComponent. Prompts describe Retroflux's own input bindings.
 use std::fmt::Write;
 use std::path::Path;
+use std::time::{Duration, Instant, SystemTime};
 
 use retroflux_theme::Element;
 use retroflux_ui::{Color, Rect, TextAlign, TextStyle};
@@ -35,9 +36,9 @@ fn includes(entries: Option<&str>, key: &str) -> bool {
     })
 }
 
-pub(super) fn draw(p: &mut Painter<'_>, e: &Element, status: Status) {
+pub(super) fn draw(p: &mut Painter<'_>, e: &Element, status: Status) -> Option<Instant> {
     if !visible(e.string("scope"), status.menu) {
-        return;
+        return None;
     }
     let mut chrome = Chrome {
         e,
@@ -46,10 +47,21 @@ pub(super) fn draw(p: &mut Painter<'_>, e: &Element, status: Status) {
     };
     chrome.opacity = chrome.number("opacity", 1.).clamp(0., 1.);
     if chrome.opacity == 0. {
-        return;
+        return None;
     }
     match e.kind.as_str() {
-        "clock" => chrome.clock(p),
+        "clock" => {
+            chrome.clock(p);
+            let seconds = e
+                .string("format")
+                .is_some_and(|s| s.contains("%S") || s.contains("%T") || s.contains("%r"));
+            let period = if seconds { 1000 } else { 60_000 };
+            let now = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            return Some(Instant::now() + Duration::from_millis(period - now % period));
+        }
         "helpsystem" => chrome.help(p, status),
         "systemstatus" if includes(e.string("entries"), "battery") => {
             if let Some(battery) = status.battery {
@@ -58,6 +70,7 @@ pub(super) fn draw(p: &mut Painter<'_>, e: &Element, status: Status) {
         }
         _ => {}
     }
+    None
 }
 
 struct Chrome<'a> {

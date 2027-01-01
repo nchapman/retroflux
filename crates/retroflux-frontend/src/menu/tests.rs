@@ -444,6 +444,14 @@ fn cancel_search_returns_through_each_action_without_applying_the_query() {
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Arrange(0)));
     menu.apply(Message::Arrange(1));
     assert_eq!(focused(&mut ui, &mut menu), Some(Message::Arrange(3)));
+    menu.apply(Message::AppDefault);
+    assert_eq!(focused(&mut ui, &mut menu), Some(Message::Arrange(1)));
+    menu.apply(Message::AppDefault);
+    assert_eq!(
+        menu.damage(),
+        Damage::None,
+        "already on Delete with no text"
+    );
     menu.apply(Message::Arrange(4));
     for expected in [Message::Arrange(1), Message::Organize, Message::Browse(0)] {
         menu.apply(Message::Back);
@@ -647,6 +655,55 @@ fn clean_metadata_matches_the_rows_built_and_skips_offscreen_repaints() {
             assert_eq!(metadata_visible(browser, &rows, &paths), expected);
         }
     }
+}
+
+#[test]
+fn ignored_input_preserves_targets_and_visible_demand() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("roms/gb")).unwrap();
+    fs::write(dir.path().join("roms/gb/A.gb"), []).unwrap();
+    let mut menu = library(dir.path(), false);
+    let mut ui = crate::ui::new();
+    settle(&mut menu);
+    menu.transition_view(Action::Authorize(MetadataScope::Library));
+    for (enter, ignored) in [
+        (
+            None,
+            &[
+                Message::Back,
+                Message::Actions,
+                Message::ToggleFavorite,
+                Message::Browse(usize::MAX),
+                Message::UseSaves,
+                Message::AppDefault,
+            ][..],
+        ),
+        (
+            Some(Message::Settings),
+            &[
+                Message::AppTab(99),
+                Message::AppDefault,
+                Message::Step(99, true),
+            ],
+        ),
+        (
+            Some(Message::Sizes),
+            &[Message::Settings, Message::Actions, Message::AppTab(1)],
+        ),
+    ] {
+        if let Some(message) = enter {
+            menu.apply(message);
+        }
+        focused(&mut ui, &mut menu);
+        menu.last_metadata.take();
+        for &message in ignored {
+            assert!(menu.apply(message).is_none());
+            assert_eq!(menu.damage(), Damage::None, "{message:?}");
+            assert_eq!(menu.last_metadata.take(), None, "{message:?}");
+        }
+    }
+    menu.apply(Message::Zoom(menu.percent()));
+    assert_eq!(menu.damage(), Damage::Targets, "confirm still closes Sizes");
 }
 
 #[test]

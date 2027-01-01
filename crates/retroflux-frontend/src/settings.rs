@@ -52,7 +52,7 @@ pub struct Video {
     pub scale: Scale,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Frontend {
     pub video: Video,
     /// Remember the selected shape even when scaling locks the aspect.

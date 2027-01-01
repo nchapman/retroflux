@@ -167,7 +167,9 @@ its own executor.
 
 Clean and themed menus share a [per-library rxRust graph](../crates/retroflux-frontend/src/menu/signals.rs).
 Input, activity, surface changes, worker replies and layout all enter the same
-presentation state. A move publishes focus immediately without the old rows.
+presentation state. An ignored action, such as Back at the root, leaves hit
+targets and viewport demand intact and plays no sound. A move publishes
+focus immediately without the old rows.
 Layout then commits the actual viewport. Idle turns, paint-only ticks and
 unchanged layouts skip publication. A batch that changes the listing, fills
 a gap or updates visible metadata publishes the final demand once. New data
@@ -178,8 +180,18 @@ the host borrows a library frame for a transition.
 The same ownership rule applies outside the library:
 
 - [Setup](../crates/retroflux-frontend/src/setup.rs) derives the available
-  choices and cursor from the current page. Picker requests and directory
-  creation are explicit actions, not consequences of drawing a page.
+  choices and cursor from the current page. It checks for a previous installation
+  on entry to the welcome page, return from the picker, storage notifications
+  and resume, never during layout. Picker requests and directory creation are
+  explicit actions.
+- The browser owns library zoom, including a choice made before history
+  opens. The size picker freezes its opening value until confirmation or
+  cancellation. Gameplay and Pause use the resulting display scale.
+- [Worker settings](../crates/retroflux-frontend/src/playback/worker/settings.rs)
+  decide when to replace the shared snapshot. Saving preferences or repeating
+  an unchanged frontend edit can reuse it without suppressing a reply.
+  Reapplying a core option can change visibility or geometry, so it still
+  refreshes the snapshot.
 - [Pause](../crates/retroflux-frontend/src/pause/signals.rs) reconciles the
   root, settings tab and optional category against one worker snapshot, then
   checks picker bounds and preview demand against the resulting focus. Save
@@ -203,6 +215,10 @@ completions through the host wake path, not through a second event loop.
 Window fills and media repaint without replacing hit targets. Order changes
 invalidate them, and Actions closes if its physical target no longer matches.
 
+- [Browser commits](../crates/retroflux-browser/src/commits.rs) project activity
+  and descriptions onto resident games before updating shortcuts, search
+  membership and indexed views. Metadata reports changed paths first; only
+  a listing change can move the selection.
 - [Covers](../crates/retroflux-browser/src/artwork.rs) follow selection and
   travel direction. A decode may finish after replacement; only the slot
   that requested it can accept its result.
@@ -211,7 +227,9 @@ invalidate them, and Actions closes if its physical target no longer matches.
   delay from submission. Replacing foreground interest doesn't cancel jobs.
 - [Theme assets](../crates/retroflux-frontend/src/menu/theme/assets.rs) and
   [preview tracks](../crates/retroflux-frontend/src/menu/theme/media.rs)
-  follow the visible scene. Hidden scenes release demand, not cached pixels.
+  follow the visible scene. A placeholder can request compilation without
+  starting media. Hidden scenes release demand, not cached pixels; borrowed
+  transition frames cannot replace the visible scene cache.
 - [History](../crates/retroflux-browser/src/history.rs) filters repeated
   navigation and zoom values before starting independent 500 ms quiet
   periods. Suspension and shutdown flush both through the same writer.
@@ -250,7 +268,9 @@ its worker. Only the worker touches the live session. The frontend keeps the
 last frame while paused and restores software pixels if a replacement GPU
 surface has no cached image. No emulator step is needed to redraw the menu.
 On completion, the application joins the backend and clears the old image
-before returning to the same library selection.
+before drawing the returning library. Losing an input stream cancels gestures
+and releases gameplay controls. It is not a controller sample and cannot
+clear the return-to-library release barrier.
 
 [Clean](ui.md#compose-a-clean-screen) supplies the default stock and pause
 components. During a library handoff, the frontend keeps a fixed menu display

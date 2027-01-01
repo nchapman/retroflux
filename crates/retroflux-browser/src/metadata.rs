@@ -41,8 +41,7 @@ pub(super) struct Downloads {
     rows: Vec<usize>,
     paths: Arc<[PathBuf]>,
     visible: usize,
-    changes: Vec<PathBuf>,
-    refilter: bool,
+    pub(super) changes: Vec<PathBuf>,
 }
 
 impl Downloads {
@@ -51,10 +50,9 @@ impl Downloads {
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.refilter
-            || self.service.as_ref().is_some_and(|service| {
-                service.pending() || (self.demanded() && service.error().is_some())
-            })
+        self.service.as_ref().is_some_and(|service| {
+            service.pending() || (self.demanded() && service.error().is_some())
+        })
     }
 
     // A visible scoped folder can drain a previous commit but never starts work.
@@ -303,6 +301,7 @@ impl Browser {
         // Listing polls already have a cadence. A past service wake cannot
         // advance until we can drain it against the installed snapshot.
         if !self.metadata.demanded()
+            || self.page.refilter.is_some()
             || self.indexed_loading()
             || matches!(self.page.listing, Listing::Queued | Listing::Reading)
         {
@@ -336,12 +335,15 @@ impl Browser {
         self.metadata.changes.clear();
         // Deliver cache invalidations as Metadata first. Only a Listing
         // update may move focus or replace the game underneath an overlay.
-        if std::mem::take(&mut self.metadata.refilter) && self.refilter_search() {
+        if self.refilter_search() {
             return Some(Update::Listing);
         }
         // Install a delayed listing before merging notifications that could
         // have committed after the read took its snapshot.
-        if self.indexed_loading() || matches!(self.page.listing, Listing::Reading) {
+        if self.page.refilter.is_some()
+            || self.indexed_loading()
+            || matches!(self.page.listing, Listing::Reading)
+        {
             return None;
         }
         if !self.metadata.library
@@ -364,7 +366,7 @@ impl Browser {
         // Observe terminal state *before* draining: it guarantees there can
         // be no later commits. A racing failure is handled on the next poll.
         let error = service.error();
-        let mut changes = service.changes();
+        let changes = service.changes();
         let overflow = service.take_overflow();
         if let Some(error) = error {
             downloads.failed(error);
@@ -382,69 +384,7 @@ impl Browser {
         if changes.is_empty() {
             return None;
         }
-        // Don't bump the structural revision: that would invalidate unrelated
-        // theme scenes and restart scrolling even on off-screen commits.
-        self.merge_descriptions(
-            changes
-                .iter()
-                .filter_map(|change| change.descriptions.as_ref()),
-        );
-        self.update_indexed_descriptions(
-            changes
-                .iter_mut()
-                .filter_map(|change| change.descriptions.take()),
-        );
-        for change in changes {
-            if change.artwork {
-                self.artwork.invalidate(&change.path);
-            }
-            self.metadata.changes.push(change.path);
-        }
+        self.complete_metadata(changes);
         Some(Update::Metadata)
-    }
-
-    // Walk each snapshot once per batch, never sorting or replacing activity.
-    fn merge_descriptions<'a>(&mut self, changes: impl IntoIterator<Item = &'a Game>) {
-        let by_path: HashMap<_, _> = changes.into_iter().map(|g| (&g.path, g)).collect();
-        if by_path.is_empty() {
-            return;
-        }
-        let merge = |game: &mut Game| {
-            let Some(saved) = by_path.get(&game.path) else {
-                return false;
-            };
-            game.merge_descriptions(saved);
-            true
-        };
-        let link = |location: &mut Location| {
-            if let Location::Folder(folder) = location
-                && let Some(game) = folder.linked_game.as_deref_mut()
-            {
-                merge(game);
-            }
-        };
-        if let Some(game) = &mut self.details {
-            merge(game);
-        }
-        for page in self.parents.iter_mut().chain([&mut self.page]) {
-            link(&mut page.location);
-            let resident_search = matches!(page.listing, Listing::Ready(_))
-                && matches!(page.arrange, Arrange::Search(_));
-            let entries: &mut dyn Iterator<Item = &mut Entry> = match &mut page.listing {
-                Listing::Ready(entries) => &mut entries.iter_mut(),
-                Listing::Window(window) => &mut window.rows.values_mut(),
-                _ => continue,
-            };
-            for entry in entries {
-                match entry {
-                    Entry::Game(game) => {
-                        if merge(game) && resident_search && page.arrange.excludes(game) {
-                            self.metadata.refilter = true;
-                        }
-                    }
-                    Entry::Folder(location) => link(location),
-                }
-            }
-        }
     }
 }

@@ -32,6 +32,13 @@ fn key(index: usize) -> (&'static str, Message) {
     (label, Message::Arrange(id))
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Choice {
+    Ignored,
+    Edited,
+    Apply(Arrange),
+}
+
 #[derive(Default)]
 pub(super) struct Organizer {
     cursor: ListState,
@@ -65,11 +72,12 @@ impl Organizer {
         self.searching
     }
 
-    pub fn choose(&mut self, index: usize) -> Option<Arrange> {
+    pub fn choose(&mut self, index: usize) -> Choice {
         if self.searching {
+            let length = self.query.len();
             let cell = match index {
-                SUBMIT if self.query.is_empty() => return Some(Arrange::Default),
-                SUBMIT => return Some(Arrange::Search(self.query.clone())),
+                SUBMIT if self.query.is_empty() => return Choice::Apply(Arrange::Default),
+                SUBMIT => return Choice::Apply(Arrange::Search(self.query.clone())),
                 DELETE => {
                     self.query.pop();
                     37
@@ -81,24 +89,30 @@ impl Organizer {
                     36
                 }
                 _ => {
-                    let letter = *LETTERS.as_bytes().get(index - 3)?;
+                    let Some(&letter) = LETTERS.as_bytes().get(index - 3) else {
+                        return Choice::Ignored;
+                    };
                     if self.query.len() < 64 {
                         self.query.push(char::from(letter));
                     }
                     index - 3
                 }
             };
+            if self.query.len() == length && self.cursor.selected() == Some(cell) {
+                return Choice::Ignored;
+            }
             self.cursor.select(cell);
-            return None;
+            return Choice::Edited;
         }
-        match CHOICES.get(index)? {
-            Arrange::Search(_) => {
+        match CHOICES.get(index) {
+            Some(Arrange::Search(_)) => {
                 self.searching = true;
                 self.cursor.fit(KEY_COUNT, KEY_COUNT);
                 self.cursor.select(0);
-                None
+                Choice::Edited
             }
-            mode => Some(mode.clone()),
+            Some(mode) => Choice::Apply(mode.clone()),
+            None => Choice::Ignored,
         }
     }
 
@@ -252,7 +266,7 @@ mod tests {
                 assert!(organizer.back(&current));
             }
             organizer.choose(1);
-            assert_eq!(organizer.choose(SUBMIT), Some(current));
+            assert_eq!(organizer.choose(SUBMIT), Choice::Apply(current));
         }
     }
 
@@ -274,18 +288,18 @@ mod tests {
         assert_eq!(draw(&mut organizer), Some(Message::Arrange(38)));
         assert_eq!(
             organizer.choose(SUBMIT),
-            Some(Arrange::Search("A 9".to_owned()))
+            Choice::Apply(Arrange::Search("A 9".to_owned()))
         );
         for _ in 0..4 {
             organizer.choose(DELETE);
         }
-        assert_eq!(organizer.choose(SUBMIT), Some(Arrange::Default));
+        assert_eq!(organizer.choose(SUBMIT), Choice::Apply(Arrange::Default));
         for _ in 0..65 {
             organizer.choose(4);
         }
         assert_eq!(
             organizer.choose(SUBMIT),
-            Some(Arrange::Search("B".repeat(64)))
+            Choice::Apply(Arrange::Search("B".repeat(64)))
         );
     }
 }

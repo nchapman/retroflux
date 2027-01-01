@@ -2,7 +2,7 @@
 //! playlists and partial reports retain one ordered discovery snapshot instead.
 use super::*;
 use retroflux_library::{GameScope, System};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 enum View {
     Sql {
@@ -73,19 +73,13 @@ pub(super) fn spawn(
                     view: Box::new(view),
                 }
             } else {
-                let mut read = open.location.clone().read(
+                let read = open.location.clone().read(
                     catalog.root(),
                     matches!(open.anchor, Anchor::First).then_some((base.as_path(), &tasks)),
                     &extensions,
                     &catalog,
                 )?;
-                let mut excluded = HashSet::new();
-                arrange.apply(&mut read.entries, |path| {
-                    excluded.insert(path);
-                });
-                if !excluded.is_empty() {
-                    read.entries.shrink_to_fit();
-                }
+                let read = read.arranged(&arrange);
                 partial = read.partial;
                 local = read.local.map(Box::new);
                 if let Some((key, descend)) = local
@@ -97,7 +91,7 @@ pub(super) fn spawn(
                 }
                 View::Snapshot {
                     entries: read.entries,
-                    excluded,
+                    excluded: read.excluded,
                 }
             });
         }
@@ -123,27 +117,8 @@ impl View {
                 }
             }
             Self::Snapshot { entries, excluded } => {
-                let by_path: HashMap<_, _> = changes.iter().map(|g| (&g.path, g)).collect();
-                for entry in entries {
-                    let target = match entry {
-                        Entry::Game(game) => Some(game),
-                        Entry::Folder(Location::Folder(folder)) => {
-                            folder.linked_game.as_deref_mut()
-                        }
-                        _ => None,
-                    };
-                    if let Some(game) = target
-                        && let Some(saved) = by_path.get(&game.path)
-                    {
-                        game.merge_descriptions(saved);
-                        if matches!(arrange, Arrange::Search(_)) && arrange.excludes(game) {
-                            return Ok(true);
-                        }
-                    }
-                }
-                Ok(changes
-                    .iter()
-                    .any(|game| excluded.contains(&game.path) && !arrange.excludes(game)))
+                let descriptions = commits::Descriptions::new(changes);
+                Ok(descriptions.merge(entries, arrange) || descriptions.gains(excluded, arrange))
             }
         }
     }

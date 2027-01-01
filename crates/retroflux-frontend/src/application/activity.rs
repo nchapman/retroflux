@@ -1,5 +1,5 @@
 //! Host observations, not host-specific pause or scheduling policy.
-use super::{Application, Backend, Button, Held, Instant};
+use super::{Application, Backend, Button, Held, Instant, Pad, Presentation};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +26,27 @@ impl Activity {
 }
 
 impl<B: Backend> Application<B> {
+    /// A lost input stream cancels gestures and releases gameplay controls.
+    /// It isn't a physical sample that can clear the library's return barrier.
+    pub fn reset_event_input(&mut self, send: impl FnOnce(&mut B, Pad) -> bool) -> bool {
+        self.reset_input();
+        self.game().is_some_and(|game| send(game, Pad::default()))
+    }
+
+    /// Retire a stopped backend before sampling the returning library or
+    /// presenting another frame. A hidden window may have no presenter.
+    pub fn finish_if_ready(
+        &mut self,
+        presenter: Option<&mut impl Presentation>,
+        finished: impl FnOnce(&B) -> bool,
+    ) -> bool {
+        if !self.game.as_ref().is_some_and(finished) {
+            return false;
+        }
+        self.finished(presenter);
+        true
+    }
+
     /// Foregrounding resumes the worker, not necessarily the game: an open
     /// pause menu stays paused. Return whether the library needs repainting.
     pub fn set_activity(&mut self, activity: Activity) -> bool {

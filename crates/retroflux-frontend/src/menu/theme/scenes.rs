@@ -117,6 +117,7 @@ pub(super) struct Scenes {
     cache: VecDeque<Cached>,
     wanted: Vec<Key>,
     requested: usize,
+    waiting: bool,
     aspect: f32,
     revision: u64,
     probe_media: bool,
@@ -211,6 +212,7 @@ impl Scenes {
             cache: VecDeque::new(),
             wanted: Vec::new(),
             requested: 0,
+            waiting: false,
             aspect: 0.,
             revision: 0,
             probe_media,
@@ -273,23 +275,28 @@ impl Scenes {
         if self.stale_probe {
             self.retry_media();
         }
-        self.requested != 0
+        repaint || self.waiting
     }
 
     // A detached batch may still populate the cache. Only a viewport that
     // asked for scenes needs to poll it or repaint on its completion.
     pub fn pending(&self) -> bool {
-        self.in_flight && self.requested != 0
+        self.in_flight && self.waiting
     }
 
     pub fn clear_viewport(&mut self) {
         self.wanted.clear();
         self.requested = 0;
+        self.waiting = false;
         self.active_fallback = false;
     }
 
+    pub fn matches(&self, aspect: f32, revision: u64) -> bool {
+        self.aspect == aspect && self.revision == revision
+    }
+
     pub fn begin(&mut self, aspect: f32, revision: u64) {
-        if self.aspect != aspect || self.revision != revision {
+        if !self.matches(aspect, revision) {
             self.revision = revision;
             self.aspect = aspect;
             self.cache.clear();
@@ -310,6 +317,8 @@ impl Scenes {
             self.cache.push_front(entry);
             scene
         } else {
+            // Even an unrelated batch must drain before a miss can run.
+            self.waiting = true;
             if !self.in_flight
                 && !self.failed
                 && self.wanted.len() < CAPACITY
@@ -323,11 +332,12 @@ impl Scenes {
 
     pub fn submit(&mut self, page: &Page<'_>, active: &Key, scene: Option<&Scene>) {
         self.active_fallback = !page.systems() && scene.is_some_and(|s| s.media_fallback);
+        let needs_counts = scene.is_some_and(|s| s.needs_counts);
         if self.failed || self.in_flight {
+            self.waiting |= needs_counts && matches!(page, Page::Library(..));
             return;
         }
         // Never crawl neighbouring systems just to draw their carousel tiles.
-        let needs_counts = scene.is_some_and(|s| s.needs_counts);
         let survey = if needs_counts || (!page.systems() && scene.is_none() && self.probe_media) {
             page.survey()
                 .map(|request| (active.clone(), request, needs_counts))
@@ -338,6 +348,7 @@ impl Scenes {
             self.wanted.push(active.clone());
         }
         if !self.wanted.is_empty() {
+            self.waiting = true;
             self.in_flight = self
                 .requests
                 .try_send(Batch {

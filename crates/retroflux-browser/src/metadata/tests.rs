@@ -546,6 +546,7 @@ fn metadata_never_holds_a_listing_and_repairs_reads_that_cross_publication() {
     let game = b.open(0, true).unwrap();
     let stale = PageRead {
         entries: vec![Entry::Game(game)],
+        excluded: HashSet::new(),
         local: None,
         partial: false,
     };
@@ -751,7 +752,7 @@ fn out_of_order_activity_and_description_snapshots_repair_details_and_cached_par
     drain(&mut b);
     b.open(0, false);
     b.merge_descriptions(std::slice::from_ref(&description));
-    b.saved(stale_activity.game, action, stale_activity.parent);
+    b.saved(stale_activity, action);
     assert_eq!(b.details().unwrap().name, "Downloaded");
     b.merge_descriptions(&[description]);
     assert!(b.details().unwrap().is_favorite());
@@ -1194,4 +1195,78 @@ fn pending_description_checks_yield_to_jumps_and_fills_on_a_live_search() {
     assert!(updates.contains(&Update::Rows));
     assert!(!updates.contains(&Update::Listing));
     assert_eq!(browser.selected_game().unwrap().name, "Game90");
+}
+
+#[test]
+fn a_resident_match_can_leave_then_rejoin_the_same_search() {
+    let (_home, mut b) = library(|_, _| Ok(None));
+    b.arrange(Arrange::Search("A".into()));
+    drain(&mut b);
+    let original = b.selected_game().unwrap().clone();
+    let mut outside = original.clone();
+    outside.name = "Other".into();
+    b.merge_descriptions(&[outside]);
+    assert_eq!(b.poll(), Some(Update::Listing));
+    assert_eq!(b.listing().count(), Some(0));
+    // The underlying directory still has the original title.
+    b.merge_descriptions(&[original]);
+    assert!(drain(&mut b).contains(&Update::Listing));
+    assert_eq!(b.selected_game().unwrap().name, "A");
+}
+
+#[test]
+fn a_search_read_cannot_undo_an_activity_commit_while_the_old_rows_are_live() {
+    let (_home, mut b) = library(|_, _| Ok(None));
+    b.arrange(Arrange::Search("A".into()));
+    drain(&mut b);
+    let stale = b.selected_game().unwrap().clone();
+    let (tx, rx) = mpsc::channel();
+    b.pending = Some(rx);
+    b.page.refilter = Some(crate::arrange::Refilter::Reading);
+    b.toggle_favorite();
+    let end = Instant::now() + Duration::from_secs(5);
+    while b.poll() != Some(Update::Listing) {
+        assert!(Instant::now() < end);
+        thread::yield_now();
+    }
+    assert!(b.selected_game().unwrap().is_favorite());
+    tx.send(Ok(PageRead {
+        entries: vec![Entry::Game(stale)],
+        excluded: HashSet::new(),
+        local: None,
+        partial: false,
+    }))
+    .unwrap();
+    drain(&mut b);
+    assert!(b.selected_game().unwrap().is_favorite());
+}
+
+#[test]
+fn resident_search_gains_a_background_match_without_retargeting_details() {
+    let (_home, mut b) = games(&["A.gb", "Match.gb"], |_, stem| {
+        Ok((stem == "A").then(|| Enrichment {
+            name: "A match".into(),
+            ..Default::default()
+        }))
+    });
+    b.arrange(Arrange::Search("match".into()));
+    drain(&mut b);
+    assert_eq!(b.listing().count(), Some(1));
+    b.open(0, false);
+    let selected = b.details().unwrap().path.clone();
+    b.request_library_metadata(true, &[0]);
+    let end = Instant::now() + Duration::from_secs(5);
+    while b.poll() != Some(Update::Metadata) {
+        assert!(Instant::now() < end);
+        thread::yield_now();
+    }
+    // Submitting the read isn't an identity change. A host can still
+    // respond to input against the old listing until installation.
+    assert_eq!(b.poll(), None);
+    assert_eq!(b.selected_game().unwrap().path, selected);
+    assert!(drain(&mut b).contains(&Update::Listing));
+    assert_eq!(b.listing().count(), Some(2));
+    assert_eq!(b.details().unwrap().path, selected);
+    assert_eq!(b.selected_game().unwrap().path, selected);
+    assert_eq!(b.index(), 1);
 }

@@ -174,20 +174,22 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         self.focused = focused;
         self.sync_activity();
         if !focused {
-            // set_activity cancelled frontend input; release the physical pad too.
-            self.pad = Pad::default();
-            self.sample();
+            self.reset();
         }
     }
 
     fn sync_activity(&mut self) {
-        self.dirty |= self.app.set_activity(Activity::window(self.focused, true));
+        let activity = Activity::window(self.focused, true);
+        self.dirty |= self.app.set_activity(activity);
+        // On regain the next SDL event may already be a press in this batch.
+        if self.app.sample_pad(Instant::now(), activity, false) {
+            self.sample();
+        }
     }
 
     pub fn reset(&mut self) {
         self.pad = Pad::default();
-        self.app.reset_input();
-        self.sample();
+        self.dirty |= self.app.reset_event_input(Game::pad);
     }
 
     pub fn update(&mut self, screen: &mut impl Presentation) -> AppResult<u32> {
@@ -198,18 +200,9 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
     /// Process worker teardown before the host restores the library driver.
     pub fn advance(&mut self, screen: &mut impl Presentation) {
         self.dirty |= self.app.take_playback_notice();
-        if self.app.game().is_some_and(|game| game.finished()) {
-            self.app.finished(Some(screen));
-            self.dirty = true;
-        }
+        self.dirty |= self.app.finish_if_ready(Some(screen), Game::finished);
         // A launch or teardown can change the activity recipient without a focus event.
         self.sync_activity();
-        if self
-            .app
-            .sample_pad(Instant::now(), Activity::window(self.focused, true), false)
-        {
-            self.sample();
-        }
         self.dirty |= self.app.update();
     }
 

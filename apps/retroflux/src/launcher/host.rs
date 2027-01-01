@@ -491,17 +491,16 @@ impl Launcher {
         }
     }
 
-    fn playback_notice(&mut self) {
-        if let Some(game) = self.frontend.game() {
-            if game.finished() {
-                self.frontend.finished(self.presenter.as_mut());
-                #[cfg(target_os = "linux")]
-                {
-                    self.native = None;
-                }
-                self.window.set_title(TITLE);
+    fn finish_if_ready(&mut self) {
+        if self
+            .frontend
+            .finish_if_ready(self.presenter.as_mut(), Game::finished)
+        {
+            #[cfg(target_os = "linux")]
+            {
+                self.native = None;
             }
-            self.refresh();
+            self.window.set_title(TITLE);
         }
     }
 
@@ -520,6 +519,10 @@ impl Launcher {
     }
 
     fn draw(&mut self) -> crate::AppResult<()> {
+        // A queued OS redraw may overtake the worker's update event.
+        if self.frontend.take_playback_notice() {
+            self.finish_if_ready();
+        }
         let size = self.window.inner_size().into();
         #[cfg(target_os = "linux")]
         if let Some(launch) = &mut self.native {
@@ -594,7 +597,8 @@ impl ApplicationHandler<Notice> for App {
                 if let Some(app) = &mut self.launcher
                     && app.frontend.take_playback_notice()
                 {
-                    app.playback_notice();
+                    app.finish_if_ready();
+                    app.refresh();
                 }
             }
             #[cfg(unix)]
@@ -644,7 +648,7 @@ impl ApplicationHandler<Notice> for App {
                     events.exit();
                 }
             }
-            WindowEvent::Focused(focused) if app.frontend.playing() => {
+            WindowEvent::Focused(focused) => {
                 app.active(focused);
             }
             WindowEvent::KeyboardInput {
@@ -667,10 +671,6 @@ impl ApplicationHandler<Notice> for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => app.cursor = Some(position.into()),
-            WindowEvent::Focused(false) => {
-                app.cursor = None;
-                app.frontend.reset_input();
-            }
             WindowEvent::CursorLeft { .. } => {
                 app.cursor = None;
                 app.frontend.cancel_pointer();
@@ -679,7 +679,7 @@ impl ApplicationHandler<Notice> for App {
                 button: MouseButton::Left,
                 state,
                 ..
-            } => {
+            } if input_active(app.window.has_focus(), app.occluded) => {
                 if let Some((x, y)) = app.cursor {
                     app.input(Event::Pointer {
                         down: state == ElementState::Pressed,
@@ -688,15 +688,17 @@ impl ApplicationHandler<Notice> for App {
                     });
                 }
             }
-            WindowEvent::Touch(touch) => match touch.phase {
-                TouchPhase::Started | TouchPhase::Ended => app.input(Event::Pointer {
-                    down: touch.phase == TouchPhase::Started,
-                    x: touch.location.x as f32,
-                    y: touch.location.y as f32,
-                }),
-                TouchPhase::Cancelled => app.frontend.cancel_pointer(),
-                _ => (),
-            },
+            WindowEvent::Touch(touch) if input_active(app.window.has_focus(), app.occluded) => {
+                match touch.phase {
+                    TouchPhase::Started | TouchPhase::Ended => app.input(Event::Pointer {
+                        down: touch.phase == TouchPhase::Started,
+                        x: touch.location.x as f32,
+                        y: touch.location.y as f32,
+                    }),
+                    TouchPhase::Cancelled => app.frontend.cancel_pointer(),
+                    _ => (),
+                }
+            }
             _ => (),
         }
     }

@@ -14,7 +14,7 @@ mod sounds;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use retroflux_theme::{Element, Settings, Theme};
 use retroflux_ui::{Canvas, Color, Frame, ListState, Navigation, Rect, Ui, Viewport};
@@ -84,6 +84,14 @@ impl NavigationList {
             _ => false,
         }
     }
+}
+
+// A display list alone is not proof of demand. A stock placeholder can
+// need a scene, and retained or borrowed pixels can need no work at all.
+enum Demand {
+    Hidden,
+    SceneOnly,
+    Visible,
 }
 
 struct Host {
@@ -163,18 +171,26 @@ impl Runtime {
     }
 
     pub fn hide(&mut self) {
-        self.scenes.clear_viewport();
-        self.release_layers();
+        self.commit(Demand::Hidden);
     }
 
-    fn release_layers(&mut self) {
-        // Publish an empty viewport. Ordered reply slots can drain later,
-        // without keeping the hidden menu awake or evicting cached pixels.
-        self.assets.begin_frame();
-        self.assets.finish_frame();
+    fn commit(&mut self, demand: Demand) {
+        match demand {
+            Demand::Visible => {
+                self.assets.finish_frame();
+                self.playback.finish();
+                return;
+            }
+            // Keep the carousel position through compilation, not its timer.
+            Demand::SceneOnly => {}
+            Demand::Hidden => {
+                self.scenes.clear_viewport();
+                self.camera = Default::default();
+            }
+        }
+        self.assets.withdraw();
         self.playback.stop();
         self.presentation_origin = None;
-        self.camera = Default::default();
         self.deadline = None;
     }
 
@@ -260,15 +276,7 @@ impl Runtime {
         ui: &mut Ui,
         viewport: Viewport,
     ) -> Option<Frame<Message>> {
-        let frame = self.paint(menu, ui, viewport, Instant::now());
-        if self.suspended || frame.is_none() {
-            // A stock placeholder may still be waiting for its first scene.
-            self.release_layers();
-        } else {
-            self.assets.finish_frame();
-            self.playback.finish();
-        }
-        frame
+        self.paint(menu, ui, viewport, Instant::now())
     }
 
     fn paint(
@@ -277,6 +285,22 @@ impl Runtime {
         ui: &mut Ui,
         viewport: Viewport,
         now: Instant,
+    ) -> Option<Frame<Message>> {
+        // Menu signals can withdraw the viewport without another layout.
+        // Layout publishes once too, including every early return from draw.
+        let mut demand = Demand::Hidden;
+        let frame = self.draw(menu, ui, viewport, now, &mut demand);
+        self.commit(demand);
+        frame
+    }
+
+    fn draw(
+        &mut self,
+        menu: &mut Menu,
+        ui: &mut Ui,
+        viewport: Viewport,
+        now: Instant,
+        demand: &mut Demand,
     ) -> Option<Frame<Message>> {
         let cadence = menu.cadence;
         self.playback.begin(
@@ -287,8 +311,6 @@ impl Runtime {
         let navigation = std::mem::take(&mut self.navigation);
         self.deadline = None;
         let previous = self.scroll.take();
-        self.assets.begin_frame();
-        self.scenes.clear_viewport();
         let overlay = match menu.overlay() {
             Overlay::None => false,
             Overlay::Sizes => true,
@@ -337,21 +359,26 @@ impl Runtime {
             return waiting();
         };
         let (width, height) = viewport.logical_size();
+        // The size picker borrows chrome, and a launch transition can borrow
+        // the entire frame. Neither can replace the live scene cache.
+        let borrowed = self.suspended || overlay;
+        if borrowed && !self.scenes.matches(width / height, page.revision()) {
+            return waiting();
+        }
         self.scenes.begin(width / height, page.revision());
         let scene = self.scenes.get(&key);
         let Some(scene) = scene else {
-            // A launch transition may borrow cached pixels while suspended,
-            // but must not start a compiler batch or a library survey.
-            if self.suspended {
+            if borrowed {
                 return waiting();
             }
             self.scenes.submit(&page, &key, None);
             if self.scenes.pending() {
+                *demand = Demand::SceneOnly;
                 return waiting();
             }
             return None;
         };
-        self.sounds.bind(&scene.sounds);
+        self.assets.begin_frame();
         let status = chrome::Status {
             menu: overlay,
             system: key.systems,
@@ -405,11 +432,12 @@ impl Runtime {
         // An off-screen or empty primary must not strand the user.
         if !overlay && content.confirm().is_none() {
             self.navigation = NavigationMode::List;
-            self.scenes.clear_viewport();
             return None;
         }
-        if !self.suspended {
+        if !borrowed {
             self.scenes.submit(&page, &key, Some(&scene));
+            self.sounds.bind(&scene.sounds);
+            *demand = Demand::Visible;
         }
         let mut frame = if overlay {
             let help = scene
@@ -452,20 +480,10 @@ impl Runtime {
             scale: viewport.scale(),
         };
         for e in &scene.layers {
-            if e.kind == "clock" {
-                let seconds = e
-                    .string("format")
-                    .is_some_and(|s| s.contains("%S") || s.contains("%T") || s.contains("%r"));
-                let period = if seconds { 1000 } else { 60_000 };
-                let now = SystemTime::now()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                let tick = Instant::now() + Duration::from_millis(period - now % period);
+            if matches!(e.kind.as_str(), "clock" | "helpsystem" | "systemstatus")
+                && let Some(tick) = chrome::draw(&mut p, e, status)
+            {
                 self.deadline = Some(self.deadline.map_or(tick, |other| tick.min(other)));
-            }
-            if matches!(e.kind.as_str(), "clock" | "helpsystem" | "systemstatus") {
-                chrome::draw(&mut p, e, status);
             }
         }
         frame.overlay(p.canvas.finish());

@@ -322,6 +322,7 @@ fn startup_zoom_overrides_saved_size_and_survives_restart() {
     menu.apply(Message::Zoom(110));
     assert_eq!(menu.layout_percent(), 100);
     assert_eq!(menu.percent(), 110);
+    assert_eq!(menu.browser.as_ref().unwrap().zoom(), Some(110));
     wait_for_page(menu.browser.as_mut().unwrap());
     assert_eq!(menu.layout_percent(), 110);
     drop(menu);

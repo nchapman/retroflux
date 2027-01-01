@@ -199,7 +199,7 @@ fn a_commit_outside_a_physical_window_does_not_replace_its_order() {
     assert!(matches!(browser.listing(), Listing::Window(_)));
     browser.request_rows(&[140]);
     settle(&mut browser);
-    browser.saved(saved.game, action, saved.parent);
+    browser.saved(saved, action);
     assert!(
         !browser.loading(),
         "a sibling game cannot reorder this folder"
@@ -219,7 +219,7 @@ fn favorite_during_jump(group: bool, save_first: bool) {
     let saved = catalog
         .commit(&browser.open(0, true).unwrap(), action)
         .unwrap();
-    let complete = |browser: &mut Browser| browser.saved(saved.game, action, saved.parent);
+    let complete = |browser: &mut Browser| browser.saved(saved, action);
     let jump = |browser: &mut Browser| {
         if group {
             assert!(browser.window_group(true));

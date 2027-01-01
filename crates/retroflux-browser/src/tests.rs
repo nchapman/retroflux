@@ -2,10 +2,8 @@ use super::*;
 
 fn page(listing: Listing) -> Page {
     Page {
-        arrange: Default::default(),
-        location: Location::Root,
-        index: 0,
         listing,
+        ..Page::new(Location::Root)
     }
 }
 
@@ -877,6 +875,55 @@ fn folderlink_in_a_cached_ancestor_tracks_the_committed_descendant() {
 }
 
 #[test]
+fn nested_links_and_details_share_commits_without_retargeting_the_cached_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    games(base, "gb/Set/Sub", &["A.gb"]);
+    let mut b = es_de(base);
+    wait_for_page(&mut b);
+    assert_eq!(b.listing().count(), Some(2));
+    // Discover the links after caching a root with no activity shortcuts.
+    gamelist(
+        base,
+        r"<folder><path>./Set</path><folderlink>Sub\A.gb</folderlink></folder>
+        <folder><path>./Set/Sub</path><folderlink>A.gb</folderlink></folder>",
+    );
+    enter(&mut b, 0);
+    enter(&mut b, 0);
+    enter(&mut b, 0);
+    let mut description = b.selected_game().unwrap().clone();
+    description.name = "Downloaded".into();
+    b.toggle_favorite();
+    b.played();
+    b.open(0, false);
+    b.merge_descriptions(&[description]);
+    wait_for_page(&mut b);
+    wait_for_page(&mut b);
+    let expected = b.details().unwrap().clone();
+    assert_eq!(expected.play_count(), 1);
+    assert!(expected.is_favorite());
+    assert_eq!(expected.name, "Downloaded");
+    for _ in 0..3 {
+        b.back();
+        assert_eq!(b.selected_game(), Some(&expected));
+    }
+    b.back();
+    assert_eq!(b.index(), 1);
+    assert!(matches!(
+        b.listing().get(0),
+        Some(Entry::Folder(Location::Recent))
+    ));
+    assert!(matches!(
+        b.listing().get(1),
+        Some(Entry::Folder(Location::Folder(_)))
+    ));
+    assert!(matches!(
+        b.listing().get(2),
+        Some(Entry::Folder(Location::Favorites))
+    ));
+}
+
+#[test]
 fn favorite_selected_tracks_unpolled_toggles_by_path() {
     let temp = tempfile::tempdir().unwrap();
     games(temp.path(), "gb", &["A.gb", "B.gb"]);
@@ -948,4 +995,27 @@ fn sorted_refresh_preserves_ties_and_follows_selection_across_moves() {
     assert_eq!(browser.index(), 1);
     assert_eq!(browser.open(1, true).unwrap().name, "B");
     assert_eq!(browser.open(2, true).unwrap().name, "A");
+}
+
+impl Browser {
+    pub(super) fn saved(&mut self, saved: retroflux_library::Committed, action: Action) {
+        self.complete_activity(saves::Completion {
+            path: saved.game.path.clone(),
+            action,
+            result: Ok(saved),
+        });
+    }
+
+    pub(super) fn merge_descriptions<'a>(&mut self, games: impl IntoIterator<Item = &'a Game>) {
+        self.complete_metadata(
+            games
+                .into_iter()
+                .map(|game| retroflux_metadata::Change {
+                    path: game.path.clone(),
+                    descriptions: Some(game.clone()),
+                    artwork: false,
+                })
+                .collect(),
+        );
+    }
 }

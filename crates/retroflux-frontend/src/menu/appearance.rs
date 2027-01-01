@@ -502,12 +502,14 @@ impl Picker {
         if self.tabs[2].is_empty() { 2 } else { 3 }
     }
 
-    pub fn select_tab(&mut self, index: usize) {
-        if index < self.count() {
+    pub fn select_tab(&mut self, index: usize) -> bool {
+        if index < self.count() && (self.tab != index || self.root.selected() != Some(0)) {
             self.tab = index;
             self.root.select(0);
             self.root.fit(self.tabs[index].len(), 1);
+            return true;
         }
+        false
     }
 
     pub fn focus(&mut self, action: Message) -> Option<()> {
@@ -576,13 +578,15 @@ impl Picker {
         None
     }
 
-    pub fn apply_app(&mut self, prefs: &mut Preferences, index: usize) {
+    pub fn apply_app(&mut self, prefs: &mut Preferences, index: usize) -> Option<()> {
         if let Some((Panel::App(setting), _)) = self.panel
             && index < setting.count()
         {
             prefs.set(setting, index);
             self.back();
+            return Some(());
         }
+        None
     }
 
     pub fn at_root(&self) -> bool {
@@ -769,12 +773,14 @@ impl Menu {
         }
     }
 
-    pub(super) fn step_setting(&mut self, index: usize, right: bool) {
+    pub(super) fn step_setting(&mut self, index: usize, right: bool) -> bool {
         let picker = self.picker.as_mut().unwrap();
-        if index < picker.tabs[picker.tab].len() {
-            picker.root.select(index);
-            self.adjust_setting(Some(right));
+        if index >= picker.tabs[picker.tab].len() {
+            return false;
         }
+        let moved = picker.root.selected() != Some(index);
+        picker.root.select(index);
+        self.adjust_setting(Some(right)) || moved
     }
 
     // None restores the native default. A hidden first variant isn't a
@@ -800,6 +806,9 @@ impl Menu {
                         right,
                     )
                 });
+                if self.preferences.current(setting) == value {
+                    return false;
+                }
                 self.preferences.set(setting, value);
             }
             Message::Themes => {
@@ -835,6 +844,9 @@ impl Menu {
                         None => return false,
                     },
                 };
+                if row.current == Some(value) {
+                    return false;
+                }
                 if let Err(error) = theme.choose(index, value) {
                     retroflux_core::log!("Could not apply theme setting: {error}");
                 }

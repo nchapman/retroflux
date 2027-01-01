@@ -351,7 +351,11 @@ impl<B: Backend> Application<B> {
     /// Drop menu media work and release its audio device while hidden.
     /// On return, rebuild even if no user input has arrived.
     pub fn set_menu_active(&mut self, active: bool) -> bool {
-        self.menu.set_active(active) && active
+        let resumed = self.menu.set_active(active) && active;
+        if resumed && let Some(setup) = &mut self.setup {
+            setup.refresh_home();
+        }
+        resumed
     }
 
     pub fn reset_input(&mut self) {

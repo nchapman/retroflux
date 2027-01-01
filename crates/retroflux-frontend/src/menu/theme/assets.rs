@@ -195,6 +195,13 @@ impl Assets {
         }
     }
 
+    // Drop staged misses and active ownership without dispatching. Ordered
+    // reply slots drain later; resident pixels remain available for borrowing.
+    pub fn withdraw(&mut self) {
+        self.begin_frame();
+        self.retire_unseen();
+    }
+
     pub fn finish_frame(&mut self) {
         self.retire_unseen();
         self.refill();

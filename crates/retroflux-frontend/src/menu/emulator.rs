@@ -70,7 +70,7 @@ impl Panel {
         nested
     }
 
-    pub fn apply(&mut self, message: Message, resolver: &Resolver) -> Result<(), String> {
+    pub fn apply(&mut self, message: Message, resolver: &Resolver) -> Result<bool, String> {
         match (&self.page, message) {
             (Page::Overview, Message::EmulatorStatus) => {
                 self.cursor.select(2);
@@ -95,7 +95,7 @@ impl Panel {
             (Page::Choose { system, .. }, Message::EmulatorChoice(index)) => {
                 let ids = self.choices.as_ref().map_err(Clone::clone)?;
                 if index > ids.len() {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let id = index.checked_sub(1).map(|i| ids[i].id.as_str());
                 resolver.choose(&self.game, *system, id)?;
@@ -103,9 +103,9 @@ impl Panel {
                 *self = Self::load(&self.game, resolver);
                 self.cursor = ListState::new(focus);
             }
-            _ => (),
+            _ => return Ok(false),
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn draw(&mut self, screen: &mut Screen<'_, Message>) {

@@ -11,8 +11,13 @@ use retroflux_runtime::{Overwritten, StateSlots};
 
 use super::Discard;
 use super::saves::Saves;
-use super::settings::{EditResult, Settings};
+use super::settings::{Change, Settings};
 use super::states::{self, DiscMemory, Load};
+
+pub(super) struct Reply {
+    pub status: Status,
+    pub invalidate: bool,
+}
 
 pub(super) struct Actions {
     settings: Settings,
@@ -106,16 +111,12 @@ impl Actions {
     pub fn after_advance(
         &mut self,
         session: &mut LibretroSession,
-        player: &Player,
+        player: &mut Player,
+        input: &mut LiveInput<()>,
     ) -> Result<(), String> {
-        // Frame advance stays in the menu, without a new pause transition.
-        if self.snapshot.geometry != player.mode().map(|mode| mode.geometry) {
-            self.snapshot = self
-                .settings
-                .snapshot(session, player)
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        self.settings
+            .commit(&mut self.snapshot, Change::Advance, session, player, input)
+            .map_err(|e| e.to_string())
     }
 
     pub fn pause(
@@ -127,9 +128,8 @@ impl Actions {
         // A key release may go to another window while suspended. Keep the
         // explicit toggle but never carry a momentary hold across a pause.
         self.keys.held = false;
-        self.snapshot = self
-            .settings
-            .snapshot(session, player)
+        self.settings
+            .commit(&mut self.snapshot, Change::Pause, session, player, input)
             .map_err(|e| e.to_string())?;
         // As on exit, a cancelled launch must not make the automatic resume
         // stale by publishing newer battery files before the first step.
@@ -148,7 +148,8 @@ impl Actions {
         session: &mut LibretroSession,
         player: &mut Player,
         input: &mut LiveInput<()>,
-    ) -> Result<Status, CoreError> {
+    ) -> Result<Reply, CoreError> {
+        let mut change = Change::Reply;
         let paused = player.state() == State::Paused;
         let reset = action.is_reset();
         let mut menu_reset = None;
@@ -159,52 +160,27 @@ impl Actions {
         let message = match action {
             Command::Quit => unreachable!("quit is queued as stop"),
             Command::Edit(edit) => {
-                match self
-                    .settings
-                    .edit(edit, session, &mut player.host(&mut Discard, input))?
-                {
-                    // Saves and rejected edits still reply in order, with the same metadata.
-                    EditResult::Reply(message) => message.into(),
-                    EditResult::Refresh(message) => {
-                        // Even reapplying an option can change visibility, geometry or rotation.
-                        if let Some(mode) = player.mode() {
-                            player
-                                .video_sink_mut()
-                                .publish(mode.geometry)
-                                .map_err(CoreError::Callback)?;
-                        }
-                        let old = &self.snapshot.front;
-                        let next = &self.settings.front;
-                        if next.pads != old.pads || next.stick_dpad != old.stick_dpad {
-                            next.apply_pads(input);
-                        }
-                        self.snapshot = self.settings.snapshot(session, player)?;
-                        message.into()
-                    }
-                }
+                let (effect, message) = self.settings.edit(edit, session)?;
+                change = effect;
+                message.into()
             }
             Command::EffectUnavailable => "Shader unavailable".into(),
             Command::ChangeDisc(_) if !paused => "Pause to change discs".into(),
             Command::ChangeDisc(index) => {
                 // Even a refused selection can have opened the tray.
-                player.video_sink_mut().invalidate();
-                let message = match session.change_disc(index) {
+                change = Change::Invalidate;
+                match session.change_disc(index) {
                     Ok(()) => {
                         self.discs.save(session)?;
                         format!("Disc {} inserted", index + 1)
                     }
                     Err(CoreError::Disc(reason)) => format!("Disc change failed: {reason}"),
                     Err(error) => return Err(error),
-                };
-                self.snapshot = self.settings.snapshot(session, player)?;
-                message
+                }
             }
             Command::Mute => {
-                let message = mute(&mut self.settings.front.sound, audio);
-                if audio {
-                    self.snapshot = self.settings.snapshot(session, player)?;
-                }
-                message.into()
+                change = Change::Frontend;
+                mute(&mut self.settings.front.sound, audio).into()
             }
             Command::HoldFast(_) | Command::ToggleFast => {
                 self.keys.command(action, paused, self.request).into()
@@ -212,7 +188,6 @@ impl Actions {
             Command::Advance => "Pause to advance".into(),
             Command::Reset | Command::ResetFromMenu(_) => {
                 session.reset(&mut player.host(&mut Discard, input))?;
-                self.snapshot = self.settings.snapshot(session, player)?;
                 if let Command::ResetFromMenu(request) = action {
                     menu_reset = Some(request);
                 }
@@ -249,7 +224,7 @@ impl Actions {
         if reset || loaded {
             // The live backdrop belongs to the old timeline. Only the slot
             // card can show a saved image without running the core again.
-            player.video_sink_mut().invalidate();
+            change = Change::Invalidate;
             if paused
                 && !matches!(self.slot.preview, Preview::Unavailable)
                 && let Some(slots) = &self.slots
@@ -257,13 +232,18 @@ impl Actions {
                 self.slot.preview = Preview::read(slots, number);
             }
         }
-        Ok(Status {
-            message,
-            loaded,
-            menu_load,
-            menu_slot,
-            menu_reset,
-            ..self.snapshot(paused)
+        self.settings
+            .commit(&mut self.snapshot, change, session, player, input)?;
+        Ok(Reply {
+            invalidate: change == Change::Invalidate,
+            status: Status {
+                message,
+                loaded,
+                menu_load,
+                menu_slot,
+                menu_reset,
+                ..self.snapshot(paused)
+            },
         })
     }
 
@@ -388,7 +368,6 @@ impl Actions {
         match states::load(session, player, input, bytes)? {
             Load::Done => {
                 self.undo = None;
-                self.snapshot = self.settings.snapshot(session, player)?;
                 Ok(Ok(()))
             }
             Load::Refused(reason) => Ok(Err(reason)),

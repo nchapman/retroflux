@@ -137,6 +137,15 @@ impl Arrange {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum Refilter {
+    Remove,
+    // A newly matching game needs a discovery read. Keep the old listing
+    // interactive until its replacement lands, as with a window refresh.
+    Reopen,
+    Reading,
+}
+
 impl Browser {
     pub fn arrangement(&self) -> &Arrange {
         &self.page.arrange
@@ -158,6 +167,10 @@ impl Browser {
     // A resident search has no worker order to refresh. Keep the selected
     // game when earlier matches leave, otherwise prefer the following row.
     pub(super) fn refilter_search(&mut self) -> bool {
+        if self.page.refilter != Some(Refilter::Remove) {
+            return false;
+        }
+        self.page.refilter = None;
         let (Arrange::Search(term), Listing::Ready(entries)) =
             (&self.page.arrange, &mut self.page.listing)
         else {
@@ -166,10 +179,14 @@ impl Browser {
         let query = term.to_uppercase();
         let before = entries.len();
         let mut row = 0;
-        entries.retain(|entry| {
-            if matches!(entry, Entry::Game(game) if title_matches(game, &query)) {
-                row += 1;
-                return true;
+        entries.retain_mut(|entry| {
+            if let Entry::Game(game) = entry {
+                if title_matches(game, &query) {
+                    row += 1;
+                    return true;
+                }
+                // Later description commits can qualify the same path again.
+                self.page.excluded.insert(std::mem::take(&mut game.path));
             }
             self.page.index -= usize::from(row < self.page.index);
             false
@@ -220,7 +237,12 @@ impl Entry {
 
 impl PageRead {
     pub(super) fn arranged(mut self, mode: &Arrange) -> Self {
-        mode.apply(&mut self.entries, |_| {});
+        mode.apply(&mut self.entries, |path| {
+            self.excluded.insert(path);
+        });
+        if !self.excluded.is_empty() {
+            self.entries.shrink_to_fit();
+        }
         self
     }
 }
