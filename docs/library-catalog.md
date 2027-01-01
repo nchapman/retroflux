@@ -156,10 +156,18 @@ when present, otherwise an inert placeholder. Report visible logical indices
 with `request_rows` after layout, including wrapped tiles. Each call replaces
 the previous viewport; pass an empty slice to withdraw it. A pending fill
 will reconcile the latest rows without a second layout. Moving the cursor
-clears the old viewport, not the selection's navigation halo. Poll while
-loading or register [a wake callback](architecture.md#application-tasks-and-wakes)
-and poll after input, on notification, at history/metadata deadlines and
-while `needs_tick()` is true. `Update::Rows` fills gaps without changing offsets. `Update::Listing`
+clears the old viewport, not the selection's navigation halo.
+
+On the owner thread, call `Browser::drain_updates` at startup, after input
+and on each [wake](architecture.md#application-tasks-and-wakes). A
+`set_waker` callback should only notify the owner, never poll the browser
+itself. With or without a callback, honor `history_deadline()` and
+`metadata_deadline()` and poll periodically while `needs_tick()` is true.
+Don't use `loading()` alone: a save can finish after the page is ready.
+
+In the `drain_updates` callback, inspect `metadata_changes()` as soon as
+you receive `Update::Metadata`; the next event can replace the paths.
+`Update::Rows` fills gaps without changing offsets. `Update::Listing`
 can change identities: discard old targets. A missing row cannot be opened;
 the host must still validate the actual file and authorize launch.
 

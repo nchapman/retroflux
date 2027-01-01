@@ -136,10 +136,16 @@ On restart the launcher reopens the last folder and highlights the last
 selection, without starting a game. It matches opaque IDs from a local
 `.retroflux/library-*.txt` file against discovered entries. A missing folder
 stops restoration at its parent. Delete the file to forget this position.
-The launcher saves the cursor after half a second without movement and
-requests an earlier save on suspension or exit. This delay doesn't apply
-to favorites, play history or UI size.
-If local storage is unavailable or a write fails, the launcher displays a warning. You can still browse and adjust UI size for the current session.
+
+The launcher saves the cursor position after half a second without movement.
+**UI Size** changes take effect immediately and are saved after a separate
+half-second delay, so scrolling won't postpone the save. Suspension or exit
+requests an earlier save of both. Favorites and play history don't wait
+for these timers.
+
+If local storage is unavailable or a write fails, the launcher displays a
+warning. You can still browse and adjust UI size for the current session.
+Ignored actions, such as pressing Back at the root, leave the warning visible.
 
 ## All Games and browsing
 
@@ -216,8 +222,10 @@ when the launcher tries to display it. Even unreadable artwork is never
 automatically replaced.
 Text can appear before the artwork. A private pending record under
 `.retroflux/` lets a later pass finish a missing image without overwriting
-your edits or media. The preview updates in place; sorting and filtering
-use the new fields the next time the page is read.
+your edits or media. The preview updates in place without re-sorting the
+list. If you're using **Search titles**, games can appear or disappear as
+their titles change. If the selected game drops out, its Details or Actions
+panel closes rather than switching to another game.
 
 ## Artwork
 
@@ -226,8 +234,11 @@ The preview includes available gamelist details and play history. Clean starts
 loading local artwork immediately. After the selection is resolved it can
 read both neighbors, or just the one ahead on a step through the list.
 It keeps up to 16 recent covers (4 MiB of pixels) beyond the live selection
-and neighbors. Hiding the preview or reloading clears this cache. The
-preview reserves space without moving rows or touch targets and shows a
+and neighbors. Hiding the preview or reloading clears this cache. When
+you launch a game, Clean keeps only that game's already loaded cover for
+the launch and return transitions. It won't start a new decode during play.
+
+The preview reserves space without moving rows or touch targets and shows a
 placeholder only if it finds no usable local image. The system and collection
 directories still use the full width.
 

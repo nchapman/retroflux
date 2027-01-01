@@ -155,9 +155,13 @@ turn. The menu drains up to eight ready browser events per turn, inspecting
 each event's metadata paths and physical target before the next event can
 replace them. A full batch schedules a continuation; a shorter one doesn't.
 Single-event `Browser::poll` callers get a continuation after each event.
-`playback_waker` records a separate frame or status change before
-posting, so `take_playback_notice` still observes it if the OS combines wakes.
-A library completion alone doesn't repaint gameplay.
+
+Install the host callback before obtaining `playback_waker`: it captures
+the current callback and records a frame or status change before posting.
+Call `take_playback_notice` before checking worker status, even when the
+surface is hidden. This rearms playback notifications and preserves the
+distinction between a library wake and a new frame when the OS combines
+them. A library completion alone doesn't repaint gameplay.
 
 [Application](../crates/retroflux-frontend/src/application/activity.rs) combines
 input repeat, animation, playback and retry deadlines with the host's activity
