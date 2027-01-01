@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+artwork-bench = []
 sqlite-catalog = ["retroflux-library/sqlite-catalog"]
 
 [dependencies]

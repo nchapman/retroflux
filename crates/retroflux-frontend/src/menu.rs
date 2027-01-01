@@ -55,6 +55,11 @@ fn checked(current: bool) -> Trailing<'static> {
     }
 }
 
+/// Benchmark observer for real game artwork bound to a Clean preview or
+/// themed primary tile. Never report placeholders or static theme images.
+#[cfg(feature = "artwork-bench")]
+pub static ARTWORK_BOUND: std::sync::OnceLock<fn(usize)> = std::sync::OnceLock::new();
+
 const SIZE_COUNT: usize = 11;
 
 fn size_row(index: usize, percent: u16) -> CleanRow<'static, Message> {

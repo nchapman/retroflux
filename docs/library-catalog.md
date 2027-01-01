@@ -139,6 +139,92 @@ Each run took 100 downward steps then alternated between the ends 100 times,
 waiting for pending work including history writes after each input. The
 fixture has **no artwork**. These are not frame times or image-loading costs.
 
+### Measure real artwork
+
+Use a trusted local Retroflux DB release with at least 2,000 paired small
+and large box fronts. Stage outside the checkout; don't redistribute the
+fixtures. The [stager](../tools/artwork_fixture.py) reads only the release
+catalog and local images. It uses anonymous game numbers and refuses an
+existing destination. The optional mixed set requires Pillow with WebP.
+
+```sh
+scratch=$(mktemp -d)
+python3 -B tools/artwork_fixture.py ../retroflux-db/data "$scratch/webp"
+python3 -B tools/artwork_fixture.py ../retroflux-db/data "$scratch/mixed" --mixed
+for set in webp mixed; do
+  for menu in clean grid; do
+    cargo run --locked --release -p retroflux-frontend --no-default-features \
+      --features artwork-bench --example artwork_bench -- "$scratch/$set" "$menu"
+  done
+done
+```
+
+Remove the private scratch directory after measuring. The two sets model
+different libraries, not a controlled codec comparison. WebP preserves the
+small files (up to 512 pixels, as requested by the metadata client). Mixed
+keeps 60% of those files, converts 30% from the large version to JPEG at
+quality 85 and 10% from small to PNG. All use the usual `miximages` lookup
+with actual box-front content. The 2,000 synthetic ROMs and index are built
+before timing. Only a subset of covers is visited.
+
+The [probe](../crates/retroflux-frontend/examples/artwork_bench.rs) runs the
+real menu workers and draws RGB565 frames at 640×480. Each process starts
+with empty application caches, **not** a flushed OS cache. It polls at 5 ms
+intervals while loading. It measures first artwork and the focused image
+through software draw, not display scanout. A settled frame must have the
+right focus and real media on the Clean preview or all 12 grid tiles.
+Settling also waits for history and prefetch. Redraw time includes update,
+layout and software rendering, not idle waits. Decoder counts include
+abandoned work; repeats mean a path was decoded again within that phase.
+
+After opening All Games, advance 100 times (one title in Clean, a four-title
+row in the grid), reverse 16 times, alternate ends 20 times, then advance
+60 times at a target 33 ms interval without waiting for every load. The last
+move always drains. Burst percentiles cover only completed samples; check
+the completion counts and tail too.
+
+Desktop release run, milliseconds. Each set had 2,000 distinct files:
+91.24 MB WebP or 224.04 MB mixed. The first two columns time entry from the
+root. The last three are p95 over the 100 forward steps, not the burst.
+
+| Desktop | First image | First selected | Selected p95 | Settled p95 | Redraw p95 |
+|---|---:|---:|---:|---:|---:|
+| Clean, WebP | 35.54 | 35.54 | 0.88 | 9.11 | 0.88 |
+| Grid, WebP | 23.53 | 84.39 | 0.38 | 30.47 | 0.36 |
+| Clean, mixed | 35.10 | 35.10 | 0.86 | 9.07 | 0.86 |
+| Grid, mixed | 22.74 | 61.61 | 0.38 | 30.32 | 0.37 |
+
+Brick release run on the sync-mounted SD card, same timing columns. Peak
+RSS is for the whole process, including fixture setup, not just artwork.
+
+| Brick | First image | First selected | Selected p95 | Settled p95 | Redraw p95 | Peak RSS (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| Clean, WebP | 116.34 | 116.34 | 26.06 | 76.80 | 26.06 | 62.8 |
+| Grid, WebP | 123.45 | 815.05 | 14.62 | 270.99 | 8.11 | 88.0 |
+| Clean, mixed | 91.41 | 91.41 | 27.40 | 77.66 | 27.40 | 75.8 |
+| Grid, mixed | 74.11 | 488.29 | 17.51 | 264.95 | 8.98 | 87.0 |
+
+Warm navigation hides the cost of filling a new grid. On the Brick the
+16 reverse steps needed no grid decodes, versus 16 in Clean. Alternating
+ends needed 24 grid decodes (no repeats) versus 40 in Clean (36 repeats)
+for either fixture. Grid jump medians were about 13 ms to selected artwork,
+but p95 reached 732 ms on WebP and 488 ms on mixed. Clean jump p95 was
+98 and 90 ms respectively.
+
+| Brick burst | Selected shown / 60 | Settled / 60 | Final input to settled (ms) |
+|---|---:|---:|---:|
+| Clean, WebP | 3 | 1 | 136.52 |
+| Grid, WebP | 3 | 2 | 766.38 |
+| Clean, mixed | 5 | 2 | 129.90 |
+| Grid, mixed | 4 | 2 | 658.28 |
+
+These counts include the final input. The grid requests media in paint
+order, with the selected tile last. On a fresh page its cover arrived
+alongside the last tile, hundreds of milliseconds after the first image.
+Prioritizing the focused request without changing paint order is worth
+measuring before increasing the cache. These are single runs, not evidence
+that one codec is faster than another.
+
 ### Use the virtual All Games worker
 
 Enable `sqlite-catalog` in `retroflux-browser`. For card-only consumers that

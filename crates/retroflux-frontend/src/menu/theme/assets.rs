@@ -372,7 +372,14 @@ impl Request {
     fn load(&self) -> Option<Asset> {
         match &self.source {
             Source::Theme(path) => self.load_image(path),
-            Source::Media(_, media) => media.find_map(|path| self.load_image(path)),
+            Source::Media(_, media) => media.find_map(|path| {
+                let image = self.load_image(path)?;
+                #[cfg(feature = "artwork-bench")]
+                if let Some(report) = retroflux_browser::ARTWORK_DECODED.get() {
+                    report(path);
+                }
+                Some(image)
+            }),
             Source::Manual(media) => Some(Asset::Manual(media.resolve().is_some())),
         }
     }

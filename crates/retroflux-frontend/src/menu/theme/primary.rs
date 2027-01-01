@@ -343,7 +343,15 @@ impl Painter<'_> {
         raster.brightness = e.float("imageBrightness").unwrap_or(0.).clamp(-2., 2.);
         raster.radius =
             e.float("imageCornerRadius").unwrap_or(0.).clamp(0., 0.5) * self.width * self.scale;
-        let image = self.media(e, page, index, raster).or_else(|| {
+        let media = self.media(e, page, index, raster);
+        #[cfg(feature = "artwork-bench")]
+        if media.is_some()
+            && self.canvas.visible(tile)
+            && let Some(report) = crate::menu::ARTWORK_BOUND.get()
+        {
+            report(index);
+        }
+        let image = media.or_else(|| {
             let fallback = if page.folder(index) && !page.systems() {
                 "defaultFolderImage"
             } else {

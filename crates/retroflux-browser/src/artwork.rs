@@ -163,7 +163,14 @@ impl Worker {
             .name("retroflux-artwork".into())
             .spawn(move || {
                 while let Ok(media) = rx.recv() {
-                    let image = media.find_map(|path| decode(&raster::read(path)?));
+                    let image = media.find_map(|path| {
+                        let image = decode(&raster::read(path)?)?;
+                        #[cfg(feature = "artwork-bench")]
+                        if let Some(report) = super::ARTWORK_DECODED.get() {
+                            report(path);
+                        }
+                        Some(image)
+                    });
                     if tx.send(image).is_err() {
                         break;
                     }

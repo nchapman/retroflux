@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+artwork-bench = ["sqlite-catalog", "retroflux-browser/artwork-bench"]
 default = ["gpu"]
 sqlite-catalog = ["retroflux-browser/sqlite-catalog"]
 playback = ["dep:retroflux-audio", "dep:retroflux-libretro", "dep:retroflux-player"]
@@ -49,6 +50,10 @@ retroflux-test-host.workspace = true
 image-webp.workspace = true
 png.workspace = true
 retroflux-ui = { workspace = true, features = ["software"] }
+
+[[example]]
+name = "artwork_bench"
+required-features = ["artwork-bench"]
 
 [[test]]
 name = "playback"

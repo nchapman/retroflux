@@ -216,6 +216,12 @@ impl BrowserView {
                 if !matches!(browser.location(), Location::Root | Location::Collections)
                     && let Some(selected) = entries.get(browser.index())
                 {
+                    #[cfg(feature = "artwork-bench")]
+                    if image.is_some()
+                        && let Some(report) = super::ARTWORK_BOUND.get()
+                    {
+                        report(browser.index());
+                    }
                     preview::draw(screen, selected, image, browser.artwork_pending());
                 }
                 let compact = !screen.stacked_preview();

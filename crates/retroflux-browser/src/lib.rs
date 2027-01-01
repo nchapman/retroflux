@@ -18,6 +18,11 @@ pub use retroflux_library::{Folder, Game, ListingOptions};
 mod arrange;
 pub use arrange::Arrange;
 mod artwork;
+
+/// Optional worker observer for the headless artwork benchmark. Called after
+/// each successful media decode, even if its request has since been cancelled.
+#[cfg(feature = "artwork-bench")]
+pub static ARTWORK_DECODED: std::sync::OnceLock<fn(&Path)> = std::sync::OnceLock::new();
 use artwork::Artwork;
 pub use artwork::{Image, raster};
 mod metadata;
