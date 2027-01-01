@@ -160,7 +160,8 @@ selected: the grid reflows around the same selection.
 The [grid](src/SystemGrid.tsx) uses [Controllercons 2.1](https://controllercons.github.io/)
 Duotone by Kieran McClung ([SIL OFL 1.1](public/controllercons/LICENSE.txt)).
 The shell inherits the theme tint through SVG fill; buttons use a lighter
-tone through `currentColor`. The selected tile uses the accent and dark ink.
+tone through `currentColor`. Clean marks the selection with a translucent tint
+and an accent outline. Retro and Friendly use a solid accent and dark ink.
 Game Boy, Game Boy Advance, PICO-8 and All Games use original Studio icons.
 The native library still uses a list.
 
