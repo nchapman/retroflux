@@ -1,7 +1,8 @@
 # Retroflux on macOS
 
-`Retroflux.app` packages the desktop player with the same
-[emulators as the Android app](android.md#bundled-emulators). It opens the same [library and menus](ui.md) as the command line.
+`Retroflux.app` includes both PCEE2 and ParaLLEl PS2. It shares the
+[Android app's core lineup](android.md#bundled-emulators) except for xemu,
+which has no macOS ARM64 nightly in the pinned collection. It opens the same [library and menus](ui.md) as the command line.
 
 ## Build
 

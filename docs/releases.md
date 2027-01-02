@@ -74,7 +74,10 @@ python3 -B tools/core_catalog.py --defaults
 
 With no filters, the query includes entries without builds. A target filter returns only
 downloads for that OS and CPU, so it omits Pulse, which both apps build
-from the SDK. The same `default` flag selects downloads for both ARM64 apps.
+from the SDK. A `default` entry must cover both ARM64 apps unless an explicit
+`app_targets` list restricts the nightly to a subset. For example, xemu
+is pinned only for Android; PCEE2 and ParaLLEl PS2 are pinned for both.
+Missing builds never silently reduce the selected set.
 Availability elsewhere doesn't mean Retroflux can package or launch the core.
 The catalog isn't a runtime plugin directory or permission to redistribute.
 Check actual terms, notices and corresponding source for each build; a
@@ -98,7 +101,9 @@ When pins change, keep the project title and authors in the catalog up to
 date. Run `python3 -B tools/core_notices.py`
 to regenerate [release notices](../crates/retroflux-frontend/licenses/releases.json)
 from the verified ZIPs. Review each [nightly notice](../crates/retroflux-frontend/licenses/)
-against upstream source separately. The reference commits there are **not**
+against upstream source separately. For xemu, verify downstream rights to
+the embedded [XboxGraphicalPatches](https://github.com/icup321/XboxGraphicalPatches/issues/16)
+before redistribution. The reference commits there are **not**
 verified build commits. Check file-specific restrictions, missing credits,
 and corresponding source before publishing; these screens aren't a complete
 inventory of every driver or frontend dependency.

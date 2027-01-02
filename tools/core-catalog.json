@@ -1954,10 +1954,12 @@
     },
     "pcee2": {
       "name": "Sony - PlayStation 2 (PCEE2)",
-      "license": "GPLv3",
-      "repository": "https://git.libretro.com/libretro/pcee2-libretro",
+      "title": "PCEE2",
+      "authors": "PCSX2 Team, WizzardSK",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://github.com/WizzardSK/pcee2-libretro",
       "provider": "buildbot",
-      "default": false,
+      "default": true,
       "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
     },
     "pcem": {
@@ -2750,10 +2752,13 @@
     },
     "xemu": {
       "name": "Microsoft - Xbox / Sega Chihiro (xemu)",
-      "license": "GPLv2",
-      "repository": "https://git.libretro.com/libretro/xemu-libretro",
+      "title": "xemu",
+      "authors": "xemu-project team, Matt Borgerson",
+      "license": "GPL-2.0-only",
+      "repository": "https://github.com/WizzardSK/xemu-libretro",
       "provider": "buildbot",
-      "default": false,
+      "default": true,
+      "app_targets": ["android-arm64"],
       "targets": ["android-arm64", "android-x86_64", "linux-arm64", "linux-x86_64", "windows-x86_64"]
     },
     "xenia_edge": {

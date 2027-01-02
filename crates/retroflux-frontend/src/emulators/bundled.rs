@@ -82,23 +82,26 @@ pub(crate) fn plays(folder: &str) -> bool {
 // The package tools require a complete set of reviewed pins for both apps.
 // A catalog listing, including a new default awaiting pins, is not authorization.
 const BUNDLE_LOCK: &str = include_str!("../../../../tools/bundled-cores.lock");
-static PINNED: std::sync::LazyLock<std::collections::BTreeSet<&str>> =
+static PINNED: std::sync::LazyLock<std::collections::BTreeSet<(&str, &str)>> =
     std::sync::LazyLock::new(|| {
         BUNDLE_LOCK
             .lines()
             .skip(1)
-            .filter_map(|line| line.split_ascii_whitespace().nth(1))
+            .filter_map(|line| {
+                let mut fields = line.split_ascii_whitespace();
+                Some((fields.next()?, fields.next()?))
+            })
             .collect()
     });
 
 /// Only known IDs can run from the application directory.
-pub fn is_bundled_id(id: &str) -> bool {
+pub fn is_bundled_id(target: &str, id: &str) -> bool {
     let canonical = match id {
         "retroflux_pico" => "retroflux_p8",
         "retroflux_genesis" => "retroflux_md",
         _ => id,
     };
-    canonical == "retroflux_pulse" || PINNED.contains(canonical)
+    canonical == "retroflux_pulse" || PINNED.contains(&(target, canonical))
 }
 
 /// Return the core ID (without `_libretro` or a platform suffix).
@@ -149,7 +152,7 @@ mod tests {
 
     #[test]
     fn pinned_cores_have_frontend_mappings() {
-        for &id in PINNED.iter() {
+        for &(_, id) in PINNED.iter() {
             if id.starts_with("retroflux_") {
                 assert!(CORES.iter().any(|&(known, _, _)| known == id), "{id}");
                 continue;

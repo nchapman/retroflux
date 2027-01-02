@@ -49,18 +49,18 @@ zip = { version = "9.9", default-features = false, features = [
     "lzma",
     "zstd",
 ] }
-retroflux-recording = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-compare = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-sdk = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-test-host = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-gpu = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-graphics = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-core = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-libretro = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
+retroflux-recording = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-compare = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-sdk = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-test-host = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-gpu = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-graphics = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-core = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-libretro = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
 retroflux-runtime = { path = "crates/retroflux-runtime" }
 retroflux-player = { path = "crates/retroflux-player" }
-retroflux-frame = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-pulse = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
+retroflux-frame = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-pulse = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
 retroflux-video = { path = "crates/retroflux-video", default-features = false }
 retroflux-audio = { path = "crates/retroflux-audio", default-features = false }
 retroflux-input = { path = "crates/retroflux-input", default-features = false }

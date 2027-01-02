@@ -117,12 +117,14 @@ fn upstream(id: &str) -> &'static str {
         "neocd",
         "opera",
         "parallel_n64",
+        "pcee2",
         "pcsx2",
         "picodrive",
         "pokemini",
         "ppsspp",
         "prosystem",
-        "stella"
+        "stella",
+        "xemu"
     )
 }
 

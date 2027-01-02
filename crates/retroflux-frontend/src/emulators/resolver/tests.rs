@@ -471,6 +471,18 @@ fn bundled_cores_match_raw_content_only_for_supported_systems_and_formats() {
 }
 
 #[test]
+fn trusted_library_can_supply_xemu_without_a_desktop_bundle_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = install(dir.path(), "xemu");
+    let resolver = resolver(dir.path()).unwrap();
+    assert_eq!(
+        resolver.resolve(&game("xbox", "Disc.xiso")).unwrap().path,
+        path
+    );
+    assert!(resolver.resolve(&game("xbox360", "Disc.iso")).is_err());
+}
+
+#[test]
 fn curated_card_formats_resolve_with_only_the_shipped_cores() {
     let dir = tempfile::tempdir().unwrap();
     let root = Root::open(dir.path()).unwrap();
@@ -519,7 +531,8 @@ fn curated_card_formats_resolve_with_only_the_shipped_cores() {
         ("pcengine", "Game.pce.zst", "mednafen_pce"),
         ("pcenginecd", "Game.chd", "mednafen_pce"),
         ("pico8", "Game.p8.png", "retroflux_p8"),
-        ("ps2", "Game.chd", "pcsx2"),
+        ("ps2", "Game.chd", "pcee2"),
+        ("ps2", "Game.ciso", "pcsx2"),
         ("psp", "Game.chd", "ppsspp"),
         ("psx", "Game.chd", "retroflux_psx"),
         ("saturn", "Game.chd", "mednafen_saturn"),
@@ -538,6 +551,21 @@ fn curated_card_formats_resolve_with_only_the_shipped_cores() {
                 "{system}/{file}"
             );
         }
+    }
+
+    for resolver in [&package, &bundle] {
+        let disc = game("ps2", "Game.iso");
+        assert_eq!(resolver.choices(&disc).unwrap(), ["pcee2", "pcsx2"]);
+        resolver.choose(&disc, true, Some("pcsx2")).unwrap();
+        assert_eq!(resolver.resolve(&disc).unwrap().name, "pcsx2");
+    }
+
+    // Even a file copied into the desktop bundle isn't an approved desktop pin.
+    install(&desktop, "xemu");
+    for name in ["Game.xiso", "Game.iso", "Game.chd"] {
+        let disc = game("xbox", name);
+        assert_eq!(package.resolve(&disc).unwrap().name, "xemu");
+        assert!(bundle.resolve(&disc).is_err());
     }
 
     // DC v0.1.0 opens standalone CHDs, not the card's five playlists.

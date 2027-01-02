@@ -119,7 +119,7 @@ intended release revision and its reviewed pins. Run `mise run check` and
 
 ## Bundled emulators
 
-Android and macOS [fetch](../tools/fetch-bundled-cores.sh) the same
+Android and macOS [fetch](../tools/fetch-bundled-cores.sh) their respective
 [pinned emulators](releases.md#app-emulator-pins) using Python 3.8+, curl and
 `zstd`. You need a network connection unless all the downloads are cached. The build stops if any
 checksum differs. Retroflux's own emulators come first, then
@@ -140,7 +140,18 @@ additional cores:
 | Saturn | Beetle Saturn | CHD, M3U |
 | 3DO | Opera | CHD |
 | GameCube | Dolphin | RVZ, M3U |
-| PlayStation 2 | ParaLLEl PS2 (`pcsx2`) | CHD |
+| PlayStation 2 | PCEE2 (`pcee2`), ParaLLEl PS2 (`pcsx2`) | CHD |
+
+**PS2:** Automatic selection prefers PCEE2 for CHD and ISO. Use **Game Actions →
+Emulator** to keep ParaLLEl PS2 for an existing game or system. Back up your
+saves before switching; save states aren't interchangeable.
+
+**Original Xbox (experimental):** The APK also includes [xemu](https://github.com/WizzardSK/xemu-libretro).
+It needs Android 10+ and a compatible Vulkan device. The pinned
+[SDK supplies the Vulkan context](https://github.com/nchapman/retroflux-sdk/blob/a49c4f65f3e519b094e5c8b9a7393d99d2891b99/docs/sdk-video.md#android-vulkan).
+The Pulse diagnostic verified frame delivery on Android, not Xbox game
+compatibility. See [Xbox setup](library.md#launch-games) for disc formats
+and required firmware.
 
 **Multi-disc games:** [Retroflux PSX v0.3.0](https://github.com/nchapman/retroflux-psx/blob/fb4edc2d09ec0704cb22eaa5b7e0b29720a122aa/src/lib.rs#L422-L425)
 opens M3U playlists on macOS and Linux. Android uses **Beetle PSX** for
@@ -152,11 +163,11 @@ Leave the arcade ZIPs intact under
 `fbneo/` so they use FinalBurn Neo rather than the generic arcade default.
 
 **Bundled doesn't mean playable on every device.** The Android loader
-doesn't provide the libretro hardware context that
-[Dolphin](../crates/retroflux-frontend/licenses/dolphin.txt) needs for GameCube.
+supports Vulkan, not OpenGL or GLES. GameCube playback with
+[Dolphin](../crates/retroflux-frontend/licenses/dolphin.txt) remains unverified.
 [Retroflux DC can open its own GPU device](https://github.com/nchapman/retroflux-dc/blob/664e681efe19de7c12a6b08b2f0b98d8b4c4f6b6/src/frontend.rs#L143-L152)
 and return pixels. It still requires a compatible Vulkan driver on Android.
-ParaLLEl N64 defaults to Angrylion for software-only loaders. Rendering
+ParaLLEl N64 still defaults to Angrylion on Android. Rendering
 speed and controls, including DS touch input, still need device testing.
 
 Supply firmware and core data separately in [`BIOS/`](library.md#launch-games).

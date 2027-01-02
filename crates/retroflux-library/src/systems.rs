@@ -3,7 +3,7 @@
 //! Based on `resources/systems/unix/es_systems.xml` and the field meanings in
 //! `es-app/src/SystemData.cpp` at ES-DE 0b2897d7d266607cf239138e0a374a4f69a814ed
 //! (MIT; see NOTICE). Android has the same systems but different extension
-//! lists. This registry uses only the Unix lists, folded to lowercase.
+//! lists. Use the Unix lists folded to lowercase, plus CHD for xemu.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Definition {
@@ -79,6 +79,7 @@ mod tests {
         for extension in ["", ".nes", "game.nes", "ne", "chd", "3dsen"] {
             assert!(!nes.supports(extension));
         }
+        assert!(lookup("xbox").unwrap().supports("ChD"));
         assert!(lookup("psx").unwrap().supports("ChD"));
         assert!(lookup("pcfx").unwrap().supports("CUE"));
         assert!(lookup("zx81").unwrap().supports("p"));
