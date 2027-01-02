@@ -236,6 +236,8 @@ struct Pending {
     pads: [Pad; PLAYERS],
     running: bool,
     queue: VecDeque<Event>,
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    last_was_redraw: bool,
     updates: VecDeque<Status>,
     started: bool,
     cold_ready: bool,
@@ -261,6 +263,22 @@ impl Controls {
     fn next(&self, deadline: Option<Instant>) -> Event {
         let mut state = self.state.lock().unwrap();
         loop {
+            #[cfg(all(target_os = "linux", feature = "gpu"))]
+            {
+                // A swap can block long enough for another animation redraw to
+                // arrive. Give each due frame one composition update, then leave
+                // the next queued. Never step ahead of a command behind it.
+                let redraw = matches!(state.queue.front(), Some(Event::Redraw));
+                if redraw
+                    && state.last_was_redraw
+                    && state.queue.len() == 1
+                    && deadline.is_some_and(|due| due <= Instant::now())
+                {
+                    state.last_was_redraw = false;
+                    return Event::Control(Command::Pads(state.pads));
+                }
+                state.last_was_redraw = redraw;
+            }
             if let Some(event) = state.queue.pop_front() {
                 // Don't reopen audio during teardown; still honor pending saves.
                 if state.stop && matches!(event, Event::Control(Command::Resume)) {

@@ -22,6 +22,82 @@ fn controller_samples_keep_ports_separate_and_clear_together_on_suspend() {
     );
 }
 
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+fn native_playback() -> Playback {
+    Playback {
+        controls: Arc::new(Controls {
+            native: Some(native::Changes::default()),
+            ..Controls::default()
+        }),
+        worker: None,
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+#[test]
+fn continuous_redraws_and_due_game_frames_both_make_progress() {
+    let playback = native_playback();
+    playback.send(Command::Resume);
+    assert!(matches!(
+        playback.controls.next(None),
+        Event::Control(Command::Resume)
+    ));
+    let due = Some(Instant::now());
+    for frame in 0..16 {
+        playback.redraw_native();
+        assert!(matches!(playback.controls.next(due), Event::Redraw));
+        // Another animation update arrives while the worker is presenting.
+        playback.redraw_native();
+        let mut pads = [Pad::default(); PLAYERS];
+        pads[0].buttons[Button::A as usize] = frame % 2 == 0;
+        playback.send(Command::Pads(pads));
+        assert!(
+            matches!(playback.controls.next(due), Event::Control(Command::Pads(p)) if p == pads)
+        );
+    }
+    // The last update must survive even if the animation stops here.
+    assert!(matches!(playback.controls.next(due), Event::Redraw));
+}
+
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+#[test]
+fn redraws_never_force_an_early_or_paused_step() {
+    let playback = native_playback();
+    let later = Instant::now() + std::time::Duration::from_secs(60);
+    for deadline in [None, Some(later)] {
+        for _ in 0..2 {
+            playback.redraw_native();
+            assert!(matches!(playback.controls.next(deadline), Event::Redraw));
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+#[test]
+fn due_step_never_overtakes_controls_behind_a_redraw() {
+    let playback = native_playback();
+    let due = Some(Instant::now());
+    playback.redraw_native();
+    assert!(matches!(playback.controls.next(due), Event::Redraw));
+    playback.redraw_native();
+    playback.send(Command::Pause);
+    playback.command(Action::Save);
+    playback.send(Command::Stop);
+    assert!(matches!(playback.controls.next(due), Event::Redraw));
+    assert!(matches!(
+        playback.controls.next(due),
+        Event::Control(Command::Pause)
+    ));
+    assert!(matches!(
+        playback.controls.next(None),
+        Event::Action(Action::Save)
+    ));
+    assert!(matches!(
+        playback.controls.next(None),
+        Event::Control(Command::Stop)
+    ));
+}
+
 #[test]
 fn quit_dequeues_save_then_stop_instead_of_pending_resume() {
     let playback = Playback {
