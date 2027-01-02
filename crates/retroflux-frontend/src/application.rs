@@ -189,6 +189,8 @@ impl<B: Backend> Application<B> {
 
     /// Register a nonblocking native event-loop notification. A wake asks
     /// the host to run update, not to draw or to change application state.
+    /// The callback must not panic, including during teardown. Installing or
+    /// replacing it redirects pending and future device-level notifications.
     pub fn set_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
         self.menu.set_waker(Arc::new(wake));
     }

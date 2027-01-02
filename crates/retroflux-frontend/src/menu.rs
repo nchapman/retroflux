@@ -587,6 +587,14 @@ impl Menu {
     /// Notifications request an owner update, never a redraw. Keep honoring
     /// `deadline` even with a transport: queued work may still need a turn.
     pub fn set_waker(&mut self, wake: HostWake) {
+        for level in self
+            .preferences
+            .brightness
+            .iter_mut()
+            .chain(&mut self.preferences.speaker_volume)
+        {
+            level.set_waker(wake.clone());
+        }
         self.transition_view(Action::Waker(wake));
     }
 
@@ -600,7 +608,10 @@ impl Menu {
     // acknowledgement. Don't infer silence from hiding the browser.
     #[cfg(feature = "playback")]
     pub(super) fn sleep_busy(&mut self, playing: bool) -> bool {
-        if self.theme.is_some() || self.level_deadline().is_some() {
+        if self.theme.is_some()
+            || self.device_notice.is_some()
+            || self.levels().any(|level| level.pending)
+        {
             return true;
         }
         // The hidden library doesn't poll the launch's history write. Consume
@@ -671,18 +682,16 @@ impl Menu {
             .min()
     }
 
-    pub(super) fn level_deadline(&self) -> Option<std::time::Instant> {
+    fn levels(&self) -> impl Iterator<Item = &level::Level> {
         self.preferences
             .brightness
-            .as_ref()
-            .and_then(level::Level::deadline)
-            .into_iter()
-            .chain(
-                self.preferences
-                    .speaker_volume
-                    .as_ref()
-                    .and_then(level::Level::deadline),
-            )
+            .iter()
+            .chain(&self.preferences.speaker_volume)
+    }
+
+    pub(super) fn level_deadline(&self) -> Option<std::time::Instant> {
+        self.levels()
+            .filter_map(level::Level::deadline)
             .chain(self.device_notice.map(|(_, until)| until))
             .min()
     }
