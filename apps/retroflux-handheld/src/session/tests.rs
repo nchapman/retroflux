@@ -114,6 +114,61 @@ fn verified_stream_accepts_bounded_labels_without_granting_control() {
 }
 
 #[test]
+fn pushed_readings_handle_fragmentation_coalescing_loss_and_recovery() {
+    let (client, mut peer) = UnixStream::pair().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let feed = BatteryFeed::start(client, move |value| tx.send(value).unwrap()).unwrap();
+    let [_, charging, absent] = fixture();
+    let unplugged = charging.replace("true", "false");
+    peer.write_all(&charging.as_bytes()[..3]).unwrap();
+    peer.write_all(format!("{}{unplugged}{absent}{charging}", &charging[3..]).as_bytes())
+        .unwrap();
+    peer.shutdown(Shutdown::Write).unwrap();
+    let sample = |charging| {
+        Some(Battery {
+            percent: 73,
+            charging,
+        })
+    };
+    for expected in [sample(true), sample(false), None, sample(true), None] {
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), expected);
+    }
+    drop(feed);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn push_limit_includes_the_required_newline() {
+    let line = fixture()[1];
+    let exact = format!("{line:>256}");
+    assert!(next_battery(&mut exact.as_bytes()).unwrap().is_some());
+    assert_eq!(next_battery(&mut format!(" {exact}").as_bytes()), None);
+    assert_eq!(next_battery(&mut line.trim_end().as_bytes()), None);
+}
+
+#[test]
+fn malformed_or_oversized_push_is_terminal_and_clears_charging() {
+    for bad in [
+        "{\"v\":2,\"battery\":null}\n".to_owned(),
+        fixture()[1].replace("73", "101"),
+        " ".repeat(256),
+    ] {
+        let (client, mut peer) = UnixStream::pair().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _feed = BatteryFeed::start(client, move |v| tx.send(v).unwrap()).unwrap();
+        let sample = fixture()[1];
+        peer.write_all(format!("{sample}{bad}{sample}").as_bytes())
+            .unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap().is_some());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), None);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+}
+
+#[test]
 fn fixture_null_clears_the_reading_without_ending_the_session() {
     let (reader, mut peer) = pair();
     let server = std::thread::spawn(move || {

@@ -75,6 +75,11 @@ fn main() -> AppResult<()> {
     } else {
         None
     };
+    // Claim optional descriptors before SDL or workers can reuse their numbers.
+    let battery = session.as_ref().and_then(|reader| {
+        reader.identity.as_ref()?;
+        session::take_stream(std::env::var("RETROFLUX_BATTERY_FD").ok()?.as_str())
+    });
     let mut args = args.into_iter();
     let usage = "Usage: retroflux-handheld (--local SD_DIRECTORY | --lessui | --device) [--trusted-core LIBRARY EXT[,EXT...]] | --smoke | [--device] (--probe | --probe-offscreen | --probe-software)";
     let (storage, fullscreen, ready) = match args.next().as_deref().and_then(|s| s.to_str()) {
@@ -112,7 +117,7 @@ fn main() -> AppResult<()> {
         }
         _ => return Err(usage.into()),
     };
-    host::run(storage, fullscreen, ready, core, session, power)
+    host::run(storage, fullscreen, ready, core, session, power, battery)
 }
 
 #[cfg(test)]

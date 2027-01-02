@@ -189,6 +189,8 @@ impl<B: Backend> Application<B> {
 
     /// Register a nonblocking native event-loop notification. A wake asks
     /// the host to run update, not to draw or to change application state.
+    /// The callback must not panic, including during teardown. Installing or
+    /// replacing it redirects pending and future device-level notifications.
     pub fn set_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
         self.menu.set_waker(Arc::new(wake));
     }
@@ -393,6 +395,14 @@ impl<B: Backend> Application<B> {
         self.menu.set_battery_reader(read);
     }
 
+    /// Replace polling with host battery events. Install after set_waker;
+    /// only distinct readings wake the owner. Send None on loss of the source.
+    pub fn battery_sender(
+        &mut self,
+    ) -> impl FnMut(Option<crate::menu::Battery>) + Send + 'static + use<B> {
+        self.menu.power.sender(self.menu.wake.clone())
+    }
+
     /// Install once before the first frame. On a worker, `None` reads and
     /// `Some(level)` sets an absolute logical level. Return the confirmed
     /// (level, maximum) with 0 <= level <= maximum and maximum > 0, or None
@@ -520,7 +530,7 @@ impl<B: Backend> Application<B> {
         self.frame = Viewport::new(self.size.0, self.size.1, 480.0, zoom).map(|viewport| {
             match &mut self.setup {
                 Some(setup) if setup.visible() => {
-                    let clock = chrono::Local::now().format("%H:%M").to_string();
+                    let clock = ui::clock(&mut self.menu.clock);
                     let header = ui::status(self.menu.power.battery, &clock);
                     let frame = setup.layout(&mut self.ui, viewport, self.menu.accent(), header);
                     self.menu.transition_view(ViewAction::LaidOut);

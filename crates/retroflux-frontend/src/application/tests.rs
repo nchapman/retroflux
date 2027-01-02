@@ -970,6 +970,133 @@ fn game_notices_composite_a_noninteractive_overlay_over_each_publication() {
 }
 
 #[test]
+fn idle_clean_headers_wake_for_the_clock_even_without_a_battery_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = library_app(dir.path());
+    let mut surface = Surface::default();
+    app.draw(&mut surface, (640, 480), || {}).unwrap();
+    let active = Activity::window(true, true);
+    let minute_wake = |app: &mut Application<GameScreen<Recorder>>| {
+        let now = Instant::now();
+        let due = app
+            .next_wake(now, active, WakeSources::default())
+            .expect("idle header clock");
+        assert!(due <= now + Duration::from_secs(60));
+    };
+    minute_wake(&mut app);
+    app.menu.clock = Some(Instant::now());
+    assert!(app.update());
+    assert_eq!(app.menu.damage(), Damage::Paint);
+    app.draw(&mut surface, (640, 480), || {}).unwrap();
+    minute_wake(&mut app);
+    let _video = start_game(&mut app);
+    assert!(
+        app.next_wake(Instant::now(), active, WakeSources::default())
+            .is_none()
+    );
+    app.input(Event::Back);
+    app.draw(&mut surface, (640, 480), || {}).unwrap();
+    minute_wake(&mut app);
+    app.input(Event::Back);
+    assert!(
+        app.next_wake(Instant::now(), active, WakeSources::default())
+            .is_none()
+    );
+}
+
+#[test]
+fn charging_edges_wake_device_settings_without_moving_focus_or_scheduling_polls() {
+    use crate::menu::{Battery, DeviceDetail, DeviceInfo};
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
+    app.size = (640, 480);
+    app.set_device_info(DeviceInfo {
+        model: "Handheld".into(),
+        firmware: "OS".into(),
+        library_renderer: "Vulkan",
+    });
+    app.input(Event::Button(Button::Start, false));
+    app.input(Event::Button(Button::L, false));
+    app.input(Event::Button(Button::Down, false));
+    app.layout();
+    let (tx, wake) = std::sync::mpsc::channel();
+    app.set_waker(move || tx.send(()).unwrap());
+    let mut send = app.battery_sender();
+    let sample = |charging| {
+        Some(Battery {
+            percent: 75,
+            charging,
+        })
+    };
+    for value in [sample(true), sample(false), None, sample(true)] {
+        send(value);
+        send(value);
+        assert_eq!(wake.try_iter().count(), 1);
+        assert!(app.update());
+        assert_eq!(app.menu.power.battery, value);
+        app.layout();
+        assert_eq!(
+            app.frame.as_ref().unwrap().confirm(),
+            Some(&Message::DeviceDetail(DeviceDetail::Model))
+        );
+        send(value);
+        assert!(wake.try_recv().is_err());
+        assert!(!app.update());
+        assert!(app.deadline(Instant::now()).is_none());
+    }
+    send(sample(false));
+    send(sample(true));
+    assert_eq!(wake.try_iter().count(), 1);
+    assert!(!app.update(), "an already reversed edge needs no paint");
+    send(Some(Battery {
+        percent: 101,
+        charging: true,
+    }));
+    assert!(app.update());
+    assert_eq!(app.menu.power.battery, None);
+}
+
+#[test]
+fn battery_events_refresh_idle_pause_but_do_not_advance_a_game() {
+    use crate::menu::Battery;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = library_app(dir.path());
+    let mut send = app.battery_sender();
+    let _video = start_game(&mut app);
+    let sample = |charging| {
+        Some(Battery {
+            percent: 63,
+            charging,
+        })
+    };
+    send(sample(true));
+    assert!(!app.update());
+    app.input(Event::Back);
+    let mut surface = Surface {
+        capture: Some(vec![0; 640 * 480]),
+        ..Default::default()
+    };
+    app.draw(&mut surface, (640, 480), || {}).unwrap();
+    let header = |surface: &Surface| {
+        surface
+            .capture
+            .as_ref()
+            .unwrap()
+            .as_chunks::<640>()
+            .0
+            .iter()
+            .take(50)
+            .flat_map(|row| row[570..595].iter().copied())
+            .collect::<Vec<_>>()
+    };
+    let charging = header(&surface);
+    send(sample(false));
+    assert!(app.update());
+    app.draw(&mut surface, (640, 480), || {}).unwrap();
+    assert_ne!(charging, header(&surface));
+    assert!(!app.update());
+}
+
+#[test]
 fn pause_shares_the_library_battery_and_wakes_for_power_reads_only_while_open() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = library_app(dir.path());
@@ -1490,6 +1617,37 @@ fn clean_swipes_page_the_size_picker_without_applying_zoom() {
 }
 
 #[test]
+fn entering_device_settings_refreshes_confirmed_levels_without_writing() {
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
+    let (tx, requests) = std::sync::mpsc::channel();
+    let panel = tx.clone();
+    app.set_live_brightness_provider(move |value| {
+        panel.send(("panel", value)).unwrap();
+        Some((7, 10))
+    });
+    app.set_live_speaker_volume_provider(move |value| {
+        tx.send(("speaker", value)).unwrap();
+        Some((4, 30, false))
+    });
+    let end = Instant::now() + Duration::from_secs(2);
+    while app.deadline(Instant::now()).is_some() {
+        app.update();
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    assert_eq!(requests.try_iter().count(), 2);
+    app.size = (640, 480);
+    app.input(Event::Button(Button::Start, false));
+    app.input(Event::Button(Button::L, false));
+    finish_device_updates(&mut app, Message::Brightness);
+    app.input(Event::Button(Button::Down, false));
+    app.layout();
+    let mut reads: Vec<_> = requests.try_iter().collect();
+    reads.sort();
+    assert_eq!(reads, [("panel", None), ("speaker", None)]);
+}
+
+#[test]
 fn device_information_needs_no_write_grant_and_retains_focus_across_refreshes() {
     use crate::menu::{DeviceDetail, DeviceInfo};
     let details = |library_renderer| DeviceInfo {
@@ -1832,6 +1990,7 @@ fn device_keys_cannot_write_during_play_or_carry_across_activity_changes() {
     app.device_key(VolumeUp, true);
     app.set_activity(Activity::window(false, false));
     app.set_activity(Activity::window(true, true));
+    finish_device_updates(&mut app, Message::SpeakerVolume);
     assert_eq!(app.device_key(VolumeUp, false), DeviceResponse::None);
     let _frames = start_game(&mut app);
     app.device_key(VolumeUp, true);
@@ -1839,7 +1998,9 @@ fn device_keys_cannot_write_during_play_or_carry_across_activity_changes() {
     app.device_key(VolumeDown, true);
     app.close().unwrap();
     assert_eq!(app.device_key(VolumeDown, false), DeviceResponse::None);
-    assert_eq!(volume.try_iter().collect::<Vec<_>>(), [None]);
+    finish_device_updates(&mut app, Message::SpeakerVolume);
+    // Startup, foreground and return to Device are reads, never writes.
+    assert_eq!(volume.try_iter().collect::<Vec<_>>(), [None, None, None]);
 }
 
 #[test]

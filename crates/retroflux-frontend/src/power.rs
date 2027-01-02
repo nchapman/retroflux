@@ -1,6 +1,8 @@
 //! Optional, read-only system battery indicator. Never poll a device on the UI thread.
-use std::sync::Arc;
+use rxrust::prelude::{Observable, ObservableFactory, Observer, Shared, SharedSubject};
+use std::convert::Infallible;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -9,21 +11,80 @@ pub struct Battery {
     pub charging: bool,
 }
 
+// No queue to replay after suspend: None is idle, Some(None) clears the gauge.
+type Inbox = Mutex<Option<Option<Battery>>>;
+
 #[derive(Default)]
 pub(super) struct Monitor {
     pub battery: Option<Battery>,
     // Supervisor warnings are independent of the periodic header sample.
     pub warning: Option<(String, Instant)>,
-    pub reader: Option<Arc<dyn Fn() -> Option<Battery> + Send + Sync>>,
+    reader: Option<Arc<dyn Fn() -> Option<Battery> + Send + Sync>>,
+    inbox: Option<Arc<Inbox>>,
+    cleared: bool,
     pending: Option<(Receiver<Option<Battery>>, Instant)>,
     due: Option<Instant>,
 }
 
 impl Monitor {
+    fn reset(&mut self) {
+        // A late reply from a superseded source cannot repopulate the gauge.
+        self.reader = None;
+        self.pending = None;
+        self.due = None;
+        self.inbox = None;
+        self.cleared |= self.battery.take().is_some();
+    }
+
+    pub fn set_reader(&mut self, read: impl Fn() -> Option<Battery> + Send + Sync + 'static) {
+        self.reset();
+        self.reader = Some(Arc::new(read));
+    }
+
+    pub fn sender(
+        &mut self,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> impl FnMut(Option<Battery>) + Send + 'static + use<> {
+        self.reset();
+        let inbox = Arc::new(Inbox::default());
+        let target = Arc::downgrade(&inbox);
+        self.inbox = Some(inbox);
+        let mut source: SharedSubject<'static, Option<Battery>, Infallible> = Shared::subject();
+        source
+            .clone()
+            .map(|sample| sample.filter(|b| b.percent <= 100))
+            .distinct_until_changed()
+            .subscribe(move |sample| {
+                let Some(inbox) = target.upgrade() else {
+                    return;
+                };
+                let first = inbox.lock().unwrap().replace(sample).is_none();
+                if first && let Some(wake) = &wake {
+                    wake();
+                }
+            });
+        move |sample| source.next(sample)
+    }
+
+    pub fn drain(&mut self) -> bool {
+        let mut changed = std::mem::take(&mut self.cleared);
+        if let Some(inbox) = &self.inbox
+            && let Some(sample) = inbox.lock().unwrap().take()
+        {
+            changed |= std::mem::replace(&mut self.battery, sample) != sample;
+        }
+        changed
+    }
+
     pub fn update(&mut self, now: Instant) -> bool {
+        let changed = self.drain();
+        changed | self.poll(now)
+    }
+
+    fn poll(&mut self, now: Instant) -> bool {
         if let Some((rx, wake)) = &mut self.pending {
             let value = match rx.try_recv() {
-                Ok(value) => value,
+                Ok(value) => value.filter(|b| b.percent <= 100),
                 Err(mpsc::TryRecvError::Empty) => {
                     if now >= *wake {
                         *wake = now + Duration::from_millis(100);

@@ -257,7 +257,16 @@ SDL starts. Leave it unset for normal Linux battery discovery in interactive
 sessions. An invalid grant disables the indicator instead of reading local power
 supply files.
 
-The existing library and pause battery worker sends `{"v":1,"get":"battery"}`
+For interactive sessions with verified model and firmware labels, the
+supervisor can also grant a separate read-only `RETROFLUX_BATTERY_FD`
+using the same descriptor rules. Send an initial v1 battery reply (below)
+and then only changed readings, with no client requests. The shared RxRust
+monitor wakes the UI for distinct values and retains only the latest one
+for the library or Pause. A null reading hides the indicator until recovery.
+Invalid framing, malformed data or EOF clears it and ends only this feed.
+The feed is independent of control requests and power transitions.
+
+Without the feed the library and Pause battery worker sends `{"v":1,"get":"battery"}`
 followed by LF. The [v1 fixture](../apps/retroflux-handheld/tests/fixtures/battery-v1.jsonl)
 shows the request and both possible responses. A reply must fit in 256 bytes
 including LF. `battery` is either null (unavailable) or an object with integer
@@ -275,7 +284,9 @@ keeps the reader and result in the application's own asynchronous monitor.
 With a valid session stream, an interactive `--device` supervisor can grant
 `RETROFLUX_SESSION_BRIGHTNESS=1` (library only) or `live` (also during
 play and Pause). From the library press **Start → L** to
-wrap to **Device**. Left and Right change Brightness one step at a time.
+wrap to **Device**. Entering or returning to this page refreshes granted
+brightness and speaker levels unless a request is still pending.
+Left and Right change Brightness one step at a time.
 The value is a confirmed level / maximum, not a percentage. The number
 and arrows stay in place while waiting for a reply. Steps don't queue. If unavailable, **A** requests a fresh reading, never a replay
 of the write. There is no reset or saved brightness preference. Without

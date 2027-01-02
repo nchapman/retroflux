@@ -9,6 +9,17 @@ pub use retroflux_ui::clean::ui as new;
 
 use crate::power::Battery;
 use retroflux_ui::clean::Header;
+use std::time::{Duration, Instant};
+
+/// Derive the label and its next change from the same wall-clock sample.
+/// Use an absolute wake so unrelated events cannot postpone the repaint.
+pub(crate) fn clock(next: &mut Option<Instant>) -> String {
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    let elapsed = Duration::new(now.second().into(), now.nanosecond());
+    *next = Some(Instant::now() + Duration::from_secs(60).saturating_sub(elapsed));
+    now.format("%H:%M").to_string()
+}
 
 pub(crate) fn status(battery: Option<Battery>, clock: &str) -> Header<'_> {
     Header {

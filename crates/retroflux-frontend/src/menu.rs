@@ -279,6 +279,7 @@ pub struct Menu {
     pub(crate) folder: Option<String>,
     pub(crate) open_links: bool,
     pub(crate) power: super::power::Monitor,
+    pub(crate) clock: Option<Instant>,
 }
 
 /// An accepted action may or may not launch a game. Ignored inputs return None.
@@ -428,7 +429,7 @@ impl Menu {
         &mut self,
         read: impl Fn() -> Option<Battery> + Send + Sync + 'static,
     ) {
-        self.power.reader = Some(std::sync::Arc::new(read));
+        self.power.set_reader(read);
     }
 
     /// Opt into a trusted, immutable ES-DE directory. On manifest failure
@@ -586,6 +587,14 @@ impl Menu {
     /// Notifications request an owner update, never a redraw. Keep honoring
     /// `deadline` even with a transport: queued work may still need a turn.
     pub fn set_waker(&mut self, wake: HostWake) {
+        for level in self
+            .preferences
+            .brightness
+            .iter_mut()
+            .chain(&mut self.preferences.speaker_volume)
+        {
+            level.set_waker(wake.clone());
+        }
         self.transition_view(Action::Waker(wake));
     }
 
@@ -599,7 +608,10 @@ impl Menu {
     // acknowledgement. Don't infer silence from hiding the browser.
     #[cfg(feature = "playback")]
     pub(super) fn sleep_busy(&mut self, playing: bool) -> bool {
-        if self.theme.is_some() || self.level_deadline().is_some() {
+        if self.theme.is_some()
+            || self.device_notice.is_some()
+            || self.levels().any(|level| level.pending)
+        {
             return true;
         }
         // The hidden library doesn't poll the launch's history write. Consume
@@ -628,6 +640,9 @@ impl Menu {
     /// Earliest owner turn, including poll-only embedders.
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline_at(Instant::now())
+            .into_iter()
+            .chain(self.clock)
+            .min()
     }
 
     pub(super) fn live_levels(&self) -> bool {
@@ -667,18 +682,16 @@ impl Menu {
             .min()
     }
 
-    pub(super) fn level_deadline(&self) -> Option<std::time::Instant> {
+    fn levels(&self) -> impl Iterator<Item = &level::Level> {
         self.preferences
             .brightness
-            .as_ref()
-            .and_then(level::Level::deadline)
-            .into_iter()
-            .chain(
-                self.preferences
-                    .speaker_volume
-                    .as_ref()
-                    .and_then(level::Level::deadline),
-            )
+            .iter()
+            .chain(&self.preferences.speaker_volume)
+    }
+
+    pub(super) fn level_deadline(&self) -> Option<std::time::Instant> {
+        self.levels()
+            .filter_map(level::Level::deadline)
             .chain(self.device_notice.map(|(_, until)| until))
             .min()
     }
@@ -1268,6 +1281,7 @@ impl Menu {
 
     // A launch transition can borrow a frame without reactivating the library.
     pub(super) fn layout_current(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
+        self.clock = None; // Custom themes schedule their own ticks.
         let mut frame = self.layout_frame(ui, viewport);
         let warning = self
             .power
@@ -1316,7 +1330,7 @@ impl Menu {
         };
         let mut screen = Screen::with_accent(ui, viewport, style, self.accent());
         let percent = self.percent();
-        let clock = chrono::Local::now().format("%H:%M").to_string();
+        let clock = crate::ui::clock(&mut self.clock);
         // The temporary device overlay occupies the clock and battery area.
         let header = if self.device_notice.is_some() || self.power.warning.is_some() {
             Header::default()

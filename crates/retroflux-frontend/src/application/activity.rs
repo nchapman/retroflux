@@ -98,8 +98,22 @@ impl<B: Backend> Application<B> {
             .is_some();
         if self.playing() {
             let levels = self.menu.live_levels() && self.menu.poll_levels(now);
+            // A pushed reading wakes Pause without scheduling an emulation
+            // frame. While playing, leave the latest sample for the next menu.
+            let header = self
+                .game
+                .as_mut()
+                .and_then(Backend::screen)
+                .is_some_and(|screen| {
+                    screen.menu_open()
+                        && (self.menu.power.drain()
+                            || screen.pause_clock().is_some_and(|due| now >= due))
+                });
             self.menu.active()
-                && (expired || levels || self.game_deadline().is_some_and(|due| due <= now))
+                && (expired
+                    || levels
+                    || header
+                    || self.game_deadline().is_some_and(|due| due <= now))
         } else {
             if expired {
                 self.menu.repaint();
@@ -194,12 +208,25 @@ impl<B: Backend> Application<B> {
         } else {
             self.deadline(now)
         };
+        // The visible header owns a wall-clock tick, independent of worker
+        // deadlines. A queued presentation will sample the current minute.
+        let clock = if sources.draw_queued {
+            None
+        } else if self.playing() {
+            self.game
+                .as_mut()
+                .and_then(Backend::screen)
+                .and_then(|screen| screen.pause_clock())
+        } else {
+            self.menu.clock
+        };
         let poll = sources
             .poll_pad
             .then(|| now + Duration::from_nanos(1_000_000_000 / 60));
         deadline
             .into_iter()
             .chain(self.game.as_ref().and_then(Backend::repeat_deadline))
+            .chain(clock)
             .chain(poll)
             .chain(retry)
             .min()

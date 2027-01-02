@@ -149,6 +149,7 @@ pub fn run(
     trusted: Option<(PathBuf, String)>,
     session: Option<crate::session::Reader>,
     power: Option<std::os::unix::net::UnixStream>,
+    battery: Option<std::os::unix::net::UnixStream>,
 ) -> AppResult<()> {
     let device = storage.device.display();
     let layout = storage.device.layout();
@@ -220,6 +221,11 @@ pub fn run(
         }
     };
     publish_info(&mut host.app);
+    let battery_feed = battery.and_then(|stream| {
+        crate::session::BatteryFeed::start(stream, host.app.battery_sender())
+            .inspect_err(|e| eprintln!("Battery events unavailable: {e}"))
+            .ok()
+    });
     if let Some(reader) = session {
         if reader.has_brightness {
             let brightness = reader.clone();
@@ -239,7 +245,9 @@ pub fn run(
                 host.app.set_speaker_volume_provider(provider);
             }
         }
-        host.app.set_battery_reader(move || reader.battery());
+        if battery_feed.is_none() {
+            host.app.set_battery_reader(move || reader.battery());
+        }
     }
     let keyboard = sdl.keyboard();
     let input_active = |screens: &Screens| {

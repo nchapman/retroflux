@@ -611,6 +611,13 @@ impl Picker {
         Some(())
     }
 
+    pub(super) fn showing_device(&self) -> bool {
+        matches!(
+            self.selected(),
+            Message::Brightness | Message::SpeakerVolume | Message::DeviceDetail(_)
+        )
+    }
+
     fn selected(&self) -> Message {
         self.tabs[self.tab][self.root.selected().unwrap_or_default()]
     }
@@ -899,7 +906,9 @@ impl Menu {
         provider: impl Fn(Option<u8>) -> Option<(u8, u8)> + Send + Sync + 'static,
     ) {
         self.preferences.brightness.get_or_insert_with(|| {
-            Level::new(move |request| provider(request).map(|(value, max)| (value, max, false)))
+            Level::new(self.wake.clone(), move |request| {
+                provider(request).map(|(value, max)| (value, max, false))
+            })
         });
     }
 
@@ -919,7 +928,7 @@ impl Menu {
     ) {
         self.preferences
             .speaker_volume
-            .get_or_insert_with(|| Level::new(provider));
+            .get_or_insert_with(|| Level::new(self.wake.clone(), provider));
     }
 
     pub(crate) fn set_live_speaker_volume_provider(
@@ -927,7 +936,8 @@ impl Menu {
         provider: impl Fn(Option<u8>) -> Option<(u8, u8, bool)> + Send + Sync + 'static,
     ) {
         if self.preferences.speaker_volume.is_none() {
-            self.preferences.speaker_volume = Some(Level::new(provider).with_percent_label());
+            self.preferences.speaker_volume =
+                Some(Level::new(self.wake.clone(), provider).with_percent_label());
             self.live_volume = true;
         }
     }
