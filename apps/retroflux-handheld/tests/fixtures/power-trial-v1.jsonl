@@ -1,0 +1,6 @@
+{"v":1,"op":"hello"}
+{"v":1,"op":"arm","reason":"tap","seconds":1}
+{"v":1,"op":"due"}
+{"v":1,"op":"prepare","id":1,"timeout_ms":3000}
+{"v":1,"op":"prepared","id":1}
+{"v":1,"op":"wake","id":1}

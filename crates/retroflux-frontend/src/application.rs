@@ -1,7 +1,11 @@
 //! One library → game → library lifecycle. The host supplies the selected
 //! playback backend, physical size and OS events, never screen layouts.
 mod activity;
+#[cfg(feature = "playback")]
+mod cold;
+mod device;
 pub use activity::{Activity, WakeSources};
+pub use device::{DeviceKey, DeviceResponse};
 #[cfg(test)]
 mod tests;
 
@@ -10,7 +14,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::Presentation;
 use crate::setup::{Installation, Outcome, Setup};
@@ -86,7 +90,9 @@ pub enum Event {
 enum LibrarySession {
     #[default]
     Idle,
-    AwaitingFrame,
+    AwaitingFrame {
+        cold: bool,
+    },
     Playing(Instant),
 }
 
@@ -125,6 +131,12 @@ pub struct Application<B> {
     ui_scale: UiScale,
     frame: Option<Frame<Message>>,
     press: Option<(Press<Message>, f32, f32)>,
+    keys: device::Keys,
+    inactive: bool,
+    #[cfg(feature = "playback")]
+    doze: Option<activity::Doze>,
+    #[cfg(feature = "playback")]
+    pause_on_wake: bool,
     held: Option<Held<Button>>,
     wait_release: bool,
     game: Option<B>,
@@ -147,6 +159,12 @@ impl<B: Backend> Application<B> {
             ui_scale: UiScale::default(),
             frame: None,
             press: None,
+            keys: device::Keys::default(),
+            inactive: false,
+            #[cfg(feature = "playback")]
+            doze: None,
+            #[cfg(feature = "playback")]
+            pause_on_wake: false,
             held: None,
             wait_release: false,
             game: None,
@@ -231,7 +249,17 @@ impl<B: Backend> Application<B> {
 
     pub fn start(&mut self, result: Result<B, String>) {
         match result {
-            Ok(game) => {
+            Ok(mut game) => {
+                if matches!(self.session, LibrarySession::AwaitingFrame { cold: true })
+                    && let Some(screen) = game.screen()
+                {
+                    // Open Pause before even the first focus update can send Resume.
+                    screen.system = self.system.take();
+                    screen.accent = self.menu.accent();
+                    screen.key(Key::Toggle, false);
+                }
+                self.keys = device::Keys::default();
+                self.menu.device_notice = None;
                 self.game = Some(game);
                 self.wait_release = true;
                 self.held = None;
@@ -273,7 +301,9 @@ impl<B: Backend> Application<B> {
         let end = Instant::now();
         let session = std::mem::take(&mut self.session);
         self.system = None;
+        self.keys = device::Keys::default();
         if let Some(game) = self.game.take() {
+            self.menu.device_notice = None;
             let result = game.finish();
             self.playback_pending.store(false, Ordering::Release);
             result?;
@@ -286,9 +316,12 @@ impl<B: Backend> Application<B> {
 
     pub fn finished(&mut self, presenter: Option<&mut impl Presentation>) {
         let game = self.launched.take();
+        let cold = matches!(self.session, LibrarySession::AwaitingFrame { cold: true });
         let needs_consent = self.game.as_ref().is_some_and(Backend::needs_consent);
         if let Err(error) = self.finish_backend() {
             match game {
+                // Never offer to adopt another game's saves on an unattended boot.
+                _ if cold => retroflux_core::log!("Cold resume failed: {error}"),
                 Some(game) if needs_consent => self.menu.offer_saves(game),
                 _ => self.menu.failed(error),
             }
@@ -347,8 +380,58 @@ impl<B: Backend> Application<B> {
         self.menu.shader_error(message);
     }
 
-    pub fn set_battery_reader(&mut self, read: fn() -> Option<crate::menu::Battery>) {
+    /// Install before opening settings. Updates replace facts without changing focus.
+    pub fn set_device_info(&mut self, info: crate::menu::DeviceInfo) {
+        self.menu.set_device_info(info);
+        self.menu.repaint();
+    }
+
+    pub fn set_battery_reader(
+        &mut self,
+        read: impl Fn() -> Option<crate::menu::Battery> + Send + Sync + 'static,
+    ) {
         self.menu.set_battery_reader(read);
+    }
+
+    /// Install once before the first frame. On a worker, `None` reads and
+    /// `Some(level)` sets an absolute logical level. Return the confirmed
+    /// (level, maximum) with 0 <= level <= maximum and maximum > 0, or None
+    /// if unavailable. The provider must bound its own I/O.
+    pub fn set_brightness_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8)> + Send + Sync + 'static,
+    ) {
+        self.menu.set_brightness_provider(provider);
+    }
+
+    /// Like set_brightness_provider, but also allow shortcuts in play and Pause.
+    /// Install instead of the library-only provider; the first installation wins.
+    pub fn set_live_brightness_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8)> + Send + Sync + 'static,
+    ) {
+        self.menu.set_live_brightness_provider(provider);
+    }
+
+    /// Install once before the first frame. On a worker, `None` reads and
+    /// `Some(level)` sets the absolute logical speaker level, even when muted.
+    /// Return `Some((confirmed_level, positive_max, output_muted))` with level
+    /// at most the maximum, or `None` if unavailable. Mute is read-only.
+    /// The provider must bound its own I/O.
+    pub fn set_speaker_volume_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8, bool)> + Send + Sync + 'static,
+    ) {
+        self.menu.set_speaker_volume_provider(provider);
+    }
+
+    /// Like set_speaker_volume_provider, but also allow adjustments with
+    /// the game audio device open. Only install for a route-aware provider.
+    pub fn set_live_speaker_volume_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8, bool)> + Send + Sync + 'static,
+    ) {
+        self.menu.set_live_speaker_volume_provider(provider);
     }
 
     /// Drop menu media work and release its audio device while hidden.
@@ -362,6 +445,7 @@ impl<B: Backend> Application<B> {
     }
 
     pub fn reset_input(&mut self) {
+        self.keys = device::Keys::default();
         self.held = None;
         self.cancel_pointer();
     }
@@ -378,6 +462,17 @@ impl<B: Backend> Application<B> {
         if let Some(screen) = self.game().and_then(Backend::screen) {
             screen.reset_graphics();
         }
+    }
+
+    /// Display a host warning without changing input, playback or sleep readiness.
+    pub fn warn_low_battery(&mut self, percent: u8, shutdown_pending: bool) {
+        let text = if shutdown_pending {
+            format!("Battery {percent}%. Plug in now to avoid shutdown.")
+        } else {
+            format!("Low battery: {percent}%. Plug in.")
+        };
+        self.menu.power.warning = Some((text, Instant::now() + Duration::from_secs(4)));
+        self.menu.repaint();
     }
 
     /// Authorize lookups for the selected game and adjacent rows only.
@@ -444,7 +539,7 @@ impl<B: Backend> Application<B> {
         display: &mut crate::playback::NativeDisplay,
         size: (u32, u32),
     ) {
-        if !matches!(self.session, LibrarySession::AwaitingFrame)
+        if !matches!(self.session, LibrarySession::AwaitingFrame { cold: false })
             || self.menu.transition() == retroflux_ui::clean::Transition::Instant
         {
             return;
@@ -475,7 +570,7 @@ impl<B: Backend> Application<B> {
                 return Ok(Draw::default());
             };
             let now = Instant::now();
-            if matches!(self.session, LibrarySession::AwaitingFrame) {
+            if matches!(self.session, LibrarySession::AwaitingFrame { cold: false }) {
                 screen
                     .portal
                     .configure(presenter.game_transition(self.menu.transition()));
@@ -486,6 +581,7 @@ impl<B: Backend> Application<B> {
             }
             screen.set_zoom(self.ui_scale.zoom(size, self.menu.percent()));
             screen.cadence = self.menu.cadence;
+            screen.set_device_notice(self.menu.device_label().map(|(text, _)| text));
             screen.prepare(presenter, now, Some(&mut self.menu.power));
             let draw = screen.draw_with_library(presenter, size, before_present, now, || {
                 let frame = self.frame.get_or_insert_with(|| {
@@ -499,7 +595,7 @@ impl<B: Backend> Application<B> {
             if !screen.portal.busy() && !screen.portal.waiting() {
                 self.frame = None;
             }
-            if matches!(self.session, LibrarySession::AwaitingFrame)
+            if matches!(self.session, LibrarySession::AwaitingFrame { .. })
                 && (draw.presented.is_some() || presenter.direct_frame())
             {
                 self.session = LibrarySession::Playing(Instant::now());
@@ -671,9 +767,7 @@ impl<B: Backend> Application<B> {
             self.sync_surface();
         }
         let game = game?;
-        self.system = Some(game.system.name.clone());
-        self.session = LibrarySession::AwaitingFrame;
-        self.launched = Some(game.clone());
+        self.begin_launch(&game, false);
         Some(Request::Launch(Launch {
             game,
             // Another game's states can't be resumed, only its battery saves.
@@ -681,5 +775,11 @@ impl<B: Backend> Application<B> {
             adopt: message == Message::UseSaves,
             platform: self.platform,
         }))
+    }
+
+    fn begin_launch(&mut self, game: &retroflux_library::Game, cold: bool) {
+        self.system = Some(game.system.name.clone());
+        self.session = LibrarySession::AwaitingFrame { cold };
+        self.launched = Some(game.clone());
     }
 }

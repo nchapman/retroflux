@@ -1,0 +1,17 @@
+{"v":1,"op":"hello"}
+{"v":1,"op":"watch-live"}
+{"v":1,"op":"listening","id":1}
+{"v":1,"op":"heartbeat","id":1}
+{"v":1,"op":"listening","id":1}
+{"v":1,"op":"doze","id":1}
+{"v":1,"op":"quiet","id":1}
+{"v":1,"op":"prepare","id":1}
+{"v":1,"op":"prepared","id":1}
+{"v":1,"op":"heartbeat","id":1}
+{"v":1,"op":"listening","id":1}
+{"v":1,"op":"wake","id":1}
+{"v":1,"op":"listening","id":2}
+{"v":1,"op":"doze","id":2}
+{"v":1,"op":"quiet","id":2}
+{"v":1,"op":"wake","id":2}
+{"v":1,"op":"listening","id":3}

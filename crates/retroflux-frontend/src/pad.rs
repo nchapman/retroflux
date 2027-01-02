@@ -46,6 +46,12 @@ impl MenuPad {
             .then(|| held.deadline())
     }
 
+    #[cfg(feature = "playback")]
+    pub(crate) fn reset(&mut self) {
+        self.pending_chord = None;
+        self.suppress(&Pad::default());
+    }
+
     pub fn resume(&mut self) {
         self.held = None;
         self.wait_release = true;

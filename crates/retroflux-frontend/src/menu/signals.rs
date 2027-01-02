@@ -126,17 +126,24 @@ impl Menu {
         self.publish(damage)
     }
 
+    pub(crate) fn repaint(&mut self) {
+        self.presentation.pending = self.presentation.pending.max(Damage::Paint);
+    }
+
     pub(crate) fn poll_updates(&mut self) -> Damage {
         use Damage::{None as Clean, Paint, Targets};
 
         let mut damage = Clean;
         let mut changed = false;
+        let now = std::time::Instant::now();
+        let battery =
+            (self.browser.is_some() || self.preferences.info.is_some()) && self.power.update(now);
+        if self.poll_levels(now) || battery {
+            damage = Paint;
+        }
         let artwork = self.artwork_visible();
         if let Some(browser) = &mut self.browser {
             let queued = matches!(browser.listing(), Listing::Queued);
-            if self.power.update(std::time::Instant::now()) {
-                damage = Paint;
-            }
             browser.drain_updates(|browser, update| {
                 let next = match update {
                     Update::Listing => {

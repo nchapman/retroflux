@@ -279,7 +279,7 @@ fn pause_routes_the_latest_popup_and_a_matching_reply_resumes_once_after_ordered
         Platform::Desktop,
         Platform::Android,
         Platform::TrimuiBrick,
-        Platform::Rg40xxV,
+        Platform::Handheld,
         Platform::MiyooMini,
     ] {
         let mut game = game(platform);

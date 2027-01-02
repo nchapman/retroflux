@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 pub use retroflux_frontend::environment::card::{Profile, Storage};
 use retroflux_frontend::playback::{Game, log_launch};
 use retroflux_frontend::{
-    Activity, AppResult, Application, Draw, Event, Launch, Presentation, Request, WakeSources,
+    Activity, AppResult, Application, DeviceKey, DeviceResponse, Draw, Event, Launch, Presentation,
+    Request, WakeSources,
 };
 use retroflux_input::{Button, Pad};
 
@@ -72,6 +73,7 @@ fn draw(
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Pad(Pad),
+    Device(DeviceKey, bool),
     Menu,
     LibrarySize,
     Quit,
@@ -89,6 +91,8 @@ pub fn fixture_ready(app: &mut Application<Game>) -> bool {
     false
 }
 
+pub type Barrier = std::sync::mpsc::Receiver<Result<(), String>>;
+
 pub struct Session<F> {
     pub app: Application<Game>,
     start: F,
@@ -96,6 +100,8 @@ pub struct Session<F> {
     ready: Option<PathBuf>,
     pad: Pad,
     focused: bool,
+    inhibited: bool,
+    sleep_pause: Option<Instant>,
     pub dirty: bool,
 }
 
@@ -117,17 +123,27 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
             ready,
             pad: Pad::default(),
             focused: true,
+            inhibited: false,
+            sleep_pause: None,
             dirty: true,
         }
     }
 
     /// Returns false when the user asks to leave the library.
     pub fn handle(&mut self, action: Action) -> bool {
+        if self.inhibited {
+            return true;
+        }
         match action {
             Action::Pad(pad) => {
                 self.pad = pad;
                 self.sample();
             }
+            Action::Device(key, down) => match self.app.device_key(key, down) {
+                DeviceResponse::Menu => return self.handle(Action::Menu),
+                DeviceResponse::Redraw => self.dirty = true,
+                DeviceResponse::None => (),
+            },
             Action::LibrarySize => {
                 self.app.input(Event::Button(Button::Start, false));
                 self.dirty = true;
@@ -173,13 +189,20 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         }
         self.focused = focused;
         self.sync_activity();
-        if !focused {
+        if !focused && !self.inhibited {
             self.reset();
         }
     }
 
+    fn activity(&self) -> Activity {
+        Activity {
+            resumed: !self.inhibited,
+            ..Activity::window(self.focused, true)
+        }
+    }
+
     fn sync_activity(&mut self) {
-        let activity = Activity::window(self.focused, true);
+        let activity = self.activity();
         self.dirty |= self.app.set_activity(activity);
         // On regain the next SDL event may already be a press in this batch.
         if self.app.sample_pad(Instant::now(), activity, false) {
@@ -187,9 +210,79 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         }
     }
 
+    pub fn prepare_sleep(&mut self) -> Option<Barrier> {
+        if !self.activity().interactive() {
+            return None;
+        }
+        let reply = self.app.prepare_sleep()?;
+        self.inhibit();
+        Some(reply)
+    }
+
+    /// Pause and checkpoint without requiring the audio stream to close.
+    pub fn begin_doze(&mut self) -> Option<Barrier> {
+        if !self.activity().interactive() {
+            return None;
+        }
+        let reply = self.app.begin_doze()?;
+        self.inhibit();
+        Some(reply)
+    }
+
+    pub fn begin_durable_doze(&mut self) -> Option<(String, Barrier)> {
+        if !self.activity().interactive() {
+            return None;
+        }
+        let reply = self.app.begin_durable_doze()?;
+        self.inhibit();
+        // Checkpoint already opened Pause and cleared queued pad input.
+        // Leave that menu on the panel, not the last running game frame.
+        if self.app.game().is_some_and(|game| game.menu_open()) {
+            self.sleep_pause = Some(Instant::now());
+        }
+        Some(reply)
+    }
+
+    /// After warm success and the host's grace interval, release audio too.
+    pub fn deepen_doze(&mut self) -> Option<Barrier> {
+        // Do not suspend with a stale game frame still on the panel.
+        if !self.inhibited || self.sleep_pause.is_some() {
+            return None;
+        }
+        self.app.deepen_doze()
+    }
+
+    /// Confirmed user wake with a drawable display and neutral controls.
+    pub fn wake_doze(&mut self) {
+        if self.inhibited && self.app.wake_doze(Activity::window(self.focused, true)) {
+            self.inhibited = false;
+            self.sleep_pause = None;
+            self.dirty = true;
+        }
+    }
+
+    fn inhibit(&mut self) {
+        self.inhibited = true;
+        self.pad = Pad::default();
+    }
+
+    pub fn inhibited(&self) -> bool {
+        self.inhibited
+    }
+
+    /// The event source has drained transition input and observed neutral.
+    pub fn restore(&mut self) {
+        self.inhibited = false;
+        self.sleep_pause = None;
+        self.app.restore(self.activity());
+        self.dirty = true;
+    }
+
     pub fn reset(&mut self) {
         self.pad = Pad::default();
-        self.dirty |= self.app.reset_event_input(Game::pad);
+        if !self.inhibited {
+            self.dirty |= self.app.reset_event_input(Game::pad);
+        }
     }
 
     pub fn update(&mut self, screen: &mut impl Presentation) -> AppResult<u32> {
@@ -199,6 +292,9 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
 
     /// Process worker teardown before the host restores the library driver.
     pub fn advance(&mut self, screen: &mut impl Presentation) {
+        if self.inhibited {
+            return;
+        }
         self.dirty |= self.app.take_playback_notice();
         self.dirty |= self.app.finish_if_ready(Some(screen), Game::finished);
         // A launch or teardown can change the activity recipient without a focus event.
@@ -214,6 +310,16 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         &mut self,
         render: impl FnOnce(&mut Application<Game>, (u32, u32), &mut dyn FnMut()) -> AppResult<Draw>,
     ) -> AppResult<u32> {
+        if self.inhibited {
+            if let Some(start) = self.sleep_pause {
+                let frame = render(&mut self.app, self.size, &mut || {})?;
+                if !frame.retry {
+                    self.sleep_pause = None;
+                    eprintln!("Power: Pause ready before sleep in {:?}", start.elapsed());
+                }
+            }
+            return Ok(self.timeout());
+        }
         if self.dirty {
             self.dirty = draw(&mut self.ready, |before| {
                 render(&mut self.app, self.size, before)
@@ -229,9 +335,9 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
             .app
             .next_wake(
                 now,
-                Activity::window(self.focused, true),
+                self.activity(),
                 WakeSources {
-                    retry_draw: self.dirty,
+                    retry_draw: self.sleep_pause.is_some() || (self.dirty && !self.inhibited),
                     ..Default::default()
                 },
             )
@@ -334,6 +440,56 @@ mod tests {
             assert!(!host.app.set_menu_active(true), "already resumed");
         }
         Ok(())
+    }
+
+    #[test]
+    fn power_inhibits_input_repeats_and_drawing_across_focus_changes() {
+        use retroflux_frontend::{Platform, menu::Menu};
+        let app = Application::new(Platform::TrimuiBrick, Menu::new(None, true));
+        let mut host = Session::new(app, (640, 480), None, |_| unreachable!());
+        let mut held = Pad::default();
+        held.buttons[Button::Down as usize] = true;
+        host.handle(Action::Pad(held));
+        host.prepare_sleep().unwrap().try_recv().unwrap().unwrap();
+        host.set_focused(false);
+        host.set_focused(true);
+        assert!(host.handle(Action::Quit));
+        host.handle(Action::Pad(held));
+        assert_eq!(host.pad, Pad::default());
+        assert_eq!(host.render_with(|_, _, _| unreachable!()).unwrap(), 1000);
+        host.set_focused(false);
+        host.restore();
+        assert!(!host.focused());
+        host.set_focused(true);
+        assert!(host.dirty);
+        assert!(!host.handle(Action::Quit));
+    }
+
+    #[test]
+    fn doze_blocks_input_and_drawing_until_wake_or_cancellation() {
+        use retroflux_frontend::{Platform, menu::Menu};
+        let app = Application::new(Platform::Handheld, Menu::default());
+        let mut host = Session::new(app, (640, 480), None, |_| unreachable!());
+        assert!(host.deepen_doze().is_none());
+        host.set_focused(false);
+        assert!(host.begin_doze().is_none());
+        host.set_focused(true);
+        host.begin_doze().unwrap().try_recv().unwrap().unwrap();
+        assert!(host.inhibited());
+        assert!(host.begin_doze().is_none());
+        assert!(host.prepare_sleep().is_none());
+        host.set_focused(false);
+        host.set_focused(true);
+        assert!(host.handle(Action::Quit));
+        assert_eq!(host.render_with(|_, _, _| unreachable!()).unwrap(), 1000);
+        host.deepen_doze().unwrap().try_recv().unwrap().unwrap();
+        assert!(host.deepen_doze().is_none());
+        host.wake_doze();
+        assert!(!host.inhibited());
+        host.begin_doze().unwrap().try_recv().unwrap().unwrap();
+        host.restore();
+        assert!(host.deepen_doze().is_none());
+        assert!(!host.handle(Action::Quit));
     }
 
     #[test]

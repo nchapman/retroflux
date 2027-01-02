@@ -6,9 +6,9 @@ use crate::{AppResult, Application, Library, menu::Menu, playback::Game};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub trait Profile: Copy {
-    fn data_directory(self) -> &'static str;
-    fn platform(self) -> crate::Platform;
+pub trait Profile {
+    fn data_directory(&self) -> &str;
+    fn platform(&self) -> crate::Platform;
 }
 
 pub struct Storage<D> {
@@ -87,6 +87,9 @@ impl<D: Profile> Storage<D> {
         let mut menu = Menu::catalog(self.library(), self.data.clone(), &policy);
         policy.remind_loose_games(&self.roms, &mut menu);
         menu.load_optional_theme(&self.data.join("Theme"));
+        if let Ok(value) = std::env::var("RETROFLUX_GAME_TRANSITION") {
+            menu.configure_game_transition(&value);
+        }
         Ok(menu)
     }
 }
@@ -112,12 +115,40 @@ mod tests {
     #[derive(Clone, Copy)]
     struct TestDevice;
     impl Profile for TestDevice {
-        fn data_directory(self) -> &'static str {
+        fn data_directory(&self) -> &str {
             "data/device/Retroflux"
         }
-        fn platform(self) -> crate::Platform {
+        fn platform(&self) -> crate::Platform {
             crate::Platform::TrimuiBrick
         }
+    }
+
+    #[test]
+    fn launch_transition_seeds_an_editable_session_preference() -> AppResult<()> {
+        use crate::menu::Message;
+        use retroflux_ui::clean::Transition;
+
+        // Exercise the real launcher environment without mutating other tests.
+        if std::env::var("RETROFLUX_GAME_TRANSITION").as_deref() != Ok("instant") {
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "environment::card::tests::launch_transition_seeds_an_editable_session_preference",
+                ])
+                .env("RETROFLUX_GAME_TRANSITION", "instant")
+                .status()?;
+            assert!(status.success());
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let storage = Storage::local(TestDevice, temp.path())?;
+        let mut menu = storage.menu([])?;
+        assert_eq!(menu.transition(), Transition::Instant);
+        menu.apply(Message::Settings);
+        menu.apply(Message::AppTab(1));
+        menu.apply(Message::Step(0, true));
+        assert_eq!(menu.transition(), Transition::Reveal);
+        Ok(())
     }
 
     #[test]

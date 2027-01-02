@@ -10,7 +10,7 @@ mod transport;
 use super::log_launch;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 use transport::Actions;
@@ -31,6 +31,27 @@ pub enum Command {
     Suspend,
     Resume,
     Stop,
+}
+
+pub(crate) enum Checkpoint {
+    Sleep,
+    Warm {
+        ready: Arc<AtomicBool>,
+        entered_pause: bool,
+        disk: bool,
+    },
+    Deep {
+        ready: Arc<AtomicBool>,
+        disk: bool,
+    },
+}
+
+impl Checkpoint {
+    pub(crate) fn succeeded(&self) {
+        if let Self::Warm { ready, .. } | Self::Deep { ready, .. } = self {
+            ready.store(true, Ordering::Release);
+        }
+    }
 }
 
 pub struct Playback {
@@ -124,6 +145,28 @@ impl Playback {
         self.controls.changed.notify_one();
     }
 
+    /// Queue after Pause or Suspend, with gameplay inhibited until the host cancels
+    /// or restores. Rejections are ready immediately; queued replies wake the host.
+    pub(crate) fn checkpoint(&self, kind: Checkpoint) -> mpsc::Receiver<Result<(), String>> {
+        let (reply, result) = mpsc::channel();
+        let mut state = self.controls.state.lock().unwrap();
+        if state.stop || state.finished {
+            let _ = reply.send(Err(STOPPED.into()));
+        } else if !state.started
+            && !(state.cold_ready
+                && matches!(
+                    kind,
+                    Checkpoint::Warm { disk: true, .. } | Checkpoint::Deep { disk: true, .. }
+                ))
+        {
+            let _ = reply.send(Err("Playback has not started".into()));
+        } else {
+            state.queue.push_back(Event::Checkpoint(kind, reply));
+            self.controls.changed.notify_one();
+        }
+        result
+    }
+
     /// Drain on wake. In particular a later update cannot overwrite a load notice.
     pub fn try_status(&self) -> Option<Status> {
         // The display polls every draw; ordinary frames need no queue lock.
@@ -146,6 +189,11 @@ impl Playback {
     /// Startup stopped because the game's saves belong to another one.
     pub fn needs_consent(&self) -> bool {
         self.controls.consent.load(Ordering::Acquire)
+    }
+
+    pub(super) fn resume_receipt(&self) -> impl FnOnce() -> bool + use<> {
+        let controls = self.controls.clone();
+        move || controls.resume_saved.load(Ordering::Acquire)
     }
 
     /// Stop and wait for teardown. Poll `finished` first on the event thread.
@@ -180,6 +228,7 @@ struct Controls {
     changed: Condvar,
     updated: AtomicBool,
     consent: AtomicBool,
+    resume_saved: AtomicBool,
 }
 
 #[derive(Default)]
@@ -188,6 +237,8 @@ struct Pending {
     running: bool,
     queue: VecDeque<Event>,
     updates: VecDeque<Status>,
+    started: bool,
+    cold_ready: bool,
     stop: bool,
     finished: bool,
 }
@@ -197,6 +248,7 @@ enum Event {
     Redraw,
     Control(Command),
     Action(Action),
+    Checkpoint(Checkpoint, mpsc::Sender<Result<(), String>>),
 }
 
 impl Controls {
@@ -277,13 +329,78 @@ struct Worker<'a> {
     wake: &'a dyn Fn(),
 }
 
+const STOPPED: &str = "Playback stopped before checkpoint";
+
+impl Worker<'_> {
+    fn checkpoint(
+        self,
+        kind: Checkpoint,
+        reply: mpsc::Sender<Result<(), String>>,
+        state: State,
+        stream_open: bool,
+        pause_capture: Option<String>,
+        publish: impl FnOnce(bool) -> Result<String, String>,
+    ) -> Result<(), String> {
+        let mut pending = self.controls.state.lock().unwrap();
+        let mut fatal = Ok(());
+        let response = if pending.stop {
+            Err(STOPPED.into())
+        } else if state != State::Paused
+            || (stream_open && !matches!(kind, Checkpoint::Warm { .. }))
+        {
+            Err("Playback is not suspended".into())
+        } else {
+            drop(pending);
+            // The last worker event may be a manual pause from minutes ago.
+            // Reuse only a capture made for this transition.
+            let result = match kind {
+                // The inhibited game hasn't moved. Don't change the battery
+                // identity underneath an already acknowledged automatic state.
+                Checkpoint::Deep { disk: true, .. } => Ok(String::new()),
+                Checkpoint::Warm {
+                    entered_pause: false,
+                    ..
+                } => publish(true),
+                Checkpoint::Warm { disk: true, .. } if pause_capture.as_deref() == Some("") => {
+                    publish(false)
+                }
+                _ => pause_capture.map_or_else(|| publish(true), Ok),
+            };
+            pending = self.controls.state.lock().unwrap();
+            match result {
+                Err(error) => {
+                    fatal = Err(error.clone());
+                    Err(error)
+                }
+                Ok(_) if pending.stop => Err(STOPPED.into()),
+                Ok(warning) if !warning.is_empty() => Err(warning),
+                Ok(_) => Ok(()),
+            }
+        };
+        if response.is_ok() {
+            kind.succeeded();
+        }
+        let _ = reply.send(response);
+        drop(pending);
+        (self.wake)();
+        fatal
+    }
+}
+
 // Keep this guard outside `run` so teardown completes before the last wake,
 // including when the worker unwinds. The JoinHandle isn't finished yet.
 struct OnExit<'a>(Worker<'a>);
 
 impl Drop for OnExit<'_> {
     fn drop(&mut self) {
-        self.0.controls.state.lock().unwrap().finished = true;
+        let mut state = self.0.controls.state.lock().unwrap();
+        state.finished = true;
+        for event in state.queue.drain(..) {
+            if let Event::Checkpoint(_, reply) = event {
+                let _ = reply.send(Err(STOPPED.into()));
+            }
+        }
+        drop(state);
         (self.0.wake)();
     }
 }
@@ -317,7 +434,7 @@ fn menu_can_claim_audio_after_a_failed_open_or_closed_stream() {
 }
 
 fn run(
-    Worker { controls, wake }: Worker<'_>,
+    worker @ Worker { controls, wake }: Worker<'_>,
     name: &str,
     session: &mut LibretroSession,
     player: &mut Player,
@@ -337,6 +454,7 @@ fn run(
     let mut announce = false;
     let mut first_frame = true;
     let mut started = None;
+    let mut pause_capture = None;
     while player.state() != State::Finished {
         let speed = menu.speed();
         announce |= menu.refresh_speed(session, player.state() == State::Paused);
@@ -356,13 +474,47 @@ fn run(
             }
             event => event,
         };
+        // Only reuse an immediately preceding playing -> paused capture.
+        // In a menu, frame advance or load may have changed both regions.
+        let previous = pause_capture.take();
         match event {
+            Event::Checkpoint(kind, reply) => {
+                let disk = matches!(kind, Checkpoint::Warm { disk: true, .. });
+                worker.checkpoint(
+                    kind,
+                    reply,
+                    player.state(),
+                    sound.is_some(),
+                    previous,
+                    |capture_battery| {
+                        // RetroArch 69a4f0e runloop.c:7364-7367,7432-7435 locks
+                        // autosave around iteration. Here only this worker reads
+                        // core memory; the writer owns independent staged images.
+                        let mut discard = Discard;
+                        let host = &mut player.host(&mut discard, input);
+                        let mut warning = if capture_battery {
+                            menu.saves.checkpoint(session, host)?
+                        } else {
+                            String::new()
+                        };
+                        if disk && warning.is_empty() {
+                            warning = menu.saves.sleep_resume(session, host)?;
+                        }
+                        // An already paused game has no new Pause transition
+                        // to publish a failed checkpoint to the player.
+                        if !warning.is_empty() {
+                            controls.publish(menu.status(true));
+                        }
+                        Ok(warning)
+                    },
+                )?;
+            }
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             Event::Redraw => {
                 if session.presents_natively()
                     && let Some(display) = &controls.native
                 {
-                    display.redraw(session, controls)?;
+                    display.redraw(session, controls, player.state() == State::Playing)?;
                 }
             }
             Event::Action(action) => {
@@ -417,14 +569,19 @@ fn run(
                     active.pause();
                 }
                 if player.state() == State::Paused {
-                    // Focus lost inside the menu: already checkpointed.
+                    // No menu transition. A barrier takes its own snapshot.
                     continue;
                 }
                 player.command(Transport::Pause, Instant::now());
-                menu.pause(session, player, input)?;
+                pause_capture = Some(menu.pause(session, player, input)?);
                 player.set_speed(menu.speed(), Instant::now());
                 controls.publish(menu.status(true));
                 wake();
+                // Finish the pause checkpoint before another fallible swap.
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
+                if let Some(display) = &controls.native {
+                    display.flush_deferred(session, controls)?;
+                }
             }
             Event::Control(Command::Resume) => {
                 // Announce after the first step, even if it only repeats the last image.
@@ -484,16 +641,22 @@ fn run(
                     .map_err(|e| e.to_string())?;
                 let published = tick.published;
                 #[cfg(all(target_os = "linux", feature = "gpu"))]
-                let published = controls.native.as_ref().is_some_and(|display| {
-                    session.take_native_presentation().is_some_and(|activity| {
-                        display.record(controls, activity, tick.stepped, false)
-                    })
+                let native = controls
+                    .native
+                    .as_ref()
+                    .zip(session.take_native_presentation());
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
+                let published = native.is_some_and(|(display, activity)| {
+                    display.record(controls, activity, tick.stepped, false)
                 }) || published;
                 if published && first_frame {
                     log_launch("first frame published");
                     first_frame = false;
                 }
                 if tick.stepped && player.state() != State::Finished {
+                    if player.stats().steps == 1 {
+                        controls.state.lock().unwrap().started = true;
+                    }
                     announce |= menu.saves.after_step(
                         Instant::now,
                         session,
@@ -510,6 +673,14 @@ fn run(
                 }
                 if published || announce_now {
                     wake();
+                }
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
+                if tick.stepped
+                    && player.state() != State::Finished
+                    && let Some((display, activity)) = native
+                    && activity.draws == 0
+                {
+                    display.flush_deferred(session, controls)?;
                 }
             }
         }

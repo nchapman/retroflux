@@ -1,0 +1,3 @@
+{"v":1,"get":"battery"}
+{"v":1,"battery":{"percent":73,"charging":true}}
+{"v":1,"battery":null}

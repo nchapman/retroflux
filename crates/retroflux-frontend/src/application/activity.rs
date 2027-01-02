@@ -1,6 +1,22 @@
 //! Host observations, not host-specific pause or scheduling policy.
 use super::{Application, Backend, Button, Held, Instant, Pad, Presentation};
+#[cfg(feature = "playback")]
+use crate::playback::Checkpoint;
+#[cfg(feature = "playback")]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::Receiver,
+};
 use std::time::Duration;
+
+#[cfg(feature = "playback")]
+pub(super) struct Doze {
+    resume: bool,
+    deep: bool,
+    disk: bool,
+    ready: Arc<AtomicBool>,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Activity {
@@ -51,6 +67,11 @@ impl<B: Backend> Application<B> {
     /// pause menu stays paused. Return whether the library needs repainting.
     pub fn set_activity(&mut self, activity: Activity) -> bool {
         let active = activity.interactive();
+        #[cfg(feature = "playback")]
+        if active && self.doze.is_some() {
+            return false;
+        }
+        self.inactive = !active;
         if !active {
             self.reset_input();
         }
@@ -68,11 +89,22 @@ impl<B: Backend> Application<B> {
     /// A library wake drains completions; the resulting damage decides whether
     /// to paint. Gameplay timers, in contrast, advance only during a draw.
     pub fn update(&mut self) -> bool {
+        let now = Instant::now();
+        let expired = self
+            .menu
+            .power
+            .warning
+            .take_if(|(_, until)| now >= *until)
+            .is_some();
         if self.playing() {
-            let now = Instant::now();
-            self.menu.active() && self.game_deadline().is_some_and(|due| due <= now)
+            let levels = self.menu.live_levels() && self.menu.poll_levels(now);
+            self.menu.active()
+                && (expired || levels || self.game_deadline().is_some_and(|due| due <= now))
         } else {
-            self.menu.update()
+            if expired {
+                self.menu.repaint();
+            }
+            self.menu.update() || expired
         }
     }
 
@@ -82,19 +114,35 @@ impl<B: Backend> Application<B> {
             .menu_open()
             .then(|| self.menu.power.deadline())
             .flatten();
-        screen.deadline().into_iter().chain(power).min()
+        let device = self
+            .menu
+            .live_levels()
+            .then(|| self.menu.level_deadline())
+            .flatten();
+        screen
+            .deadline()
+            .into_iter()
+            .chain(power)
+            .chain(device)
+            .min()
     }
 
     pub(super) fn deadline(&mut self, now: Instant) -> Option<Instant> {
+        let warning = self.menu.power.warning.as_ref().map(|(_, until)| *until);
         if self.playing() {
-            return self.game_deadline();
+            return self.game_deadline().into_iter().chain(warning).min();
         }
         let repeat = self
             .held
             .as_ref()
             .filter(|held| repeats(held.button))
             .map(Held::deadline);
-        self.menu.deadline_at(now).into_iter().chain(repeat).min()
+        self.menu
+            .deadline_at(now)
+            .into_iter()
+            .chain(repeat)
+            .chain(warning)
+            .min()
     }
 }
 
@@ -155,6 +203,130 @@ impl<B: Backend> Application<B> {
             .chain(poll)
             .chain(retry)
             .min()
+    }
+}
+
+#[cfg(feature = "playback")]
+impl Application<crate::playback::Game> {
+    /// Refuse unsafe transitions without changing activity. Once accepted,
+    /// keep the host inhibited (including input and rendering) until wake or
+    /// cancellation. Only an explicit Ok from the worker is a checkpoint.
+    /// Unlike RetroArch 69a4f0e runloop.c:6540-6600, restoring focus must
+    /// never toggle away a pause imposed by a power transition.
+    pub fn prepare_sleep(&mut self) -> Option<Receiver<Result<(), String>>> {
+        if self.sleep_busy(false) {
+            return None;
+        }
+        self.set_activity(Activity::window(false, false));
+        Some(self.checkpoint(Checkpoint::Sleep))
+    }
+
+    fn sleep_busy(&mut self, disk: bool) -> bool {
+        // A restored Pause has no game frame yet. Only the durable barrier
+        // can also verify that the worker finished that restore.
+        let cold_pause = disk && self.game().is_some_and(|game| game.menu_open());
+        self.inactive
+            || self.setup_visible()
+            || self.menu.sleep_busy(self.playing())
+            || matches!(self.session, super::LibrarySession::AwaitingFrame { cold } if !cold || !cold_pause)
+            || self
+                .game()
+                .is_some_and(|game| game.transitioning() || game.finished())
+    }
+
+    /// Keep the checkpoint's Pause menu on wake, even for a quick second tap.
+    /// Select before the first doze; this does not affect ordinary focus changes.
+    pub fn require_resume_after_wake(&mut self) {
+        self.pause_on_wake = true;
+    }
+
+    /// Inhibit the UI but pause through the menu, leaving healthy audio open
+    /// and silent. This save barrier is NOT permission for kernel suspend.
+    pub fn begin_doze(&mut self) -> Option<Receiver<Result<(), String>>> {
+        self.doze(false)
+    }
+
+    /// The selection is only valid after the worker confirms the paired barrier.
+    pub fn begin_durable_doze(&mut self) -> Option<(String, Receiver<Result<(), String>>)> {
+        let selection = self.sleep_selection()?;
+        Some((selection, self.doze(true)?))
+    }
+
+    fn doze(&mut self, disk: bool) -> Option<Receiver<Result<(), String>>> {
+        // A queued load/reset could otherwise dismiss a manual pause on redraw.
+        if self.sleep_busy(disk) || self.game().is_some_and(|game| game.resume_pending()) {
+            return None;
+        }
+        let entered_pause = self.game().is_some_and(|game| game.running());
+        self.inactive = true;
+        self.reset_input();
+        if !self.playing() {
+            self.set_menu_active(false);
+        }
+        let ready = Arc::default();
+        self.doze = Some(Doze {
+            resume: entered_pause && !self.pause_on_wake,
+            deep: false,
+            disk,
+            ready: Arc::clone(&ready),
+        });
+        Some(self.checkpoint(Checkpoint::Warm {
+            ready,
+            entered_pause,
+            disk,
+        }))
+    }
+
+    /// The host owns the grace timer. Require a successful warm barrier and
+    /// use a distinct completion flag so a late reply cannot authorize wake.
+    pub fn deepen_doze(&mut self) -> Option<Receiver<Result<(), String>>> {
+        let doze = self.doze.as_mut()?;
+        if doze.deep || !doze.ready.load(Ordering::Acquire) {
+            return None;
+        }
+        doze.deep = true;
+        doze.ready = Arc::default();
+        let kind = Checkpoint::Deep {
+            ready: Arc::clone(&doze.ready),
+            disk: doze.disk,
+        };
+        self.set_activity(Activity::window(false, false));
+        Some(self.checkpoint(kind))
+    }
+
+    fn checkpoint(&mut self, kind: Checkpoint) -> Receiver<Result<(), String>> {
+        if let Some(game) = self.game() {
+            return game.checkpoint(kind);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        kind.succeeded();
+        let _ = tx.send(Ok(()));
+        rx
+    }
+
+    /// Restore after cancellation or failure without dismissing Pause.
+    pub fn restore(&mut self, activity: Activity) {
+        self.doze = None;
+        self.reset_input();
+        self.set_activity(activity);
+    }
+
+    /// Only a confirmed user wake after neutral input may undo our pause.
+    pub fn wake_doze(&mut self, activity: Activity) -> bool {
+        let Some(doze) = self.doze.take() else {
+            return false;
+        };
+        self.restore(activity);
+        if activity.interactive()
+            && doze.resume
+            && doze.ready.load(Ordering::Acquire)
+            && let Some(game) = self.game()
+            && game.menu_open()
+            && !game.finished()
+        {
+            game.menu_key(crate::pause::Key::Toggle);
+        }
+        true
     }
 }
 

@@ -2,12 +2,14 @@ mod appearance;
 mod browser_view;
 mod demo;
 mod emulator;
+mod level;
 mod organize;
 mod panels;
 mod signals;
 mod systems;
 pub(crate) use signals::{Action, Damage, Surface};
 mod theme;
+pub use appearance::{DeviceDetail, DeviceInfo};
 pub use retroflux_theme::Settings as ThemeSettings;
 use retroflux_ui::{Frame, Ui, Viewport};
 
@@ -114,6 +116,9 @@ pub enum Message {
     OpenSource,
     AppTab(usize),
     AppDefault,
+    Brightness,
+    SpeakerVolume,
+    DeviceDetail(DeviceDetail),
     AppOption(AppSetting),
     AppValue(usize),
     Step(usize, bool),
@@ -256,6 +261,9 @@ pub struct Menu {
     storage: Option<appearance::Storage>,
     picker: Option<appearance::Picker>,
     preferences: appearance::Preferences,
+    pub(super) live_brightness: bool,
+    pub(super) live_volume: bool,
+    pub(super) device_notice: Option<(Message, std::time::Instant)>,
     play: bool,
     dialog: Option<Dialog>,
     demo_details: Option<retroflux_library::Game>,
@@ -416,8 +424,11 @@ impl Menu {
     }
 
     /// Read the host battery off the UI thread for library and pause headers.
-    pub fn set_battery_reader(&mut self, read: fn() -> Option<Battery>) {
-        self.power.reader = Some(read);
+    pub fn set_battery_reader(
+        &mut self,
+        read: impl Fn() -> Option<Battery> + Send + Sync + 'static,
+    ) {
+        self.power.reader = Some(std::sync::Arc::new(read));
     }
 
     /// Opt into a trusted, immutable ES-DE directory. On manifest failure
@@ -524,6 +535,40 @@ impl Menu {
         self.play && self.overlay() == Overlay::None && self.game_selected()
     }
 
+    /// Wait for navigation history. On a new card the selected system may
+    /// still need opening; never walk other pages looking for a matching game.
+    #[cfg(feature = "playback")]
+    pub(crate) fn resume_selection(
+        &mut self,
+        matches: impl FnOnce(&retroflux_library::Game) -> bool,
+    ) -> std::task::Poll<Option<retroflux_library::Game>> {
+        use retroflux_browser::{Entry, Listing, Location};
+        use std::task::Poll;
+        let playable = self.playable();
+        let Some(browser) = &mut self.browser else {
+            return Poll::Ready(None);
+        };
+        let index = browser.index();
+        match browser.listing() {
+            Listing::Queued | Listing::Reading => Poll::Pending,
+            Listing::Ready(entries)
+                if browser.depth() == 0
+                    && matches!(entries.get(index), Some(Entry::Folder(Location::Folder(_)))) =>
+            {
+                browser.open(index, false);
+                Poll::Pending
+            }
+            Listing::Ready(entries)
+                if let Some(Entry::Game(game)) = entries.get(index)
+                    && matches(game)
+                    && playable =>
+            {
+                Poll::Ready(self.apply(Message::Browse(index)))
+            }
+            _ => Poll::Ready(None),
+        }
+    }
+
     fn game_selected(&self) -> bool {
         self.browser
             .as_ref()
@@ -550,6 +595,24 @@ impl Menu {
             || self.browser.as_ref().is_some_and(Browser::needs_tick)
     }
 
+    // Theme media teardown is asynchronous and has no completion
+    // acknowledgement. Don't infer silence from hiding the browser.
+    #[cfg(feature = "playback")]
+    pub(super) fn sleep_busy(&mut self, playing: bool) -> bool {
+        if self.theme.is_some() || self.level_deadline().is_some() {
+            return true;
+        }
+        // The hidden library doesn't poll the launch's history write. Consume
+        // finished results, but never wait for storage on the event thread.
+        if let Some(browser) = &mut self.browser {
+            if playing && browser.polling_history() {
+                browser.poll();
+            }
+            return browser.loading() || browser.polling_history() || browser.notice().is_some();
+        }
+        false
+    }
+
     pub fn loading(&self) -> bool {
         self.theme.as_ref().is_some_and(theme::Runtime::pending)
             || self
@@ -567,10 +630,30 @@ impl Menu {
         self.deadline_at(Instant::now())
     }
 
+    pub(super) fn live_levels(&self) -> bool {
+        self.live_brightness || self.live_volume
+    }
+
+    pub(super) fn poll_levels(&mut self, now: std::time::Instant) -> bool {
+        let brightness = self
+            .preferences
+            .brightness
+            .as_mut()
+            .is_some_and(|b| b.update(now));
+        let volume = self
+            .preferences
+            .speaker_volume
+            .as_mut()
+            .is_some_and(|v| v.update(now));
+        let expired = self.expire_notice(now);
+        brightness || volume || expired
+    }
+
     pub(super) fn deadline_at(&self, now: Instant) -> Option<Instant> {
         self.power
             .deadline()
             .into_iter()
+            .chain(self.level_deadline())
             .chain(self.needs_tick().then(|| now + Duration::from_millis(30)))
             .chain(self.theme.as_ref().and_then(theme::Runtime::deadline))
             .chain(self.browser.as_ref().and_then(Browser::metadata_deadline))
@@ -581,6 +664,22 @@ impl Menu {
                     .filter(|b| self.wake.is_none() && b.artwork_pending())
                     .map(|_| now + Duration::from_millis(5)),
             )
+            .min()
+    }
+
+    pub(super) fn level_deadline(&self) -> Option<std::time::Instant> {
+        self.preferences
+            .brightness
+            .as_ref()
+            .and_then(level::Level::deadline)
+            .into_iter()
+            .chain(
+                self.preferences
+                    .speaker_volume
+                    .as_ref()
+                    .and_then(level::Level::deadline),
+            )
+            .chain(self.device_notice.map(|(_, until)| until))
             .min()
     }
 
@@ -923,6 +1022,15 @@ impl Menu {
                 Message::AppTab(index) if picker.at_root() => {
                     return picker.select_tab(index).then_some(changed);
                 }
+                Message::DeviceDetail(_) if picker.at_root() => {
+                    picker.focus(message)?;
+                    return None;
+                }
+                Message::Brightness | Message::SpeakerVolume if picker.at_root() => {
+                    picker.focus(message)?;
+                    self.preferences.level_mut(message)?.retry();
+                    return None;
+                }
                 Message::AppDefault if picker.at_root() => {
                     return self.adjust_setting(None).then_some(changed);
                 }
@@ -987,6 +1095,9 @@ impl Menu {
             | Message::OpenSource
             | Message::AppTab(_)
             | Message::AppDefault
+            | Message::Brightness
+            | Message::SpeakerVolume
+            | Message::DeviceDetail(_)
             | Message::AppOption(_)
             | Message::AppValue(_)
             | Message::Step(..)
@@ -1138,6 +1249,17 @@ impl Menu {
             && self.sizes.is_none()
     }
 
+    pub(super) fn device_label(&self) -> Option<(String, Icon)> {
+        let (action, _) = self.device_notice?;
+        let level = self.preferences.level(action)?;
+        let (title, icon) = if action == Message::Brightness {
+            ("Brightness", Icon::Display)
+        } else {
+            ("Speaker volume", Icon::Volume)
+        };
+        Some((format!("{title}: {}", level.label()), icon))
+    }
+
     /// Lay out a browser frame, including the optional absolute theme layer.
     pub fn layout(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
         self.present_library();
@@ -1146,7 +1268,18 @@ impl Menu {
 
     // A launch transition can borrow a frame without reactivating the library.
     pub(super) fn layout_current(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
-        let frame = self.layout_frame(ui, viewport);
+        let mut frame = self.layout_frame(ui, viewport);
+        let warning = self
+            .power
+            .warning
+            .as_ref()
+            .map(|(text, _)| (text.clone(), Icon::Info));
+        if let Some((text, icon)) = warning.or_else(|| self.device_label()) {
+            let mut overlay = Screen::with_accent(ui, viewport, Style::Overlay, self.accent());
+            overlay.toast(&text, icon);
+            frame.overlay(overlay.finish());
+        }
+
         self.transition_view(Action::LaidOut);
         frame
     }
@@ -1184,7 +1317,12 @@ impl Menu {
         let mut screen = Screen::with_accent(ui, viewport, style, self.accent());
         let percent = self.percent();
         let clock = chrono::Local::now().format("%H:%M").to_string();
-        let header = crate::ui::status(self.power.battery, &clock);
+        // The temporary device overlay occupies the clock and battery area.
+        let header = if self.device_notice.is_some() || self.power.warning.is_some() {
+            Header::default()
+        } else {
+            crate::ui::status(self.power.battery, &clock)
+        };
         if self.starting() {
             screen.message("Loading library…");
         } else if let Some(dialog) = &mut self.dialog {
@@ -1207,13 +1345,19 @@ impl Menu {
         {
             licenses.draw(&mut screen, header, self.open_links);
         } else if let Some(picker) = &mut self.picker {
+            screen.header(Header {
+                title: "App settings",
+                context: "Retroflux",
+                icon: Icon::Layers,
+                ..header
+            });
             picker.draw(
                 &mut screen,
                 &self.themes,
                 self.theme.as_ref().map(|t| &t.options),
                 percent,
                 &self.preferences,
-                header,
+                self.power.battery,
             );
             if let Some((sizes, _)) = &mut self.sizes {
                 screen.picker(

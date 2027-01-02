@@ -5,6 +5,27 @@ use std::time::{Duration, Instant};
 
 mod switching;
 
+#[test]
+fn device_details_distinguish_unavailable_battery_from_zero_and_charging() {
+    let info = DeviceInfo {
+        model: "Sample handheld".into(),
+        firmware: "Example OS 2".into(),
+        library_renderer: "Example renderer",
+    };
+    let battery = |percent, charging| Some(crate::menu::Battery { percent, charging });
+    let value = |sample| DeviceDetail::Battery.row(&info, sample).1;
+    assert_eq!(value(None), "Unavailable");
+    assert_eq!(value(battery(101, false)), "Unavailable");
+    assert_eq!(value(battery(0, true)), "0% · Charging");
+    assert_eq!(value(battery(100, false)), "100% · Not charging");
+    assert_eq!(DeviceDetail::Model.row(&info, None).1, info.model);
+    assert_eq!(DeviceDetail::Firmware.row(&info, None).1, info.firmware);
+    assert_eq!(
+        DeviceDetail::Renderer.row(&info, None).1,
+        info.library_renderer
+    );
+}
+
 fn theme(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     fs::write(dir.join("capabilities.xml"), r#"<themeCapabilities>

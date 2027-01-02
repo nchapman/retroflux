@@ -350,7 +350,7 @@ impl Saves {
         self.report(&warning)
     }
 
-    fn drain(&mut self) -> Result<(), String> {
+    fn drain(&mut self) -> Result<String, String> {
         if self.battery.is_none() {
             let result = self
                 .writer
@@ -360,25 +360,55 @@ impl Saves {
                 .recv()
                 .map_err(|_| WRITER_FAILED)?;
             self.complete(result);
+            return Ok(self.reported.clone());
         }
-        Ok(())
+        Ok(String::new())
     }
 
+    /// A read failure stops playback. Storage warnings are recoverable during
+    /// play, but must reach a suspend barrier even after status consumes them.
     pub fn checkpoint<S: SaveRam + Rtc>(
         &mut self,
         session: &mut S,
         host: &mut Host<'_>,
-    ) -> Result<(), String>
+    ) -> Result<String, String>
     where
         S::Error: std::fmt::Display,
     {
-        self.drain()?;
+        let drained = self.drain()?;
         let battery = self.battery.as_mut().unwrap();
         battery.stage(session, host)?;
         let warning = battery.publish();
         self.warn(&warning);
-        self.reported = warning;
-        Ok(())
+        self.reported.clone_from(&warning);
+        Ok(if warning.is_empty() { drained } else { warning })
+    }
+
+    /// A standby capture borrows the live saves. It neither drains the exit
+    /// resources nor grants a receipt for a subsequent shutdown.
+    pub fn sleep_resume(
+        &mut self,
+        session: &mut LibretroSession,
+        host: &mut Host<'_>,
+    ) -> Result<String, String> {
+        let unavailable = "Cannot resume this game into Pause";
+        let Some(resume) = self.resume.as_mut() else {
+            return Ok(unavailable.into());
+        };
+        if !super::states::can_resume_paused(session) {
+            return Ok(unavailable.into());
+        }
+        let warning = match automatic_state(session, host) {
+            Ok(Some(bytes)) => match resume.commit(&bytes) {
+                Ok(()) => return Ok(String::new()),
+                Err(error) => format!("Saving sleep state: {error}"),
+            },
+            Ok(None) => unavailable.into(),
+            Err(CoreError::SaveState(reason)) => format!("Capturing sleep state: {reason}"),
+            Err(error) => return Err(error.to_string()),
+        };
+        self.warn(&warning);
+        Ok(warning)
     }
 
     /// Stop reading on core failure, retaining earlier independent captures.
@@ -408,6 +438,17 @@ impl Saves {
     }
 }
 
+fn automatic_state(
+    session: &mut LibretroSession,
+    host: &mut Host<'_>,
+) -> Result<Option<Vec<u8>>, CoreError> {
+    if session.supports_states(host)? {
+        session.capture_state(host).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Pending {
     ram: Option<PendingSave>,
@@ -429,18 +470,17 @@ impl Pending {
         {
             return;
         }
-        let state = match session.supports_states(host) {
-            Ok(true) => session.capture_state(host),
-            Ok(false) => return,
-            Err(error) => Err(error),
-        };
-        match state {
-            Ok(bytes) => self.state = Some(bytes),
+        match automatic_state(session, host) {
+            Ok(state) => self.state = state,
             Err(CoreError::SaveState(reason)) => {
                 retroflux_core::log!("warning: couldn't save where to resume: {reason}");
             }
             Err(error) => self.error = Some(format!("capturing resume state: {error}")),
         }
+    }
+
+    pub fn has_resume(&self) -> bool {
+        self.state.is_some()
     }
 
     pub fn commit(self) -> Result<(), String> {
@@ -457,7 +497,7 @@ impl Pending {
         // A resized one can't be published, but its files haven't changed
         // either, so the state is the best way to continue.
         if current
-            && let (Some(resume), Some(bytes)) = (self.resume, self.state)
+            && let (Some(mut resume), Some(bytes)) = (self.resume, self.state)
             && let Err(e) = resume.commit(&bytes)
         {
             failures.push(format!("saving resume state: {e}"));

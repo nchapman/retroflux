@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::drivers::{self, Pending, Screens};
 use crate::input::Controls;
 use crate::renderer::Renderer;
-use crate::{Device, Storage};
+use crate::{Storage, profile::Layout, standalone};
 use retroflux_handheld::{Mapping, Session};
 use retroflux_libretro::HardwareApi;
 
@@ -89,27 +89,22 @@ impl Wakes {
 }
 
 // Never substitute an arbitrary USB pad for the only way back to the launcher.
-fn accepts_pad(device: Device, name: &str, buttons: u32, hats: u32) -> bool {
-    match device {
-        Device::Brick => true,
-        Device::Rg40xxV => name.contains("ANBERNIC-keys") && buttons >= 9 && hats > 0,
-    }
-}
-
-fn open(device: Device, joysticks: &sdl2::JoystickSubsystem, index: u32) -> Option<Joystick> {
+fn open(
+    layout: Option<&Layout>,
+    joysticks: &sdl2::JoystickSubsystem,
+    index: u32,
+) -> Option<Joystick> {
     match joysticks.open(index) {
         Ok(stick) => {
             let name = stick.name();
             let buttons = stick.num_buttons();
             let hats = stick.num_hats();
             eprintln!(
-                "{device:?} input: {name:?} ({buttons} buttons, {} axes, {hats} hats)",
+                "SDL input: {name:?} ({buttons} buttons, {} axes, {hats} hats)",
                 stick.num_axes()
             );
-            if !accepts_pad(device, &name, buttons, hats) {
-                eprintln!(
-                    "Skipping joystick {index}: expected ANBERNIC-keys with MENU (8) and a hat"
-                );
+            if layout.is_some_and(|pad| !pad.matches(&name, buttons, stick.num_axes(), hats)) {
+                eprintln!("Skipping joystick {index}: does not match the supplied layout");
                 return None;
             }
             Some(stick)
@@ -152,8 +147,11 @@ pub fn run(
     fullscreen: bool,
     ready: Option<PathBuf>,
     trusted: Option<(PathBuf, String)>,
+    session: Option<crate::session::Reader>,
+    power: Option<std::os::unix::net::UnixStream>,
 ) -> AppResult<()> {
-    let device = storage.device;
+    let device = storage.device.display();
+    let layout = storage.device.layout();
     eprintln!("Retroflux device: {device:?}");
     let sdl = sdl2::init()?;
     let events = sdl.event()?;
@@ -169,20 +167,80 @@ pub fn run(
     let mut screens = Screens::open(device, fullscreen, &mut app)?;
     let mut pump = sdl.event_pump()?;
     let joysticks = sdl.joystick()?;
-    let mut stick = (0..joysticks.num_joysticks()?).find_map(|i| open(device, &joysticks, i));
+    let mut stick = (0..joysticks.num_joysticks()?).find_map(|i| open(layout, &joysticks, i));
     if fullscreen && stick.is_none() {
         return Err(format!("Missing {device:?} controller").into());
     }
     let library_vulkan = screens.library_vulkan.clone();
     let (started, queued) = std::sync::mpsc::channel();
     let playback = app.playback_waker();
-    let mut controls = Controls::new(device);
-    let mut host = Session::new(app, device.size(), ready, |launch| {
-        let plan = resolver.plan(launch)?;
+    let standalone = standalone::directory(power.is_some());
+    let mut power = power
+        .map(|stream| {
+            crate::power::Client::start(stream, standalone.is_some(), wakes.sender(&events))
+        })
+        .transpose()?;
+    if standalone.is_some() {
+        app.require_resume_after_wake();
+    }
+    let mut hint = standalone
+        .as_deref()
+        .map(standalone::prepare)
+        .transpose()?
+        .flatten();
+    let mut wait_release = standalone.is_some();
+    let mut sleep_redraw = false;
+    let mut quitting = false;
+    let granted = session
+        .as_ref()
+        .is_some_and(|reader| reader.has_brightness || reader.has_speaker_volume);
+    let mut controls = Controls::new(layout, granted);
+    let start = |plan| -> Result<Game, String> {
         let (game, display) = drivers::start(plan, library_vulkan.get(), playback.clone())?;
         started.send(display).map_err(|_| "display closed")?;
         Ok(game)
+    };
+    let mut host = Session::new(app, device.size(), ready, |launch| {
+        start(resolver.plan(launch)?)
     });
+    // Publish only an observed library renderer, including after fallback
+    // when a game gives the display back to the library.
+    let identity = session.as_ref().and_then(|reader| reader.identity.clone());
+    let publish_info = |app: &mut retroflux_frontend::Application<Game>| {
+        if let Some((model, firmware)) = &identity {
+            app.set_device_info(retroflux_frontend::menu::DeviceInfo {
+                model: model.clone(),
+                firmware: firmware.clone(),
+                library_renderer: if library_vulkan.get() {
+                    "Vulkan"
+                } else {
+                    "OpenGL ES"
+                },
+            });
+        }
+    };
+    publish_info(&mut host.app);
+    if let Some(reader) = session {
+        if reader.has_brightness {
+            let brightness = reader.clone();
+            let provider = move |level| brightness.brightness(level);
+            if reader.live_brightness {
+                host.app.set_live_brightness_provider(provider);
+            } else {
+                host.app.set_brightness_provider(provider);
+            }
+        }
+        if reader.has_speaker_volume {
+            let volume = reader.clone();
+            let provider = move |level| volume.speaker_volume(level);
+            if reader.live_volume {
+                host.app.set_live_speaker_volume_provider(provider);
+            } else {
+                host.app.set_speaker_volume_provider(provider);
+            }
+        }
+        host.app.set_battery_reader(move || reader.battery());
+    }
     let keyboard = sdl.keyboard();
     let input_active = |screens: &Screens| {
         screens
@@ -210,6 +268,20 @@ pub fn run(
             if pending.is_some() && !host.app.playing() {
                 pending = None;
                 screens.restore(&mut host.app)?;
+                publish_info(&mut host.app);
+            }
+            if !host.inhibited()
+                && let Some(bytes) = &hint
+                && let std::task::Poll::Ready(plan) = host.app.cold_resume(bytes)
+            {
+                hint = None;
+                if let Some(plan) = plan {
+                    eprintln!("Standalone: restoring selected game");
+                    host.app.start(start(plan));
+                } else {
+                    eprintln!("Standalone: resume hint ignored");
+                }
+                host.dirty = true;
             }
             if let Ok(launch) = launches.try_recv() {
                 pending = Some(launch);
@@ -220,7 +292,7 @@ pub fn run(
             };
             if screens.window_id() != previous_window {
                 screens.drawable.reset();
-                controls = Controls::new(device);
+                controls.reset();
                 host.set_focused(input_active(&screens));
                 if host.focused() {
                     host.reset();
@@ -233,14 +305,45 @@ pub fn run(
                 // Keep dirty work for restoration without spinning on a past deadline.
                 1000
             } else if ready {
-                host.render_with(|app, _, before| screens.draw(pending.as_mut(), app, before))?
+                let inhibited = host.inhibited();
+                host.render_with(|app, _, before| {
+                    // Only resubmit a native Pause after a missed swap.
+                    if inhibited
+                        && let Some(launch) = &pending
+                        && launch.display.active() == Some(true)
+                    {
+                        if sleep_redraw {
+                            let result = launch.display.overlay_redraw();
+                            if result != Some(false) {
+                                return Ok(retroflux_frontend::Draw {
+                                    retry: result.is_none(),
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                        sleep_redraw = true;
+                    }
+                    let mut draw = screens.draw(pending.as_mut(), app, before)?;
+                    draw.retry |= sleep_redraw;
+                    Ok(draw)
+                })?
             } else {
                 // Also service requests when an SDL notice couldn't be queued.
                 16
             };
-            let first = pump.wait_event_timeout(timeout);
+            // Native redraws are asynchronous and don't wake SDL on success.
+            let restoring = power
+                .as_ref()
+                .is_some_and(|client| client.waiting_for_release());
+            let first = pump.wait_event_timeout(if wait_release || restoring {
+                timeout.min(16)
+            } else {
+                timeout
+            });
             let mut check_display = false;
+            let mut drained = 0;
             for event in first.into_iter().chain(pump.poll_iter()).take(128) {
+                drained += 1;
                 let id = stick.as_ref().map(Joystick::instance_id);
                 match event {
                     // Failed startup windows can leave focus or close events queued.
@@ -253,7 +356,12 @@ pub fn run(
                     | SdlEvent::Window {
                         win_event: WindowEvent::Close,
                         ..
-                    } => break 'main,
+                    } => {
+                        if !host.inhibited() {
+                            break 'main;
+                        }
+                        quitting = true;
+                    }
                     SdlEvent::Display { .. } => check_display = true,
                     SdlEvent::Window { win_event, .. } => {
                         screens.drawable.update(win_event);
@@ -279,29 +387,75 @@ pub fn run(
                             _ => continue,
                         };
                         if host.focused() && !focused {
-                            controls = Controls::new(device);
+                            controls.reset();
                         }
                         host.set_focused(focused);
                         host.dirty = true;
                     }
                     SdlEvent::JoyDeviceRemoved { which, .. } if Some(which) == id => {
                         stick = None;
-                        controls = Controls::new(device);
+                        controls.reset();
                         host.reset();
                     }
                     SdlEvent::JoyDeviceAdded { which, .. } if stick.is_none() => {
-                        stick = open(device, &joysticks, which)
+                        stick = open(layout, &joysticks, which);
                     }
                     _ if wakes.received(&event) => (),
-                    _ if host.focused() => {
-                        if let Some(action) = controls.handle(&event, id)
-                            && !host.handle(action)
-                        {
-                            break 'main;
+                    _ if !wait_release && host.focused() && !host.inhibited() => {
+                        if let Some(action) = controls.handle(&event, id) {
+                            if let Some(client) = &mut power {
+                                client.interaction();
+                            }
+                            if !host.handle(action) {
+                                break 'main;
+                            }
                         }
                     }
                     _ => (),
                 }
+            }
+            let inhibited = host.inhibited();
+            let available = ready && !screens.drawable.suspended.load(Ordering::Acquire);
+            let neutral = || {
+                drained < 128
+                    && pump.keyboard_state().pressed_scancodes().next().is_none()
+                    && stick.as_ref().is_some_and(|pad| {
+                        pad.attached()
+                            && (0..pad.num_buttons()).all(|i| matches!(pad.button(i), Ok(false)))
+                            && (0..pad.num_hats()).all(|i| {
+                                matches!(pad.hat(i), Ok(sdl2::joystick::HatState::Centered))
+                            })
+                    })
+            };
+            // Drain startup presses (including dedicated Menu edges) through a
+            // successful Pause swap. A native overlay isn't a core frame.
+            if wait_release
+                && hint.is_none()
+                && available
+                && host.focused()
+                && !inhibited
+                && !host.dirty
+                && neutral()
+                && pending
+                    .as_ref()
+                    .is_none_or(|p| p.display.active() != Some(true) || p.display.redraws() > 0)
+            {
+                controls.reset();
+                host.reset();
+                wait_release = false;
+                if host.app.playing() {
+                    eprintln!("Standalone: Pause ready");
+                }
+            }
+            if !crate::power::Client::service(&mut power, &mut host, available, neutral)? {
+                break;
+            }
+            if inhibited != host.inhibited() {
+                sleep_redraw = false;
+                controls.reset();
+            }
+            if quitting && !host.inhibited() {
+                break;
             }
             if check_display {
                 let rate = screens.refresh();
@@ -315,7 +469,7 @@ pub fn run(
     })();
     drop(launches);
     drop(pending);
-    host.app.shutdown(result)
+    standalone::shutdown(standalone.as_deref(), &mut host.app, result)
 }
 
 #[cfg(test)]
@@ -371,13 +525,15 @@ mod tests {
     }
 
     #[test]
-    fn anbernic_requires_its_builtin_pad_with_menu_and_dpad() {
-        let device = Device::Rg40xxV;
-        assert!(accepts_pad(device, "ANBERNIC-keys", 12, 1));
-        assert!(!accepts_pad(device, "USB gamepad", 12, 1));
-        assert!(!accepts_pad(device, "ANBERNIC-keys", 8, 1));
-        assert!(!accepts_pad(device, "ANBERNIC-keys", 12, 0));
-        assert!(accepts_pad(Device::Brick, "USB gamepad", 8, 0));
+    fn supplied_layout_requires_the_declared_controller_on_every_open() {
+        let profile = crate::profile::example();
+        let pad = profile.layout().unwrap();
+        let name = "Example pad";
+        assert!(pad.matches(name, 10, 2, 2));
+        assert!(!pad.matches("Example pad USB", 10, 2, 2));
+        assert!(!pad.matches(name, 9, 2, 2));
+        assert!(!pad.matches(name, 10, 3, 2));
+        assert!(!pad.matches(name, 10, 2, 1));
     }
 
     #[test]
@@ -385,7 +541,7 @@ mod tests {
         use retroflux_frontend::{Application, Platform, menu::Menu};
 
         let app = Application::new(Platform::TrimuiBrick, Menu::new(None, true));
-        let mut host = Session::new(app, Device::Brick.size(), None, |_| unreachable!());
+        let mut host = Session::new(app, crate::Device::Brick.size(), None, |_| unreachable!());
         host.set_focused(false);
         host.dirty = false;
         host.advance(&mut crate::smoke::Headless);

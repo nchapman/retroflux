@@ -201,7 +201,7 @@ fn check_error_origin(screen: &mut crate::display::Screen, ui: &mut Ui, frame: &
 fn vulkan_composes_and_presents_retained_video() {
     let dir = tempfile::tempdir().unwrap();
     let device = crate::Device::Brick;
-    let storage = crate::Storage::local(device, dir.path()).unwrap();
+    let storage = crate::Storage::local(crate::Profile::Brick, dir.path()).unwrap();
     let mut app = storage.application([]).unwrap();
     let mut screen = crate::vulkan::open(device, false, &mut app).unwrap();
     let (gpu, queue, texture) = screen.composed_frame();

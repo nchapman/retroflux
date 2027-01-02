@@ -23,6 +23,11 @@ impl Resolver {
 }
 
 impl LaunchPlan {
+    pub(crate) fn resume_paused(mut self) -> Self {
+        self.resources.resume_paused = true;
+        self
+    }
+
     /// Keep RGB565 software frames packed from the first submission for a
     /// presenter that can consume them directly. The default is RGBA.
     pub fn prefer_rgb565(mut self) -> Self {

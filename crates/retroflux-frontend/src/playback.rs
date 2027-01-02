@@ -3,6 +3,7 @@
 mod plan;
 pub use plan::LaunchPlan;
 mod worker;
+pub(crate) use worker::Checkpoint;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use worker::native::NativeDisplay;
 pub use worker::{content_id, restore_ram};
@@ -70,6 +71,7 @@ pub struct Resources {
     /// Names the emulator's states. Defaults to the core's own name.
     emulator: Option<String>,
     prefer_rgb565: bool,
+    resume_paused: bool,
     #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
     gpu: Option<Box<dyn FnOnce() -> Result<GpuContext, String> + Send>>,
     #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
@@ -116,6 +118,7 @@ impl Resources {
             library: None,
             emulator: None,
             prefer_rgb565: false,
+            resume_paused: false,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             gpu: None,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
@@ -206,6 +209,10 @@ impl Game {
         Ok(Self::new(platform, title, player, frames))
     }
 
+    pub(crate) fn resume_receipt(&self) -> impl FnOnce() -> bool + use<> {
+        self.screen.control.player.resume_receipt()
+    }
+
     fn new(
         platform: crate::Platform,
         title: String,
@@ -234,6 +241,10 @@ impl Game {
     /// Video can be presented behind the library before controls are live.
     pub fn transitioning(&self) -> bool {
         self.screen.portal.busy()
+    }
+
+    pub(crate) fn resume_pending(&self) -> bool {
+        self.screen.resume_pending()
     }
 
     pub fn menu_open(&self) -> bool {
@@ -270,6 +281,19 @@ impl Game {
         let control = &mut self.screen.control;
         control.state.active = active;
         control.sync();
+    }
+
+    /// Warm doze opens Pause while active. After Suspend the same menu
+    /// transition sends no transport command. Keep any existing pause page.
+    pub(crate) fn checkpoint(&mut self, kind: Checkpoint) -> Receiver<Result<(), String>> {
+        self.keys = Pad::default();
+        if !self.menu_open() {
+            self.menu_key(crate::pause::Key::Toggle);
+        }
+        let control = &mut self.screen.control;
+        control.pad.reset();
+        while control.inputs.try_recv().is_ok() {}
+        control.player.checkpoint(kind)
     }
 
     pub fn running(&self) -> bool {

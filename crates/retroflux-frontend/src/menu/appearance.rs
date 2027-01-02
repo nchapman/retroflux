@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use retroflux_theme::{Capabilities, Choice, Settings};
 use retroflux_ui::{Color, ListState, Navigation};
 
+use super::level::Level;
 use super::{AppSetting, Library, Menu, Message, Movement, checked, controls};
 use retroflux_ui::clean::{
     Header, Hint, Icon, MINT, Row as CleanRow, Screen, Trailing, Transition,
@@ -336,13 +337,85 @@ const ACCENTS: [(&str, Color); 6] = [
     ("Gold", Color::rgb(0xff, 0xd5, 0x68)),
 ];
 
+/// Read-only facts for the library. Renderer describes the active library
+/// presenter, not a game's graphics API or a configured preference.
+pub struct DeviceInfo {
+    pub model: String,
+    pub firmware: String,
+    pub library_renderer: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DeviceDetail {
+    Battery,
+    Model,
+    Firmware,
+    Renderer,
+}
+
+impl DeviceDetail {
+    const ALL: [Self; 4] = [Self::Battery, Self::Model, Self::Firmware, Self::Renderer];
+
+    fn row(self, info: &DeviceInfo, battery: Option<super::Battery>) -> (&'static str, String) {
+        match self {
+            Self::Battery => (
+                "Battery",
+                match battery {
+                    Some(b) if b.percent <= 100 => {
+                        let status = if b.charging {
+                            "Charging"
+                        } else {
+                            "Not charging"
+                        };
+                        format!("{}% · {status}", b.percent)
+                    }
+                    _ => "Unavailable".into(),
+                },
+            ),
+            Self::Model => ("Model", info.model.clone()),
+            Self::Firmware => ("Firmware", info.firmware.clone()),
+            Self::Renderer => ("Library renderer", info.library_renderer.into()),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Preferences {
+    pub(super) info: Option<DeviceInfo>,
+    pub(super) brightness: Option<Level>,
+    pub(super) speaker_volume: Option<Level>,
     transition: usize,
     accent: usize,
 }
 
 impl Preferences {
+    fn device_rows(&self) -> Vec<Message> {
+        let mut rows: Vec<_> = [Message::Brightness, Message::SpeakerVolume]
+            .into_iter()
+            .filter(|&action| self.level(action).is_some())
+            .collect();
+        if self.info.is_some() {
+            rows.extend(DeviceDetail::ALL.map(Message::DeviceDetail));
+        }
+        rows
+    }
+
+    pub(super) fn level(&self, action: Message) -> Option<&Level> {
+        match action {
+            Message::Brightness => self.brightness.as_ref(),
+            Message::SpeakerVolume => self.speaker_volume.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn level_mut(&mut self, action: Message) -> Option<&mut Level> {
+        match action {
+            Message::Brightness => self.brightness.as_mut(),
+            Message::SpeakerVolume => self.speaker_volume.as_mut(),
+            _ => None,
+        }
+    }
+
     pub fn transition(&self) -> Transition {
         Transition::ALL[self.transition]
     }
@@ -406,10 +479,9 @@ impl Panel {
     }
 }
 
-const TABS: [&str; 3] = ["Appearance", "Display", "General"];
-
 pub(super) struct Picker {
-    tabs: [Vec<Message>; 3],
+    tabs: Vec<Vec<Message>>,
+    names: Vec<&'static str>,
     tab: usize,
     /// Name of the Retroflux folder, if the player can change it here.
     folder: Option<String>,
@@ -457,25 +529,35 @@ fn step(current: Option<usize>, count: usize, right: bool) -> usize {
 }
 
 impl Picker {
-    pub fn new(options: Option<&Options>, folder: Option<String>) -> Self {
+    pub fn new(options: Option<&Options>, folder: Option<String>, prefs: &Preferences) -> Self {
         use ThemeSetting::*;
         let mut tabs = [
-            vec![
-                Message::Themes,
-                Message::Sizes,
-                Message::AppOption(AppSetting::AccentColor),
-            ],
-            vec![Message::AppOption(AppSetting::GameTransition)],
-            folder
-                .as_ref()
-                .map(|_| Message::LibraryFolder)
-                .into_iter()
-                .collect(),
+            (
+                "Appearance",
+                vec![
+                    Message::Themes,
+                    Message::Sizes,
+                    Message::AppOption(AppSetting::AccentColor),
+                ],
+            ),
+            (
+                "Display",
+                vec![Message::AppOption(AppSetting::GameTransition)],
+            ),
+            (
+                "General",
+                folder
+                    .as_ref()
+                    .map(|_| Message::LibraryFolder)
+                    .into_iter()
+                    .collect(),
+            ),
+            ("Device", prefs.device_rows()),
         ];
         // Resolve once per theme. Keep the runtime's option indices independent
         // of tab order and of the other choices present in the manifest.
         if let Some(options) = options {
-            for (tab, settings) in tabs.iter_mut().zip([
+            for ((_, tab), settings) in tabs.iter_mut().zip([
                 &[ColorScheme, Variant, FontSize][..],
                 &[AspectRatio, Transitions, VideoPreviews, Animations],
                 &[Language, NavigationSounds],
@@ -489,11 +571,16 @@ impl Picker {
                 }));
             }
         }
-        tabs[2].push(Message::Licenses);
+        tabs[2].1.push(Message::Licenses);
+        let (names, tabs): (Vec<_>, Vec<_>) = tabs
+            .into_iter()
+            .filter(|(_, rows)| !rows.is_empty())
+            .unzip();
         let mut root = ListState::default();
         root.fit(tabs[0].len(), 1);
         Self {
             tabs,
+            names,
             tab: 0,
             folder,
             root,
@@ -621,18 +708,12 @@ impl Picker {
         options: Option<&Options>,
         percent: u16,
         prefs: &Preferences,
-        header: Header<'_>,
+        battery: Option<super::Battery>,
     ) {
         let current = themes.active(options);
         let rows = options.map_or(&[][..], |o| o.rows.as_slice());
         let language = options.map_or("", |o| o.settings.language.as_str());
-        screen.header(Header {
-            title: "App settings",
-            context: "Retroflux",
-            icon: Icon::Layers,
-            ..header
-        });
-        screen.tabs(&TABS[..self.count()], self.tab, Message::AppTab);
+        screen.tabs(&self.names, self.tab, Message::AppTab);
         let help = match self.selected() {
             Message::AppOption(AppSetting::AccentColor) => {
                 "Stock uses this color for both the selection and background tint."
@@ -647,20 +728,70 @@ impl Picker {
         let reset = match self.selected() {
             Message::ThemeOption(i) => rows[i].default.is_some(),
             Message::Themes => themes.available() || options.is_none(),
-            Message::LibraryFolder | Message::Licenses => false,
+            Message::LibraryFolder
+            | Message::Licenses
+            | Message::Brightness
+            | Message::SpeakerVolume
+            | Message::DeviceDetail(_) => false,
             _ => true,
         };
         let default = reset.then_some(Hint::new("X", "Default", Message::AppDefault));
-        let verb = if self.selected() == Message::Licenses {
-            "View"
+        if let Message::DeviceDetail(detail) = self.selected() {
+            let help = if detail == DeviceDetail::Renderer {
+                "The library and a game can use different renderers."
+            } else {
+                "Device information is read-only."
+            };
+            screen.footer(help, [Hint::new("B", "Back", Message::Back)]);
+        } else if let Some(level) = prefs.level(self.selected()) {
+            let retry = level
+                .unavailable()
+                .then_some(Hint::new("A", "Retry", Message::Confirm));
+            let help = if level.unavailable() {
+                "Retry to read the current level."
+            } else if level.muted() {
+                "Speaker muted. Changing the level won’t turn sound on."
+            } else if self.selected() == Message::SpeakerVolume {
+                "Left and right adjust speaker volume."
+            } else {
+                "Left and right adjust screen brightness."
+            };
+            screen.footer(
+                help,
+                [Hint::new("B", "Back", Message::Back)]
+                    .into_iter()
+                    .chain(retry),
+            );
         } else {
-            "Change"
-        };
-        screen.footer(help, default.into_iter().chain(controls(verb)));
+            let verb = if self.selected() == Message::Licenses {
+                "View"
+            } else {
+                "Change"
+            };
+            screen.footer(help, default.into_iter().chain(controls(verb)));
+        }
         let actions = &self.tabs[self.tab];
         screen.list(&mut self.root, actions.len(), |i| {
             let action = actions[i];
             let row = match action {
+                Message::DeviceDetail(detail) => {
+                    let (title, value) = detail.row(prefs.info.as_ref().unwrap(), battery);
+                    return CleanRow::new(title, action).trailing(Trailing::Value(value.into()));
+                }
+                Message::Brightness | Message::SpeakerVolume => {
+                    let level = prefs.level(action).unwrap();
+                    let title = if action == Message::Brightness {
+                        "Brightness"
+                    } else {
+                        "Speaker volume"
+                    };
+                    let row = CleanRow::new(title, action)
+                        .trailing(Trailing::Value(level.label().into()));
+                    if !level.has_reading() {
+                        return row;
+                    }
+                    row
+                }
                 Message::Themes => CleanRow::new("Theme", action)
                     .trailing(Trailing::Value(themes.name(current, options).into())),
                 Message::Licenses => {
@@ -746,10 +877,66 @@ impl Picker {
 }
 
 impl Menu {
+    /// Seed App Settings once; the player can still change it during the session.
+    #[cfg(feature = "playback")]
+    pub(crate) fn configure_game_transition(&mut self, value: &str) {
+        if let Some(index) = Transition::ALL
+            .iter()
+            .position(|effect| effect.name().eq_ignore_ascii_case(value))
+        {
+            self.preferences.set(AppSetting::GameTransition, index);
+        } else {
+            eprintln!("Ignoring unknown RETROFLUX_GAME_TRANSITION={value:?}");
+        }
+    }
+
+    pub(crate) fn set_device_info(&mut self, info: DeviceInfo) {
+        self.preferences.info = Some(info);
+    }
+
+    pub(crate) fn set_brightness_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8)> + Send + Sync + 'static,
+    ) {
+        self.preferences.brightness.get_or_insert_with(|| {
+            Level::new(move |request| provider(request).map(|(value, max)| (value, max, false)))
+        });
+    }
+
+    pub(crate) fn set_live_brightness_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8)> + Send + Sync + 'static,
+    ) {
+        if self.preferences.brightness.is_none() {
+            self.set_brightness_provider(provider);
+            self.live_brightness = true;
+        }
+    }
+
+    pub(crate) fn set_speaker_volume_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8, bool)> + Send + Sync + 'static,
+    ) {
+        self.preferences
+            .speaker_volume
+            .get_or_insert_with(|| Level::new(provider));
+    }
+
+    pub(crate) fn set_live_speaker_volume_provider(
+        &mut self,
+        provider: impl Fn(Option<u8>) -> Option<(u8, u8, bool)> + Send + Sync + 'static,
+    ) {
+        if self.preferences.speaker_volume.is_none() {
+            self.preferences.speaker_volume = Some(Level::new(provider).with_percent_label());
+            self.live_volume = true;
+        }
+    }
+
     pub(super) fn open_settings(&mut self) {
         self.picker = Some(Picker::new(
             self.theme.as_ref().map(|t| &t.options),
             self.folder.clone(),
+            &self.preferences,
         ));
     }
 
@@ -809,6 +996,10 @@ impl Menu {
     // selectable default; don't silently replace it with the first visible one.
     pub(super) fn adjust_setting(&mut self, right: Option<bool>) -> bool {
         match self.picker.as_ref().unwrap().selected() {
+            action @ (Message::Brightness | Message::SpeakerVolume) => {
+                let level = self.preferences.level_mut(action).unwrap();
+                return right.is_some_and(|right| level.step(right));
+            }
             Message::Sizes => {
                 let size = self.percent();
                 let next = right.map_or(100, |right| {
@@ -873,7 +1064,7 @@ impl Menu {
                     retroflux_core::log!("Could not apply theme setting: {error}");
                 }
             }
-            Message::LibraryFolder | Message::Licenses => return false,
+            Message::LibraryFolder | Message::Licenses | Message::DeviceDetail(_) => return false,
             _ => unreachable!("only settings are added to tabs"),
         }
         true

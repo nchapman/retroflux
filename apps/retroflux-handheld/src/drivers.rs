@@ -363,7 +363,7 @@ impl Screens {
 fn restore_prefers_the_actual_library_even_when_vulkan_is_available() {
     let dir = tempfile::tempdir().unwrap();
     let device = Device::Brick;
-    let storage = Storage::local(device, dir.path()).unwrap();
+    let storage = Storage::local(crate::Profile::Brick, dir.path()).unwrap();
     let mut app = storage.application([]).unwrap();
     let mut screens = Screens::open(device, false, &mut app).unwrap();
     assert!(screens.library_vulkan.get());
@@ -379,7 +379,7 @@ fn restore_prefers_the_actual_library_even_when_vulkan_is_available() {
 fn fallback_updates_launch_preference_and_refused_probe_preserves_window() {
     let dir = tempfile::tempdir().unwrap();
     let device = Device::Brick;
-    let storage = Storage::local(device, dir.path()).unwrap();
+    let storage = Storage::local(crate::Profile::Brick, dir.path()).unwrap();
     let mut app = storage.application([]).unwrap();
     let mut screens = Screens::open(device, false, &mut app).unwrap();
     let launch = screens.library_vulkan.clone();

@@ -10,6 +10,7 @@ pub struct PlaybackClock {
     period: Duration,
     speed: Option<f32>,
     deadline: Option<Instant>,
+    last_step: Option<Instant>,
 }
 
 impl PlaybackClock {
@@ -20,6 +21,7 @@ impl PlaybackClock {
     /// Discard the previous timeline without changing the negotiated AV mode.
     pub fn restart(&mut self) {
         self.deadline = None;
+        self.last_step = None;
     }
 
     /// None is normal playback; values below one mean unthrottled.
@@ -34,8 +36,18 @@ impl PlaybackClock {
         now.saturating_duration_since(self.deadline.unwrap_or(now))
     }
 
-    pub fn stalled(&self, now: Instant) -> bool {
+    fn needs_rebase(&self, now: Instant) -> bool {
         self.lateness(now) > self.period.saturating_mul(3)
+    }
+
+    /// A discontinuity in production, not just accumulated deadline drift.
+    /// RetroArch 69a4f0e runloop.c:7489–7514 also corrects late pacing
+    /// independently of audio rate control (audio/audio_driver.c:511–523).
+    pub fn stalled(&self, now: Instant) -> bool {
+        self.needs_rebase(now)
+            && self.last_step.is_some_and(|last| {
+                now.saturating_duration_since(last) > self.period.saturating_mul(3)
+            })
     }
 
     /// Advance after one step. Stay on the original timeline through normal
@@ -43,7 +55,12 @@ impl PlaybackClock {
     pub fn next_deadline(&mut self, now: Instant) -> Option<Instant> {
         self.current?;
         let previous = self.deadline.unwrap_or(now);
-        let base = if self.stalled(now) { now } else { previous };
+        let base = if self.needs_rebase(now) {
+            now
+        } else {
+            previous
+        };
+        self.last_step = Some(now);
         let period = match self.speed {
             None => self.period,
             Some(ratio) if ratio >= 1.0 => self.period.div_f64(ratio.into()),
@@ -63,7 +80,7 @@ impl AvSink for PlaybackClock {
             return false;
         }
         if period != self.period {
-            self.deadline = None;
+            self.restart();
         }
         self.period = period;
         self.current = Some(info);
@@ -116,6 +133,29 @@ mod tests {
             Some(first + period)
         );
         assert_eq!(clock.current(), Some(resized));
+    }
+
+    #[test]
+    fn accumulated_lateness_rebases_but_only_a_gap_signals_a_stall() {
+        let mut clock = PlaybackClock::default();
+        assert!(clock.configure(AvInfo {
+            frames_per_second: 50.,
+            ..MODE
+        }));
+        let start = Instant::now();
+        let mut due = clock.next_deadline(start).unwrap();
+        for step in 1..=61 {
+            let now = start + Duration::from_millis(step * 21);
+            assert!(!clock.stalled(now));
+            due = clock.next_deadline(now).unwrap();
+        }
+        assert_eq!(due, start + Duration::from_millis(61 * 21 + 20));
+        let gap = due + Duration::from_millis(61);
+        assert!(clock.stalled(gap));
+        assert_eq!(
+            clock.next_deadline(gap),
+            Some(gap + Duration::from_millis(20))
+        );
     }
 
     #[test]

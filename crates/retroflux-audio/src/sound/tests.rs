@@ -357,6 +357,57 @@ fn rapid_pause_releases_pressure_and_ramps_only_fresh_audio() {
 }
 
 #[test]
+fn accumulated_lateness_keeps_playing_through_a_deadline_rebase() {
+    // A slightly slower display accumulates three frames of lateness
+    // without a single long frame. Check actual samples: re-priming with
+    // silence doesn't count as an underrun.
+    let mode = AvInfo {
+        frames_per_second: 60.,
+        sample_rate_hz: 48000.,
+        ..MODE
+    };
+    let mut clock = PlaybackClock::default();
+    assert!(clock.configure(mode));
+    let (output, mut render) = Output::simulated(48000., 48000, 32).unwrap();
+    let mut sound = Sound::new(output, mode);
+    let tone = [StereoSample {
+        left: 8192,
+        right: -8192,
+    }; 800];
+    let start = Instant::now();
+    let mut next_callback = 0_u64;
+    let mut block = [0.; 4096];
+    let mut playing = false;
+    let mut rebases = 0;
+    for step in 0..720 {
+        let elapsed = Duration::from_secs_f64(step as f64 / 59.73);
+        let now = start + elapsed;
+        while Duration::from_secs_f64(next_callback as f64 / 48000.) <= elapsed {
+            render(&mut block);
+            if playing {
+                assert!(
+                    block.iter().all(|s| s.abs() > 0.2),
+                    "gap at step {step}: {:?}",
+                    sound.stats()
+                );
+            }
+            playing |= sound.stats().output.running;
+            next_callback += 2048;
+        }
+        let late = clock.lateness(now);
+        sound.prepare(mode, clock.stalled(now)).unwrap();
+        sound.output.write(mode.sample_rate_hz, &tone).unwrap();
+        let deadline = clock.next_deadline(now).unwrap();
+        if late > Duration::from_millis(50) && deadline > now {
+            rebases += 1;
+        }
+    }
+    assert!(playing);
+    assert_eq!(rebases, 1);
+    assert_eq!(sound.stats().output.underruns, 0);
+}
+
+#[test]
 fn closed_loop_recovers_from_starvation_and_keeps_native_time_through_device_loss() {
     // At ±1000 ppm an uncompensated queue would shift by 50 ms in this run.
     for device_rate in [7992.0, 8008.0] {

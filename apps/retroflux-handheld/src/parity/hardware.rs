@@ -15,8 +15,8 @@ fn exported_pulse_samples_the_published_column_across_relaunch() {
     // Cargo's test profile uses the lib-prefixed package filename.
     let exe = std::env::current_exe().unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let storage = Storage::local(crate::Device::Brick, temp.path()).unwrap();
-    let mut screen = Screen::new(storage.device, false).unwrap();
+    let storage = Storage::local(crate::Profile::Brick, temp.path()).unwrap();
+    let mut screen = Screen::new(storage.device.display(), false).unwrap();
     let output = screen.output().unwrap();
     let gl = screen.context();
     let sdl = sdl2::init().unwrap();
@@ -25,11 +25,16 @@ fn exported_pulse_samples_the_published_column_across_relaunch() {
     for _ in 0..2 {
         let mut app = storage.application([]).unwrap();
         let end = Instant::now() + Duration::from_secs(10);
-        let mut launch =
-            crate::smoke::fixture_launch(&mut app, &mut screen, storage.device.size(), end, || {
+        let mut launch = crate::smoke::fixture_launch(
+            &mut app,
+            &mut screen,
+            storage.device.display().size(),
+            end,
+            || {
                 pump.wait_event_timeout(10);
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         // Both launches must start at column zero, not the automatic resume.
         launch.fresh = true;
         let plan = Resolver::package(exe.parent().unwrap().parent().unwrap(), &storage.saves)
@@ -57,7 +62,7 @@ fn exported_pulse_samples_the_published_column_across_relaunch() {
             }
             let mut row = [0; 1024 * 4];
             let draw = app
-                .draw(&mut screen, storage.device.size(), || {
+                .draw(&mut screen, storage.device.display().size(), || {
                     #[allow(unsafe_code)]
                     // SAFETY: The Brick window is current. Inspect its center
                     // scanline before swap, not the producer's source texture.
@@ -172,11 +177,11 @@ fn exercise() {
         .unwrap()
         .join("libretroflux_test_core.so");
     let temp = tempfile::tempdir().unwrap();
-    let storage = Storage::card(crate::Device::Brick, temp.path()).unwrap();
+    let storage = Storage::card(crate::Profile::Brick, temp.path()).unwrap();
     std::fs::create_dir_all(storage.roms.join("diagnostics")).unwrap();
     let path = storage.roms.join("diagnostics/Hardware.diag");
     std::fs::write(&path, b"test").unwrap();
-    let mut screen = Screen::new(storage.device, false).unwrap();
+    let mut screen = Screen::new(storage.device.display(), false).unwrap();
     let output = screen.output().unwrap();
     assert!(Mapping::new(&path, "diag", &storage.roms).is_err());
     let mapping = Mapping::new(&library, "diag", &storage.roms).unwrap();
@@ -205,11 +210,16 @@ fn exercise() {
     for launch_number in 1..=2 {
         let mut app = storage.application(mapping.extensions()).unwrap();
         let end = Instant::now() + Duration::from_secs(10);
-        let launch =
-            crate::smoke::fixture_launch(&mut app, &mut screen, storage.device.size(), end, || {
+        let launch = crate::smoke::fixture_launch(
+            &mut app,
+            &mut screen,
+            storage.device.display().size(),
+            end,
+            || {
                 pump.wait_event_timeout(10);
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         let wakes = host::Wakes::default();
         let plan = retroflux_handheld::launch_plan(&storage, launch, Some(&mapping)).unwrap();
         app.start(Ok(host::start(
@@ -258,7 +268,7 @@ fn exercise() {
             }
             let mut colors = None;
             let draw = app
-                .draw(&mut screen, storage.device.size(), || {
+                .draw(&mut screen, storage.device.display().size(), || {
                     colors = Some((pixel(192), pixel(576)))
                 })
                 .unwrap();
@@ -289,7 +299,7 @@ fn exercise() {
                         continue;
                     }
                     let redraw = app
-                        .draw(&mut screen, storage.device.size(), || {
+                        .draw(&mut screen, storage.device.display().size(), || {
                             assert_eq!((pixel(192), pixel(576)), expected);
                         })
                         .unwrap();
@@ -308,7 +318,8 @@ fn exercise() {
             }
         }
         app.input(Event::Back);
-        app.draw(&mut screen, storage.device.size(), || {}).unwrap();
+        app.draw(&mut screen, storage.device.display().size(), || {})
+            .unwrap();
         assert!(app.game().unwrap().screen().unwrap().menu_open());
         assert!(screen.showing_shared_frame());
         app.close().unwrap();

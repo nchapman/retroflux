@@ -123,6 +123,7 @@ pub struct Menu {
     pub(crate) zoom: f32,
     pub(crate) system: Option<String>,
     pub(crate) battery: Option<crate::power::Battery>,
+    pub(crate) warning: Option<String>,
     panel: Panel,
     parents: Vec<Panel>,
     settings: Option<Arc<Snapshot>>,
@@ -213,6 +214,7 @@ impl Menu {
             zoom: 1.,
             system: None,
             battery: None,
+            warning: None,
             panel: Panel::new(game_title.into(), Page::Pause),
             parents: Vec::new(),
             settings: None,
@@ -404,6 +406,11 @@ impl Menu {
             _ => (),
         }
         None
+    }
+
+    #[cfg(feature = "playback")]
+    pub(crate) fn resume_pending(&self) -> bool {
+        self.pending_resume.is_some()
     }
 
     /// A reply can arrive after a retry, another action or a new pause.

@@ -124,7 +124,7 @@ impl Actions {
         session: &mut LibretroSession,
         player: &mut Player,
         input: &mut LiveInput<()>,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         // A key release may go to another window while suspended. Keep the
         // explicit toggle but never carry a momentary hold across a pause.
         self.keys.held = false;
@@ -134,11 +134,13 @@ impl Actions {
         // As on exit, a cancelled launch must not make the automatic resume
         // stale by publishing newer battery files before the first step.
         if player.stats().steps == 0 {
-            return Ok(());
+            return Ok(String::new());
         }
-        self.saves
+        let warning = self
+            .saves
             .checkpoint(session, &mut player.host(&mut Discard, input))?;
-        self.discs.save(session).map_err(|e| e.to_string())
+        self.discs.save(session).map_err(|e| e.to_string())?;
+        Ok(warning)
     }
 
     pub fn execute(

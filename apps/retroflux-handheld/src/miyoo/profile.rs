@@ -86,11 +86,11 @@ impl Device {
 }
 
 impl retroflux_handheld::Profile for Device {
-    fn data_directory(self) -> &'static str {
+    fn data_directory(&self) -> &str {
         ".userdata/miyoomini/Retroflux"
     }
 
-    fn platform(self) -> Platform {
+    fn platform(&self) -> Platform {
         Platform::MiyooMini
     }
 }

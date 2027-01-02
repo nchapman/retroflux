@@ -179,10 +179,10 @@ fn all_wrappers_launch_pause_recover_and_return_to_the_same_selection() {
         Platform::Desktop,
         Platform::Android,
         Platform::TrimuiBrick,
-        Platform::Rg40xxV,
+        Platform::Handheld,
         Platform::MiyooMini,
     ] {
-        let size = if matches!(platform, Platform::Rg40xxV | Platform::MiyooMini) {
+        let size = if matches!(platform, Platform::Handheld | Platform::MiyooMini) {
             (640, 480)
         } else {
             (1024, 768)
@@ -419,7 +419,7 @@ fn interactive_hosts_schedule_metadata_only_for_an_active_library() {
         Platform::Desktop,
         Platform::Android,
         Platform::TrimuiBrick,
-        Platform::Rg40xxV,
+        Platform::Handheld,
         Platform::MiyooMini,
     ] {
         let home = tempfile::tempdir().unwrap();
@@ -759,13 +759,13 @@ fn pause_background_does_not_count_as_the_first_game_presentation() {
         .draw(&mut surface, size, || panic!("no frame yet"))
         .unwrap();
     assert!(waiting.presented.is_none());
-    assert!(matches!(app.session, LibrarySession::AwaitingFrame));
+    assert!(matches!(app.session, LibrarySession::AwaitingFrame { .. }));
 
     let sampled = publish(&mut video);
     app.input(Event::Back);
     let paused = app.draw(&mut surface, size, || {}).unwrap();
     assert!(paused.presented.is_none());
-    assert!(matches!(app.session, LibrarySession::AwaitingFrame));
+    assert!(matches!(app.session, LibrarySession::AwaitingFrame { .. }));
 
     app.input(Event::Back);
     let resumed = app.draw(&mut surface, size, || {}).unwrap();
@@ -1139,7 +1139,7 @@ fn menu_reset_waits_for_the_worker_on_every_host() {
         Platform::Desktop,
         Platform::Android,
         Platform::TrimuiBrick,
-        Platform::Rg40xxV,
+        Platform::Handheld,
         Platform::MiyooMini,
     ] {
         let (_video, frames) = frame_channel();
@@ -1191,7 +1191,7 @@ fn menu_load_resumes_only_after_success_on_every_host() {
         Platform::Desktop,
         Platform::Android,
         Platform::TrimuiBrick,
-        Platform::Rg40xxV,
+        Platform::Handheld,
         Platform::MiyooMini,
     ] {
         let (_video, frames) = frame_channel();
@@ -1284,7 +1284,7 @@ fn interactive_hosts_finish_before_presenting_a_pending_frame() {
         Platform::Desktop,
         Platform::Android,
         Platform::TrimuiBrick,
-        Platform::Rg40xxV,
+        Platform::Handheld,
         Platform::MiyooMini,
     ] {
         let mut app = Application::new(platform, Menu::default());
@@ -1313,7 +1313,7 @@ fn interactive_hosts_keep_the_return_barrier_until_an_active_sample() {
         Platform::Desktop,
         Platform::Android,
         Platform::TrimuiBrick,
-        Platform::Rg40xxV,
+        Platform::Handheld,
         Platform::MiyooMini,
     ] {
         let mut app = Application::new(platform, Menu::default());
@@ -1487,6 +1487,583 @@ fn clean_swipes_page_the_size_picker_without_applying_zoom() {
         app.frame.as_ref().unwrap().confirm(),
         Some(&Message::Zoom(125))
     );
+}
+
+#[test]
+fn device_information_needs_no_write_grant_and_retains_focus_across_refreshes() {
+    use crate::menu::{DeviceDetail, DeviceInfo};
+    let details = |library_renderer| DeviceInfo {
+        model: "Example handheld".into(),
+        firmware: "Example OS".into(),
+        library_renderer,
+    };
+    for platform in [Platform::Desktop, Platform::Handheld] {
+        let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
+        app.size = (640, 480);
+        app.set_device_info(details("First"));
+        let button = |b| Event::Button(b, false);
+        app.input(button(Button::Start));
+        app.input(button(Button::L));
+        for detail in [
+            DeviceDetail::Battery,
+            DeviceDetail::Model,
+            DeviceDetail::Firmware,
+            DeviceDetail::Renderer,
+        ] {
+            for key in [Button::Left, Button::Right, Button::X, Button::A] {
+                assert!(app.input(button(key)).is_none());
+                app.layout();
+                assert_eq!(
+                    app.frame.as_ref().unwrap().confirm(),
+                    Some(&Message::DeviceDetail(detail))
+                );
+            }
+            app.input(button(Button::Down));
+        }
+        app.layout();
+        tap_device_row(&mut app, Message::DeviceDetail(DeviceDetail::Renderer));
+        app.set_device_info(details("Fallback"));
+        app.layout();
+        assert_eq!(
+            app.frame.as_ref().unwrap().confirm(),
+            Some(&Message::DeviceDetail(DeviceDetail::Renderer))
+        );
+        assert!(app.deadline(Instant::now()).is_none());
+        app.input(button(Button::B));
+        assert!(!app.can_go_back());
+    }
+}
+
+#[test]
+fn device_details_do_not_adjust_the_control_above_them() {
+    use crate::menu::{DeviceDetail, DeviceInfo};
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
+    app.size = (640, 480);
+    app.set_brightness_provider(|_| Some((7, 10)));
+    app.set_device_info(DeviceInfo {
+        model: "Example".into(),
+        firmware: "System".into(),
+        library_renderer: "Renderer",
+    });
+    for button in [Button::Start, Button::L] {
+        app.input(Event::Button(button, false));
+    }
+    finish_device_updates(&mut app, Message::Brightness);
+    for button in [
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::A,
+        Button::X,
+    ] {
+        app.input(Event::Button(button, false));
+    }
+    assert!(app.deadline(Instant::now()).is_none());
+    app.layout();
+    assert_eq!(
+        app.frame.as_ref().unwrap().confirm(),
+        Some(&Message::DeviceDetail(DeviceDetail::Battery))
+    );
+}
+
+#[test]
+fn device_keys_suppress_conflicts_duplicates_and_chord_menu_releases() {
+    use DeviceKey::{Menu as Modifier, VolumeDown, VolumeUp};
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Desktop, Menu::default());
+    app.set_speaker_volume_provider(|_| Some((3, 6, true)));
+    for (key, down) in [
+        (VolumeUp, true),
+        (VolumeDown, true),
+        (VolumeUp, false),
+        (VolumeDown, false),
+        (Modifier, true),
+        (VolumeDown, true),
+        (VolumeDown, false),
+        (Modifier, false),
+        (Modifier, false),
+        (Modifier, true),
+        (Modifier, true),
+    ] {
+        assert_eq!(app.device_key(key, down), DeviceResponse::None);
+    }
+    assert_eq!(app.device_key(Modifier, false), DeviceResponse::Menu);
+    assert_eq!(app.device_key(Modifier, false), DeviceResponse::None);
+}
+
+#[test]
+fn device_notice_replaces_the_status_area_then_returns_it_to_the_battery() {
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
+    app.set_brightness_provider(|_| Some((10, 10)));
+    let mut surface = Surface {
+        capture: Some(vec![0; 640 * 480]),
+        ..Default::default()
+    };
+    let mut status = |app: &mut Application<GameScreen<Recorder>>, battery| {
+        app.menu.power.battery = battery;
+        surface.capture.as_mut().unwrap().fill(0);
+        app.menu.repaint();
+        app.draw(&mut surface, (640, 480), || {}).unwrap();
+        surface.capture.as_ref().unwrap()[..640 * 64].to_vec()
+    };
+    let full = Some(crate::menu::Battery {
+        percent: 100,
+        charging: false,
+    });
+    app.device_key(DeviceKey::Menu, true);
+    app.device_key(DeviceKey::VolumeUp, true);
+    app.device_key(DeviceKey::VolumeUp, false);
+    app.device_key(DeviceKey::Menu, false);
+    let shown = status(&mut app, full);
+    assert!(
+        shown == status(&mut app, None),
+        "battery visible behind notification"
+    );
+    app.menu.device_notice.as_mut().unwrap().1 = Instant::now();
+    assert!(app.update());
+    let restored = status(&mut app, full);
+    assert!(restored != shown && restored != status(&mut app, None));
+
+    app.set_live_speaker_volume_provider(|_| Some((3, 5, false)));
+    let _video = start_game(&mut app);
+    app.input(Event::Back);
+    app.device_key(DeviceKey::VolumeUp, true);
+    app.device_key(DeviceKey::VolumeUp, false);
+    let shown = status(&mut app, full);
+    assert!(shown == status(&mut app, None), "pause battery under toast");
+    app.menu.device_notice.as_mut().unwrap().1 = Instant::now();
+    assert!(app.update());
+    let restored = status(&mut app, full);
+    assert!(restored != shown && restored != status(&mut app, None));
+}
+
+#[test]
+fn device_keys_share_confirmed_rows_without_changing_focus() {
+    use DeviceKey::{Menu as Modifier, VolumeDown, VolumeUp};
+    for platform in [Platform::Desktop, Platform::Handheld] {
+        let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
+        app.size = (640, 480);
+        let (tx, volume) = std::sync::mpsc::channel();
+        app.set_speaker_volume_provider(move |level| {
+            tx.send(level).unwrap();
+            Some((level.unwrap_or(2), 6, true))
+        });
+        let (tx, panel) = std::sync::mpsc::channel();
+        app.set_brightness_provider(move |level| {
+            tx.send(level).unwrap();
+            Some((level.unwrap_or(10), 10))
+        });
+        app.input(Event::Button(Button::Start, false));
+        app.input(Event::Button(Button::L, false));
+        finish_device_updates(&mut app, Message::Brightness);
+        assert_eq!(app.device_key(VolumeUp, true), DeviceResponse::None);
+        assert_eq!(app.device_key(VolumeUp, false), DeviceResponse::Redraw);
+        app.layout();
+        assert_eq!(
+            app.frame.as_ref().unwrap().confirm(),
+            Some(&Message::Brightness)
+        );
+        let end = Instant::now() + Duration::from_secs(2);
+        while !app.update() {
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        assert_eq!(volume.try_iter().collect::<Vec<_>>(), [None, Some(3)]);
+        app.input(Event::Button(Button::Down, false));
+        app.input(Event::Button(Button::Left, false));
+        assert_eq!(
+            volume.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Some(2)
+        );
+        for (key, down) in [(VolumeDown, true), (Modifier, true), (Modifier, false)] {
+            assert_eq!(app.device_key(key, down), DeviceResponse::None);
+        }
+        assert_eq!(app.device_key(VolumeDown, false), DeviceResponse::Redraw);
+        assert_eq!(panel.recv_timeout(Duration::from_secs(2)).unwrap(), None);
+        assert_eq!(panel.recv_timeout(Duration::from_secs(2)).unwrap(), Some(9));
+        app.layout();
+        assert_eq!(
+            app.frame.as_ref().unwrap().confirm(),
+            Some(&Message::SpeakerVolume)
+        );
+    }
+}
+
+#[test]
+fn live_brightness_shows_confirmed_steps_without_volume_or_game_commands() {
+    use DeviceKey::{Menu as Modifier, VolumeDown, VolumeUp};
+    for platform in [Platform::Desktop, Platform::Handheld] {
+        let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
+        let (tx, panel) = std::sync::mpsc::channel();
+        app.set_live_brightness_provider(move |level| {
+            tx.send(level).unwrap();
+            Some((if level.is_some() { 6 } else { 4 }, 10))
+        });
+        let _video = start_game(&mut app);
+        let wait = |app: &mut Application<GameScreen<Recorder>>| {
+            assert!(app.deadline(Instant::now()).is_some());
+            let end = Instant::now() + Duration::from_secs(2);
+            while !app.update() {
+                assert!(Instant::now() < end);
+                std::thread::yield_now();
+            }
+        };
+        wait(&mut app);
+        for (key, down) in [(VolumeUp, true), (Modifier, true), (Modifier, false)] {
+            assert_eq!(app.device_key(key, down), DeviceResponse::None);
+        }
+        assert_eq!(app.device_key(VolumeUp, false), DeviceResponse::Redraw);
+        wait(&mut app);
+        assert_eq!(panel.try_iter().collect::<Vec<_>>(), [None, Some(5)]);
+        let mut surface = Surface::default();
+        app.draw(&mut surface, (640, 480), || {}).unwrap();
+        let control = &app.game().unwrap().control;
+        let label = control.labels.last().unwrap().as_deref().unwrap();
+        assert_eq!(label, "Brightness: 6 / 10");
+        assert_eq!(
+            crate::ui::toast_icon(label),
+            retroflux_ui::clean::Icon::Display
+        );
+        assert!(control.actions.is_empty() && control.paused.is_empty());
+        app.menu.device_notice.as_mut().unwrap().1 = Instant::now();
+        assert!(app.update());
+        app.draw(&mut surface, (640, 480), || {}).unwrap();
+        assert!(app.game().unwrap().control.labels.last().unwrap().is_none());
+        assert!(app.deadline(Instant::now()).is_none());
+        app.device_key(VolumeDown, true);
+        assert_eq!(app.device_key(VolumeDown, false), DeviceResponse::None);
+    }
+}
+
+#[test]
+fn live_volume_does_not_grant_brightness_or_receive_chords() {
+    use DeviceKey::{Menu as Modifier, VolumeDown};
+    for library_only in [false, true] {
+        let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
+        if library_only {
+            app.set_brightness_provider(|_| Some((4, 10)));
+        }
+        app.set_live_speaker_volume_provider(|_| Some((2, 5, false)));
+        let _video = start_game(&mut app);
+        for (key, down) in [
+            (Modifier, true),
+            (VolumeDown, true),
+            (VolumeDown, false),
+            (Modifier, false),
+        ] {
+            assert_eq!(app.device_key(key, down), DeviceResponse::None);
+        }
+        assert!(app.menu.device_notice.is_none());
+    }
+}
+
+#[test]
+fn live_volume_shows_readback_in_game_then_restores_the_worker_indicator() {
+    for platform in [Platform::Desktop, Platform::Handheld] {
+        let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
+        let (tx, volume) = std::sync::mpsc::channel();
+        app.set_live_speaker_volume_provider(move |level| {
+            tx.send(level).unwrap();
+            Some((if level.is_some() { 4 } else { 2 }, 5, false))
+        });
+        let end = Instant::now() + Duration::from_secs(2);
+        while !app.update() {
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        let _video = start_game(&mut app);
+        let mut surface = Surface::default();
+        let draw = |app: &mut Application<GameScreen<Recorder>>, surface: &mut Surface| {
+            app.draw(surface, (640, 480), || {}).unwrap();
+            app.game().unwrap().control.labels.last().cloned().flatten()
+        };
+        app.game().unwrap().control.status = Some(Status {
+            indicator: Some("Fast forward"),
+            ..Status::default()
+        });
+        assert_eq!(
+            draw(&mut app, &mut surface).as_deref(),
+            Some("Fast forward")
+        );
+        let press = |app: &mut Application<GameScreen<Recorder>>| {
+            app.device_key(DeviceKey::VolumeUp, true);
+            app.device_key(DeviceKey::VolumeUp, false)
+        };
+        app.set_activity(Activity::window(false, false));
+        assert_eq!(press(&mut app), DeviceResponse::None);
+        app.set_activity(Activity::window(true, true));
+        assert_eq!(press(&mut app), DeviceResponse::Redraw);
+        assert!(app.deadline(Instant::now()).is_some());
+        assert_eq!(
+            draw(&mut app, &mut surface).as_deref(),
+            Some("Speaker volume: 40%")
+        );
+        while !app.update() {
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            draw(&mut app, &mut surface).as_deref(),
+            Some("Speaker volume: 80%")
+        );
+        assert_eq!(volume.try_iter().collect::<Vec<_>>(), [None, Some(3)]);
+        app.menu.device_notice.as_mut().unwrap().1 = Instant::now();
+        assert!(app.update());
+        assert_eq!(
+            draw(&mut app, &mut surface).as_deref(),
+            Some("Fast forward")
+        );
+        assert!(app.deadline(Instant::now()).is_none());
+    }
+}
+
+#[test]
+fn device_keys_cannot_write_during_play_or_carry_across_activity_changes() {
+    use DeviceKey::{VolumeDown, VolumeUp};
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
+    app.size = (640, 480);
+    let (tx, volume) = std::sync::mpsc::channel();
+    app.set_speaker_volume_provider(move |level| {
+        tx.send(level).unwrap();
+        Some((2, 6, true))
+    });
+    app.input(Event::Button(Button::Start, false));
+    app.input(Event::Button(Button::L, false));
+    finish_device_updates(&mut app, Message::SpeakerVolume);
+    app.device_key(VolumeUp, true);
+    app.set_activity(Activity::window(false, false));
+    app.set_activity(Activity::window(true, true));
+    assert_eq!(app.device_key(VolumeUp, false), DeviceResponse::None);
+    let _frames = start_game(&mut app);
+    app.device_key(VolumeUp, true);
+    assert_eq!(app.device_key(VolumeUp, false), DeviceResponse::None);
+    app.device_key(VolumeDown, true);
+    app.close().unwrap();
+    assert_eq!(app.device_key(VolumeDown, false), DeviceResponse::None);
+    assert_eq!(volume.try_iter().collect::<Vec<_>>(), [None]);
+}
+
+#[test]
+fn brightness_is_opt_in_and_updates_the_focused_device_row_off_thread() {
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Desktop, Menu::default());
+    app.size = (640, 480);
+    let button = |button| Event::Button(button, false);
+    app.input(button(Button::Start));
+    app.input(button(Button::L));
+    app.layout();
+    assert_eq!(
+        app.frame.as_ref().unwrap().confirm(),
+        Some(&Message::Licenses)
+    );
+    assert!(app.deadline(Instant::now()).is_none());
+
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let caller = std::thread::current().id();
+    let replies = std::sync::Mutex::new(
+        [
+            Some((8, 10)),
+            Some((10, 10)), // Confirmed value differs from the request.
+            None,
+            Some((7, 10)),
+        ]
+        .into_iter(),
+    );
+    app.set_brightness_provider(move |request| {
+        assert_ne!(caller, std::thread::current().id());
+        tx.send(request).unwrap();
+        replies.lock().unwrap().next().unwrap()
+    });
+    app.size = (640, 480);
+    app.input(button(Button::Start));
+    app.input(button(Button::L));
+    let finish = |app: &mut Application<GameScreen<Recorder>>, expected| {
+        app.layout();
+        assert_eq!(
+            app.frame.as_ref().unwrap().confirm(),
+            Some(&Message::Brightness)
+        );
+        assert!(app.deadline(Instant::now()).is_some());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), expected);
+        let end = Instant::now() + Duration::from_secs(2);
+        while !app.update() {
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        assert_eq!(app.menu.damage(), Damage::Paint);
+        assert!(app.deadline(Instant::now()).is_none());
+        app.layout();
+        assert_eq!(
+            app.frame.as_ref().unwrap().confirm(),
+            Some(&Message::Brightness)
+        );
+    };
+    app.input(button(Button::Left)); // The initial read has not been processed.
+    finish(&mut app, None);
+    app.input(button(Button::X));
+    assert!(app.deadline(Instant::now()).is_none());
+    app.input(button(Button::Right));
+    app.layout();
+    tap_device_row(&mut app, Message::Step(0, false)); // Keep arrows visible, but don't queue.
+    app.input(button(Button::Left)); // No second request while applying.
+    finish(&mut app, Some(9));
+    app.input(button(Button::Right));
+    assert!(app.deadline(Instant::now()).is_none());
+
+    tap_device_row(&mut app, Message::Step(0, false));
+    finish(&mut app, Some(9));
+    app.input(button(Button::Left)); // A failed write must not reuse the old level.
+    assert!(app.deadline(Instant::now()).is_none());
+    app.input(button(Button::A));
+    finish(&mut app, None);
+}
+
+fn tap_device_row(app: &mut Application<GameScreen<Recorder>>, action: Message) {
+    let frame = app.frame.as_ref().unwrap();
+    let (x, y) = (0..480)
+        .step_by(4)
+        .flat_map(|y| (0..640).step_by(4).map(move |x| (x as f32, y as f32)))
+        .find(|&(x, y)| frame.hit_test(x, y) == Some(&action))
+        .unwrap();
+    for down in [true, false] {
+        app.input(Event::Pointer { down, x, y });
+    }
+}
+
+fn finish_device_updates(app: &mut Application<GameScreen<Recorder>>, focus: Message) {
+    assert!(app.deadline(Instant::now()).is_some());
+    let end = Instant::now() + Duration::from_secs(2);
+    while app.deadline(Instant::now()).is_some() {
+        app.update();
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    app.layout();
+    assert_eq!(app.frame.as_ref().unwrap().confirm(), Some(&focus));
+}
+
+#[test]
+fn speaker_volume_alone_wraps_to_device_and_retries_invalid_writes_by_reading() {
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Desktop, Menu::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.set_speaker_volume_provider(move |request| {
+        tx.send(request).unwrap();
+        match request {
+            None => Some((2, 6, true)),
+            Some(_) => Some((7, 6, false)),
+        }
+    });
+    app.size = (640, 480);
+    let button = |button| Event::Button(button, false);
+    app.input(button(Button::Start));
+    app.input(button(Button::L));
+    finish_device_updates(&mut app, Message::SpeakerVolume);
+    app.input(button(Button::A));
+    app.input(button(Button::X));
+    assert!(app.deadline(Instant::now()).is_none());
+    app.input(button(Button::Right));
+    app.input(button(Button::Right));
+    finish_device_updates(&mut app, Message::SpeakerVolume);
+    app.input(button(Button::Left));
+    assert!(app.deadline(Instant::now()).is_none());
+    app.input(button(Button::A));
+    finish_device_updates(&mut app, Message::SpeakerVolume);
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [None, Some(3), None]);
+}
+
+#[test]
+fn device_rows_keep_focus_and_step_independently_across_a_brightness_failure() {
+    let mut app = Application::<GameScreen<Recorder>>::new(Platform::Handheld, Menu::default());
+    let (tx, volume) = std::sync::mpsc::channel();
+    app.set_speaker_volume_provider(move |request| {
+        tx.send(request).unwrap();
+        Some((request.unwrap_or(2), 6, true))
+    });
+    let (tx, brightness) = std::sync::mpsc::channel();
+    app.set_brightness_provider(move |request| {
+        tx.send(request).unwrap();
+        request.is_none().then_some((8, 10))
+    });
+    app.size = (640, 480);
+    let button = |button| Event::Button(button, false);
+    app.input(button(Button::Start));
+    app.input(button(Button::L));
+    finish_device_updates(&mut app, Message::Brightness);
+    app.input(button(Button::Right));
+    app.input(button(Button::Down));
+    app.input(button(Button::Left));
+    finish_device_updates(&mut app, Message::SpeakerVolume);
+    app.input(button(Button::Up));
+    app.layout();
+    assert_eq!(
+        app.frame.as_ref().unwrap().confirm(),
+        Some(&Message::Brightness)
+    );
+    tap_device_row(&mut app, Message::Step(1, true));
+    finish_device_updates(&mut app, Message::SpeakerVolume);
+    assert_eq!(brightness.try_iter().collect::<Vec<_>>(), [None, Some(9)]);
+    assert_eq!(
+        volume.try_iter().collect::<Vec<_>>(),
+        [None, Some(1), Some(2)]
+    );
+}
+
+#[test]
+fn battery_warning_survives_launch_and_pause_then_expires_without_device_controls() {
+    for platform in [Platform::Desktop, Platform::Handheld] {
+        let mut app = Application::<GameScreen<Recorder>>::new(platform, Menu::default());
+        let mut surface = Surface {
+            capture: Some(vec![0; 640 * 480]),
+            ..Default::default()
+        };
+        let mut draw = |app: &mut Application<GameScreen<Recorder>>| {
+            surface.capture.as_mut().unwrap().fill(0);
+            app.draw(&mut surface, (640, 480), || {}).unwrap();
+            surface.capture.as_ref().unwrap()[..640 * 115].to_vec()
+        };
+        draw(&mut app);
+        app.warn_low_battery(23, false);
+        let library = draw(&mut app);
+        let start = Instant::now();
+        app.warn_low_battery(0, false);
+        let end = app.deadline(Instant::now()).unwrap();
+        assert!(
+            (start + Duration::from_secs(4)..=Instant::now() + Duration::from_secs(4))
+                .contains(&end)
+        );
+        assert!(draw(&mut app) != library);
+        let _video = start_game(&mut app);
+        draw(&mut app);
+        assert_eq!(app.deadline(Instant::now()), Some(end));
+        assert_eq!(
+            app.game()
+                .unwrap()
+                .control
+                .labels
+                .last()
+                .unwrap()
+                .as_deref(),
+            Some("Low battery: 0%. Plug in.")
+        );
+        app.warn_low_battery(100, true);
+        draw(&mut app);
+        let control = &app.game().unwrap().control;
+        assert_eq!(
+            control.labels.last().unwrap().as_deref(),
+            Some("Battery 100%. Plug in now to avoid shutdown.")
+        );
+        assert!(control.paused.is_empty() && control.actions.is_empty());
+        app.input(Event::Back);
+        let warned = draw(&mut app);
+        app.warn_low_battery(42, true);
+        assert!(draw(&mut app) != warned);
+        app.menu.power.warning.as_mut().unwrap().1 = Instant::now();
+        assert!(app.update());
+        assert!(draw(&mut app) != warned);
+        assert!(app.deadline(Instant::now()).is_none());
+        let game = app.game().unwrap();
+        assert!(game.menu_open() && game.control.actions.is_empty());
+        assert_eq!(game.control.paused, [true]);
+    }
 }
 
 #[test]

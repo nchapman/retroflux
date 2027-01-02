@@ -14,10 +14,10 @@ ALSA interfaces. The Mini uses a separate ARM32 binary without ALSA or GLES.
 | Device | Build task | Output |
 | --- | --- | --- |
 | [TrimUI Brick](#build-for-the-trimui-brick) (1024×768) | `mise run handheld:build -- brick` | `target/brick/retroflux-handheld` |
-| [Anbernic RG40XX V](#build-for-the-anbernic-rg40xx-v) (640×480) | `mise run handheld:build -- rg40xxv` | `target/rg40xxv/retroflux-handheld` |
+| [AArch64 Linux with versioned ALSA](#build-for-aarch64-linux-with-versioned-alsa) | `mise run handheld:build -- alsa` | `target/alsa/retroflux-handheld` |
 | [Miyoo Mini / Plus](miyoo-mini.md) (640×480 or 752×560) | `mise run miyoo:build` | `target/miyoo/retroflux-miyoo` |
 
-The Brick and RG40XX V accept [direct Linux launches](#launch-directly-on-linux).
+Both SDL2 builds accept [direct Linux launches](#launch-directly-on-linux).
 The Brick and Mini have [LessUI](https://github.com/LessUI-hq/LessUI) Tool packages.
 Local and QEMU tests don't establish compatibility with physical hardware.
 For Mini controls and testing, follow the [Miyoo Mini guide](miyoo-mini.md).
@@ -45,6 +45,14 @@ one-byte `Pulse.pulse` in the library selects the test pattern; it isn't the cor
 Retroflux doesn't move or delete your files. Recognized loose games trigger a
 startup reminder; press **Back** to continue. Only games in system folders
 appear in the library.
+
+## Game transitions
+
+A card launcher can set `RETROFLUX_GAME_TRANSITION` to seed **App Settings →
+Display → Game Transition** for the session. Use `reveal` (default), `iris`,
+`shutter`, `fade` or `instant` (no launch or quit animation). Unknown values
+are ignored. The player can still change the setting. This also applies to
+local cards and Pulse probes; it doesn't select a renderer or change theme motion.
 
 ## Choose a renderer
 
@@ -94,9 +102,7 @@ ends rendering rather than relaunching the core.
 | Environment | Evidence |
 | --- | --- |
 | Linux Wayland, Intel Lunar Lake, Mesa 26.3.3 | 180 Pulse game presentations per probe, both switch directions, pause, unfiltered preview, load and library restore. Not physical scanout verification. |
-| Stock RG40XX V | [Earlier probe](https://github.com/nchapman/retroflux/issues/32) found only CPU Lavapipe. Expect GLES; not tested on device here. |
 | Stock Brick | Earlier GE8300 device creation was headless. Presentation and EGL pbuffer compatibility unverified. |
-| H700 with [BaseOS](https://github.com/pvaibhav/BaseOS/blob/9ec61bc4e829acc2b619063d4eb0bc12c6fd8de5/docs/13-vulkan.md) | PanVK fbdev display is a target, not a verified result. No DRM acquisition extension required. |
 
 For device verification, start normally with a disposable card, check the
 reported renderer, and **look at the panel**. Check library artwork, launch,
@@ -198,8 +204,27 @@ the audio device open can affect timings.
 ## Launch directly on Linux
 
 A Linux launcher can start `retroflux-handheld --device` fullscreen without
-LessUI. Set `RETROFLUX_DEVICE` to `brick` or `rg40xxv` and `RETROFLUX_STORAGE`
-to the absolute path of the card or isolated trial root, not `ROMs` itself.
+LessUI. Set `RETROFLUX_STORAGE` to the absolute path of the card or isolated
+trial root, not `ROMs` itself. The built-in Brick profile needs just
+`RETROFLUX_DEVICE=brick`. For other devices the trusted launcher supplies
+an opaque `RETROFLUX_DEVICE` ID and a matching `RETROFLUX_PROFILE` JSON
+string. For example:
+
+```json
+{"v":1,"device":"example","size":[800,600],"userdata":"test-card",
+ "pad":{"name":"Example pad","buttons":["Menu","R2","A","B","X","Y",null,"L2","VolumeUp","VolumeDown"],"axes":2,"hats":2,"dpad":1}}
+```
+
+Boot owns the real profiles. The SDL host validates the version, ID, panel
+width and height (1–8192 each), and preferences namespace (1–64 ASCII
+letters, digits, underscores or hyphens). Use at most 4096 bytes. The
+joystick name and button, axis and hat counts must match exactly, including
+after reconnect. `dpad` selects a zero-based SDL hat. Each entry in `buttons`
+maps that raw SDL index to a unique action or `null` for unused. Supply
+A, B and Menu; optionally X, Y, Start, Select, L, R, L2, R2, L3, R3,
+VolumeDown and VolumeUp. This profile supports digital triggers, not axis
+bindings. Neither the model ID nor the profile grants device access.
+
 Like `--lessui`, this mode requires a controller and an existing library.
 It never adds Pulse.
 Paths relative to the card root are:
@@ -207,8 +232,8 @@ Paths relative to the card root are:
 - `ROMs/` — [system directories](library.md#library-layout), with favorites and play statistics in sibling `ES-DE/` data.
 - `Saves/Retroflux/` — [battery saves](library.md#find-and-move-saves) in
   `Saves/`, states in `States/` and session settings in `.retroflux/`.
-- `.userdata/tg5040/Retroflux/` (Brick) or `.userdata/anbernic/Retroflux/`
-  (RG40XX V) — navigation history, UI size and theme settings.
+- `.userdata/<userdata>/Retroflux/` (`tg5040` on Brick) — navigation history,
+  UI size and theme settings.
 
 Install trusted [themes](emulationstation-themes.md#using-a-theme) in `Theme/`
 (default) or `Themes/<name>/` under that device's Retroflux data directory
@@ -216,11 +241,271 @@ Install trusted [themes](emulationstation-themes.md#using-a-theme) in `Theme/`
 The SDL2 build supports [navigation sounds](emulationstation-themes.md#motion-and-sound);
 the Miyoo build doesn't open a menu audio device.
 
-Only `--device` reads `RETROFLUX_READY`. If the launcher needs a readiness
+Only interactive `--device` reads `RETROFLUX_READY`. If the launcher needs a readiness
 signal, it can supply an absolute file path in a private temporary directory.
 The host writes `ready\n` once after the first successful buffer swap returns,
 not when the window opens. Invalid paths and write failures are reported on
 stderr without ending the session. Otherwise leave the variable unset.
+
+### Read the supervisor battery
+
+Only `--device` (including fullscreen probes) reads `RETROFLUX_SESSION_FD`.
+A trusted supervisor may pass exclusive ownership of one connected Unix stream
+socketpair endpoint across exec. Supply its decimal descriptor number (above 2)
+with close-on-exec clear. The client validates it and sets close-on-exec before
+SDL starts. Leave it unset for normal Linux battery discovery in interactive
+sessions. An invalid grant disables the indicator instead of reading local power
+supply files.
+
+The existing library and pause battery worker sends `{"v":1,"get":"battery"}`
+followed by LF. The [v1 fixture](../apps/retroflux-handheld/tests/fixtures/battery-v1.jsonl)
+shows the request and both possible responses. A reply must fit in 256 bytes
+including LF. `battery` is either null (unavailable) or an object with integer
+`percent` (0–100) and boolean `charging`. Additional fields are ignored. A null
+sample clears the indicator but permits another poll. Invalid data, disconnect
+or a 500 ms exchange timeout clears it and retires the stream. For verification,
+set `RETROFLUX_LAUNCH_LOG=1` to log received percent and charging on stderr.
+
+This is a host protocol, not a libretro requirement. [RetroArch v1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/tasks/task_powerstate.c#L33-L94)
+queues frontend power queries and stores the latest result globally. Retroflux
+keeps the reader and result in the application's own asynchronous monitor.
+
+### Adjust session brightness
+
+With a valid session stream, an interactive `--device` supervisor can grant
+`RETROFLUX_SESSION_BRIGHTNESS=1` (library only) or `live` (also during
+play and Pause). From the library press **Start → L** to
+wrap to **Device**. Left and Right change Brightness one step at a time.
+The value is a confirmed level / maximum, not a percentage. The number
+and arrows stay in place while waiting for a reply. Steps don't queue. If unavailable, **A** requests a fresh reading, never a replay
+of the write. There is no reset or saved brightness preference. Without
+the grant, including in probes, Handheld doesn't install this control.
+
+The [brightness fixture](../apps/retroflux-handheld/tests/fixtures/brightness-v1.jsonl)
+alternates requests and responses. The host serializes battery and brightness
+exchanges off the UI thread. Brightness IDs start at 1; read before setting
+an absolute level. The supervisor owns calibration, limits and restoration.
+Null clears the value; wrong IDs, inconsistent readback, invalid levels and
+transport failures retire the shared connection. Launch logging includes
+received levels.
+
+[RetroArch v1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/menu/menu_setting.c#L13789-L13805)
+also gates brightness on frontend support. Its
+[driver dispatch](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/frontend/frontend_driver.c#L530-L543)
+is a frontend choice, not a core or libretro API. The shared Retroflux
+frontend uses an optional asynchronous provider. Desktop, Android and Miyoo
+don't supply one; the SDK, cores and rendering paths are unchanged.
+
+### Adjust speaker volume without changing mute
+
+The independent `RETROFLUX_SESSION_SPEAKER_VOLUME` grant adds **Speaker
+volume** to the library's Device tab, below Brightness when both are present.
+Use `1` for library only. Only a supervisor that verifies the active game
+audio route may send `live` to also support in-game volume keys.
+With `live`, the Device tab and the library, game and pause indicators show
+the confirmed speaker level rounded to the nearest whole percent. For a
+0–30 range, steps 1, 2, 15 and 30 show **3%**, **7%**, **50%** and **100%**.
+The library-only grant keeps diagnostic units such as **5 / 6**.
+
+This is an output level, not the game's Sound preference. The supervisor
+reports mute separately: **50% (muted)** means the level is halfway up but
+there is no speaker output. Left and Right never request an unmute. A failed
+exchange doesn't imply zero or mute. The same pending and retry rules as
+brightness apply. Neither control requires the other.
+
+The [volume transcript](../apps/retroflux-handheld/tests/fixtures/volume-v1.jsonl)
+uses a separate sequence starting at 1 on the same stream. Both directions
+identify the speaker; mismatched output, missing mute flags and stale replies
+retire the stream. Probes don't install either control. As in
+[RetroArch v1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/audio/audio_driver.c#L449-L464),
+gain and mute are distinct frontend concerns. Here the supervisor owns the
+hardware mixer; there is no change to core audio or SDK sample processing.
+
+### Read device information
+
+In a supervised library, **Start → L → Device** can also show four read-only
+rows: **Battery**, **Model**, **Firmware** and **Library renderer**. Battery
+shares the header's sample. An unknown reading is **Unavailable**, not 0%.
+The renderer is the one the library opened after any fallback, not a
+preference or a claim about a game's renderer.
+
+The supervisor supplies `RETROFLUX_SESSION_MODEL` and
+`RETROFLUX_SESSION_FIRMWARE` together with a valid session descriptor.
+Each label must be printable ASCII, 1–48 bytes, with non-space text.
+Missing or invalid labels omit the information rows without affecting
+controls. These labels never select drivers or enable writes.
+
+Like [RetroArch v1.22.2's system information](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/menu/menu_displaylist.c#L2088-L2213),
+these are frontend facts, not a libretro or SDK extension. Other interactive
+hosts don't currently supply this optional information.
+
+### Use supervised shortcuts
+
+With mapped volume buttons and at least one level grant,
+tap **Volume −/+** for speaker volume
+or hold **Menu** and tap **Volume −/+** for brightness. Release either key
+first. Menu alone acts on release. A chord never opens the menu or falls
+back to the other control if its provider is absent. Pressing both volume
+directions together cancels the adjustment.
+
+Each release requests at most one step. The temporary indicator uses the
+same readback as **Device** and doesn't move focus. Wait for confirmation
+before stepping again. An unavailable control retries the read, not the
+write. With the explicit `live` grant, **Volume −/+** also works in a game
+and on pause. `RETROFLUX_SESSION_BRIGHTNESS=live` independently enables
+**Menu + Volume −/+** in play and Pause, even before the first game frame.
+No speaker grant is needed. The game overlay returns
+to the previous status after 1.5 s; a reset confirmation takes priority.
+Stock launches keep their existing input handling.
+
+The SDL host supplies edges, not actions for cores. The shared frontend
+excludes simultaneous directions like [RetroArch v1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L6373-L6403),
+but doesn't accelerate holds. Desktop and Android don't supply this grant.
+
+### Exercise power coordination without suspending
+
+A supervised interactive `--device` trial can supply a second inherited
+Unix stream, `RETROFLUX_POWER_FD`. It is independent of status queries.
+The [one-shot v1 transcript](../apps/retroflux-handheld/tests/fixtures/power-trial-v1.jsonl)
+starts with the client. The supervisor selects a simulated tap, idle interval
+or hold. Idle resets on input. Hold requests normal exit and game teardown;
+it never powers off the device. No stream means no listener or timer.
+
+Preparation blocks new input and presentation, clears held actions and
+opens Pause if needed. The playback worker closes its stream and checkpoints
+supported RAM and RTC after earlier commands. Publication warnings, worker
+loss and timeouts are failures, not permission to sleep. Launch transitions,
+pending library or level operations and themes without verified audio
+teardown can veto preparation. A mock wake or cancellation leaves a prepared
+game paused until explicit resume. The display must be available and controls
+released before input is accepted. This is not a real kernel suspend test.
+
+The [button trial](../apps/retroflux-handheld/tests/fixtures/power-button-v1.jsonl)
+negotiates `watch` instead of a timer. The supervisor owns Power input,
+backlight recovery and the grace period. On `doze` the shared
+frontend opens Pause and checkpoints with the stream still available for
+quick resume. Only `quiet` permits `prepare` to close audio and checkpoint
+again. A second tap can skip that stage. Only a confirmed user `wake`
+after the current checkpoint and neutral input can resume previously
+running play. A manual pause survives. Timeout, failure or cancellation
+never grants automatic resume. The supervisor can also disarm an unused
+watch with `done`. This protocol grants no kernel power authority.
+
+For [interactive trials](../apps/retroflux-handheld/tests/fixtures/power-live-v1.jsonl),
+`watch-live` keeps the same session across Power cycles. After the second
+checkpoint, stay paused until another tap, not a timer. A heartbeat while
+playing or waiting for wake requires an SDL thread acknowledgement. After
+restore the client sends `listening` with the next ticket only when input
+is ready. This is backlight-off standby, **not kernel suspend**.
+
+### Standalone low battery warnings
+
+The supervisor can include a warning on an awake heartbeat, for example
+`{"v":1,"op":"heartbeat","id":1,"low_battery":5,"shutdown_pending":true}`.
+`low_battery` is an integer from 0 through 100. `shutdown_pending` is an
+optional boolean that defaults to false. The supervisor can request either
+warning at any percentage. Missing or invalid warning data leaves the heartbeat
+and its ticket unchanged. The SDL thread acknowledges before drawing. Bare
+heartbeats neither dismiss nor extend a warning.
+
+For about four seconds, the warning shows the percentage and asks you to
+plug in. It appears in the library, in play or over Pause, including a paused boot.
+**Plug in now to avoid shutdown** means the supervisor may soon send `close`.
+Only the supervisor samples for warnings, issues reminders and decides to
+close. The warning itself never resumes a game or prevents standby.
+
+### Standalone Power shutdown and paused boot
+
+In standalone mode, waking the handheld never resumes play. A second
+tap during the grace period and a wake after suspend both
+return to **Pause**. Choose **Resume** to continue. If Pause was already
+open, it stays on the same page. Sleeping in the library returns to the
+library. During the grace period the retained audio stream stays silent;
+after deep sleep the closed stream waits for Resume before reopening.
+
+At durable sleep entry the handheld draws Pause behind the dark backlight
+while input and gameplay remain blocked. It waits for a new native redraw
+(or a successful synchronous draw) before allowing deep sleep. This keeps
+the last running frame off the panel on wake. The host checks for released
+controls at 16 ms intervals during restore, not throughout standby. The RAM
+log times Pause presentation and the wait from restore to input readiness
+separately; neither measures physical panel latency.
+
+In a supervised standalone session, `watch-live` can request a durable
+checkpoint with `{"v":1,"op":"doze","id":1,"disk":true}`. Only a successful
+`quiet` reply adds `sleep_resume`: `library` when no game is open, otherwise
+`pause-v1:` followed by the 64 lowercase hex digits of the same selection
+as a clean shutdown (no newline in JSON). Other sessions, one-shot trials
+and requests without the boolean `true` retain the ordinary protocol.
+
+Before `quiet`, even for a quick wake, the paused worker finishes the RAM
+and RTC checkpoint and writes the automatic state against those files without
+running another frame. A later `prepare` closes audio without changing that
+battery image. Manual slots and the exit receipt are separate. Missing game
+identity, unsupported paused restore, save warnings, write failures and timeouts
+do not authorize a hint. The supervisor alone verifies the card, publishes
+and syncs the hint before suspend, and retires it before input on wake or
+cancellation. The player does not write `resume.next` on standby.
+
+In standalone `watch-live`, the supervisor may also close during deep
+standby, but only if `disk:true` produced `quiet` with `sleep_resume`.
+Answer `prepared` (or `listening` after a heartbeat in that standby) with
+`{"v":1,"op":"close","id":1}` using the current ticket. The player stays
+inhibited and shuts down normally without waking. For a game, the clean
+`resume.next` must match `sleep_resume` plus a newline; `library` still
+produces no file. A warm, busy or failed checkpoint never permits this close.
+
+This is frontend policy, not a libretro sleep operation. [RetroArch v1.22.2](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L4360-L4368)
+selects automatic loading at startup according to settings and entry slot.
+Here the supervisor hint selects a game and only a verified pre-frame restore
+can open Pause. Host tests exercise Pulse, not physical suspend or power loss.
+
+In `watch-live`, holding Power while awake can answer the current
+`listening` ticket with `{"v":1,"op":"close","id":1}` (use the current ID).
+The supervisor sends close at the hold threshold without waiting for
+release. This ends the stream without a doze or a wake. SDL Quit and this close both
+join playback and finish saves before the host exits. Only the supervisor
+controls power. A disconnect or wrong ticket is an error, not a close.
+
+For the supervised `--device` single-Pulse trial only, the boot shell sets
+`RETROFLUX_STANDALONE=1` with a private absolute `TMPDIR`. It consumes its
+persistent hint into `TMPDIR/resume` before startup and persists a nonempty
+`TMPDIR/resume.next` only after clean exit. Pass the bytes unchanged, including
+the newline. The player consumes at most 1024 bytes of marker data; the
+versioned digest identifies the selected library path but cannot specify one.
+A clean game shutdown publishes a replacement only after the automatic state
+commits. Shutting down again at boot Pause reuses the validated state. A
+library exit, including after choosing Quit in Pause, produces no marker.
+
+The normal resolver and state checks still apply. A mismatch, missing or
+stale state, or a refused load returns to the library without starting play
+or replacing the save. Only Pulse is verified for state loading before the
+first step. Ordinary manual launches retain their usual warm-up. On a match,
+look for `Standalone: Pause ready` after a successful redraw and neutral
+controls. The live Pause menu has no game backdrop yet. With
+`RETROFLUX_LAUNCH_LOG=1`, `cold resume paused` must precede any `opening audio`
+or `first frame published`, neither of which should appear until Resume.
+
+### Probe a fullscreen device without a library
+
+Run the device build with its bundled `Cores/` beside it. Turn down the volume
+first. Set the same device ID and profile as for a
+[direct launch](#launch-directly-on-linux), then run
+`./retroflux-handheld --device --probe`. The probe uses the same
+fullscreen presenter as interactive `--device`, but creates a temporary card
+with a one-byte Pulse cartridge. It ignores `RETROFLUX_STORAGE` and
+`RETROFLUX_READY`, needs no controller and removes the card on normal exit.
+Look for 180 game presentations, library driver restoration and a successful
+pause, save preview and load check.
+
+`--device --probe-software` expects software frames; use a software-only Pulse
+build for that check. `--device --probe-offscreen` expects GLES readback;
+set `RETROFLUX_RENDERER=gles` with a GLES-capable Pulse build. These flags
+check the transport, not just whether a picture appeared. Without `--device`
+all three probes use a windowed Brick profile. `--smoke` stays headless.
+
+As in [RetroArch 1.22.2's SDL2 driver](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/sdl2_gfx.c#L353-L362),
+fullscreen is a host window choice, not a libretro requirement.
 
 ## Trusted Libretro core
 
@@ -232,8 +517,8 @@ the missing file. No core is downloaded or discovered by scanning `ROMs/`.
 
 Pulse is built separately and staged automatically. To add compatible cores
 to a device build or LessUI package, set `RETROFLUX_HANDHELD_CORES` to a trusted
-directory of libraries cross-compiled for **that target** (AArch64 for Brick
-and RG40XX V, ARMv7 hard-float for Miyoo). For example:
+directory of libraries cross-compiled for **that target** (AArch64 for the SDL2
+host, ARMv7 hard-float for Miyoo). For example:
 
 ```sh
 RETROFLUX_HANDHELD_CORES=/path/to/brick-cores mise run handheld:package
@@ -337,32 +622,35 @@ an older binary under its previous name or a locally added core. Move it aside a
 `handheld:package` to create a clean copy. Keep customized launchers outside the
 staging directory; packaging replaces `launch.sh`, the binary and requested cores.
 
-## Build for the Anbernic RG40XX V
+## Build for AArch64 Linux with versioned ALSA
 
 Use the same SDK prerequisites as above, plus Bubblewrap, QEMU, `timeout`
-and `readelf`. The RG build and its audio check are opt-in, not part of
-`check` or `handheld:test`, because they require local firmware libraries.
-From a trusted stock RG40XX V image (tested with the Ubuntu 22.04 runtime), copy
-these **AArch64 files**, following symlinks, from `/usr/lib/aarch64-linux-gnu/`
-into `target/rg40xxv/runtime/` under the names shown:
+and `readelf`. This build and its audio check are opt-in, not part of
+`check` or `handheld:test`, because they require a trusted target runtime.
+Copy these **AArch64 files** from that runtime, following symlinks, into
+`target/alsa/runtime/` under the names shown:
 
 ```text
 ld-linux-aarch64.so.1  libasound.so.2  libc.so.6  libdl.so.2
 libgcc_s.so.1          libm.so.6       libpthread.so.0
 ```
 
-Run `mise run handheld:build -- rg40xxv`. Copy **only**
-`target/rg40xxv/retroflux-handheld` and its sibling `Cores/` to the device and use the
-[direct launch settings](#launch-directly-on-linux) for `rg40xxv`.
-Keep the runtime files local, out of Git and off the card. The handheld already provides them.
+Run `mise run handheld:build -- alsa`. To reuse an existing runtime without
+copying it, supply its absolute directory path instead:
 
-The Brick SDK's ALSA library exports unversioned symbols. On the Anbernic,
-those imports can bind to legacy ALSA functions with different calling
-conventions, leaving channel counts unset. The RG build links against the
-versioned `libasound.so.2` and verifies the channel query ABI. It then runs
-`--smoke` in Bubblewrap with the target loader and runtime, SDK SDL2 and an
-integer-only ALSA null output. This exercises format negotiation without
-opening a real device. It cannot verify speaker routing or volume controls.
+```sh
+RETROFLUX_ALSA_RUNTIME=/path/to/runtime mise run handheld:build -- alsa
+```
+
+Deploy only `target/alsa/retroflux-handheld` and its sibling `Cores/`.
+Keep the runtime files local, out of Git and off the card.
+
+The Brick SDK's unversioned imports can bind to legacy ALSA functions with
+different calling conventions. This build links against the target's versioned
+`libasound.so.2` and verifies the channel query ABI. It then runs `--smoke`
+in Bubblewrap with the target loader and runtime, SDK SDL2 and an integer-only
+ALSA null output. This exercises format negotiation without opening a real
+device. It cannot verify speaker routing or volume controls.
 
 ## Check the Brick LessUI package on hardware
 

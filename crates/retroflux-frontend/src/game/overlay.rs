@@ -12,6 +12,8 @@ use std::sync::Arc;
 pub(super) struct Scene {
     source: SharedSubjectMutRef<'static, Scene, Infallible>,
     indicator: Option<Arc<str>>,
+    device: Option<Arc<str>>,
+    warning: Option<Arc<str>>,
     notice: Option<TimedLabel>,
     reset: Option<TimedLabel>,
     changed: bool,
@@ -85,6 +87,8 @@ impl Scene {
         Self {
             source,
             indicator: None,
+            device: None,
+            warning: None,
             notice: None,
             reset: None,
             scale,
@@ -95,6 +99,20 @@ impl Scene {
             notify: false,
             pause_label: None,
             toast: None,
+        }
+    }
+
+    pub(super) fn set_device(&mut self, text: Option<String>) {
+        if self.device.as_deref() != text.as_deref() {
+            self.device = text.map(Arc::from);
+            self.changed = true;
+        }
+    }
+
+    pub(super) fn set_warning(&mut self, text: Option<&str>) {
+        if self.warning.as_deref() != text {
+            self.warning = text.map(Arc::from);
+            self.changed = true;
         }
     }
 
@@ -151,10 +169,13 @@ impl Scene {
         if self.layer != layer {
             return None;
         }
-        self.reset
+        // Pause paints its own warning above the normal popup.
+        self.warning
             .as_ref()
-            .or(self.notice.as_ref())
-            .map(|popup| &popup.text)
+            .filter(|_| layer == Layer::Game)
+            .or_else(|| self.reset.as_ref().map(|popup| &popup.text))
+            .or(self.device.as_ref())
+            .or_else(|| self.notice.as_ref().map(|popup| &popup.text))
             .or(self.indicator.as_ref())
             .cloned()
     }
@@ -182,6 +203,34 @@ impl Scene {
         }
         self.pending_scale.take()
     }
+}
+
+#[test]
+fn warnings_and_device_feedback_preserve_pending_game_notices() {
+    let mut scene = Scene::new(None);
+    let mut control = super::tests::Worker::default();
+    let now = Instant::now();
+    scene.apply_status(now, Some("Muted"), "Saved".into());
+    scene.set_device(Some("Speaker volume: 40%".into()));
+    scene.press_reset(now);
+    scene.set_warning(Some("Low battery"));
+    scene.prepare(now, false, &mut control);
+    assert_eq!(&*scene.toast.as_ref().unwrap().text, "Low battery");
+    scene.set_warning(None);
+    scene.prepare(now, false, &mut control);
+    assert_eq!(
+        &*scene.toast.as_ref().unwrap().text,
+        "Press H again to reset"
+    );
+    scene.cancel_reset();
+    scene.prepare(now, true, &mut control);
+    assert!(scene.toast.is_none());
+    assert_eq!(scene.pause_label.as_deref(), Some("Speaker volume: 40%"));
+    scene.set_device(None);
+    scene.prepare(now, false, &mut control);
+    assert_eq!(&*scene.toast.as_ref().unwrap().text, "Saved");
+    scene.prepare(now + Duration::from_secs(2), false, &mut control);
+    assert_eq!(&*scene.toast.as_ref().unwrap().text, "Muted");
 }
 
 #[test]

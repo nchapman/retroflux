@@ -78,6 +78,11 @@ impl<C: Control> GameScreen<C> {
         }
     }
 
+    #[cfg(feature = "playback")]
+    pub(crate) fn resume_pending(&self) -> bool {
+        self.menu.as_ref().is_some_and(Menu::resume_pending)
+    }
+
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()
     }
@@ -225,6 +230,10 @@ impl<C: Control> GameScreen<C> {
         self.present(presenter, size, before_present)
     }
 
+    pub(crate) fn set_device_notice(&mut self, text: Option<String>) {
+        self.scene.set_device(text);
+    }
+
     pub(crate) fn prepare(
         &mut self,
         presenter: &mut impl Presentation,
@@ -234,10 +243,17 @@ impl<C: Control> GameScreen<C> {
         self.update(now);
         // Queued input can open Pause during this update. Share the library's
         // latest reading immediately, without polling during active gameplay.
-        if let (Some(pause), Some(power)) = (&mut self.menu, power) {
-            power.update(now);
-            pause.battery = power.battery;
-        }
+        let warning = if let Some(power) = power {
+            if let Some(pause) = &mut self.menu {
+                power.update(now);
+                pause.battery = power.battery;
+                pause.warning = power.warning.as_ref().map(|(text, _)| text.clone());
+            }
+            power.warning.as_ref().map(|(text, _)| text.as_str())
+        } else {
+            None
+        };
+        self.scene.set_warning(warning);
         if let Some(scale) = self
             .scene
             .prepare(now, self.menu.is_some(), &mut self.control)

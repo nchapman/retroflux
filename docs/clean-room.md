@@ -244,6 +244,10 @@ diagnostic core, not external games or a paired RetroArch run.
   [Desktop](../apps/retroflux/src/launcher/host.rs) ignores inactive keyboard
   events; [SDL](../apps/retroflux-handheld/src/host.rs) rechecks keyboard
   focus on restore without requiring mouse focus on a handheld.
+  Unlike the focus-based toggle in [pause and step][step], waking the
+  [standalone handheld](handheld.md#standalone-power-shutdown-and-paused-boot)
+  restores input without dismissing Pause. This is player policy, not a
+  libretro requirement.
 - **Audio.** `audio/drivers/coreaudio.c:97–112` supplies silence on a
   shortfall. Our [queue tests](../crates/retroflux-audio/src/queue.rs)
   distinguish a transient request from a sustained period outside the
@@ -501,6 +505,21 @@ release, public CLI and settings, and calls observed at our fixtures' ABI.
 answers those transient requests separately; Retroflux is not required to
 issue them. See the [C reproduction](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/tests/test-core/smoke.c). Only authored
 assertions and provenance are tracked, not external binaries or raw traces.
+
+### Paused cold launch
+
+[RetroArch 1.22.2 polls input](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L7143-L7153)
+while paused and [redraws cached video](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L7307-L7325)
+instead of taking the normal core step. This is frontend policy, not an ABI
+requirement or evidence that every core accepts a pre-step load. Our
+[standalone trial](handheld.md#standalone-power-shutdown-and-paused-boot)
+starts without a cached image. [Pulse](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/cores/pulse/src/lib.rs#L128-L145)
+restores its column independently of rendering. The [playback test](../crates/retroflux-frontend/tests/playback.rs)
+checks its run counter against the restored column and watches audio opens,
+including a [standalone battery warning](handheld.md#standalone-low-battery-warnings)
+before the first step. Like the cached redraw above, a notification needs
+no core execution. The supervisor heartbeat and four-second overlay are
+Retroflux policy, not a libretro callback.
 
 ### Desktop playback controls
 

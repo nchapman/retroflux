@@ -275,6 +275,30 @@ fn demo_drills_into_games_and_remembers_each_systems_selection() {
     assert!(!menu.can_go_back());
 }
 
+#[cfg(feature = "playback")]
+#[test]
+fn sleeping_during_play_consumes_the_hidden_launch_history_result() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("roms/gb");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("Blue.gb"), []).unwrap();
+    let mut menu = library(temp.path(), true);
+    settle(&mut menu);
+    menu.apply(Message::Browse(0));
+    settle(&mut menu);
+    assert!(menu.apply(Message::Browse(0)).is_some());
+    menu.played();
+    assert!(menu.loading());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while menu.sleep_busy(true) {
+        assert!(
+            Instant::now() < deadline,
+            "unpolled play history blocks sleep"
+        );
+        thread::yield_now();
+    }
+}
+
 #[test]
 fn launch_failure_and_size_picker_block_game_actions_until_dismissed() {
     let temp = tempfile::tempdir().unwrap();

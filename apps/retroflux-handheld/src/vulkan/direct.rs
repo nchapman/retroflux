@@ -1,4 +1,4 @@
-//! Direct scanout via VK_KHR_display, including BaseOS's fixed fbdev mode.
+//! Direct scanout via VK_KHR_display, including fixed fbdev modes.
 #![allow(unsafe_code)]
 
 use ash::vk;

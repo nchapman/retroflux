@@ -312,3 +312,44 @@ fn playlists_and_disc_sheets_are_not_identified_by_their_text() {
         assert!(!is_sheet(Path::new(name)), "{name}");
     }
 }
+
+#[test]
+fn checkpoint_distinguishes_publication_failure_from_a_fatal_core_read() {
+    with_battery(|mut saves, core, host, ram, rtc| {
+        fs::write(ram, [99]).unwrap();
+        let warning = saves.checkpoint(core, host).unwrap();
+        assert!(warning.contains("RAM save failed"));
+        assert_eq!(std::mem::take(&mut saves.warning), warning);
+        assert_eq!(fs::read(ram).unwrap(), [99]);
+        assert_eq!(fs::read(rtc).unwrap(), [2]);
+        fs::remove_file(ram).unwrap();
+        core.ram = Ok(7);
+        assert!(saves.checkpoint(core, host).unwrap().is_empty());
+        assert_eq!(fs::read(ram).unwrap(), [7]);
+        assert!(!rtc.with_extension("rtc.prev").exists());
+        core.ram = Err("read failed");
+        assert!(
+            saves
+                .checkpoint(core, host)
+                .unwrap_err()
+                .contains("read failed")
+        );
+    });
+}
+
+#[test]
+fn checkpoint_reports_a_drained_writer_failure_even_if_the_latest_image_succeeds() {
+    with_battery(|mut saves, core, host, ram, rtc| {
+        saves.writer = Some(Writer::spawn(|_| "RTC save failed".into()).unwrap());
+        let now = Instant::now();
+        saves.schedule(now);
+        saves
+            .after_step(|| now + CHECKPOINT_INTERVAL, core, host)
+            .unwrap();
+        core.rtc = 4;
+        let warning = saves.checkpoint(core, host).unwrap();
+        assert!(warning.contains("RTC save failed"));
+        assert_eq!(fs::read(ram).unwrap(), [1]);
+        assert_eq!(fs::read(rtc).unwrap(), [4]);
+    });
+}
