@@ -279,6 +279,7 @@ pub struct Menu {
     pub(crate) folder: Option<String>,
     pub(crate) open_links: bool,
     pub(crate) power: super::power::Monitor,
+    pub(crate) clock: Option<Instant>,
 }
 
 /// An accepted action may or may not launch a game. Ignored inputs return None.
@@ -428,7 +429,7 @@ impl Menu {
         &mut self,
         read: impl Fn() -> Option<Battery> + Send + Sync + 'static,
     ) {
-        self.power.reader = Some(std::sync::Arc::new(read));
+        self.power.set_reader(read);
     }
 
     /// Opt into a trusted, immutable ES-DE directory. On manifest failure
@@ -628,6 +629,9 @@ impl Menu {
     /// Earliest owner turn, including poll-only embedders.
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline_at(Instant::now())
+            .into_iter()
+            .chain(self.clock)
+            .min()
     }
 
     pub(super) fn live_levels(&self) -> bool {
@@ -1268,6 +1272,7 @@ impl Menu {
 
     // A launch transition can borrow a frame without reactivating the library.
     pub(super) fn layout_current(&mut self, ui: &mut Ui, viewport: Viewport) -> Frame<Message> {
+        self.clock = None; // Custom themes schedule their own ticks.
         let mut frame = self.layout_frame(ui, viewport);
         let warning = self
             .power
@@ -1316,7 +1321,7 @@ impl Menu {
         };
         let mut screen = Screen::with_accent(ui, viewport, style, self.accent());
         let percent = self.percent();
-        let clock = chrono::Local::now().format("%H:%M").to_string();
+        let clock = crate::ui::clock(&mut self.clock);
         // The temporary device overlay occupies the clock and battery area.
         let header = if self.device_notice.is_some() || self.power.warning.is_some() {
             Header::default()

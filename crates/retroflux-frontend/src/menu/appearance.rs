@@ -611,6 +611,13 @@ impl Picker {
         Some(())
     }
 
+    pub(super) fn showing_device(&self) -> bool {
+        matches!(
+            self.selected(),
+            Message::Brightness | Message::SpeakerVolume | Message::DeviceDetail(_)
+        )
+    }
+
     fn selected(&self) -> Message {
         self.tabs[self.tab][self.root.selected().unwrap_or_default()]
     }

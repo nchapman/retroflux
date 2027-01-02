@@ -58,11 +58,42 @@ fn clean_selection_is_instant_for_taps_and_repeats() {
     for (direction, repeat, index) in [(Navigation::Down, false, 1), (Navigation::Up, true, 0)] {
         assert!(menu.navigate(Movement::List(direction), repeat));
         assert_eq!(focused(&mut ui, &mut menu), Some(Message::Demo(index)));
-        assert_eq!(menu.deadline(), None);
+        assert_eq!(menu.deadline(), menu.clock);
+        menu.clock = None;
         assert_eq!(menu.poll_updates(), Damage::None);
     }
     assert!(!menu.navigate(Movement::List(Navigation::Up), true));
     assert!(menu.navigate(Movement::List(Navigation::Up), false));
+}
+
+#[test]
+fn replacing_a_source_does_not_leave_the_previous_charging_mark_for_a_minute() {
+    let mut menu = Menu::default();
+    menu.set_device_info(DeviceInfo {
+        model: "Handheld".into(),
+        firmware: "OS".into(),
+        library_renderer: "Vulkan",
+    });
+    let sample = |charging| {
+        Some(Battery {
+            percent: 72,
+            charging,
+        })
+    };
+    menu.set_battery_reader(move || sample(true));
+    let end = Instant::now() + Duration::from_secs(2);
+    while menu.power.battery.is_none() {
+        menu.update();
+        assert!(Instant::now() < end);
+        thread::yield_now();
+    }
+    menu.set_battery_reader(move || sample(false));
+    assert_ne!(menu.power.battery, sample(true));
+    while menu.power.battery != sample(false) {
+        menu.update();
+        assert!(Instant::now() < end);
+        thread::yield_now();
+    }
 }
 
 #[test]

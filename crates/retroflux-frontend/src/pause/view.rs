@@ -85,7 +85,7 @@ impl Menu {
         let mut screen = Screen::with_accent(&mut self.ui, viewport, style, self.accent);
         let confirmation = self.confirming.as_ref().and_then(Action::confirmation);
         let toast = status.filter(|s| *s != "Paused" && confirmation.is_none());
-        let clock = chrono::Local::now().format("%H:%M").to_string();
+        let clock = crate::ui::clock(&mut self.clock);
         screen.header(Header {
             title: &self.panel.name,
             context: if paused {

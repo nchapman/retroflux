@@ -134,6 +134,12 @@ impl Level {
         self.wake.is_none() && self.confirmed.is_none()
     }
 
+    pub fn refresh(&mut self) {
+        if self.wake.is_none() {
+            self.request(None);
+        }
+    }
+
     pub fn retry(&mut self) {
         if self.unavailable() {
             self.request(None);

@@ -95,6 +95,10 @@ impl<C: Control> GameScreen<C> {
             .min()
     }
 
+    pub(crate) fn pause_clock(&self) -> Option<Instant> {
+        self.menu.as_ref()?.clock
+    }
+
     pub fn confirm_reset(&mut self, now: Instant) -> bool {
         self.scene.press_reset(now)
     }

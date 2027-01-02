@@ -1,6 +1,6 @@
 //! Private supervisor session shared by the battery and device control workers.
 use std::ffi::OsStr;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
@@ -139,28 +139,9 @@ impl Reader {
     }
 
     pub fn battery(&self) -> Option<Battery> {
-        let battery = self.exchange(|connection| {
-            let response = query(&mut connection.stream, BATTERY_REQUEST)?;
-            let battery = response.get("battery")?;
-            if battery.is_null() {
-                return Some(None);
-            }
-            let percent = battery.get("percent")?.as_u64()?;
-            let charging = battery.get("charging")?.as_bool()?;
-            (percent <= 100).then_some(Some(Battery {
-                percent: percent as u8,
-                charging,
-            }))
-        })?;
-        if std::env::var("RETROFLUX_LAUNCH_LOG").as_deref() == Ok("1") {
-            let _ = writeln!(
-                std::io::stderr(),
-                "Battery: percent={} charging={}",
-                battery.percent,
-                battery.charging
-            );
-        }
-        Some(battery)
+        self.exchange(|connection| {
+            battery_snapshot(&query(&mut connection.stream, BATTERY_REQUEST)?)
+        })
     }
 
     pub fn brightness(&self, requested: Option<u8>) -> Option<(u8, u8)> {
@@ -222,6 +203,78 @@ impl Reader {
             Some(Some((level, max, muted)))
         })
     }
+}
+
+// The same v1 snapshot travels over either transport. A null reading is
+// recoverable; malformed data ends only the affected stream.
+fn battery_snapshot(response: &Value) -> Option<Option<Battery>> {
+    if response.get("v")?.as_u64()? != 1 {
+        return None;
+    }
+    let value = response.get("battery")?;
+    if value.is_null() {
+        return Some(None);
+    }
+    let percent = value.get("percent")?.as_u64()?;
+    let charging = value.get("charging")?.as_bool()?;
+    if percent > 100 {
+        return None;
+    }
+    if std::env::var("RETROFLUX_LAUNCH_LOG").as_deref() == Ok("1") {
+        let _ = writeln!(
+            std::io::stderr(),
+            "Battery: percent={percent} charging={charging}"
+        );
+    }
+    Some(Some(Battery {
+        percent: percent as u8,
+        charging,
+    }))
+}
+
+pub struct BatteryFeed {
+    socket: UnixStream,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BatteryFeed {
+    pub fn start(
+        socket: UnixStream,
+        mut publish: impl FnMut(Option<Battery>) + Send + 'static,
+    ) -> io::Result<Self> {
+        let mut input = BufReader::new(socket.try_clone()?);
+        let worker = std::thread::Builder::new()
+            .name("battery-events".into())
+            .spawn(move || {
+                while let Some(sample) = next_battery(&mut input) {
+                    publish(sample);
+                }
+                publish(None);
+            })?;
+        Ok(Self {
+            socket,
+            worker: Some(worker),
+        })
+    }
+}
+
+impl Drop for BatteryFeed {
+    fn drop(&mut self) {
+        // Unblock an idle reader and retire its event sender before SDL exits.
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn next_battery(reader: &mut impl BufRead) -> Option<Option<Battery>> {
+    let mut line = Vec::new();
+    reader.take(256).read_until(b'\n', &mut line).ok()?;
+    if !line.ends_with(b"\n") {
+        return None;
+    }
+    battery_snapshot(&serde_json::from_slice(&line).ok()?)
 }
 
 fn confirmed_level(sample: &Value, requested: Option<u8>) -> Option<(u8, u8)> {

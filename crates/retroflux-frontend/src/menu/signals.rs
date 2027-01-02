@@ -138,7 +138,8 @@ impl Menu {
         let now = std::time::Instant::now();
         let battery =
             (self.browser.is_some() || self.preferences.info.is_some()) && self.power.update(now);
-        if self.poll_levels(now) || battery {
+        let minute = self.clock.take_if(|due| now >= *due).is_some();
+        if self.poll_levels(now) || battery || minute {
             damage = Paint;
         }
         let artwork = self.artwork_visible();
@@ -236,6 +237,14 @@ impl Menu {
             && !self.starting()
     }
 
+    fn device_visible(&self) -> bool {
+        self.presentation.lifecycle.visible()
+            && self
+                .picker
+                .as_ref()
+                .is_some_and(|picker| picker.showing_device())
+    }
+
     fn metadata_visible(&self) -> bool {
         self.presentation.lifecycle.visible() && self.overlay() == Overlay::None
     }
@@ -281,6 +290,23 @@ impl OfflineRequests<'_> {
 impl Default for Presentation {
     fn default() -> Self {
         let source: SharedSubjectMutRef<'static, Menu, Infallible> = Shared::subject_mut_ref();
+        // Read controls on entry or foregrounding, not on every navigation
+        // or battery event. A pending write already includes its readback.
+        source
+            .clone()
+            .distinct_until_key_changed(|m| m.device_visible())
+            .filter(|m| m.device_visible())
+            .subscribe(|m| {
+                for level in [
+                    &mut m.preferences.brightness,
+                    &mut m.preferences.speaker_volume,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    level.refresh();
+                }
+            });
         // A tap can enter a child without first selecting its parent row.
         // Keep focus by action identity when capabilities or labels change.
         source
