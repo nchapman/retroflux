@@ -310,7 +310,11 @@ fn append_new(
                 return Err(invalid("too many gamelist entries"));
             }
             let tag = if folder { "folder" } else { "game" };
-            let name = default_name(path, folder)?;
+            let name = if edit.fields.iter().any(|(key, _)| *key == "name") {
+                String::new()
+            } else {
+                format!("<name>{}</name>", escape(default_name(path, folder)?))
+            };
             let path = path
                 .to_str()
                 .ok_or_else(|| invalid("invalid gamelist path"))?
@@ -318,9 +322,8 @@ fn append_new(
             let path = format!("./{path}");
             checked_text(&path)?;
             additions.push_str(&format!(
-                "<{tag}><path>{}</path><name>{}</name>{fields}</{tag}>",
-                escape(&path),
-                escape(name)
+                "<{tag}><path>{}</path>{name}{fields}</{tag}>",
+                escape(&path)
             ));
             if additions.len() as u64 > MAX_BYTES {
                 return Err(invalid("gamelist too large"));

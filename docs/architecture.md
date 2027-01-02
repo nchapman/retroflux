@@ -75,11 +75,23 @@ and the [recording format](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc
 | [retroflux-audio](../crates/retroflux-audio/src/lib.rs) | Streaming resampling, bounded queue and device output |
 | [retroflux-input](../crates/retroflux-input/src/lib.rs) | Physical gamepads, bindings and polled snapshots |
 | [retroflux-library](library.md) | ES-DE system registry, on-demand discovery, shared metadata edits, collections and media; no UI or player dependency |
+| [retroflux-metadata](metadata-service.md) | Session scheduling, durable system and library jobs, Retroflux DB requests and artwork acquisition |
 | [retroflux-browser](../crates/retroflux-browser/src/lib.rs) | Asynchronous library navigation, shared play history, favorites and artwork without a UI or player |
 | [retroflux-theme](emulationstation-themes.md) | Compile ES-DE themes into typed views |
 | [retroflux-ui](ui.md) | Scalable controller-first elements, virtual lists, activation and optional GPU drawing; no window or core dependency |
 | [retroflux-frontend](../crates/retroflux-frontend/src/lib.rs) | Application composition, library browsing, emulator selection, playback, input policy, settings and presentation |
 | [retroflux-window](../crates/retroflux-window/src/lib.rs) | `winit` event loop, native window, redraw notifications and controls; no core dependency |
+
+`retroflux-library` owns the [SQLite catalog](catalog-schema.md), import,
+reconciliation and portable export. SQLite is bundled in every build;
+ES-DE gamelists are interchange files, not a second backend. `retroflux-browser` owns
+selection and requests revisioned windows on workers. Clean and themed layouts
+supply the visible range, not separate queries or visibility rules. Hosts
+supply trusted roots and lifecycle facts. The [working catalog](library-catalog.md)
+is the player default on Windows and Unix. Large lists share [one window
+protocol](library-catalog.md#browse-the-index-in-either-menu), including
+search results, physical directories and custom collections. Only the
+library-wide views use SQL ranks.
 
 `retroflux_core::Session` describes an **already initialized** machine. Its
 only operation is `step(&mut Host)`. Loading, reset and teardown are adapter
@@ -111,6 +123,125 @@ playback use the same device negotiation but own different callbacks.
 A platform can supply a battery reader, but the frontend schedules
 polls and decides how to present the result.
 
+### Application tasks and wakes
+
+Each browser session starts one lazy [Tokio coordinator](../crates/retroflux-browser/src/tasks.rs).
+The coordinator schedules catalog open, list requests, ordered edits,
+publication and history. It owns no window. Filesystem and SQLite operations
+use at most four blocking threads. Each list has one active request and
+one replaceable successor. Managed library-wide queries can reconcile the
+whole catalog, so they retire separately from folder discovery. After Back,
+a slow scan needn't block opening an unrelated folder. Each lane waits for
+its own previous worker to release its view; a shared catalog lock can still
+delay both. The session keeps its lock until the last user releases it.
+A timeout is a failed handoff, not cancellation of a write.
+Metadata acquisition, media decoders and sound retain their bounded workers.
+Emulation, audio callbacks, input sampling and presentation don't run on Tokio.
+
+The browser's [rxRust query graph](../crates/retroflux-browser/src/indexed/demand.rs)
+owns demand for the active order. Entering a location, changing a sort or
+search, and structural commits reopen the order. [Description updates](library-catalog.md)
+can change cards without moving rows. Retrying a stale read keeps
+the physical anchor. A pending title jump waits for the replacement order;
+a direct move cancels the jump. Selection and the latest layout determine
+which gaps to fill. A new layout needn't wait for an old fill or resubmit
+its rows when that fill completes.
+
+Hosts register one nonblocking `Application::set_waker` callback. It posts to
+winit, the Android looper, SDL2 or the Mini's bounded wake channel. As in [RetroArch 4e43908's task queue](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/libretro-common/queues/task_queue.c#L1276-L1314),
+workers publish results before the owner applies them. A wake means **update**,
+not **draw**. Rearm before draining so a concurrent completion schedules another
+turn. The menu drains up to eight ready browser events per turn, inspecting
+each event's metadata paths and physical target before the next event can
+replace them. A full batch schedules a continuation; a shorter one doesn't.
+Single-event `Browser::poll` callers get a continuation after each event.
+
+Install the host callback before obtaining `playback_waker`: it captures
+the current callback and records a frame or status change before posting.
+Call `take_playback_notice` before checking worker status, even when the
+surface is hidden. This rearms playback notifications and preserves the
+distinction between a library wake and a new frame when the OS combines
+them. A library completion alone doesn't repaint gameplay.
+
+[Application](../crates/retroflux-frontend/src/application/activity.rs) combines
+input repeat, animation, playback and retry deadlines with the host's activity
+and controller facts. Hosts honor `next_wake` in native wait units. A poll-only
+embedder can follow `Menu::deadline` without installing a callback or running
+its own executor.
+
+Clean and themed menus share a [per-library rxRust graph](../crates/retroflux-frontend/src/menu/signals.rs).
+Input, activity, surface changes, worker replies and layout all enter the same
+presentation state. An ignored action, such as Back at the root, leaves hit
+targets and viewport demand intact and plays no sound. A move publishes
+focus immediately without the old rows.
+Layout then commits the actual viewport. Idle turns, paint-only ticks and
+unchanged layouts skip publication. A batch that changes the listing, fills
+a gap or updates visible metadata publishes the final demand once. New data
+at an existing offset can renew artwork or metadata without resubmitting
+the viewport. Launch, setup and suspension withdraw hidden demand even if
+the host borrows a library frame for a transition.
+
+The same ownership rule applies outside the library:
+
+- [Setup](../crates/retroflux-frontend/src/setup.rs) derives the available
+  choices and cursor from the current page. It checks for a previous installation
+  on entry to the welcome page, return from the picker, storage notifications
+  and resume, never during layout. Picker requests and directory creation are
+  explicit actions.
+- The browser owns library zoom, including a choice made before history
+  opens. The size picker freezes its opening value until confirmation or
+  cancellation. Gameplay and Pause use the resulting display scale.
+- [Worker settings](../crates/retroflux-frontend/src/playback/worker/settings.rs)
+  decide when to replace the shared snapshot. Saving preferences or repeating
+  an unchanged frontend edit can reuse it without suppressing a reply.
+  Reapplying a core option can change visibility or geometry, so it still
+  refreshes the snapshot.
+- [Pause](../crates/retroflux-frontend/src/pause/signals.rs) reconciles the
+  root, settings tab and optional category against one worker snapshot, then
+  checks picker bounds and preview demand against the resulting focus. Save
+  and Load share one preview. Paused taps and arrows use absolute
+  `Command::SelectSlot` destinations; a backend echoes the request in
+  `Status::menu_slot`, even on refusal. A late thumbnail for the same number
+  can't acknowledge a newer selection. Gameplay shortcuts remain relative.
+- [Overlays](../crates/retroflux-frontend/src/game/overlay.rs) derive separate
+  game and pause labels and the final committed video scale. Repeating a
+  notice can extend its deadline without rebuilding the toast. Replacing
+  the surface invalidates the cached display list and reapplies scaling
+  even when both values are unchanged.
+- Saves, load/reset acknowledgements, resume and quit stay ordered. The
+  [transition clock](../crates/retroflux-frontend/src/game/portal.rs) starts
+  with a real frame and delivers a pending quit once, even on interruption.
+
+Only the owner publishes into each graph. The [rxRust subjects](https://github.com/rxRust/rxRust/blob/0079e2ce711a90b4f3f8fe9389fd268c574d3afe/src/subject/subject_core.rs)
+lend the menu or browser synchronously to subscribers; no observer retains
+it or publishes recursively. Replacing the menu drops the graph. Workers return
+completions through the host wake path, not through a second event loop.
+Window fills and media repaint without replacing hit targets. Order changes
+invalidate them, and Actions closes if its physical target no longer matches.
+
+- [Browser commits](../crates/retroflux-browser/src/commits.rs) project activity
+  and descriptions onto resident games before updating shortcuts, search
+  membership and indexed views. Metadata reports changed paths first; only
+  a listing change can move the selection.
+- [Covers](../crates/retroflux-browser/src/artwork.rs) follow selection and
+  travel direction. A decode may finish after replacement; only the slot
+  that requested it can accept its result.
+- [Metadata](../crates/retroflux-browser/src/metadata.rs) ranks authorized
+  physical games, not row numbers. The service measures its single scroll
+  delay from submission. Replacing foreground interest doesn't cancel jobs.
+- [Theme assets](../crates/retroflux-frontend/src/menu/theme/assets.rs) and
+  [preview tracks](../crates/retroflux-frontend/src/menu/theme/media.rs)
+  follow the visible scene. A placeholder can request compilation without
+  starting media. Hidden scenes release demand, not cached pixels; borrowed
+  transition frames cannot replace the visible scene cache.
+- [History](../crates/retroflux-browser/src/history.rs) filters repeated
+  navigation and zoom values before starting independent 500 ms quiet
+  periods. Suspension and shutdown flush both through the same writer.
+  A failed write rearms an identical retry independently of when the
+  warning is displayed. This policy does not apply to durable game activity.
+
+### Presentation
+
 Screens pass layouts, video and [scaling preferences](frontend-scaling.md) to a host-owned
 [`Presentation`](../crates/retroflux-frontend/src/ui/graphics.rs). Desktop
 and Android use `WgpuDisplay`, with [native Wayland presentation](#hardware-transfer-and-effects)
@@ -141,7 +272,9 @@ its worker. Only the worker touches the live session. The frontend keeps the
 last frame while paused and restores software pixels if a replacement GPU
 surface has no cached image. No emulator step is needed to redraw the menu.
 On completion, the application joins the backend and clears the old image
-before returning to the same library selection.
+before drawing the returning library. Losing an input stream cancels gestures
+and releases gameplay controls. It is not a controller sample and cannot
+clear the return-to-library release barrier.
 
 [Clean](ui.md#compose-a-clean-screen) supplies the default stock and pause
 components. During a library handoff, the frontend keeps a fixed menu display
@@ -149,6 +282,26 @@ list and composites it over video. The [portal](../crates/retroflux-frontend/src
 doesn't run the core. Launch takes new publications. **Quit Game** keeps the
 session paused until the transition ends or is interrupted, so it cannot
 advance battery RAM just to animate the return.
+
+To measure the event-thread overhead separately from the core and renderer,
+run the [gameplay UI probe](../crates/retroflux-frontend/src/application/tests.rs)
+on both revisions with the same release build settings. The probe first
+appeared in `efc2840`. For an earlier baseline, use `2fdd356` or later and
+copy the `gameplay_ui_cost` test, including its attributes, into that
+revision’s `application/tests.rs`. Older revisions only expose `next_wake`
+on the playback backend, not on the probe’s recorder.
+
+```sh
+cargo test --locked --release -p retroflux-frontend --features playback,artwork-bench \
+  --lib gameplay_ui_cost -- --ignored --nocapture
+```
+
+Check that **one test ran** and printed four `ns/turn` measurements:
+game idle, active publication, paused redraw and paused selection. Cargo
+also succeeds when the filter matches no tests. Active publication includes
+a synthetic frame and draw; paused selection includes a Down/Up pair with
+two layouts. The presenter records calls without rasterizing. These are
+not frame times or input-to-display latency.
 
 ## Applications and workers
 
@@ -453,6 +606,15 @@ descriptor's name for a memory core, is `Game.nes`.
 SDK sessions don't unpack archives. Native tools can use the same
 [archive reader](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/native-workloads.md) as the libretro loader, or supply the
 intact archive when that is the core's content format.
+
+One frontend adaptation happens before the SDK sees the game.
+[ParaLLEl N64 2202200d](https://github.com/libretro/parallel-n64/blob/2202200d9f33a79f0975a9bbf4e0483d269efaad/libretro/libretro.c#L1818-L1828)
+asks for intact ZIP and 7z files but reads a loose cartridge as raw bytes.
+When it blocks extraction and doesn't advertise Zstandard, the interactive
+worker decodes a single `.z64.zst`, `.v64.zst` or `.n64.zst` cartridge (up to
+64 MiB) to a temporary file for the session. The browser and save paths
+still refer to the original game. ZIP, 7z and disk images are unchanged.
+
 Path-only cores get a temporary file removed
 after teardown. It keeps the member's filename in a private directory of its own,
 so cores that identify games by filename see the original name.

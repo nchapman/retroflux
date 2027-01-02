@@ -52,7 +52,7 @@ pub struct Video {
     pub scale: Scale,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Frontend {
     pub video: Video,
     /// Remember the selected shape even when scaling locks the aspect.
@@ -263,7 +263,10 @@ impl Frontend {
         for (port, pad) in self.pads.iter().enumerate() {
             input.set_stick_dpad(port, self.stick_dpad[port]);
             for target in Button::ALL {
-                input.bind_pad(port, target, pad[target as usize]);
+                let source = pad[target as usize];
+                if input.pad_bindings(port)[target as usize] != source {
+                    input.bind_pad(port, target, source);
+                }
             }
         }
     }
@@ -364,6 +367,22 @@ mod tests {
             input.pad_bindings(PLAYERS - 1)[Button::B as usize],
             Some(Button::A)
         );
+    }
+
+    #[test]
+    fn binding_changes_apply_both_sides_of_a_swap_and_restore_defaults() {
+        let mut input = LiveInput::<()>::new(Default::default());
+        let defaults = Frontend::default();
+        let mut edited = defaults.clone();
+        edited.set(Field::Pad(1, Button::A), "B");
+        edited.set(Field::Pad(0, Button::X), "None");
+        edited.apply_pads(&mut input);
+        assert_eq!(*input.pad_bindings(1), edited.pads[1]);
+        assert_eq!(*input.pad_bindings(0), edited.pads[0]);
+        defaults.apply_pads(&mut input);
+        for port in 0..PLAYERS {
+            assert_eq!(*input.pad_bindings(port), defaults.pads[port]);
+        }
     }
 
     #[test]

@@ -7,13 +7,57 @@ use crate::settings::{
     CoreOption, CoreOptionCategory, DiscStatus, Edit, Field, Frontend, InputDescriptor,
     MenuPreferences, Snapshot,
 };
-use retroflux_core::Host;
-use retroflux_input::PLAYERS;
+use retroflux_core::Geometry;
+use retroflux_input::{LiveInput, PLAYERS};
 use retroflux_libretro::{CoreError, LibretroSession};
 use retroflux_player::Player;
 use retroflux_runtime::{OptionFile, SaveFolders};
 
 type Choices = BTreeMap<String, String>;
+
+/// Why the worker might need a new settings snapshot. Replies are still FIFO.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Change {
+    Reply,
+    Frontend,
+    Options,
+    Advance,
+    Pause,
+    Invalidate,
+}
+
+fn pads_changed(old: &Frontend, next: &Frontend) -> bool {
+    old.pads != next.pads || old.stick_dpad != next.stick_dpad
+}
+
+fn core_option(option: &retroflux_libretro::CoreOption) -> CoreOption {
+    CoreOption {
+        key: option.key.clone(),
+        description: option.description.clone(),
+        info: option.info.clone(),
+        category: option.category.clone(),
+        description_categorized: option.description_categorized.clone(),
+        info_categorized: option.info_categorized.clone(),
+        values: option.values.clone(),
+        labels: option.labels.clone(),
+        default: option.default.clone(),
+        value: option.value.clone(),
+        visible: option.visible,
+    }
+}
+
+fn advance_changed(
+    current: &Snapshot,
+    geometry: Option<Geometry>,
+    options: &[retroflux_libretro::CoreOption],
+) -> bool {
+    current.geometry != geometry
+        || current
+            .options
+            .iter()
+            .map(|o| (&o.key, &o.value, o.visible))
+            .ne(options.iter().map(|o| (&o.key, &o.value, o.visible)))
+}
 
 pub struct Settings {
     directory: PathBuf,
@@ -28,6 +72,18 @@ fn fields(front: &Frontend) -> Choices {
         .into_iter()
         .map(|(key, _, value)| (key, value))
         .collect()
+}
+
+fn core_defaults(name: &str, hardware_contexts: bool, base: &mut Choices) {
+    let (key, value) = match name {
+        // Skip the eight-second overlay before resume, not game warnings.
+        "MAME 2003-Plus" => ("mame2003-plus_skip_disclaimer", "enabled"),
+        // ParaLLEl N64 2202200d, libretro/libretro.c:3391,4458,4617:
+        // the default GPU plugin fails to load without a context.
+        "ParaLLEl N64" if !hardware_contexts => ("parallel-n64-gfxplugin", "angrylion"),
+        _ => return,
+    };
+    base.entry(key.into()).or_insert_with(|| value.into());
 }
 
 impl Settings {
@@ -55,12 +111,10 @@ impl Settings {
                 (directory, folders.saves.as_path(), Choices::new())
             }
         };
-        // MAME 2003-Plus queues an eight-second overlay during content load,
-        // before we can resume. Leave game warnings and saved choices alone.
-        if name == "MAME 2003-Plus" {
-            base.entry("mame2003-plus_skip_disclaimer".into())
-                .or_insert_with(|| "enabled".into());
-        }
+        // SDK a7e2fc8 loader.rs:18: libretro hardware contexts are independent
+        // of the display GPU used to composite menus and software frames.
+        let hardware_contexts = cfg!(any(target_os = "linux", target_os = "macos"));
+        core_defaults(name, hardware_contexts, &mut base);
         let file = OptionFile::open(&directory, identity)?.open_menu()?;
         let mut files = MenuPreferences::open(file, Some(path), base)?;
         let mut front = Frontend::default();
@@ -73,6 +127,47 @@ impl Settings {
             core,
             front,
         })
+    }
+
+    pub(super) fn commit(
+        &self,
+        current: &mut Arc<Snapshot>,
+        change: Change,
+        session: &mut LibretroSession,
+        player: &mut Player,
+        input: &mut LiveInput<()>,
+    ) -> Result<(), CoreError> {
+        match change {
+            Change::Reply => return Ok(()),
+            Change::Frontend if current.front == self.front => return Ok(()),
+            // A manual step stays in the menu. The core may have changed
+            // visibility or corrected a selection without changing geometry.
+            Change::Advance => {
+                let geometry = player.mode().map(|mode| mode.geometry);
+                if !advance_changed(current, geometry, session.options()) {
+                    return Ok(());
+                }
+            }
+            Change::Options => {
+                // RetroArch 4e43908, runloop.c:3002-3034,4368-4405: visibility
+                // and geometry are independent of the requested option value.
+                // Even a reapplication can change the retained image's rotation.
+                session.refresh_option_visibility(&mut player.host(&mut super::Discard, input))?;
+                if let Some(mode) = player.mode() {
+                    player
+                        .video_sink_mut()
+                        .publish(mode.geometry)
+                        .map_err(CoreError::Callback)?;
+                }
+            }
+            Change::Frontend | Change::Pause | Change::Invalidate => (),
+        }
+        let next = self.snapshot(session, player)?;
+        if pads_changed(&current.front, &next.front) {
+            next.front.apply_pads(input);
+        }
+        *current = next;
+        Ok(())
     }
 
     pub fn snapshot(
@@ -88,23 +183,7 @@ impl Settings {
             }),
             front: self.front.clone(),
             game: self.files.has_game(),
-            options: session
-                .options()
-                .iter()
-                .map(|option| CoreOption {
-                    key: option.key.clone(),
-                    description: option.description.clone(),
-                    info: option.info.clone(),
-                    category: option.category.clone(),
-                    description_categorized: option.description_categorized.clone(),
-                    info_categorized: option.info_categorized.clone(),
-                    values: option.values.clone(),
-                    labels: option.labels.clone(),
-                    default: option.default.clone(),
-                    value: option.value.clone(),
-                    visible: option.visible,
-                })
-                .collect(),
+            options: session.options().iter().map(core_option).collect(),
             categories: session
                 .option_categories()
                 .iter()
@@ -133,29 +212,45 @@ impl Settings {
         self.files.save(game, &fields(&self.front), &self.core)
     }
 
+    fn save_edit(&mut self, game: bool) -> &'static str {
+        if let Err(error) = self.save(game) {
+            retroflux_core::log!("Saving preferences: {error}");
+            return "Could not apply changes";
+        }
+        if game {
+            "Saved for game"
+        } else {
+            "Saved for system"
+        }
+    }
+
     pub fn edit(
         &mut self,
         edit: Edit,
         session: &mut LibretroSession,
-        host: &mut Host<'_>,
-    ) -> Result<String, CoreError> {
-        match edit {
+    ) -> Result<(Change, &'static str), CoreError> {
+        Ok(match edit {
             Edit::Set(Field::Core(key), value) => {
                 match session.set_option(&key, &value) {
                     Ok(()) => (),
-                    Err(CoreError::Option { .. }) => return Ok("Could not apply changes".into()),
+                    Err(CoreError::Option { .. }) => {
+                        return Ok((Change::Reply, "Could not apply changes"));
+                    }
                     Err(error) => return Err(error),
                 }
                 self.core.insert(key, value);
-                session.refresh_option_visibility(host)?;
+                (Change::Options, "")
             }
             Edit::Set(Field::Pad(port, _) | Field::StickDpad(port), _) if port >= PLAYERS => {
-                return Ok("Invalid port".into());
+                (Change::Reply, "Invalid port")
             }
             Edit::Set(Field::Shortcut(i), _) if i >= self.front.shortcuts.buttons.len() => {
-                return Ok("Invalid shortcut".into());
+                (Change::Reply, "Invalid shortcut")
             }
-            Edit::Set(field, value) => self.front.set(field, &value),
+            Edit::Set(field, value) => {
+                self.front.set(field, &value);
+                (Change::Frontend, "")
+            }
             Edit::Restore => {
                 self.core = self.files.defaults();
                 self.front = Frontend::default();
@@ -174,23 +269,10 @@ impl Settings {
                 for (key, value) in changes {
                     session.set_option(&key, &value)?;
                 }
-                session.refresh_option_visibility(host)?;
-                return Ok("Defaults restored for this session".into());
+                (Change::Options, "Defaults restored for this session")
             }
-            Edit::Save { game } => {
-                if let Err(error) = self.save(game) {
-                    retroflux_core::log!("Saving preferences: {error}");
-                    return Ok("Could not apply changes".into());
-                }
-                return Ok(if game {
-                    "Saved for game"
-                } else {
-                    "Saved for system"
-                }
-                .into());
-            }
-        }
-        Ok(String::new())
+            Edit::Save { game } => (Change::Reply, self.save_edit(game)),
+        })
     }
 }
 
@@ -198,6 +280,104 @@ impl Settings {
 mod tests {
     use super::*;
     use retroflux_video::Scale;
+
+    #[test]
+    fn frontend_changes_only_rebind_pads_for_mapping_or_stick_edits() {
+        let old = Frontend::default();
+        for (field, value, rebind) in [
+            (Field::Aspect, "Base", false),
+            (Field::Scale, "IntegerPixels", false),
+            (Field::Sound, "false", false),
+            (Field::Fast, "4", false),
+            (Field::Menu, "true", false),
+            (Field::Shortcut(0), "B", false),
+            (Field::Pad(1, retroflux_input::Button::A), "B", true),
+            (Field::StickDpad(1), "Left", true),
+        ] {
+            let mut next = old.clone();
+            next.set(field.clone(), value);
+            assert!(old != next, "{field:?}");
+            assert_eq!(pads_changed(&old, &next), rebind, "{field:?}");
+            let mut repeated = next.clone();
+            repeated.set(field.clone(), value);
+            assert!(next == repeated, "{field:?}");
+        }
+    }
+
+    #[test]
+    fn manual_steps_notice_geometry_and_hidden_options_without_a_pause() {
+        let mut options = [retroflux_libretro::CoreOption {
+            key: "stride".into(),
+            description: "Stride".into(),
+            info: None,
+            category: None,
+            description_categorized: None,
+            info_categorized: None,
+            values: vec!["1".into(), "2".into()],
+            labels: vec![None, None],
+            default: "1".into(),
+            value: "1".into(),
+            visible: false,
+        }];
+        let geometry = Geometry {
+            width: 16,
+            height: 8,
+            aspect_ratio: None,
+        };
+        let current = Snapshot {
+            geometry: Some(geometry),
+            disc: None,
+            front: Frontend::default(),
+            game: true,
+            options: options.iter().map(core_option).collect(),
+            categories: vec![],
+            descriptors: vec![],
+        };
+        assert!(!advance_changed(&current, Some(geometry), &options));
+        assert!(advance_changed(
+            &current,
+            Some(Geometry {
+                width: 8,
+                ..geometry
+            }),
+            &options
+        ));
+        assert!(advance_changed(&current, Some(geometry), &[]));
+        options[0].visible = true;
+        assert!(advance_changed(&current, Some(geometry), &options));
+        options[0].visible = false;
+        options[0].value = "2".into();
+        assert!(advance_changed(&current, Some(geometry), &options));
+    }
+
+    #[test]
+    fn saving_preferences_retries_the_write_without_refreshing_live_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = SaveFolders::within(dir.path());
+        std::fs::create_dir(&folders.saves).unwrap();
+        let open = || Settings::open("Core", &dir.path().join("a"), &folders, None).unwrap();
+        let mut settings = open();
+        settings.front.set(Field::Fast, "4");
+        std::fs::create_dir_all(settings.directory.parent().unwrap()).unwrap();
+        std::fs::write(&settings.directory, []).unwrap();
+        assert_eq!(settings.save_edit(true), "Could not apply changes");
+        std::fs::remove_file(&settings.directory).unwrap();
+        assert_eq!(settings.save_edit(true), "Saved for game");
+        assert_eq!(open().front.fast, 4);
+    }
+
+    #[test]
+    fn software_only_drivers_default_to_angrylion_without_replacing_user_options() {
+        let key = "parallel-n64-gfxplugin";
+        let mut base = Choices::new();
+        core_defaults("ParaLLEl N64", true, &mut base);
+        assert!(base.is_empty());
+        core_defaults("ParaLLEl N64", false, &mut base);
+        assert_eq!(base[key], "angrylion");
+        base.insert(key.into(), "gliden64".into());
+        core_defaults("ParaLLEl N64", false, &mut base);
+        assert_eq!(base[key], "gliden64");
+    }
 
     #[test]
     fn mame_plus_disclaimer_is_a_default_not_a_forced_choice() {

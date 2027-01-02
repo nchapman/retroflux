@@ -13,7 +13,7 @@ import release_notices
 from package_core import NUMBER, TARGETS, digest, regular, sums
 
 
-def verify(folder, product, tag, revision):
+def verify(folder, product, tag, revision, *, android=False):
     if (not re.fullmatch(rf"v{NUMBER}\.{NUMBER}\.{NUMBER}", tag)
             or not re.fullmatch(r"[0-9a-f]{40}", revision)
             or not re.fullmatch(r"retroflux(?:-(?:gb|gba|nes|snes|md|genesis|psx|p8|pico|dc|ng))?", product)):
@@ -24,6 +24,11 @@ def verify(folder, product, tag, revision):
     if product == "retroflux":
         targets.difference_update(("android-arm64", "linux-armv7"))
     expected = {source} | {f"{stem}-{target}.zip" for target in targets}
+    if android:
+        if product != "retroflux":
+            raise ValueError("only the frontend ships an APK")
+        apk = f"Retroflux-{tag[1:]}-arm64-v8a.apk"
+        expected.update((apk, apk + ".sha256"))
     actual = {p.name for p in folder.iterdir()} - {"SHA256SUMS"}
     if actual != expected:
         raise ValueError(f"unexpected or missing artifacts: {sorted(actual ^ expected)}")
@@ -36,6 +41,8 @@ def verify(folder, product, tag, revision):
                 if archive.testzip() or archive.read("REVISION").decode().strip() != revision:
                     raise ValueError(f"damaged archive or wrong commit: {name}")
         hashes[name] = digest(path)
+    if android and (folder / (apk + ".sha256")).read_bytes() != sums({apk: hashes[apk]}):
+        raise ValueError("incorrect APK checksum")
     manifest = folder / "SHA256SUMS"
     if manifest.exists():
         regular(manifest)
@@ -61,8 +68,13 @@ def missing_assets(hashes, assets):
     return sorted(missing)
 
 
-def release_notes(product, body):
+def release_notes(product, body, *, android=False):
     body = body.replace("Source release only. [Build instructions]", "[Build instructions]").strip()
+    if android and "<!-- retroflux-android -->" not in body:
+        body += ("\n\n<!-- retroflux-android -->\n### Android\n\n"
+                 "Install the ARM64 APK on Android 8.0 or later. For updates, add "
+                 "`https://github.com/nchapman/retroflux` in Obtainium. "
+                 "See [installation instructions](https://github.com/nchapman/retroflux/blob/main/docs/android.md#sideload-and-update).")
     if "<!-- retroflux-packages -->" in body:
         return body
     instructions = ("Download the desktop ZIP for your platform. It includes Retroflux, Lab and Pulse. "
@@ -123,7 +135,7 @@ def publish(folder, product, tag, revision, source, hashes):
     updated = release()
     if missing_assets(hashes, updated["assets"]):
         raise ValueError("release upload incomplete")
-    notes = release_notes(product, updated["body"])
+    notes = release_notes(product, updated["body"], android=any(name.endswith(".apk") for name in hashes))
     if updated["isDraft"] or notes.strip() != updated["body"].strip():
         gh("release", "edit", tag, "-R", repo, "--verify-tag", "--draft=false",
            "--notes-file", "-", input=notes)
@@ -136,8 +148,9 @@ if __name__ == "__main__":
     parser.add_argument("product")
     parser.add_argument("tag")
     parser.add_argument("revision")
+    parser.add_argument("--android", action="store_true", help="require the signed ARM64 APK and checksum")
     args = parser.parse_args()
     identity = args.folder, args.product, args.tag, args.revision
-    archive, checksums = verify(*identity)
+    archive, checksums = verify(*identity, android=args.android)
     if args.mode == "publish":
         publish(*identity, archive, checksums)

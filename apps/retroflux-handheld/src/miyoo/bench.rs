@@ -27,7 +27,7 @@ fn prepare(device: Device, root: &Path, source: &Path) -> AppResult<Storage<Devi
     }
     let system = fixture_system(&folder, &ext)
         .filter(|_| source.is_file())
-        .ok_or("Expected a supported game file (put ZIP or BIN under its system folder)")?;
+        .ok_or("Expected a supported game file (put ZIP, BIN or CHD under its system folder)")?;
     // No Pulse seeding, user settings, prior history or adjacent saves.
     let storage = Storage::card(device, root)?;
     std::fs::create_dir(&storage.roms)?;
@@ -170,7 +170,6 @@ mod tests {
             ("pulse", "pulse"),
             ("smc", "snes"),
             ("md", "genesis"),
-            ("chd", "psx"),
         ] {
             let path = source
                 .path()
@@ -198,12 +197,14 @@ mod tests {
         let device = Device::lessui("miyoominiplus").unwrap();
         for (system, ext) in [
             ("psx", "bin"),
+            ("psx", "chd"),
+            ("dreamcast", "chd"),
             ("megadrive", "bin"),
             ("gb", "zip"),
             ("nes", "nes.zst"),
         ] {
             let folder = source.path().join(system);
-            std::fs::create_dir(&folder).unwrap();
+            std::fs::create_dir_all(&folder).unwrap();
             let path = folder.join(format!("Example.{ext}"));
             std::fs::write(&path, [42]).unwrap();
             let root = tempfile::tempdir().unwrap();
@@ -222,9 +223,9 @@ mod tests {
     fn invalid_source_does_not_start_a_library() {
         let root = tempfile::tempdir().unwrap();
         let device = Device::lessui("miyoominiplus").unwrap();
-        for name in ["missing.gb", "other.zip"] {
+        for name in ["missing.gb", "other.zip", "other.chd"] {
             let path = root.path().join(name);
-            if name == "other.zip" {
+            if name != "missing.gb" {
                 std::fs::write(&path, [0]).unwrap();
             }
             assert!(prepare(device, root.path(), &path).is_err());

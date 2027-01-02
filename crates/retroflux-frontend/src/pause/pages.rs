@@ -11,7 +11,7 @@ pub(super) enum Page {
     Pause,
     Frontend,
     Emulator,
-    Category(String),
+    Category(std::sync::Arc<str>),
     Controls,
     Shortcuts,
     Save,
@@ -354,7 +354,7 @@ pub(super) fn rows(
                     Row::open(
                         &c.description,
                         c.info.as_deref().unwrap_or_default(),
-                        Category(c.key.clone()),
+                        Category(c.key.as_str().into()),
                     )
                 })
                 .collect();
@@ -392,7 +392,7 @@ pub(super) fn rows(
         Category(key) => settings
             .options
             .iter()
-            .filter(|o| o.visible && o.category.as_ref() == Some(key))
+            .filter(|o| o.visible && o.category.as_deref() == Some(key.as_ref()))
             .map(|o| Row::core(o, true))
             .collect(),
         Controls => {

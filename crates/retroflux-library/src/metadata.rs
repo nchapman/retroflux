@@ -2,12 +2,19 @@
 //! MetaData.cpp (declarations and createFromXML), GamelistFileParser.cpp
 //! (parseGamelist), FileData.cpp (flag comparisons and sort-name fallback).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ELIGIBILITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+mod eligibility;
+pub(super) use eligibility::Eligibility;
+pub(crate) mod projection;
 mod stream;
 mod write;
 pub(crate) use write::{Edit, rewrite};
@@ -168,22 +175,21 @@ pub(crate) struct Gamelist {
 }
 
 impl Gamelist {
-    pub(crate) fn load(path: &Path, system_root: &Path) -> io::Result<Self> {
-        let info = match fs::symlink_metadata(path) {
-            Ok(info) => info,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(error),
-        };
-        if !info.is_file() || info.len() > MAX_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
+    /// A zero-length file, unlike a truncated XML document, has no records.
+    pub(crate) fn import<R: io::BufRead>(
+        meta: &fs::Metadata,
+        input: impl FnOnce() -> io::Result<R>,
+        root: &Path,
+    ) -> io::Result<(Self, Option<String>, Option<String>)> {
+        if !meta.is_file() || meta.len() > MAX_BYTES {
+            return Err(stream::invalid(
                 "expected a regular gamelist of at most 96 MiB",
             ));
         }
-        if info.len() == 0 {
-            return Ok(Self::default());
+        if meta.len() == 0 {
+            return Ok(Default::default());
         }
-        Self::parse(BufReader::new(fs::File::open(path)?), system_root)
+        projection::parse(input()?, root)
     }
 
     // Validate the entire replacement, but retain only changed records. This
@@ -194,19 +200,17 @@ impl Gamelist {
         edits: &[Edit<'_>],
     ) -> io::Result<Self> {
         let mut changed = Self::default();
-        for item in stream::records(BufReader::new(input), root) {
+        let targets: HashSet<_> = edits.iter().map(|edit| (edit.path, edit.folder)).collect();
+        for item in stream::records(BufReader::new(input), root, |path, folder| {
+            targets.contains(&(path, folder))
+        }) {
             let (key, value) = item?;
-            if edits
-                .iter()
-                .any(|e| e.path == key && e.folder == value.folder)
-            {
-                let entries = if value.folder {
-                    &mut changed.folders
-                } else {
-                    &mut changed.games
-                };
-                entries.insert(key, value);
-            }
+            let entries = if value.folder {
+                &mut changed.folders
+            } else {
+                &mut changed.games
+            };
+            entries.insert(key, value);
         }
         for edit in edits {
             let default = Metadata::empty(edit.folder);
@@ -262,6 +266,30 @@ fn relative_key(raw: &str, system_root: &Path) -> Option<PathBuf> {
         }
     }
     (!key.as_os_str().is_empty()).then_some(key)
+}
+
+fn prevents_enrichment(field: &str, value: &str, folder: bool, stem: &str) -> bool {
+    match field {
+        "hidden" | "hidemetadata" | "nomultiscrape" => value == "true",
+        _ if folder || value.is_empty() => false,
+        "name" => value != stem,
+        "desc" | "rating" | "releasedate" | "developer" | "publisher" | "genre" | "players"
+        | "sortname" | "collectionsortname" => {
+            value != FIELDS[field_index(field, false).unwrap()].1
+        }
+        "image" | "thumbnail" | "marquee" | "video" => true,
+        _ => false,
+    }
+}
+
+impl Metadata {
+    // An already curated row doesn't need a second pass over a large XML file.
+    // A bare row is not evidence of absence: still check the current file.
+    pub(super) fn curated(&self, stem: &str) -> bool {
+        FIELDS.iter().enumerate().any(|(index, (field, _, _))| {
+            prevents_enrichment(field, self.value(index), false, stem)
+        })
+    }
 }
 
 #[cfg(test)]

@@ -338,7 +338,7 @@ fn trusted_extension_mapping_only_supplements_the_known_catalog() {
     let root = dir.path().canonicalize().unwrap();
     let roms = root.join("ROMs");
     fs::create_dir(&roms).unwrap();
-    let extra = install(&root, "flycast");
+    let extra = install(&root, "custom_dc");
     let mapping = Mapping::new(&extra, "gdi,gb", &roms).unwrap();
     let resolver = Resolver::beside_executable(&root.join("host"), &roms, &root, Some(&mapping));
     assert_eq!(
@@ -416,7 +416,7 @@ fn missing_cores_report_candidate_names_including_pulse() {
 }
 
 #[test]
-fn published_cores_take_priority_only_for_matching_cartridges() {
+fn published_cores_take_priority_only_for_matching_formats() {
     let dir = tempfile::tempdir().unwrap();
     let resolver = resolver(dir.path()).unwrap();
     for (system, name, id, alternative) in [
@@ -428,6 +428,7 @@ fn published_cores_take_priority_only_for_matching_cartridges() {
         ("megadrive", "Game.MD", "retroflux_md", "picodrive"),
         ("mastersystem", "Game.sms", "retroflux_md", "picodrive"),
         ("gamegear", "Game.gg", "retroflux_md", "picodrive"),
+        ("dreamcast", "Game.CHD", "retroflux_dc", "flycast"),
     ] {
         install(dir.path(), alternative);
         let path = install(dir.path(), id);
@@ -437,6 +438,7 @@ fn published_cores_take_priority_only_for_matching_cartridges() {
         ("nes", "Disk.fds", "nestopia"),
         ("snes", "Other.bml", "snes9x"),
         ("segacd", "Disc.cue", "picodrive"),
+        ("dreamcast", "Set.m3u", "flycast"),
     ] {
         let path = install(dir.path(), id);
         assert_eq!(resolver.resolve(&game(system, name)).unwrap().path, path);
@@ -466,6 +468,128 @@ fn bundled_cores_match_raw_content_only_for_supported_systems_and_formats() {
     install(&package, "pcsx_rearmed");
     assert!(resolver.resolve(&game("psx", "Game.pbp")).is_err());
     assert!(resolver.resolve(&game("nes", "Game.fds")).is_err());
+}
+
+#[test]
+fn trusted_library_can_supply_xemu_without_a_desktop_bundle_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = install(dir.path(), "xemu");
+    let resolver = resolver(dir.path()).unwrap();
+    assert_eq!(
+        resolver.resolve(&game("xbox", "Disc.xiso")).unwrap().path,
+        path
+    );
+    assert!(resolver.resolve(&game("xbox360", "Disc.iso")).is_err());
+}
+
+#[test]
+fn curated_card_formats_resolve_with_only_the_shipped_cores() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Root::open(dir.path()).unwrap();
+    let apk = root.path().join("apk");
+    let desktop = root.path().join("desktop");
+    fs::create_dir(&apk).unwrap();
+    for line in include_str!("../../../../../tools/bundled-cores.lock")
+        .lines()
+        .skip(1)
+    {
+        let mut fields = line.split_ascii_whitespace();
+        let (target, id) = (fields.next().unwrap(), fields.next().unwrap());
+        match target {
+            "android-arm64" => fs::write(apk.join(format!("lib{id}_libretro.so")), []).unwrap(),
+            "macos-arm64" => {
+                install(&desktop, id);
+            }
+            _ => panic!("unknown target {target}"),
+        }
+    }
+    let package = Resolver::installed(&InstalledCores::Package(apk), &root).unwrap();
+    let bundle =
+        Resolver::installed(&InstalledCores::Bundled(desktop.join("Cores")), &root).unwrap();
+
+    // Edition 03 folders and formats, including the planned PS2 shelf.
+    // These inert files exercise selection, not emulation or firmware.
+    for (system, file, expected) in [
+        ("3do", "Game.chd", "opera"),
+        ("atari2600", "Game.a26.zst", "stella"),
+        ("atarilynx", "Game.lyx.zst", "handy"),
+        ("dreamcast", "Game.chd", "retroflux_dc"),
+        ("fbneo", "Game.zip", "fbneo"),
+        ("gamegear", "Game.gg.zst", "retroflux_md"),
+        ("gb", "Game.gb.zst", "retroflux_gb"),
+        ("gba", "Game.gba.zst", "retroflux_gba"),
+        ("gbc", "Game.gbc.zst", "retroflux_gb"),
+        ("gc", "Game.rvz", "dolphin"),
+        ("gc", "Game.m3u", "dolphin"),
+        ("genesis", "Game.md.zst", "retroflux_md"),
+        ("mastersystem", "Game.sms.zst", "retroflux_md"),
+        ("n64", "Game.z64.zst", "parallel_n64"),
+        ("nds", "Game.nds.zst", "melondsds"),
+        ("neogeo", "Game.zip", "fbneo"),
+        ("nes", "Game.nes.zst", "retroflux_nes"),
+        ("ngpc", "Game.ngc.zst", "mednafen_ngp"),
+        ("pcengine", "Game.pce.zst", "mednafen_pce"),
+        ("pcenginecd", "Game.chd", "mednafen_pce"),
+        ("pico8", "Game.p8.png", "retroflux_p8"),
+        ("ps2", "Game.chd", "pcee2"),
+        ("ps2", "Game.ciso", "pcsx2"),
+        ("psp", "Game.chd", "ppsspp"),
+        ("psx", "Game.chd", "retroflux_psx"),
+        ("saturn", "Game.chd", "mednafen_saturn"),
+        ("saturn", "Game.m3u", "mednafen_saturn"),
+        ("sega32x", "Game.32x.zst", "picodrive"),
+        ("segacd", "Game.chd", "genesis_plus_gx"),
+        ("snes", "Game.sfc.zst", "retroflux_snes"),
+        ("virtualboy", "Game.vb.zst", "mednafen_vb"),
+        ("wonderswancolor", "Game.wsc.zst", "mednafen_wswan"),
+    ] {
+        let target = game(system, file);
+        for resolver in [&package, &bundle] {
+            assert_eq!(
+                resolver.resolve(&target).unwrap().name,
+                expected,
+                "{system}/{file}"
+            );
+        }
+    }
+
+    for resolver in [&package, &bundle] {
+        let disc = game("ps2", "Game.iso");
+        assert_eq!(resolver.choices(&disc).unwrap(), ["pcee2", "pcsx2"]);
+        resolver.choose(&disc, true, Some("pcsx2")).unwrap();
+        assert_eq!(resolver.resolve(&disc).unwrap().name, "pcsx2");
+    }
+
+    // Even a file copied into the desktop bundle isn't an approved desktop pin.
+    install(&desktop, "xemu");
+    for name in ["Game.xiso", "Game.iso", "Game.chd"] {
+        let disc = game("xbox", name);
+        assert_eq!(package.resolve(&disc).unwrap().name, "xemu");
+        assert!(bundle.resolve(&disc).is_err());
+    }
+
+    // DC v0.1.0 opens standalone CHDs, not the card's five playlists.
+    for resolver in [&package, &bundle] {
+        assert!(resolver.resolve(&game("dreamcast", "Set.m3u")).is_err());
+    }
+
+    // Android needs the software Beetle core for multi-disc PlayStation.
+    let playlist = game("psx", "Set.m3u");
+    for resolver in [&package, &bundle] {
+        assert!(
+            resolver
+                .choices(&playlist)
+                .unwrap()
+                .iter()
+                .any(|id| id == "mednafen_psx")
+        );
+        let expected = if cfg!(any(target_os = "macos", target_os = "linux")) {
+            "retroflux_psx"
+        } else {
+            "mednafen_psx"
+        };
+        assert_eq!(resolver.resolve(&playlist).unwrap().name, expected);
+    }
 }
 
 #[test]

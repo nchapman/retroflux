@@ -13,7 +13,7 @@ const NOTICE: Duration = Duration::from_millis(1500);
 
 impl super::Menu {
     pub(crate) fn adjust_device(&mut self, action: super::Message, up: bool) -> bool {
-        if self.suspended {
+        if !self.active() {
             return false;
         }
         let Some(level) = self.preferences.level_mut(action) else {

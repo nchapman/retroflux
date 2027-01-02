@@ -12,7 +12,7 @@ fn theme_art_fits_the_handheld_atlas_after_driver_switches() {
 
 fn request(path: &Path) -> Request {
     Request {
-        source: Source::Theme(path.into()),
+        source: Source::Theme(path.to_owned().into()),
         raster: Raster::new([0, 0], u32::MAX, false),
     }
 }
@@ -30,6 +30,7 @@ fn png() -> Vec<u8> {
 }
 
 fn finish(assets: &mut Assets) -> bool {
+    assets.finish_frame();
     let timeout = Instant::now() + Duration::from_secs(5);
     let mut redraw = false;
     while assets.pending() {
@@ -200,6 +201,7 @@ fn frame_replaces_backlog_and_hits_share_storage_even_after_removal() {
         assets.get(&path, [width, 0], u32::MAX, false);
     }
     assert_eq!(assets.waiting.len(), MAX_WAITING);
+    assets.finish_frame();
     assets.begin_frame();
     for _ in 0..3 {
         assert!(assets.get(&path, [0, 0], u32::MAX, false).is_none());
@@ -217,6 +219,51 @@ fn frame_replaces_backlog_and_hits_share_storage_even_after_removal() {
     assert!(!finish(&mut assets));
     assert!(assets.get(&path, [0, 0], 0, false).is_none());
     assert!(!assets.pending());
+}
+
+#[test]
+fn a_full_queue_admits_focused_media_and_skips_stale_decodes() {
+    use retroflux_library::{Game, System};
+    let dir = tempfile::tempdir().unwrap();
+    let system = System::new(dir.path().join("roms/gb"), dir.path().join("ES-DE"));
+    let game = Game::new(system.root.join("selected.gb"), Arc::new(system));
+    let (requests, rx) = mpsc::sync_channel(PIPELINE);
+    let (tx, results) = mpsc::sync_channel(PIPELINE);
+    let mut assets = Assets {
+        worker: Some(Worker { requests, results }),
+        ..Default::default()
+    };
+    assets.begin_frame();
+    assets.focus(&game.path);
+    for n in 0..MAX_WAITING {
+        assets.lookup(request(&dir.path().join(n.to_string())));
+    }
+    let focused = |kind| Request {
+        source: Source::Media(game.path.clone().into(), game.media(kind).unwrap()),
+        raster: request(&game.path).raster,
+    };
+    assets.lookup(focused("image"));
+    assets.lookup(focused("marquee"));
+    assets.finish_frame();
+    let first = rx.try_recv().unwrap();
+    let second = rx.try_recv().unwrap();
+    assert!(*first.upgrade().unwrap() == focused("image"));
+    assert!(*second.upgrade().unwrap() == focused("marquee"));
+    assets.begin_frame();
+    assets.lookup(focused("marquee"));
+    assets.finish_frame();
+    assert!(
+        first.upgrade().is_none(),
+        "skip unseen work before reading files"
+    );
+    assert!(second.upgrade().is_some(), "reuse work still on screen");
+    for _ in 0..PIPELINE {
+        tx.send(None).unwrap();
+    }
+    assert!(!assets.update());
+    assert!(!assets.pending());
+    assert_eq!(assets.cache.len(), 1);
+    assert!(assets.cache[0].request == focused("marquee"));
 }
 
 #[test]
@@ -246,9 +293,10 @@ fn animated_layout_retries_overflow_only_when_space_opens() {
         for n in 0..count {
             assert!(assets.lookup(key(n)).is_some());
         }
+        assets.finish_frame();
         assert!(!assets.update());
         if let Ok(work) = rx.try_recv() {
-            assert!(work == key(count));
+            assert!(*work.upgrade().unwrap() == key(count));
             decodes += 1;
             tx.send(Some(image.clone())).unwrap();
             assert!(!assets.update());
@@ -266,8 +314,8 @@ fn animated_layout_retries_overflow_only_when_space_opens() {
         assert!(assets.lookup(key(n)).is_some());
     }
     assert!(assets.pending());
-    assert!(!assets.update());
-    assert!(rx.try_recv().unwrap() == key(count));
+    assets.finish_frame();
+    assert!(*rx.try_recv().unwrap().upgrade().unwrap() == key(count));
     tx.send(Some(image)).unwrap();
     assert!(assets.update());
     assert!(assets.lookup(key(count)).is_some());
@@ -345,6 +393,43 @@ fn svg_allows_local_shapes_but_rejects_recursive_expansion_and_filters() {
 }
 
 #[test]
+fn a_new_download_retries_cached_and_outstanding_media_misses() {
+    use retroflux_library::{Game, System};
+    let dir = tempfile::tempdir().unwrap();
+    let system = System::new(dir.path().join("roms/gb"), dir.path().join("ES-DE"));
+    let game = Game::new(system.root.join("A.gb"), Arc::new(system));
+    let mix = game.system.media.join("miximages/A.png");
+    for in_flight in [false, true] {
+        let mut assets = Assets::default();
+        let fetch = |a: &mut Assets| {
+            a.media(
+                &game.path,
+                game.media_key("image").unwrap(),
+                request(&mix).raster,
+            )
+        };
+        assets.begin_frame();
+        assert!(fetch(&mut assets).is_none());
+        if in_flight {
+            assets.finish_frame();
+        } else {
+            assert!(!finish(&mut assets));
+        }
+        fs::create_dir_all(mix.parent().unwrap()).unwrap();
+        fs::write(&mix, png()).unwrap();
+        assets.retry_media(std::slice::from_ref(&game.path));
+        assets.begin_frame();
+        fetch(&mut assets);
+        assert!(finish(&mut assets));
+        if fetch(&mut assets).is_none() {
+            assert!(finish(&mut assets));
+        }
+        assert!(fetch(&mut assets).is_some());
+        fs::remove_file(&mix).unwrap();
+    }
+}
+
+#[test]
 fn media_tries_next_kind_after_corrupt_image_but_never_renders_svg() {
     use retroflux_library::{Game, System};
     let dir = tempfile::tempdir().unwrap();
@@ -361,7 +446,7 @@ fn media_tries_next_kind_after_corrupt_image_but_never_renders_svg() {
     .unwrap();
     fs::write(&cover, png()).unwrap();
     let mut r = request(&mix);
-    r.source = Source::Media(game.media("image").unwrap());
+    r.source = Source::Media(game.path.clone().into(), game.media("image").unwrap());
     let Some(Asset::Image(bitmap)) = r.load() else {
         panic!()
     };
@@ -408,4 +493,67 @@ fn static_grid_revisits_deferred_art_after_negative_results_and_settles() {
         assert_eq!(visible, misses < MAX_ENTRIES);
         assert!(!assets.pending());
     }
+}
+
+#[test]
+fn download_invalidates_only_the_physical_games_hits_and_misses() {
+    use retroflux_library::{Game, System};
+    let dir = tempfile::tempdir().unwrap();
+    let system = Arc::new(System::new(
+        dir.path().join("roms/gb"),
+        dir.path().join("ES-DE"),
+    ));
+    let a = Game::new(system.root.join("A/Game.gb"), system.clone());
+    let b = Game::new(system.root.join("B/Game.gb"), system);
+    let mut assets = Assets::default();
+    let theme = request(&a.path);
+    let image = |game: &Game, kind| Request {
+        source: Source::Media(game.path.clone().into(), game.media(kind).unwrap()),
+        raster: theme.raster,
+    };
+    let hit = Asset::Image(Bitmap {
+        width: 1,
+        height: 1,
+        pixels: vec![0; 4].into(),
+        aspect: 1.,
+    });
+    for game in [&a, &b] {
+        assets.insert(image(game, "image"), Some(hit.clone()));
+        assets.insert(image(game, "marquee"), None);
+    }
+    assets.insert(theme.clone(), None);
+    assets.retry_media(std::slice::from_ref(&a.path));
+    assert_eq!(assets.bytes, 4);
+    assert_eq!(assets.cache.len(), 3);
+    for request in [theme.clone(), image(&b, "image"), image(&b, "marquee")] {
+        assert!(assets.cache.iter().any(|entry| entry.request == request));
+    }
+}
+
+#[test]
+fn draining_a_full_batch_of_misses_dispatches_visible_overflow() {
+    let (requests, rx) = mpsc::sync_channel(PIPELINE);
+    let (tx, results) = mpsc::sync_channel(PIPELINE);
+    let mut assets = Assets {
+        worker: Some(Worker { requests, results }),
+        ..Default::default()
+    };
+    let retry = request(Path::new("retry"));
+    assets.overflow.push(Overflow {
+        request: retry.clone(),
+        bytes: 1,
+        last_frame: 0,
+    });
+    assets.begin_frame();
+    assets.lookup(retry.clone());
+    for i in 0..PIPELINE {
+        assets.lookup(request(Path::new(&i.to_string())));
+    }
+    assets.finish_frame();
+    for _ in 0..PIPELINE {
+        rx.try_recv().unwrap();
+        tx.send(None).unwrap();
+    }
+    assert!(!assets.update());
+    assert!(*rx.try_recv().unwrap().upgrade().unwrap() == retry);
 }

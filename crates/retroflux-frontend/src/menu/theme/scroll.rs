@@ -35,8 +35,11 @@ impl Scroll {
             Page::Library(browser, _) => browser.depth(),
             Page::Demo(..) => 0,
         };
-        let selection = (key.clone(), index, depth, page.revision(), viewport);
-        if let Some(mut scroll) = previous.filter(|s| s.selection == selection) {
+        let revision = page.revision();
+        if let Some(mut scroll) = previous.filter(|s| {
+            let (old_key, i, d, r, v) = &s.selection;
+            old_key == key && (*i, *d, *r, *v) == (index, depth, revision, viewport)
+        }) {
             scroll.now = now;
             scroll.next_frame = next_frame;
             scroll.deadline = None;
@@ -44,7 +47,7 @@ impl Scroll {
             return scroll;
         }
         Self {
-            selection,
+            selection: (key.clone(), index, depth, revision, viewport),
             start: now,
             now,
             next_frame,

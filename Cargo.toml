@@ -20,6 +20,7 @@ cosmic-text = { version = "0.19", default-features = false }
 cpal = "0.18.2"
 gilrs = "0.11.2"
 glow = "0.18"
+hashbrown = { version = "0.16", default-features = false }
 image-webp = "0.2.5"
 png = "0.18"
 resvg = { version = "0.51", default-features = false }
@@ -34,6 +35,8 @@ serde_json = "1"
 rubato = { version = "5.1.1", default-features = false }
 taffy = { version = "0.17", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 tempfile = "3"
+rxrust = "=1.0.0-rc.6"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 thiserror = "2"
 toml = "1"
 wgpu = "31"
@@ -46,23 +49,24 @@ zip = { version = "9.9", default-features = false, features = [
     "lzma",
     "zstd",
 ] }
-retroflux-recording = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-compare = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-sdk = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-test-host = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-gpu = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-graphics = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-core = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-libretro = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
+retroflux-recording = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-compare = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-sdk = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-test-host = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-gpu = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-graphics = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-core = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-libretro = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
 retroflux-runtime = { path = "crates/retroflux-runtime" }
 retroflux-player = { path = "crates/retroflux-player" }
-retroflux-frame = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
-retroflux-pulse = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55" }
+retroflux-frame = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
+retroflux-pulse = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "a49c4f65f3e519b094e5c8b9a7393d99d2891b99" }
 retroflux-video = { path = "crates/retroflux-video", default-features = false }
 retroflux-audio = { path = "crates/retroflux-audio", default-features = false }
 retroflux-input = { path = "crates/retroflux-input", default-features = false }
 retroflux-library = { path = "crates/retroflux-library" }
 retroflux-browser = { path = "crates/retroflux-browser" }
+retroflux-metadata = { path = "crates/retroflux-metadata" }
 retroflux-theme = { path = "crates/retroflux-theme" }
 retroflux-ui = { path = "crates/retroflux-ui", default-features = false }
 retroflux-frontend = { path = "crates/retroflux-frontend", default-features = false }

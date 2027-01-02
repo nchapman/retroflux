@@ -109,6 +109,9 @@ impl Catalog {
                 }
             }
         }
+        if let Some(store) = self.persistent() {
+            store.observe_collections(self, &lists)?;
+        }
         lists.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(lists)
     }
@@ -150,6 +153,10 @@ impl Catalog {
                     .map(Path::to_owned)
             })
             .collect::<Vec<_>>();
+        if let Some(store) = self.persistent() {
+            // The actual file name, not a caller-supplied display label.
+            store.observe_members(self, collection_name(&list.path).unwrap(), &paths)?;
+        }
         let mut result = self.resolve_report(&paths, extensions, false)?;
         result
             .games

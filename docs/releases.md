@@ -31,7 +31,8 @@ for the Retroflux command line.
 | [DC](https://github.com/nchapman/retroflux-dc/blob/v0.1.0/README.md) | Dreamcast (technical preview) | [v0.1.0](https://github.com/nchapman/retroflux-dc/releases/tag/v0.1.0) | GPL-2.0-only. Standalone CHD and compatible graphics driver required for games. |
 | [NG](https://github.com/nchapman/retroflux-ng/blob/v0.1.0/README.md) | Neo Geo MVS (technical preview) | [v0.1.0](https://github.com/nchapman/retroflux-ng/releases/tag/v0.1.0) | [FBNeo](https://github.com/nchapman/retroflux-ng/blob/v0.1.0/LICENSE-FBNeo) and Genesis Plus GX terms. Noncommercial only. Supply a non-merged game ZIP and `neogeo.zip`. |
 
-DC and NG are separate downloads, not part of the Android or macOS app pins.
+Both Android and macOS include DC for standalone Dreamcast CHDs.
+NG remains a separate download.
 Back up saves before upgrading. PSX v0.3.0 can't load v0.2.1 snapshots;
 keep your memory cards. For older NES and MD states, check the linked
 core instructions for audio settings before loading a game.
@@ -41,8 +42,9 @@ and its components (subject to the system exception). Preserve the notices,
 including Musashi, Z80 and Blip Buffer.
 
 Keep each core's library, metadata and notices together. Android downloads
-are ARM64 libretro libraries, **not APKs**. The [Android frontend](android.md)
-uses a local development key and isn't a distribution build. macOS packages
+are ARM64 libretro libraries, **not APKs**. The default Android build uses
+a local development key. The [release APK for Obtainium](android.md#prepare-a-release-apk)
+is signed separately by the frontend release workflow. macOS packages
 use ad hoc signing, not Developer ID or notarization.
 
 For each product the matching `-source-vendored.tar.gz` contains the exact
@@ -57,39 +59,121 @@ libretro API and snapshot version independently. Don't bump snapshot formats
 for packaging changes. See [core releases](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/releases.md) for emulator
 builds, conformance, licensing and offline rebuilds.
 
+## Emulator catalog
+
+[core-catalog.json](../tools/core-catalog.json) records core IDs, display names,
+upstream license labels, repositories, app defaults and published targets. To
+expand the per-target filenames into URLs, run these offline queries at the
+repository root (Python 3.8+):
+
+```sh
+python3 -B tools/core_catalog.py mgba
+python3 -B tools/core_catalog.py --target android-arm64
+python3 -B tools/core_catalog.py --defaults
+```
+
+With no filters, the query includes entries without builds. A target filter returns only
+downloads for that OS and CPU, so it omits Pulse, which both apps build
+from the SDK. A `default` entry must cover both ARM64 apps unless an explicit
+`app_targets` list restricts the nightly to a subset. For example, xemu
+is pinned only for Android; PCEE2 and ParaLLEl PS2 are pinned for both.
+Missing builds never silently reduce the selected set.
+Availability elsewhere doesn't mean Retroflux can package or launch the core.
+The catalog isn't a runtime plugin directory or permission to redistribute.
+Check actual terms, notices and corresponding source for each build; a
+repository link doesn't identify the exact source of a nightly.
+
+**Changing the bundle:** Review the metadata and native code first. Set
+`default` in the catalog, [refresh the pins](#app-emulator-pins) and review
+both files together. The build refuses missing, extra or duplicate pins.
+Managed hosts use the IDs in the compiled-in lock, plus Pulse and the two
+historical release names, not every catalog ID. A new default also needs a
+frontend mapping; `mise run check` tests this. System/extension matching and
+ES-DE ordering are still frontend policy.
+
+**Settings → General → Licenses & Credits** lists projects in the default
+bundle. Select a project to read its notices offline. Scroll by line, page
+with Left/Right or swipe, and use Back to return to the same row. Android
+and desktop can open the source link; card-based handhelds display the URL.
+Core dependencies have their own list. Local library overrides aren't detected.
+
+When pins change, keep the project title and authors in the catalog up to
+date. Run `python3 -B tools/core_notices.py`
+to regenerate [release notices](../crates/retroflux-frontend/licenses/releases.json)
+from the verified ZIPs. Review each [nightly notice](../crates/retroflux-frontend/licenses/)
+against upstream source separately. For xemu, verify downstream rights to
+the embedded [XboxGraphicalPatches](https://github.com/icup321/XboxGraphicalPatches/issues/16)
+before redistribution. The reference commits there are **not**
+verified build commits. Check file-specific restrictions, missing credits,
+and corresponding source before publishing; these screens aren't a complete
+inventory of every driver or frontend dependency.
+
+**Snapshot and refresh:** The initial catalog covers every Emulator, Computer
+and Virtual machine in [libretro-super at d2c3eae](https://github.com/libretro/libretro-super/tree/d2c3eae849ce39a6182dbe865ed08ba5fe2f1fbd/dist/info),
+plus selected engines, fantasy consoles, legacy build IDs and Retroflux cores.
+It isn't a registry of every private fork or standalone game. Preserve the
+[metadata license](../tools/LICENSE-libretro-super). For new entries, match
+the exact case-sensitive `*_libretro.info` stem to the build rules, recipes
+or core's CI. Use the port's repository (not necessarily GitHub), or `null`
+if unknown. Don't infer the URL from the ID.
+
+- **Buildbot:** The 2027-01-01 snapshot uses each target's `buildbot` directory
+  and `.index-extended`, not a cross product. To refresh, check each directory's
+  listing for `<id><suffix>.zip`; record only matching targets. Record unusual
+  published filenames in `archives` (see Azahar). Some legacy builds are years
+  old. Linux `armv7` nightlies are specifically NEON hard-float. Like
+  [RetroArch 64abd1eb](https://github.com/libretro/RetroArch/blob/64abd1eb007a9cf95311737dbd20ef3aa77438c6/core_updater_list.c),
+  read the listing as date, CRC and filename. Neither the date nor CRC pins
+  the download.
+- **GitHub:** Check each repository's release assets for the listed `tag`
+  and `targets`. Keep historical `asset_ids` for renamed releases. The catalog
+  query uses these tags for standalone downloads. App updates use the release
+  captured by Retroflux DB rather than checking GitHub's latest tag again.
+
 ## App emulator pins
 
 The [Android](android.md#bundled-emulators) and [macOS](macos.md#build) builds
-use `tools/bundled-cores.lock`. Each ARM64 entry records a release tag or
-libretro build date and the SHA-256 of **both** the ZIP and the library before
-packaging. Pulse comes from the SDK. Explicit local overrides are not
-pinned.
+use [one lock](../tools/bundled-cores.lock). Pulse comes from the SDK.
+Explicit local overrides are not pinned. Install Python 3.8+, curl and
+`zstd` (on macOS, `brew install zstd`).
 
-Keep a backup of `.retroflux/bundled-cores/` outside the checkout. The build
-rechecks each `<zip_sha256>.zip` there, including restored copies. On a cache
-miss it tries the tagged GitHub asset or the [libretro buildbot](https://buildbot.libretro.com/nightly/).
-The buildbot's [stable downloads](https://buildbot.libretro.com/stable/) list
-app installers, not these individual cores. Its `latest` ZIPs get replaced:
-**a fresh checkout may need the backup**. Restore the exact ZIPs or set
-`RETROFLUX_BUNDLED_MIRROR` to an HTTPS directory containing the same digest-named
-ZIPs to use instead of upstream. A mismatch stops the build; don't repin to
-repair a cache. Review licenses, notices and source obligations before sharing
-any archives.
-
-To deliberately refresh all pins from upstream, run from the repository root:
+To update, run from the repository root:
 
 ```sh
-python3 -B tools/bundled_cores.py update
+python3 -B tools/bundled_cores.py preview
+# After reviewing the proposed changes and confirming the ID independently:
+python3 -B tools/bundled_cores.py update --snapshot "$APPROVED_SNAPSHOT"
 git diff -- tools/bundled-cores.lock
-python3 -B tools/test_bundled_cores.py
+python3 -B tools/core_notices.py
+mise run release:check
 ```
 
-The updater resolves each latest GitHub release once and verifies its tagged
-`SHA256SUMS`. For nightlies, it checks the library CRC against `.index-extended`
-to detect a build changing mid-update. That CRC isn't authentication: review
-the source and new hashes before trusting native code. Only a complete refresh
-replaces the lock. Retain the matching cache alongside the reviewed pins;
-the updater doesn't publish anything.
+The updater resolves [one global snapshot](https://db.retroflux.io/v1/cores/latest)
+for both targets. Use `preview --snapshot YYYY-MM-DD` for a specific day.
+Preview only prints proposed pins. Before updating, confirm the global ID
+against a trusted collector log or independently check changed library
+digests against upstream builds. Do not pipe a live ID straight into update.
+The ID binds the target manifests and library hashes but isn't a signature.
+Each manifest must match its summary and contain every downloadable app
+default. The updater recomputes the global and target IDs and verifies
+all selected downloads and decoded libraries before replacing the lock.
+A failure can populate the cache, but can't advance the pins. No core runs.
+
+The header records the global snapshot ID. Each row gives the target, core
+ID, release tag or build date, compressed and installed SHA-256 digests,
+compressed and installed byte counts, and original GitHub ZIP digest
+(`-` for nightlies). Builds fetch only missing `/cores/<sha256>.zst` files
+from `db.retroflux.io`. They never resolve `latest`. Each file is a single
+library, not a tarball. Both sizes and hashes are checked even on cache hits
+in `.retroflux/bundled-cores/`. Delete a damaged cache entry and retry;
+don't repin to repair it. Restore a previous reviewed lock and its credits
+together for rollback.
+
+Only the notice generator needs the original release ZIPs. It verifies
+the ZIP and the library inside it, including historical names such as
+`retroflux_genesis`. DB installs that library as `retroflux_md`.
+Review native code, credits, nightly source references and redistribution
+obligations before shipping. Checksums don't establish trust or permission.
 
 ## Build scope
 
@@ -252,7 +336,8 @@ and the release gates below before shipping any binaries.
 ### Publishing binaries
 
 A stable `vMAJOR.MINOR.PATCH` tag starts the [release workflow](../.github/workflows/release.yml)
-for **separate products only**. Tag pushes also publish those separate releases.
+for the frontend. Tag pushes publish the desktop downloads and **one signed
+Android APK** together. Standalone core releases remain separate.
 Use an annotated tag with public notes. Run qualification **before** pushing:
 the [packaging jobs](../.github/workflows/package-release.yml) are independent of CI.
 
@@ -260,7 +345,9 @@ the [packaging jobs](../.github/workflows/package-release.yml) are independent o
    with vendored dependencies. No private ROMs, firmware or local profiles.
 2. Build offline from that archive on all three desktops. Verify library
    metadata, headless playback and packaged notices. These checks don't
-   substitute for real-device qualification.
+   substitute for real-device qualification. Linux also builds the [Android
+   APK](android.md#prepare-a-release-apk) using the vendored SDK and locked
+   emulator downloads. Check cold-cache builds and signing secrets before tagging.
 3. Verify the complete set and create `SHA256SUMS`. For publication,
    check the tag again and upload source before
    binaries. Check GitHub's asset digests before

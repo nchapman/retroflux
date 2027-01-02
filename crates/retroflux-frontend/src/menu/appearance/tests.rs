@@ -388,6 +388,8 @@ fn stock_settings_step_cancel_and_commit_without_an_installed_theme() {
     assert_eq!(menu.transition(), Transition::Fade);
     assert_eq!(focused(&mut menu, &mut ui), transitions);
     assert!(menu.navigate(Movement::NextGroup, false));
+    assert_eq!(focused(&mut menu, &mut ui), Message::Licenses);
+    assert!(menu.navigate(Movement::NextGroup, false));
     assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
     assert!(menu.navigate(Movement::List(Navigation::Last), false));
     let colors = Message::AppOption(AppSetting::AccentColor);
@@ -417,6 +419,8 @@ fn tabs_follow_the_active_installation_and_keep_native_option_indices() {
     let mut ui = crate::ui::new();
     menu.apply(Message::Settings);
     menu.apply(Message::AppTab(2));
+    assert_eq!(focused(&mut menu, &mut ui), Message::Licenses);
+    menu.apply(Message::AppTab(0));
     assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
     assert!(menu.navigate(Movement::Right, false));
     assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
@@ -445,6 +449,8 @@ fn tabs_follow_the_active_installation_and_keep_native_option_indices() {
     menu.apply(Message::AppDefault);
     assert!(menu.theme.is_none());
     assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
+    assert!(menu.navigate(Movement::PreviousGroup, false));
+    assert_eq!(focused(&mut menu, &mut ui), Message::Licenses);
     assert!(menu.navigate(Movement::PreviousGroup, false));
     assert_eq!(
         focused(&mut menu, &mut ui),
@@ -479,7 +485,7 @@ fn modal_input_stays_in_the_picker_and_size_stops_at_the_limit() {
 }
 
 #[test]
-fn sparse_theme_skips_unsupported_fields_and_empty_general_tab() {
+fn sparse_theme_skips_unsupported_fields_but_always_offers_licenses() {
     let dir = tempfile::tempdir().unwrap();
     theme(dir.path());
     fs::write(dir.path().join("capabilities.xml"), "<themeCapabilities/>").unwrap();
@@ -512,9 +518,34 @@ fn sparse_theme_skips_unsupported_fields_and_empty_general_tab() {
                 .options
                 .enabled("Navigation Sounds")
         );
-        assert!(menu.navigate(Movement::NextGroup, false));
+    } else {
+        assert_eq!(focused(&mut menu, &mut ui), Message::Licenses);
     }
+    assert!(menu.navigate(Movement::NextGroup, false));
     assert_eq!(focused(&mut menu, &mut ui), Message::Themes);
+}
+
+#[test]
+fn handheld_credits_can_read_dependencies_offline_and_return_to_the_same_row() {
+    let mut menu = Menu::default();
+    let mut ui = crate::ui::new();
+    menu.apply(Message::Settings);
+    menu.apply(Message::AppTab(2));
+    menu.apply(Message::Licenses);
+    assert_eq!(focused(&mut menu, &mut ui), Message::License(0));
+    assert!(menu.navigate(Movement::List(Navigation::Last), false));
+    let dependencies = focused(&mut menu, &mut ui);
+    menu.apply(dependencies);
+    assert_eq!(focused(&mut menu, &mut ui), Message::License(0));
+    menu.apply(Message::License(1));
+    let page = menu.layout(&mut ui, viewport());
+    assert_eq!(page.confirm(), None);
+    assert_eq!(menu.source_link(), None);
+    assert!(menu.navigate(Movement::List(Navigation::Last), false));
+    menu.apply(Message::Back);
+    assert_eq!(focused(&mut menu, &mut ui), Message::License(1));
+    menu.apply(Message::Back);
+    assert_eq!(focused(&mut menu, &mut ui), dependencies);
 }
 
 #[test]

@@ -28,6 +28,7 @@ pub(super) struct Scene {
     pub transitions: retroflux_theme::Profile,
     pub counts: Option<Counts>,
     needs_counts: bool,
+    media_fallback: bool,
 }
 
 fn depth(e: &Element) -> f32 {
@@ -58,6 +59,7 @@ fn compile(
         &key.theme
     };
     let compiled = theme.compile(folder, &key.name, &settings, aspect)?;
+    let media_fallback = compiled.selection.variant != compiled.selection.gamelist_variant;
     let transitions = compiled.transitions.clone();
     let sounds = compiled
         .view("all")
@@ -79,6 +81,7 @@ fn compile(
         .position(Element::is_primary)
         .map(|primary| Scene {
             counts: None,
+            media_fallback,
             sounds,
             needs_counts: layers.iter().any(|e| {
                 e.kind == "gamelistinfo"
@@ -114,17 +117,21 @@ pub(super) struct Scenes {
     cache: VecDeque<Cached>,
     wanted: Vec<Key>,
     requested: usize,
+    waiting: bool,
     aspect: f32,
     revision: u64,
     probe_media: bool,
+    stale_probe: bool,
+    active_fallback: bool,
+    repaint: bool,
     requests: mpsc::SyncSender<Batch>,
     replies: mpsc::Receiver<Replies>,
-    pub pending: bool,
+    pub in_flight: bool,
     failed: bool,
 }
 
 impl Scenes {
-    pub fn new(mut theme: Theme, settings: Settings) -> std::io::Result<Self> {
+    pub fn new(mut theme: Theme, settings: Settings, wake: super::Wake) -> std::io::Result<Self> {
         // Only the selected variant can trigger a scan. An explicit host
         // override bypasses filesystem detection.
         let variants = &theme.capabilities().variants;
@@ -198,25 +205,44 @@ impl Scenes {
                     if tx.send((aspect, revision, batch)).is_err() {
                         break;
                     }
+                    wake.post();
                 }
             })?;
         Ok(Self {
             cache: VecDeque::new(),
             wanted: Vec::new(),
             requested: 0,
+            waiting: false,
             aspect: 0.,
             revision: 0,
             probe_media,
+            stale_probe: false,
+            active_fallback: false,
+            repaint: false,
             requests,
             replies,
-            pending: false,
+            in_flight: false,
             failed: false,
         })
     }
 
+    // Metadata binds at paint time. Only media fallback variants depend on
+    // a negative library survey, which may still be in flight.
+    pub fn retry_media(&mut self) {
+        if self.probe_media {
+            // An offscreen download can change the variant for the entire page.
+            self.repaint |= std::mem::take(&mut self.active_fallback);
+            self.cache.retain(|(key, scene)| {
+                key.systems || scene.as_ref().is_some_and(|s| !s.media_fallback)
+            });
+            self.stale_probe = self.in_flight;
+        }
+    }
+
     pub fn update(&mut self) -> bool {
-        if !self.pending {
-            return false;
+        let repaint = std::mem::take(&mut self.repaint) && self.requested != 0;
+        if !self.in_flight {
+            return repaint;
         }
         match self.replies.try_recv() {
             Ok((aspect, revision, scenes)) => {
@@ -242,21 +268,40 @@ impl Scenes {
                     self.cache.truncate(CAPACITY);
                 }
             }
-            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Empty) => return repaint,
             Err(mpsc::TryRecvError::Disconnected) => self.failed = true,
         }
-        self.pending = false;
-        true
+        self.in_flight = false;
+        if self.stale_probe {
+            self.retry_media();
+        }
+        repaint || self.waiting
+    }
+
+    // A detached batch may still populate the cache. Only a viewport that
+    // asked for scenes needs to poll it or repaint on its completion.
+    pub fn pending(&self) -> bool {
+        self.in_flight && self.waiting
+    }
+
+    pub fn clear_viewport(&mut self) {
+        self.wanted.clear();
+        self.requested = 0;
+        self.waiting = false;
+        self.active_fallback = false;
+    }
+
+    pub fn matches(&self, aspect: f32, revision: u64) -> bool {
+        self.aspect == aspect && self.revision == revision
     }
 
     pub fn begin(&mut self, aspect: f32, revision: u64) {
-        if self.aspect != aspect || self.revision != revision {
+        if !self.matches(aspect, revision) {
             self.revision = revision;
             self.aspect = aspect;
             self.cache.clear();
         }
-        self.wanted.clear();
-        self.requested = 0;
+        self.clear_viewport();
     }
 
     pub fn get(&mut self, key: &Key) -> Option<Arc<Scene>> {
@@ -272,7 +317,9 @@ impl Scenes {
             self.cache.push_front(entry);
             scene
         } else {
-            if !self.pending
+            // Even an unrelated batch must drain before a miss can run.
+            self.waiting = true;
+            if !self.in_flight
                 && !self.failed
                 && self.wanted.len() < CAPACITY
                 && !self.wanted.contains(key)
@@ -284,11 +331,13 @@ impl Scenes {
     }
 
     pub fn submit(&mut self, page: &Page<'_>, active: &Key, scene: Option<&Scene>) {
-        if self.failed || self.pending {
+        self.active_fallback = !page.systems() && scene.is_some_and(|s| s.media_fallback);
+        let needs_counts = scene.is_some_and(|s| s.needs_counts);
+        if self.failed || self.in_flight {
+            self.waiting |= needs_counts && matches!(page, Page::Library(..));
             return;
         }
         // Never crawl neighbouring systems just to draw their carousel tiles.
-        let needs_counts = scene.is_some_and(|s| s.needs_counts);
         let survey = if needs_counts || (!page.systems() && scene.is_none() && self.probe_media) {
             page.survey()
                 .map(|request| (active.clone(), request, needs_counts))
@@ -299,7 +348,8 @@ impl Scenes {
             self.wanted.push(active.clone());
         }
         if !self.wanted.is_empty() {
-            self.pending = self
+            self.waiting = true;
+            self.in_flight = self
                 .requests
                 .try_send(Batch {
                     aspect: self.aspect,
@@ -308,7 +358,7 @@ impl Scenes {
                     revision: self.revision,
                 })
                 .is_ok();
-            self.failed = !self.pending;
+            self.failed = !self.in_flight;
         }
     }
 }
@@ -352,7 +402,12 @@ fn counts_pass_preserves_the_first_media_survey() {
     wait(&mut browser);
     let page = Page::library(&browser).unwrap();
     let key = page.key(0);
-    let mut scenes = Scenes::new(Theme::open(base).unwrap(), Settings::default()).unwrap();
+    let mut scenes = Scenes::new(
+        Theme::open(base).unwrap(),
+        Settings::default(),
+        Default::default(),
+    )
+    .unwrap();
     let mut load = || {
         scenes.begin(1., 0);
         let scene = scenes.get(&key);

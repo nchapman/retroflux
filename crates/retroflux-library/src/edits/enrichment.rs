@@ -1,0 +1,135 @@
+//! ES-DE 6cfa6f8, MetaData.cpp (scrapable fields) and FileData.cpp (media).
+//! Unlike RetroArch 4e43908's task_pl_thumbnail_download.c, one existing
+//! asset rules out the entire automatic lookup, not just that thumbnail type.
+
+use super::*;
+
+/// Descriptive fields for a single match. No game identity, settings or
+/// activity fields are accepted from the provider.
+#[derive(Debug, Default)]
+pub struct Enrichment {
+    pub name: String,
+    pub description: Option<String>,
+    pub developer: Option<String>,
+    pub publisher: Option<String>,
+    pub genre: Option<String>,
+    pub players: Option<String>,
+    /// Normalized score in the range 0–1.
+    pub rating: Option<f32>,
+    /// ES-DE date in YYYYMMDDT000000 form.
+    pub release_date: Option<String>,
+    /// Caller-validated static WebP miximage or substitute.
+    pub artwork: Option<Vec<u8>>,
+}
+
+impl Enrichment {
+    pub(super) fn edit<'a>(&self, path: &'a Path) -> io::Result<Edit<'a>> {
+        if self.name.trim().is_empty()
+            || self.rating.is_some_and(|r| !(0.0..=1.0).contains(&r))
+            || self.release_date.as_ref().is_some_and(|date| {
+                date.len() != 15
+                    || !date.ends_with("T000000")
+                    || chrono::NaiveDateTime::parse_from_str(date, TIMESTAMP).is_err()
+            })
+            || self.artwork.as_ref().is_some_and(Vec::is_empty)
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut fields = vec![("name", self.name.clone())];
+        for (key, value) in [
+            ("desc", &self.description),
+            ("developer", &self.developer),
+            ("publisher", &self.publisher),
+            ("genre", &self.genre),
+            ("players", &self.players),
+            ("releasedate", &self.release_date),
+        ] {
+            if let Some(value) = value
+                && !value.trim().is_empty()
+            {
+                fields.push((key, value.clone()));
+            }
+        }
+        if let Some(rating) = self.rating {
+            fields.push(("rating", rating.to_string()));
+        }
+        Ok(Edit {
+            path,
+            folder: false,
+            fields,
+            increment: None,
+        })
+    }
+}
+
+impl Metadata {
+    pub(super) fn curated_for(&self, path: &Path) -> bool {
+        content_stem(path)
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| self.curated(stem))
+    }
+}
+
+impl Catalog {
+    /// Blocking, read-only preflight. Check before sending a lookup to a provider.
+    pub fn needs_metadata(&self, game: &Game) -> io::Result<bool> {
+        if game.metadata.curated_for(&game.path) {
+            return Ok(false);
+        }
+        self.with_store(|store| {
+            Ok(store.needs(self, std::slice::from_ref(game), None)?[0] == MetadataNeed::Identify)
+        })
+    }
+
+    /// Recheck eligibility from disk under the writer. A stale selection or
+    /// a competing lookup can no longer replace a populated record.
+    pub fn enrich(&self, game: &Game, data: &Enrichment) -> io::Result<Option<Committed>> {
+        match self.save(game, Update::Enrich(data)) {
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists && data.artwork.is_some() =>
+            {
+                Ok(None)
+            }
+            result => result,
+        }
+    }
+
+    pub(super) fn excluded(&self, system: &System, relative: &Path) -> io::Result<bool> {
+        self.exclusions(system)(relative)
+    }
+
+    pub(super) fn exclusions<'a>(
+        &'a self,
+        system: &'a System,
+    ) -> impl FnMut(&Path) -> io::Result<bool> + 'a {
+        let mut artwork = media::artwork_probe(&self.data, &system.id);
+        move |relative| {
+            Ok(relative
+                .ancestors()
+                .skip(1)
+                .any(|dir| discovery::disabled(&system.root.join(dir)))
+                || artwork(relative)?)
+        }
+    }
+
+    pub(super) fn stage_artwork(
+        &self,
+        game: &Game,
+        relative: &Path,
+        bytes: &[u8],
+    ) -> io::Result<(NamedTempFile, PathBuf)> {
+        let dir = self.writable_directory(
+            &Path::new("downloaded_media")
+                .join(&game.system.id)
+                .join("miximages")
+                .join(relative.parent().unwrap()),
+        )?;
+        let destination = dir
+            .join(content_stem(relative).unwrap())
+            .with_added_extension("webp");
+        let mut file = NamedTempFile::new_in(dir)?;
+        file.write_all(bytes)?;
+        file.as_file().sync_all()?;
+        Ok((file, destination))
+    }
+}

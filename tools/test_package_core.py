@@ -201,6 +201,24 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn("libexample_libretro.so: expected an Android library linked for 16 KB pages",
                       result.stderr)
 
+    @unittest.skipUnless(sys.platform in ("linux", "darwin"), "Android build hosts")
+    def test_android_release_rejects_legacy_bundled_library_before_building(self):
+        tools = Path(__file__).resolve().parent
+        local = self.root / "tools"
+        local.mkdir()
+        for tool in ("check_android_libraries.py", "package_core.py"):
+            (local / tool).symlink_to(tools / tool)
+        (self.root / "example_libretro_android.so").write_bytes(elf(183, 0x1000))
+        (local / "fetch-bundled-cores.sh").write_text(
+            'mkdir "$2" && cp example_libretro_android.so "$2/"\n')
+        build = tools.parent / "apps/retroflux-android/build.sh"
+        result = subprocess.run(["sh", build, "--unsigned-release", "0.3.0", "3000", "out.apk"],
+                                cwd=self.root, env=dict(os.environ, ANDROID_HOME=str(self.root)),
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("libexample_libretro.so: expected an Android library linked for 16 KB pages",
+                      result.stderr)
+
     def test_reject_mismatched_identifiers_and_wrong_architecture(self):
         self.invoke("--version", version="0.1.0/../2")
         self.invoke("invalid choice", target="other")

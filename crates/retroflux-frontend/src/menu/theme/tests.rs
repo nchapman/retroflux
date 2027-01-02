@@ -4,6 +4,12 @@ use crate::menu::{EXTENSIONS, Library};
 use retroflux_ui::SoftwareRenderer;
 use std::fs;
 
+impl Page<'_> {
+    pub(super) fn key(&self, index: usize) -> data::Key {
+        self.scene_key(index).expect("fixture row is loaded")
+    }
+}
+
 fn fixture(xml: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("capabilities.xml"), "<themeCapabilities/>").unwrap();
@@ -19,7 +25,10 @@ fn fixture(xml: &str) -> tempfile::TempDir {
 fn slow_worker_backs_off_without_delaying_motion_or_the_next_request() {
     let dir = fixture("");
     let mut runtime = Runtime::new(dir.path(), Settings::default(), None).unwrap();
-    runtime.scenes.pending = true;
+    runtime.scenes.in_flight = true;
+    runtime
+        .scenes
+        .get(&Page::Demo(None, &Default::default()).key(0));
     let mut elapsed = Duration::ZERO;
     let mut wakes = 0;
     while elapsed < Duration::from_secs(1) {
@@ -31,9 +40,81 @@ fn slow_worker_backs_off_without_delaying_motion_or_the_next_request() {
     let tick = Instant::now() + Duration::from_millis(8);
     runtime.deadline = Some(tick);
     assert_eq!(runtime.deadline(), Some(tick));
-    runtime.scenes.pending = false;
+    runtime.scenes.in_flight = false;
     runtime.update();
     assert_eq!(runtime.worker_poll.delay(), Duration::from_millis(5));
+}
+
+#[test]
+fn replacing_the_host_replays_pending_work_and_survives_a_variant_change() {
+    let dir = fixture(r#"<view name="system"><grid name="systems"/></view>"#);
+    fs::write(
+        dir.path().join("capabilities.xml"),
+        r#"<themeCapabilities>
+        <variant name="first"/><variant name="second"/></themeCapabilities>"#,
+    )
+    .unwrap();
+    let mut runtime = Runtime::new(dir.path(), Settings::default(), None).unwrap();
+    let page = Page::Demo(None, &Default::default());
+    let key = page.key(0);
+    let submit = |runtime: &mut Runtime| {
+        runtime.scenes.begin(1., 0);
+        assert!(runtime.scenes.get(&key).is_none());
+        runtime.scenes.submit(&page, &key, None);
+        assert!(runtime.pending());
+    };
+    let connect = |runtime: &mut Runtime| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        runtime.set_waker(Arc::new(move || {
+            let _ = tx.send(());
+        }));
+        rx
+    };
+    submit(&mut runtime);
+    assert!(runtime.deadline().is_some());
+    let old = connect(&mut runtime);
+    let timeout = Duration::from_secs(5);
+    old.recv_timeout(timeout).unwrap();
+    let current = connect(&mut runtime);
+    current.recv_timeout(timeout).unwrap();
+    assert_eq!(runtime.deadline(), None);
+    assert!(runtime.update());
+    runtime.choose(0, 1).unwrap();
+    submit(&mut runtime);
+    assert_eq!(runtime.deadline(), None);
+    current.recv_timeout(timeout).unwrap();
+    assert!(runtime.update());
+    assert!(!runtime.pending());
+    assert!(old.try_recv().is_err());
+    let worker = runtime.host.wake.clone();
+    drop(runtime);
+    assert!(!worker.connected());
+}
+
+#[test]
+fn failed_image_decodes_wake_and_drain_without_a_timer_or_redraw() {
+    let dir = fixture("");
+    let mut runtime = Runtime::new(dir.path(), Settings::default(), None).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    runtime.set_waker(Arc::new(move || {
+        let _ = tx.send(());
+    }));
+    runtime.assets.begin_frame();
+    for i in 0..12 {
+        runtime.assets.get(
+            &dir.path().join(format!("missing{i}.png")),
+            [10, 10],
+            u32::MAX,
+            false,
+        );
+    }
+    runtime.assets.finish_frame();
+    assert!(runtime.pending());
+    while runtime.pending() {
+        assert_eq!(runtime.deadline(), None);
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!runtime.update());
+    }
 }
 
 fn viewport() -> Viewport {
@@ -62,6 +143,7 @@ mod carousel;
 mod compatibility;
 mod motion_and_media;
 mod rendering;
+mod windowed_root;
 
 #[test]
 fn implicit_primary_keeps_themes_with_only_secondary_layers_navigable() {
@@ -94,15 +176,16 @@ fn carousel_grid_and_stock_picker_share_focus_and_navigation() {
     assert_eq!(frame.hit_test(480., 240.), Some(&Message::Open(1)));
     assert!(menu.navigate(Movement::Left, false));
     let open = *settle(&mut menu, &mut ui).confirm().unwrap();
-    assert_eq!(open, Message::Open(9));
+    let last = crate::menu::SYSTEMS.len() - 1;
+    assert_eq!(open, Message::Open(last));
     menu.apply(open);
     let grid = settle(&mut menu, &mut ui);
-    assert_eq!(grid.hit_test(161., 125.), Some(&Message::Favorite(9, 5)));
+    assert_eq!(grid.hit_test(161., 125.), Some(&Message::Favorite(last, 5)));
     assert!(menu.navigate(Movement::List(Navigation::Down), false));
     assert!(menu.navigate(Movement::Right, false));
     assert_eq!(
         settle(&mut menu, &mut ui).confirm(),
-        Some(&Message::Favorite(9, 5))
+        Some(&Message::Favorite(last, 5))
     );
     menu.apply(Message::Sizes);
     assert_eq!(
@@ -112,7 +195,7 @@ fn carousel_grid_and_stock_picker_share_focus_and_navigation() {
     menu.apply(Message::Back);
     assert_eq!(
         settle(&mut menu, &mut ui).confirm(),
-        Some(&Message::Favorite(9, 5))
+        Some(&Message::Favorite(last, 5))
     );
     menu.apply(Message::Back);
     assert_eq!(settle(&mut menu, &mut ui).confirm(), Some(&open));
@@ -376,7 +459,7 @@ fn broken_theme_leaves_stock_browser_usable() {
     assert!(menu.navigate(Movement::List(Navigation::Down), false));
     assert_eq!(
         settle(&mut menu, &mut ui).confirm(),
-        Some(&Message::Open(1))
+        Some(&Message::Open(3))
     );
 }
 
@@ -509,8 +592,7 @@ fn named_playlist_uses_its_own_view_and_refreshes_counts_after_a_save() {
     }
 }
 
-#[test]
-fn media_override_ignores_orphans_and_games_outside_the_collection() {
+fn media_variant() -> tempfile::TempDir {
     let dir = fixture(
         r#"<view name="system"><textlist name="systems"/></view>
         <variant name="art"><view name="gamelist"><textlist name="games">
@@ -525,6 +607,54 @@ fn media_override_ignores_orphans_and_games_outside_the_collection() {
         </themeCapabilities>"#,
     )
     .unwrap();
+    dir
+}
+
+#[test]
+fn offscreen_artwork_replaces_the_visible_no_media_variant_without_input() {
+    let dir = media_variant();
+    let root = dir.path().join("roms");
+    let media = dir.path().join("ES-DE/downloaded_media/gb/covers");
+    fs::create_dir_all(root.join("gb")).unwrap();
+    fs::create_dir_all(&media).unwrap();
+    for i in 0..50 {
+        fs::write(root.join(format!("gb/{i:02}.gb")), []).unwrap();
+    }
+    let mut menu = Menu::with_storage(
+        Library {
+            root: root.clone(),
+            options: Default::default(),
+        },
+        dir.path().into(),
+        true,
+        EXTENSIONS,
+    );
+    let mut ui = crate::ui::new();
+    menu.set_theme(dir.path(), Settings::default()).unwrap();
+    menu.set_waker(std::sync::Arc::new(|| {}));
+    settle(&mut menu, &mut ui);
+    menu.apply(Message::Browse(0));
+    let frame = settle(&mut menu, &mut ui);
+    assert!(frame.hit_test(10., 60.).is_some());
+    assert!(!menu.visible_rows.contains(&49));
+
+    fs::write(media.join("49.png"), []).unwrap();
+    menu.theme
+        .as_mut()
+        .unwrap()
+        .metadata_changed(&[root.join("gb/49.gb")]);
+    assert!(
+        menu.update(),
+        "must request a redraw before the next layout"
+    );
+    let frame = settle(&mut menu, &mut ui);
+    assert_eq!(frame.hit_test(10., 60.), None);
+    assert!(frame.hit_test(500., 60.).is_some());
+}
+
+#[test]
+fn media_override_ignores_orphans_and_games_outside_the_collection() {
+    let dir = media_variant();
     let root = dir.path().join("roms");
     let media = dir.path().join("ES-DE/downloaded_media/gb/covers");
     let lists = dir.path().join("ES-DE/collections");
@@ -565,6 +695,18 @@ fn media_override_ignores_orphans_and_games_outside_the_collection() {
         Some(&Message::Browse(0)),
         "not in list"
     );
+    fs::write(media.join("A.png"), []).unwrap();
+    menu.theme
+        .as_mut()
+        .unwrap()
+        .metadata_changed(&[root.join("gb/A.gb")]);
+    let frame = settle(&mut menu, &mut ui);
+    assert_eq!(
+        frame.hit_test(10., 60.),
+        None,
+        "new artwork changes the variant"
+    );
+    assert_eq!(frame.hit_test(500., 10.), Some(&Message::Browse(0)));
 }
 
 #[test]
@@ -714,5 +856,124 @@ fn grid_image_and_video_still_use_derived_folder_and_game_art() {
         for (x, y) in [(80, 60), (400, 60), (400, 300)] {
             assert_eq!(pixels[640 * y + x], expected, "at {x},{y}");
         }
+    }
+}
+
+#[test]
+fn indexed_clean_grid_and_carousel_share_logical_targets_and_never_launch_placeholders() {
+    use crate::environment::catalog::{Mode, Policy};
+    use retroflux_browser::Listing;
+    use retroflux_library::Catalog;
+    for primary in [
+        "",
+        r#"<grid name="games"><pos>0 0</pos><size>1 1</size><itemSize>0.125 0.125</itemSize><itemScale>1</itemScale></grid>"#,
+        r#"<carousel name="games"><pos>0 0</pos><size>1 1</size><maxItemCount>3</maxItemCount><itemSize>0.2 0.2</itemSize></carousel>"#,
+    ] {
+        let dir = fixture(&format!(r#"<view name="gamelist">{primary}</view>"#));
+        let root = dir.path().join("roms");
+        let state = dir.path().join("state");
+        fs::create_dir(&state).unwrap();
+        fs::create_dir(dir.path().join("ES-DE")).unwrap();
+        fs::create_dir_all(root.join("gb")).unwrap();
+        for i in 0..200 {
+            fs::write(root.join(format!("gb/Game {i:03}.gb")), []).unwrap();
+        }
+        let catalog = Catalog::open_working(root.clone(), Default::default(), &state).unwrap();
+        let policy = Policy::new(Mode::RequestLaunch, []);
+        catalog.index_all_games(policy.extensions()).unwrap();
+        let mut menu = Menu::indexed(catalog.clone(), dir.path().into(), &policy).unwrap();
+        if !primary.is_empty() {
+            menu.set_theme(dir.path(), Settings::default()).unwrap();
+        }
+        let mut ui = crate::ui::new();
+        settle(&mut menu, &mut ui);
+        menu.apply(Message::Browse(1));
+        let frame = settle(&mut menu, &mut ui);
+        assert_eq!(frame.confirm(), Some(&Message::Browse(0)));
+        let listing = menu.browser.as_ref().unwrap().listing();
+        assert!(matches!(listing, Listing::Window(_)));
+        assert!(listing.get(100).is_none());
+        assert!(menu.visible_rows.iter().all(|&i| listing.get(i).is_some()));
+        if primary.contains("carousel") {
+            assert!(menu.visible_rows.contains(&199));
+        } else if primary.contains("grid") {
+            assert!(menu.visible_rows.contains(&40));
+        }
+        assert!(menu.navigate(Movement::List(Navigation::Last), false));
+        let pending = if !primary.contains("carousel") {
+            assert!(!menu.playable());
+            assert!(menu.apply(Message::Browse(199)).is_none());
+            menu.layout(&mut ui, viewport()).confirm().copied()
+        } else {
+            None
+        };
+        let frame = settle(&mut menu, &mut ui);
+        if let Some(pending) = pending {
+            assert!(
+                menu.apply(pending).is_none(),
+                "a placeholder must stay inert after the row arrives"
+            );
+        }
+        assert_eq!(frame.confirm(), Some(&Message::Browse(199)));
+        assert!(menu.playable());
+        assert_eq!(
+            menu.apply(*frame.confirm().unwrap()).unwrap().path,
+            root.join("gb/Game 199.gb")
+        );
+        menu.apply(Message::Details);
+        settle(&mut menu, &mut ui);
+        assert_eq!(
+            menu.browser.as_ref().unwrap().details().unwrap().name,
+            "Game 199"
+        );
+        menu.apply(Message::Back);
+        menu.apply(Message::Back);
+        assert_eq!(
+            settle(&mut menu, &mut ui).confirm(),
+            Some(&Message::Browse(1))
+        );
+    }
+}
+
+#[test]
+fn metadata_rows_follow_clipped_primary_geometry_not_stacking_order() {
+    for (primary, expected) in [
+        (
+            r#"<textlist name="games"><pos>0 0</pos><size>1 0.4</size><fontSize>0.1</fontSize><lineSpacing>1</lineSpacing></textlist>"#,
+            vec![0, 1, 2, 3],
+        ),
+        (
+            r#"<grid name="games"><pos>0 0</pos><size>1 0.4</size><itemSize>0.25 0.25</itemSize><itemScale>1</itemScale><fractionalRows>true</fractionalRows></grid>"#,
+            (0..8).collect(),
+        ),
+        (
+            r#"<carousel name="games"><pos>0 0</pos><size>1 1</size><maxItemCount>3</maxItemCount><itemSize>0.2 0.2</itemSize><itemStacking>descending</itemStacking></carousel>"#,
+            vec![0, 1, 19],
+        ),
+    ] {
+        let dir = fixture(&format!(r#"<view name="gamelist">{primary}</view>"#));
+        let root = dir.path().join("roms");
+        fs::create_dir_all(root.join("gb")).unwrap();
+        for n in 0..20 {
+            fs::write(root.join(format!("gb/{n:02}.gb")), []).unwrap();
+        }
+        let mut menu = Menu::with_storage(
+            Library {
+                root,
+                options: Default::default(),
+            },
+            dir.path().into(),
+            true,
+            EXTENSIONS,
+        );
+        menu.set_theme(dir.path(), Settings::default()).unwrap();
+        let mut ui = crate::ui::new();
+        let frame = settle(&mut menu, &mut ui);
+        menu.apply(*frame.confirm().unwrap());
+        settle(&mut menu, &mut ui);
+        assert_eq!(menu.visible_rows, expected, "{primary}");
+        menu.apply(Message::Settings);
+        menu.layout(&mut ui, viewport());
+        assert!(menu.visible_rows.is_empty());
     }
 }

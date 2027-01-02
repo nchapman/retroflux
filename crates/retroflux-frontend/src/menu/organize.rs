@@ -32,24 +32,52 @@ fn key(index: usize) -> (&'static str, Message) {
     (label, Message::Arrange(id))
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Choice {
+    Ignored,
+    Edited,
+    Apply(Arrange),
+}
+
 #[derive(Default)]
 pub(super) struct Organizer {
     cursor: ListState,
-    pub system: String,
+    system: String,
     query: String,
     searching: bool,
 }
 
+fn active_choice(current: &Arrange) -> Option<usize> {
+    CHOICES
+        .iter()
+        .position(|mode| std::mem::discriminant(mode) == std::mem::discriminant(current))
+}
+
 impl Organizer {
+    pub fn new(system: &str, current: &Arrange) -> Self {
+        let mut cursor = ListState::new(active_choice(current).unwrap_or_default());
+        cursor.fit(CHOICES.len(), CHOICES.len());
+        Self {
+            cursor,
+            system: system.into(),
+            query: match current {
+                Arrange::Search(term) => term.clone(),
+                _ => String::new(),
+            },
+            searching: false,
+        }
+    }
+
     pub fn searching(&self) -> bool {
         self.searching
     }
 
-    pub fn choose(&mut self, index: usize) -> Option<Arrange> {
+    pub fn choose(&mut self, index: usize) -> Choice {
         if self.searching {
+            let length = self.query.len();
             let cell = match index {
-                SUBMIT if self.query.is_empty() => return Some(Arrange::Default),
-                SUBMIT => return Some(Arrange::Search(self.query.clone())),
+                SUBMIT if self.query.is_empty() => return Choice::Apply(Arrange::Default),
+                SUBMIT => return Choice::Apply(Arrange::Search(self.query.clone())),
                 DELETE => {
                     self.query.pop();
                     37
@@ -61,24 +89,30 @@ impl Organizer {
                     36
                 }
                 _ => {
-                    let letter = *LETTERS.as_bytes().get(index - 3)?;
+                    let Some(&letter) = LETTERS.as_bytes().get(index - 3) else {
+                        return Choice::Ignored;
+                    };
                     if self.query.len() < 64 {
                         self.query.push(char::from(letter));
                     }
                     index - 3
                 }
             };
+            if self.query.len() == length && self.cursor.selected() == Some(cell) {
+                return Choice::Ignored;
+            }
             self.cursor.select(cell);
-            return None;
+            return Choice::Edited;
         }
-        match CHOICES.get(index)? {
-            Arrange::Search(_) => {
+        match CHOICES.get(index) {
+            Some(Arrange::Search(_)) => {
                 self.searching = true;
                 self.cursor.fit(KEY_COUNT, KEY_COUNT);
                 self.cursor.select(0);
-                None
+                Choice::Edited
             }
-            mode => Some(mode.clone()),
+            Some(mode) => Choice::Apply(mode.clone()),
+            None => Choice::Ignored,
         }
     }
 
@@ -160,15 +194,7 @@ impl Organizer {
                 Message::Confirm,
             );
         } else {
-            let active = CHOICES
-                .iter()
-                .position(|mode| std::mem::discriminant(mode) == std::mem::discriminant(current));
-            if self.cursor.selected().is_none() {
-                self.cursor = ListState::new(active.unwrap_or_default());
-                if let Arrange::Search(term) = current {
-                    self.query.clone_from(term);
-                }
-            }
+            let active = active_choice(current);
             let rows = CHOICES.iter().enumerate().map(|(i, mode)| PanelRow {
                 label: mode.label(),
                 icon: None,
@@ -231,7 +257,7 @@ mod tests {
         let mut ui = ui();
         let view = Viewport::new(640, 480, 480., 1.).unwrap();
         for current in [Arrange::Default, Arrange::Search("A".into())] {
-            let mut organizer = Organizer::default();
+            let mut organizer = Organizer::new("", &current);
             for _ in 0..2 {
                 let mut screen = Screen::new(&mut ui, view, Style::Library);
                 organizer.draw(&mut screen, &current);
@@ -240,13 +266,13 @@ mod tests {
                 assert!(organizer.back(&current));
             }
             organizer.choose(1);
-            assert_eq!(organizer.choose(SUBMIT), Some(current));
+            assert_eq!(organizer.choose(SUBMIT), Choice::Apply(current));
         }
     }
 
     #[test]
     fn active_search_reopens_for_editing_and_pointer_selection_tracks_the_key() {
-        let mut organizer = Organizer::default();
+        let mut organizer = Organizer::new("", &Arrange::Search("A".into()));
         let mut ui = ui();
         let view = Viewport::new(320, 240, 480., 1.).unwrap();
         let mut draw = |org: &mut Organizer| {
@@ -262,18 +288,18 @@ mod tests {
         assert_eq!(draw(&mut organizer), Some(Message::Arrange(38)));
         assert_eq!(
             organizer.choose(SUBMIT),
-            Some(Arrange::Search("A 9".to_owned()))
+            Choice::Apply(Arrange::Search("A 9".to_owned()))
         );
         for _ in 0..4 {
             organizer.choose(DELETE);
         }
-        assert_eq!(organizer.choose(SUBMIT), Some(Arrange::Default));
+        assert_eq!(organizer.choose(SUBMIT), Choice::Apply(Arrange::Default));
         for _ in 0..65 {
             organizer.choose(4);
         }
         assert_eq!(
             organizer.choose(SUBMIT),
-            Some(Arrange::Search("B".repeat(64)))
+            Choice::Apply(Arrange::Search("B".repeat(64)))
         );
     }
 }

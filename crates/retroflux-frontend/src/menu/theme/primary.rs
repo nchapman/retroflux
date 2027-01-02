@@ -59,6 +59,10 @@ impl Painter<'_> {
             "grid" => self.grid(&items, cursor, scenes),
             _ => self.list(&items, cursor),
         };
+        // Selected-last grid painting, carousel stacking and repeated wrapped
+        // cards must not change demand when the visible set is unchanged.
+        self.visible_rows.sort_unstable();
+        self.visible_rows.dedup();
         self.canvas.set_clip(None);
         mode
     }
@@ -159,6 +163,9 @@ impl Painter<'_> {
                 );
             }
             self.canvas.text(label, &name, style);
+            if matches!(page, Page::Library(..)) && self.canvas.visible(row) {
+                self.visible_rows.push(index);
+            }
             self.canvas.target(row, page.action(index), active);
         }
         NavigationMode::List
@@ -244,6 +251,9 @@ impl Painter<'_> {
         if tile.intersect(bounds).is_none() && card.degrees == 0. && !card.reflect {
             return;
         }
+        if matches!(page, Page::Library(..)) && self.canvas.visible(tile) {
+            self.visible_rows.push(index);
+        }
         let carousel = e.kind == "carousel";
         let dim = e
             .float("unfocusedItemOpacity")
@@ -288,13 +298,14 @@ impl Painter<'_> {
                 }
             }
         }
-        let neighbor = (page.systems() && index != items.selected)
-            .then(|| scenes.get(&page.key(index)))
-            .flatten();
-        let source = neighbor
-            .as_ref()
-            .map(|s| &s.layers[s.primary])
-            .or_else(|| (!page.systems() || index == items.selected).then_some(e));
+        let neighbor;
+        let source = if page.systems() && !active {
+            // Never borrow the selected system's artwork for a pending tile.
+            neighbor = page.scene_key(index).and_then(|key| scenes.get(&key));
+            neighbor.as_ref().map(|s| &s.layers[s.primary])
+        } else {
+            Some(e)
+        };
         let area = scaled(
             tile,
             e.float("imageRelativeScale").unwrap_or(1.).clamp(0.2, 1.),
@@ -333,7 +344,15 @@ impl Painter<'_> {
         raster.brightness = e.float("imageBrightness").unwrap_or(0.).clamp(-2., 2.);
         raster.radius =
             e.float("imageCornerRadius").unwrap_or(0.).clamp(0., 0.5) * self.width * self.scale;
-        let image = self.media(e, page, index, raster).or_else(|| {
+        let media = self.media(e, page, index, raster);
+        #[cfg(feature = "artwork-bench")]
+        if media.is_some()
+            && self.canvas.visible(tile)
+            && let Some(report) = crate::menu::ARTWORK_BOUND.get()
+        {
+            report(index);
+        }
+        let image = media.or_else(|| {
             let fallback = if page.folder(index) && !page.systems() {
                 "defaultFolderImage"
             } else {

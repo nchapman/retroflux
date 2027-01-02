@@ -5,8 +5,32 @@ The build includes Retroflux's own emulators, a set of
 [others](#bundled-emulators) and [Pulse](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/cores/pulse/src/lib.rs), a diagnostic
 machine that needs no game or firmware. The app uses the same
 [Rust application and menus](architecture.md#graphical-application) as desktop.
-It needs no network access. It asks for file access when you
+It works offline. The Internet permission lets the launcher
+[fetch missing game information and artwork](library.md#automatic-game-information)
+from Retroflux DB for the whole library as you browse. It asks for file access when you
 [set up your Retroflux folder](#set-up-your-retroflux-folder).
+
+## Sideload and update
+
+When a [stable release](https://github.com/nchapman/retroflux/releases)
+includes an APK, use an ARM64 device running Android 8.0 or later. Choose
+one of these paths:
+
+- **[Obtainium](https://github.com/ImranR98/Obtainium):** choose **Add App**,
+  enter `https://github.com/nchapman/retroflux` and use the GitHub source.
+  Leave prereleases off. Install the ARM64 APK and let Obtainium check for
+  future releases. Android may ask you to confirm updates.
+- **Manual:** download `Retroflux-X.Y.Z-arm64-v8a.apk` from the release,
+  not a core ZIP. Compare its SHA-256 with the adjacent `.apk.sha256` file.
+  Open the APK, allow installation from the app you used if prompted, and
+  follow [folder setup](#set-up-your-retroflux-folder). To update, open the
+  newer APK and choose **Update**. Don't uninstall first.
+
+Both methods use the same app ID and release signing certificate. If Android
+rejects an update, check the signer and version before removing anything.
+Local development builds use a different key and **cannot** update in place
+to a public build. Back up your Retroflux folder and settings before switching;
+uninstalling deletes private app data.
 
 ## Build and install
 
@@ -34,14 +58,122 @@ Enable USB debugging and authorize this computer on **one** USB device.
 `mise run android:run` builds, installs with `adb -d install -r` and launches
 `org.retroflux.handheld`. You can also open **Retroflux** from the app drawer.
 
+## Prepare a release APK
+
+The [Release workflow](releases.md#publishing-binaries) builds the ARM64
+APK from the same source archive as the desktop apps. It runs Cargo offline
+but still needs the [pinned emulator downloads](releases.md#app-emulator-pins).
+For DB snapshots the runner downloads only the locked Android libraries.
+
+- **Rehearsal:** run Release on `main` with an existing tag and **publish**
+  off. The Linux runner builds and checks an unsigned APK without the key.
+- **Publication:** stable tag pushes or an explicit **publish** run on
+  `main` sign on a fresh runner after all builds succeed. The tag must be
+  part of `main`; only `main` supplies the signing and publishing tools.
+  The signing step
+  uses repository Actions secrets `ANDROID_KEYSTORE_BASE64` (single-line
+  base64 PKCS12), `ANDROID_KEYSTORE_PASSWORD` (also the key password),
+  `ANDROID_KEY_ALIAS` and `RETROFLUX_CERT_SHA256`. It verifies the previous
+  stable APK, if any, and the new one against the same fingerprint. Only the
+  signed APK and its checksum join the release assets. The temporary keystore
+  is removed on exit. The historical v0.1.0 and v0.2.0 releases stay desktop-only.
+
+### Local signing and device testing
+
+For a **local** build without publishing, use the prerequisites above with
+Build Tools 36.0.0 (including `zipalign -P 16`), a trusted checkout of the
+intended release revision and its reviewed pins. Run `mise run check` and
+`mise run android:check` first.
+
+1. Use the same dedicated long-lived Android signing key as CI, stored
+   outside the checkout. Keep secure offline backups of the keystore and
+   password. Record its certificate SHA-256 independently, for example from
+   `keytool -list -v -keystore /secure/retroflux.p12 -alias retroflux`.
+   Keep that fingerprint fixed for subsequent releases.
+2. Use the intended stable GitHub tag. For example, for a first APK:
+
+   ```sh
+   mise run android:release -- v0.3.0 --first \
+     --keystore /secure/retroflux.p12 --alias retroflux \
+     --certificate "$RETROFLUX_CERT_SHA256"
+   ```
+
+   Enter the password at the signer prompt. On later releases replace
+   `--first` with `--previous /path/to/last-published.apk`. The tool verifies
+   the old and new signatures, package, ABI and versions. Tag `vX.Y.Z` sets
+   versionName `X.Y.Z` and versionCode `X × 1000000 + Y × 1000 + Z`; each
+   component is 0–999. The code must increase. No local core overrides or
+   fallback to the development key are allowed. Release builds require
+   16 KB ELF alignment for every bundled library.
+3. Inspect the APK and checksum under `target/android/releases/<tag>/`.
+   Test a fresh install and an update over the previous release on hardware;
+   check that the library, preferences and saves survive. Verify the
+   [notices and corresponding sources](releases.md#emulator-catalog)
+   against what shipped, including third-party components.
+4. After approval, publish with Release rather than uploading a second APK.
+   Include the signing certificate fingerprint and corresponding source
+   downloads in the tag notes. Never move a tag or
+   replace a published APK. Confirm discovery and upgrade in Obtainium.
+   Its [GitHub source at 6d104b8](https://github.com/ImranR98/Obtainium/blob/6d104b8a485e03a9c6d9ef8b6986f55b5291cc2e/lib/app_sources/github.dart#L685-L750)
+   filters release assets and reads the tag by default.
+
 ## Bundled emulators
 
-Android and macOS [fetch](../tools/fetch-bundled-cores.sh) the same
-[pinned emulators](releases.md#app-emulator-pins) using Python 3.8+ and curl. You need a
-network connection unless all the ZIPs are cached. The build stops if any
+Android and macOS [fetch](../tools/fetch-bundled-cores.sh) their respective
+[pinned emulators](releases.md#app-emulator-pins) using Python 3.8+, curl and
+`zstd`. You need a network connection unless all the downloads are cached. The build stops if any
 checksum differs. Retroflux's own emulators come first, then
 [ES-DE's order](library.md) decides among
-[the others](../crates/retroflux-frontend/src/emulators/third_party.txt).
+[the other defaults](releases.md#emulator-catalog). A core with an Android
+download in the catalog isn't necessarily included or runnable in the app.
+
+The default bundle covers the **29 system folders** in the curated card
+selections, including the planned PS2 folder. The larger cards use these
+additional cores:
+
+| System | Bundled core | Card format |
+| --- | --- | --- |
+| Nintendo 64 | ParaLLEl N64 | `.z64.zst` |
+| Nintendo DS | melonDS DS | `.nds.zst` |
+| Dreamcast | Retroflux DC (technical preview) | CHD only |
+| PSP | PPSSPP | CHD |
+| Saturn | Beetle Saturn | CHD, M3U |
+| 3DO | Opera | CHD |
+| GameCube | Dolphin | RVZ, M3U |
+| PlayStation 2 | PCEE2 (`pcee2`), ParaLLEl PS2 (`pcsx2`) | CHD |
+
+**PS2:** Automatic selection prefers PCEE2 for CHD and ISO. Use **Game Actions →
+Emulator** to keep ParaLLEl PS2 for an existing game or system. Back up your
+saves before switching; save states aren't interchangeable.
+
+**Original Xbox (experimental):** The APK also includes [xemu](https://github.com/WizzardSK/xemu-libretro).
+It needs Android 10+ and a compatible Vulkan device. The pinned
+[SDK supplies the Vulkan context](https://github.com/nchapman/retroflux-sdk/blob/a49c4f65f3e519b094e5c8b9a7393d99d2891b99/docs/sdk-video.md#android-vulkan).
+The Pulse diagnostic verified frame delivery on Android, not Xbox game
+compatibility. See [Xbox setup](library.md#launch-games) for disc formats
+and required firmware.
+
+**Multi-disc games:** [Retroflux PSX v0.3.0](https://github.com/nchapman/retroflux-psx/blob/fb4edc2d09ec0704cb22eaa5b7e0b29720a122aa/src/lib.rs#L422-L425)
+opens M3U playlists on macOS and Linux. Android uses **Beetle PSX** for
+playlists and Retroflux PSX for individual CHDs. Keep the playlist and its
+discs together. [Retroflux DC v0.1.0](https://github.com/nchapman/retroflux-dc/blob/664e681efe19de7c12a6b08b2f0b98d8b4c4f6b6/src/frontend.rs#L258)
+opens standalone CHDs, not the five Dreamcast playlists on the cards.
+
+Leave the arcade ZIPs intact under
+`fbneo/` so they use FinalBurn Neo rather than the generic arcade default.
+
+**Bundled doesn't mean playable on every device.** The Android loader
+supports Vulkan, not OpenGL or GLES. GameCube playback with
+[Dolphin](../crates/retroflux-frontend/licenses/dolphin.txt) remains unverified.
+[Retroflux DC can open its own GPU device](https://github.com/nchapman/retroflux-dc/blob/664e681efe19de7c12a6b08b2f0b98d8b4c4f6b6/src/frontend.rs#L143-L152)
+and return pixels. It still requires a compatible Vulkan driver on Android.
+ParaLLEl N64 still defaults to Angrylion on Android. Rendering
+speed and controls, including DS touch input, still need device testing.
+
+Supply firmware and core data separately in [`BIOS/`](library.md#launch-games).
+For example, use `sega_101.bin` (Japan) or `mpr-17933.bin` (US/Europe) for
+Saturn, `pcsx2/bios/` for PS2, `PPSSPP/` for PSP assets and `dolphin-emu/Sys/`
+for Dolphin data. These packages don't include your games or system dumps.
 
 To try your own build of one, pass its **Android ARM64** shared object. It replaces
 the bundled one with the same name:

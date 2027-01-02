@@ -40,6 +40,7 @@ EXTRA = {
     ) for part in ("common", "decoder")},
     "chd": ("SnowflakePowered/chd-rs", "LICENSE.md", "5e43cc088d55f3740675ae6cb74f1fb69c62958ff6c3ac043ae649281785e788"),
     "harfrust": ("harfbuzz/harfrust", "LICENSE", "3a7c3f0b887abb7c638faf022d29257418458614c6724b120ceeffb279f9c7d2"),
+    "rsqlite-vfs": ("Spxg/sqlite-wasm-rs", "LICENSE", "e1c1975c3474cce31722836f101a40ffaf1cc784e4d2f38ce3e77b9712934e78"),
     "sdl2-sys": ("rust-sdl2/rust-sdl2", "LICENSE", "df7af208e28b219a02bfa6efb733ed70c96b35e13aa09064c3c999919790dd4c"),
     "taffy": ("DioxusLabs/taffy", "LICENSE", "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a"),
 }

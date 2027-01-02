@@ -54,10 +54,47 @@ const byTitle = (a: Label, b: Label) => a.label.localeCompare(b.label);
 // Studio fixtures: largest non-neutral cluster covering at least 5% of
 // the 64×36 system artwork sample (Art Book Next d772d07, Screenshots).
 // GBA has no such cluster. Never take the hue from a game's cover.
+// Keep the grid grouped by maker even when a product name starts with "Super".
 export const systems = [
   {
-    name: "Nintendo SNES (Super Nintendo)",
+    name: "Nintendo Game Boy",
+    shortName: "Game Boy",
+    icon: "game-boy",
+    artBook: "#9bc008",
+    rows: actions("Tiny Peak", "Pocket Race", "Mint Quest"),
+  },
+  {
+    name: "Nintendo Game Boy Advance",
+    shortName: "GBA",
+    icon: "game-boy-advance",
+    artBook: null,
+    rows: actions("Ember Coast", "Night Rally", "Paper Wings"),
+  },
+  {
+    name: "Nintendo GameCube",
+    shortName: "GameCube",
+    icon: "controllercons/gamecube",
+    artBook: null,
+    rows: actions("Coral Reef", "Turnip Cup"),
+  },
+  {
+    name: "Nintendo 64",
+    shortName: "N64",
+    icon: "controllercons/n64",
+    artBook: null,
+    rows: actions("Snow Rush", "Jet Bay"),
+  },
+  {
+    name: "Nintendo Entertainment System",
+    shortName: "NES",
+    icon: "controllercons/nes",
+    artBook: null,
+    rows: actions("Copper Knight", "Pixel Patrol", "Space Orchard"),
+  },
+  {
+    name: "Super Nintendo Entertainment System",
     shortName: "SNES",
+    icon: "controllercons/snes",
     artBook: "#547c71",
     rows: actions(
       "Summit Trail",
@@ -69,36 +106,47 @@ export const systems = [
     ),
   },
   {
-    name: "Nintendo Game Boy",
-    shortName: "Game Boy",
-    artBook: "#9bc008",
-    rows: actions("Tiny Peak", "Pocket Race", "Mint Quest"),
+    name: "PICO-8 Fantasy Console",
+    shortName: "PICO-8",
+    icon: "pico-8",
+    artBook: "#813e40",
+    rows: actions("Orbit Dash", "Lemon Loop", "Wild Skies"),
   },
   {
-    name: "Nintendo Game Boy Advance",
-    shortName: "GBA",
+    name: "Sega Dreamcast",
+    shortName: "Dreamcast",
+    icon: "controllercons/dreamcast",
     artBook: null,
-    rows: actions("Ember Coast", "Night Rally", "Paper Wings"),
+    rows: actions("Solar Drift"),
+  },
+  {
+    name: "Sega Genesis",
+    shortName: "Genesis",
+    icon: "controllercons/mega-drive",
+    artBook: null,
+    rows: actions("Crater Run", "Volt Runner"),
+  },
+  {
+    name: "Sega Saturn",
+    shortName: "Saturn",
+    icon: "controllercons/sega-saturn",
+    artBook: null,
+    rows: actions("Prism Arena"),
   },
   {
     name: "Sony PlayStation",
     shortName: "PS1",
+    icon: "controllercons/ps1",
     artBook: null,
     rows: actions("Skybound", "Ocean Circuit"),
   },
-  {
-    name: "PICO-8 Fantasy Console",
-    shortName: "PICO-8",
-    artBook: "#813e40",
-    rows: actions("Orbit Dash", "Lemon Loop", "Wild Skies"),
-  },
-]
-  .map((system) => ({ ...system, rows: system.rows.sort(byTitle) }))
-  .sort((a, b) => a.name.localeCompare(b.name));
+].map((system) => ({ ...system, rows: system.rows.sort(byTitle) }));
 export const folders = [
   ...systems,
   {
     name: "All Games",
+    shortName: "All Games",
+    icon: "all-games",
     rows: systems.flatMap((system) => system.rows).sort(byTitle),
   },
 ];
@@ -592,7 +640,38 @@ function back(s: State): State {
       };
   }
 }
-export function move(state: State, action: Action): State {
+
+// Reuse the same layout while resizing within a breakpoint.
+const tallGrid = { columns: 2, rows: 3 };
+const squareGrid = { columns: 3, rows: 3 };
+export const defaultGrid = { columns: 3, rows: 2 };
+const wideGrid = { columns: 4, rows: 2 };
+export type SystemGridLayout = typeof defaultGrid;
+
+export function systemGrid(width: number, height: number) {
+  // Allow a third row and column within 15% of square. A fourth
+  // column needs 90% of the width of an ideal 4×2 grid.
+  if (width < 0.85 * height) return tallGrid;
+  if (height >= 0.85 * width) return squareGrid;
+  return width >= 1.8 * height ? wideGrid : defaultGrid;
+}
+
+export function systemPage(row: number, layout: SystemGridLayout) {
+  const size = layout.rows * layout.columns;
+  const page = Math.floor(row / size);
+  return {
+    size,
+    page,
+    start: page * size,
+    count: Math.ceil(folders.length / size),
+  };
+}
+
+export function move(
+  state: State,
+  action: Action,
+  layout = defaultGrid,
+): State {
   const s = { ...state, notice: undefined } as State;
   if (action === "dismiss") return s;
   if (typeof action === "object") {
@@ -658,6 +737,23 @@ export function move(state: State, action: Action): State {
   }
   if (action === "start" && s.screen === "Library")
     return open(s, "App settings");
+  if (s.screen === "Library" && s.folder === undefined) {
+    const { columns } = layout;
+    if (action === "left" || action === "right")
+      return { ...s, row: wrap(s.row + delta, rows.length) };
+    if (action === "up" || action === "down")
+      return { ...s, row: wrap(s.row + delta * columns, rows.length) };
+    if (action === "prev" || action === "next") {
+      const { page, size, count } = systemPage(s.row, layout);
+      const start = wrap(page + delta, count) * size;
+      // Keep the column even when the last page has just one row.
+      const target = start + (s.row % size);
+      return {
+        ...s,
+        row: target < rows.length ? target : start + (s.row % columns),
+      };
+    }
+  }
   if (action === "prev" || action === "next") {
     const count = pages[s.screen].length;
     return count === 1 ? s : move(s, { tab: wrap(s.tab + delta, count) });

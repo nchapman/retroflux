@@ -82,6 +82,11 @@ pub enum Command {
     /// Restore the overwritten save slot, or reverse that restoration.
     Undo,
     Slot(bool),
+    /// Set an absolute slot and echo the request ID in `Status::menu_slot`.
+    SelectSlot {
+        number: u8,
+        request: usize,
+    },
     Preview,
     ToggleFast,
     HoldFast(bool),
@@ -109,6 +114,8 @@ pub struct Status {
     pub loaded: bool,
     /// Which menu load completed. `loaded` reports whether it succeeded.
     pub menu_load: Option<usize>,
+    /// Completion of a menu selection, even when no preview is available.
+    pub menu_slot: Option<usize>,
     /// Which menu reset succeeded. A failed reset ends the worker session.
     pub menu_reset: Option<usize>,
     pub indicator: Option<&'static str>,

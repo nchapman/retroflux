@@ -27,7 +27,7 @@ impl Application<Game> {
             .resume_selection(|game| marker(game).as_bytes() == hint)
         {
             Poll::Pending => {
-                self.invalidate();
+                self.menu.transition_view(super::ViewAction::Input);
                 return Poll::Pending;
             }
             Poll::Ready(Some(game)) => game,
@@ -43,7 +43,7 @@ impl Application<Game> {
             return Poll::Ready(None);
         };
         self.begin_launch(&game, true);
-        self.invalidate();
+        self.menu.transition_view(super::ViewAction::Input);
         Poll::Ready(Some(plan.resume_paused()))
     }
 

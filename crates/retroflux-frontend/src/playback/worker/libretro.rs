@@ -76,10 +76,13 @@ impl Playback {
                 settings.front.apply_pads(&mut input);
                 let system = system_override(&info.name, &info.version, files.core_folder())
                     .map_err(|e| format!("Preparing system directory: {e}"))?;
+                let cartridge =
+                    crate::emulators::prepare_cartridge(&info, path, files.core_folder())
+                        .map_err(|e| format!("Preparing cartridge: {e}"))?;
                 let mut session = core
                     .start_with_options(
                         &mut player.host(&mut Discard, &mut input),
-                        Some(path),
+                        Some(cartridge.as_ref().map_or(path, |(_, raw)| raw)),
                         Directories {
                             system: system
                                 .as_ref()

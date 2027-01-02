@@ -33,6 +33,129 @@ fn clean_body_matches_studio_ink_without_widening_rows() {
 }
 
 #[test]
+fn system_names_keep_their_final_letters_at_large_zoom() {
+    let mut ui = ui();
+    let view = Viewport::new(480, 565, 480., 1.5625).unwrap();
+    let glyphs = |frame: crate::Frame<()>| {
+        frame
+            .paint
+            .into_iter()
+            .filter_map(|p| match p {
+                crate::Primitive::Glyph { key, .. } => Some(key.glyph_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for name in ["Master System", "Neo Geo CD JP", "Super Game Boy"] {
+        let mut reference = ui.canvas::<()>(view);
+        reference.text(rect(0., 0., 400., 40.), name, label(18., 630, WHITE));
+        let expected = glyphs(reference.finish());
+        let mut screen = Screen::new(&mut ui, view, Style::Library);
+        screen.systems(&mut ListState::default(), 1, [(); 2], |_| SystemTile {
+            name: name.into(),
+            icon: SystemIcon::Generic,
+            games: None,
+            action: (),
+        });
+        assert_eq!(glyphs(screen.finish()), expected, "{name}");
+    }
+}
+
+#[cfg(feature = "software")]
+fn system_page(
+    ui: &mut crate::Ui,
+    width: u32,
+    height: u32,
+    zoom: f32,
+    index: usize,
+) -> crate::Frame<usize> {
+    use SystemIcon::*;
+    let view = Viewport::new(width, height, 480., zoom).unwrap();
+    let mut screen = Screen::new(ui, view, Style::Library);
+    screen.header(Header {
+        title: "Library",
+        ..Default::default()
+    });
+    screen.footer(
+        "",
+        [Hint::new("+", "Settings", 14), Hint::new("A", "Open", 15)],
+    );
+    let icons = [
+        GameBoy,
+        GameBoyAdvance,
+        GameCube,
+        N64,
+        Nes,
+        Snes,
+        Pico8,
+        Dreamcast,
+        Genesis,
+    ];
+    screen.systems(&mut ListState::new(index), 12, [12, 13], |i| SystemTile {
+        icon: icons[i % icons.len()],
+        name: "Game Boy".into(),
+        games: Some(3),
+        action: i,
+    });
+    screen.finish()
+}
+
+#[cfg(feature = "software")]
+#[test]
+fn nine_distinct_systems_fit_the_software_image_budget_at_high_dpi() {
+    let mut ui = ui();
+    let frame = system_page(&mut ui, 2400, 2900, 1.25, 0);
+    assert_eq!(frame.targets.iter().filter(|t| t.action < 12).count(), 9);
+    crate::SoftwareRenderer::default()
+        .draw_overlay(&mut ui, &frame)
+        .unwrap();
+}
+
+#[cfg(feature = "software")]
+#[test]
+fn clean_focus_changes_the_tile_and_shadows_but_not_the_pad() {
+    let mut ui = ui();
+    let mut render = |index| {
+        let frame = system_page(&mut ui, 852, 639, 1., index);
+        crate::SoftwareRenderer::default()
+            .draw_overlay(&mut ui, &frame)
+            .unwrap()
+    };
+    let first = render(0);
+    let second = render(1);
+    let pixel = |frame: &[u8], x: usize, y: usize| -> [u8; 3] {
+        let start = 4 * (y * 852 + x);
+        frame[start..start + 3].try_into().unwrap()
+    };
+    // Mint Studio samples at 4:3, including the ring, outer glow and
+    // raised pad. Allow rounding and Gaussian approximation differences.
+    for (x, y, expected) in [
+        (60, 173, [105, 238, 209]),
+        (53, 173, [25, 32, 39]),
+        (78, 319, [23, 33, 41]),
+        (164, 108, [54, 81, 81]),
+        (164, 198, [49, 135, 124]),
+        (164, 206, [48, 73, 75]),
+        (164, 225, [51, 78, 77]),
+    ] {
+        let color = pixel(&first, x, y);
+        assert!(
+            color.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3),
+            "{x},{y}: {color:?}"
+        );
+    }
+    assert_ne!(pixel(&first, 60, 173), pixel(&second, 60, 173));
+    // Include the lower buttons, but skip the rounded bottom-right
+    // corner where the tile shows through the antialiased silhouette.
+    for y in 116..200 {
+        let right = if y < 188 { 203 } else { 196 };
+        for x in 148..right {
+            assert_eq!(pixel(&first, x, y), pixel(&second, x, y));
+        }
+    }
+}
+
+#[test]
 fn modal_replaces_the_lower_targets_and_focus() {
     let mut ui = ui();
     let viewport = Viewport::new(640, 480, 480., 1.).unwrap();

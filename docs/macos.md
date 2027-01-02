@@ -1,7 +1,8 @@
 # Retroflux on macOS
 
-`Retroflux.app` packages the desktop player with the same
-[emulators as the Android app](android.md#bundled-emulators). It opens the same [library and menus](ui.md) as the command line.
+`Retroflux.app` includes both PCEE2 and ParaLLEl PS2. It shares the
+[Android app's core lineup](android.md#bundled-emulators) except for xemu,
+which has no macOS ARM64 nightly in the pinned collection. It opens the same [library and menus](ui.md) as the command line.
 
 ## Build
 
@@ -13,8 +14,8 @@ open target/macos/Retroflux.app
 ```
 
 The [build script](../apps/retroflux/macos/build.sh) needs Apple silicon,
-Python 3.8+ and curl. Fetching [pinned emulators](releases.md#app-emulator-pins)
-needs a network connection unless the ZIPs are cached. The app also includes
+Python 3.8+, curl and `zstd`. Fetching [pinned emulators](releases.md#app-emulator-pins)
+needs a network connection unless the downloads are cached. The app also includes
 [Pulse](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/cores/pulse/src/lib.rs), a diagnostic machine. To start it, copy any
 one-byte file to `ROMs/pulse/Demo.pulse` in your Retroflux folder.
 

@@ -13,6 +13,24 @@ use crate::element::Image;
 use crate::frame::{Button, Target};
 use crate::{Color, Frame, Primitive, Rect, Ui, Viewport};
 
+/// A long document retains just its own layout while open. Normal labels
+/// share a small shape cache that shouldn't be evicted on every scroll.
+pub struct Document {
+    text: String,
+    layout: Option<(f32, f32, Buffer, usize)>,
+    pub cursor: crate::ListState,
+}
+
+impl Document {
+    pub fn new(text: String) -> Self {
+        Self {
+            text,
+            layout: None,
+            cursor: Default::default(),
+        }
+    }
+}
+
 /// Image-local effects, applied before clipping to the canvas.
 #[derive(Clone, Copy, Debug)]
 pub struct ImageTransform {
@@ -243,7 +261,8 @@ impl<M> Canvas<'_, M> {
         self.frame.clear_targets();
     }
 
-    pub(crate) fn visible(&self, bounds: Rect) -> bool {
+    /// Whether these logical bounds intersect the current clip and viewport.
+    pub fn visible(&self, bounds: Rect) -> bool {
         self.clip
             .intersect(self.frame.viewport.pixels(bounds))
             .is_some()
@@ -307,6 +326,40 @@ impl<M> Canvas<'_, M> {
             .map_or(0., |run| run.line_w)
     }
 
+    pub(crate) fn document(
+        &mut self,
+        bounds: Rect,
+        doc: &mut Document,
+        mut font: TextStyle<'_>,
+    ) -> (usize, usize) {
+        let width = bounds.width.max(1.);
+        if !matches!(doc.layout, Some((w, size, ..)) if w == width && size == font.size) {
+            font.lines = doc.text.len().max(2);
+            let buffer = self
+                .ui
+                .canvas_text(&doc.text, font, Some(width))
+                .into_owned();
+            let count = buffer.layout_runs().count();
+            doc.layout = Some((width, font.size, buffer, count));
+        }
+        let (_, _, buffer, count) = doc.layout.as_ref().unwrap();
+        let page = ((bounds.height / (font.size * font.line_spacing)).floor() as usize).max(1);
+        let last = count.saturating_sub(page);
+        doc.cursor.fit(last + 1, page);
+        let first = doc.cursor.selected().unwrap_or(0);
+        if let Some(clip) = self.clip.intersect(self.frame.viewport.pixels(bounds)) {
+            self.frame.label_lines(
+                buffer,
+                bounds.x,
+                bounds.y,
+                clip,
+                font.color,
+                first..first + page,
+            );
+        }
+        (first, last)
+    }
+
     /// Top-align a wrapped paragraph within its reserved line budget.
     pub(crate) fn paragraph(&mut self, mut bounds: Rect, value: &str, style: TextStyle<'_>) {
         let Some(clip) = self.clip.intersect(self.frame.viewport.pixels(bounds)) else {
@@ -339,8 +392,13 @@ impl<M> Canvas<'_, M> {
 // Positions, density and tint are deliberately absent: moving or highlighting
 // a carousel item only needs physical glyph placement, not another shape.
 #[derive(PartialEq, Eq, Hash)]
-struct ShapeKey {
-    value: String,
+struct ShapeKey<T> {
+    value: T,
+    style: ShapeStyle,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ShapeStyle {
     family: Option<Arc<str>>,
     size: u32,
     spacing: u32,
@@ -351,11 +409,28 @@ struct ShapeKey {
     tracking: u32,
 }
 
+// The borrowed and owned keys derive the same hash. Only a cache miss
+// needs to allocate the string or retain the font family.
+impl hashbrown::Equivalent<ShapeKey<String>> for ShapeKey<&str> {
+    fn equivalent(&self, key: &ShapeKey<String>) -> bool {
+        self.value == key.value && self.style == key.style
+    }
+}
+
+impl From<&ShapeKey<&str>> for ShapeKey<String> {
+    fn from(key: &ShapeKey<&str>) -> Self {
+        Self {
+            value: key.value.to_owned(),
+            style: key.style.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Cache {
     paths: HashMap<PathBuf, Option<Arc<str>>>,
     font_bytes: usize,
-    shapes: HashMap<ShapeKey, Buffer>,
+    shapes: hashbrown::HashMap<ShapeKey<String>, Buffer, std::hash::RandomState>,
     text_bytes: usize,
 }
 
@@ -397,22 +472,27 @@ impl Ui {
             size.is_finite() && spacing.is_finite() && style.tracking.is_finite(),
             "expected finite text metrics"
         );
-        let mut value = value.to_owned();
-        if style.lines == 1 && value.contains(['\n', '\r']) {
-            value = value.replace("\r\n", " ").replace(['\n', '\r'], " ");
-        }
+        let single_line;
+        let value = if style.lines == 1 && value.contains(['\n', '\r']) {
+            single_line = value.replace("\r\n", " ").replace(['\n', '\r'], " ");
+            single_line.as_str()
+        } else {
+            value
+        };
         let key = ShapeKey {
             value,
-            family: style.font.and_then(|p| self.canvas_font(p)),
-            size: size.to_bits(),
-            spacing: spacing.to_bits(),
-            width: width.map(f32::to_bits),
-            align: style.align,
-            lines: style.lines,
-            weight: style.weight.clamp(1, 1000),
-            tracking: style.tracking.to_bits(),
+            style: ShapeStyle {
+                family: style.font.and_then(|p| self.canvas_font(p)),
+                size: size.to_bits(),
+                spacing: spacing.to_bits(),
+                width: width.map(f32::to_bits),
+                align: style.align,
+                lines: style.lines,
+                weight: style.weight.clamp(1, 1000),
+                tracking: style.tracking.to_bits(),
+            },
         };
-        let mut shape = |key: &ShapeKey| {
+        let mut shape = || {
             let mut buffer = Buffer::new_empty(Metrics::new(size, size * spacing));
             buffer.set_size(width, None);
             buffer.set_wrap(if style.lines == 1 {
@@ -422,17 +502,18 @@ impl Ui {
             });
             buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(style.lines)));
             let family = key
+                .style
                 .family
                 .as_deref()
                 .map_or(Family::SansSerif, Family::Name);
-            let weight = Weight(key.weight);
+            let weight = Weight(key.style.weight);
             let align = match style.align {
                 TextAlign::Left => Align::Left,
                 TextAlign::Center => Align::Center,
                 TextAlign::Right => Align::Right,
             };
             buffer.set_text(
-                &key.value,
+                value,
                 &Attrs::new()
                     .family(family)
                     .weight(weight)
@@ -445,9 +526,9 @@ impl Ui {
         };
         const MAX_BYTES: usize = 32 * 1024;
         let cache = &mut self.canvas_cache;
-        let bytes = key.value.len();
+        let bytes = value.len();
         if bytes > MAX_BYTES {
-            return Cow::Owned(shape(&key));
+            return Cow::Owned(shape());
         }
         if (cache.shapes.len() >= 512 || cache.text_bytes + bytes > MAX_BYTES)
             && !cache.shapes.contains_key(&key)
@@ -455,9 +536,9 @@ impl Ui {
             cache.shapes.clear();
             cache.text_bytes = 0;
         }
-        Cow::Borrowed(cache.shapes.entry(key).or_insert_with_key(|key| {
+        Cow::Borrowed(cache.shapes.entry_ref(&key).or_insert_with(|| {
             cache.text_bytes += bytes;
-            shape(key)
+            shape()
         }))
     }
 }

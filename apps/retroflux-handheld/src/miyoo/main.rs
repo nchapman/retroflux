@@ -75,10 +75,16 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
     let (notify, wakes) = mpsc::sync_channel(1);
     // Drop the application (and join the audio worker) before SDL on all paths.
     let mut app = storage.application([])?;
+    app.set_waker(move || {
+        let _ = notify.try_send(());
+    });
+    let playback = app.playback_waker();
     let resolver = retroflux_handheld::resolver(&storage, None)?;
     app.set_resolver(resolver.clone());
+    if mode == Mode::Interactive {
+        app.enable_library_metadata();
+    }
     let mut host = Session::new(app, size, None, |launch| {
-        let sender = notify.clone();
         resolver.plan(launch)?.prefer_rgb565().start_with_audio(
             move |path| {
                 #[allow(unsafe_code)]
@@ -87,9 +93,7 @@ fn run(storage: Storage<Device>, mode: Mode) -> AppResult<()> {
                 unsafe { retroflux_libretro::LibretroCore::open_reusable(path) }
                     .map_err(|e| e.to_string())
             },
-            move || {
-                let _ = sender.try_send(());
-            },
+            playback.clone(),
             move |mode, volume| audio::open(mode, volume, device.audio_latency_ms),
         )
     });
@@ -123,12 +127,7 @@ fn play(
             break;
         }
         let delay = host.update(screen)?;
-        if wakes
-            .recv_timeout(Duration::from_millis(delay.min(8).into()))
-            .is_ok()
-        {
-            host.dirty |= host.app.playing();
-        }
+        let _ = wakes.recv_timeout(Duration::from_millis(delay.min(8).into()));
     }
     Ok(())
 }

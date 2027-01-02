@@ -1,14 +1,15 @@
 //! Theme images are read, scaled and tinted once, off the menu thread.
 mod effects;
 pub(super) use effects::Raster;
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Weak, mpsc};
 use std::thread;
 
 use resvg::{tiny_skia, usvg};
 use retroflux_browser::raster;
-use retroflux_library::Media;
+use retroflux_library::MediaKey;
 
 const MAX_PATH_BYTES: usize = 4096;
 // Cached artwork survives driver switches, so even a Vulkan-first handheld
@@ -62,16 +63,34 @@ impl Raster {
 }
 
 #[derive(Clone, PartialEq)]
-enum Source {
-    Theme(PathBuf),
-    Media(Media),
-    Manual(Media),
+enum Source<'a> {
+    Theme(Cow<'a, Path>),
+    Media(Cow<'a, Path>, MediaKey<'a>),
+    Manual(MediaKey<'a>),
 }
 
+type Request = Lookup<'static>;
+
 #[derive(Clone, PartialEq)]
-struct Request {
-    source: Source,
+struct Lookup<'a> {
+    source: Source<'a>,
     raster: Raster,
+}
+
+impl Lookup<'_> {
+    fn into_owned(self) -> Request {
+        let source = match self.source {
+            Source::Theme(path) => Source::Theme(Cow::Owned(path.into_owned())),
+            Source::Media(path, media) => {
+                Source::Media(Cow::Owned(path.into_owned()), media.into_owned())
+            }
+            Source::Manual(media) => Source::Manual(media.into_owned()),
+        };
+        Request {
+            source,
+            raster: self.raster,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -105,25 +124,102 @@ struct Overflow {
 
 #[derive(Default)]
 pub(super) struct Assets {
+    wake: super::Wake,
     overflow: Vec<Overflow>,
+    check_overflow: bool,
     cache: Vec<Entry>,
     frame: u64,
     bytes: usize,
     waiting: VecDeque<Request>,
+    focus: Option<PathBuf>,
     deferred: bool,
-    active: VecDeque<(Request, bool)>,
+    // Keep a slot for invalidated requests until their ordered replies arrive.
+    active: VecDeque<Option<(Arc<Request>, u64)>>,
     worker: Option<Worker>,
 }
 
 impl Assets {
+    pub fn new(wake: super::Wake) -> Self {
+        Self {
+            wake,
+            ..Default::default()
+        }
+    }
+
+    pub fn retry_media(&mut self, paths: &[PathBuf]) {
+        let changed = |request: &Request| matches!(&request.source, Source::Media(path, _) if paths.iter().any(|p| p == path.as_ref()));
+        // An existing fallback may have been superseded by a higher priority
+        // image. Drop hits as well as misses, but never unrelated theme assets.
+        let before = self.cache.len();
+        self.cache.retain(|entry| {
+            if !changed(&entry.request) {
+                return true;
+            }
+            self.bytes -= entry.asset.as_ref().map_or(0, Asset::bytes);
+            false
+        });
+        self.overflow.retain(|entry| !changed(&entry.request));
+        self.waiting.retain(|request| !changed(request));
+        for slot in &mut self.active {
+            if slot.as_ref().is_some_and(|(request, _)| changed(request)) {
+                *slot = None;
+            }
+        }
+        if self.cache.len() != before {
+            self.check_overflow = !self.overflow.is_empty();
+            self.refill();
+        }
+    }
+
     pub fn begin_frame(&mut self) {
+        self.check_overflow = false;
         self.overflow.retain(|e| e.last_frame == self.frame);
         self.waiting.clear();
+        self.focus = None;
         self.deferred = false;
-        for (_, wanted) in &mut self.active {
-            *wanted = false;
-        }
         self.frame += 1;
+    }
+
+    pub fn focus(&mut self, path: &Path) {
+        self.focus = Some(path.to_owned());
+    }
+
+    // Like RetroArch 4e43908 gfx_thumbnail_cancel_pending_requests, discard
+    // obsolete work before decoding. Keep ordered reply slots, not ownership
+    // of the requests. The worker can finish a decode it already started.
+    fn retire_unseen(&mut self) {
+        for slot in &mut self.active {
+            if matches!(slot, Some((_, seen)) if *seen != self.frame) {
+                *slot = None;
+            }
+        }
+    }
+
+    // Drop staged misses and active ownership without dispatching. Ordered
+    // reply slots drain later; resident pixels remain available for borrowing.
+    pub fn withdraw(&mut self) {
+        self.begin_frame();
+        self.retire_unseen();
+    }
+
+    pub fn finish_frame(&mut self) {
+        self.retire_unseen();
+        self.refill();
+    }
+
+    // Reconcile only on layout, eviction or worker progress, never on
+    // unrelated ticks. Even a stale or negative reply frees a slot.
+    fn refill(&mut self) {
+        self.dispatch();
+        if self.active.is_empty()
+            && std::mem::take(&mut self.check_overflow)
+            && let Some(index) = self.retry_index()
+        {
+            self.waiting
+                .push_back(self.overflow.swap_remove(index).request);
+            self.check_overflow = !self.overflow.is_empty();
+            self.dispatch();
+        }
     }
 
     pub fn get(
@@ -143,12 +239,12 @@ impl Assets {
         self.image(Source::Theme(path.into()), raster)
     }
 
-    pub fn media(&mut self, media: Media, raster: Raster) -> Option<Bitmap> {
-        self.image(Source::Media(media), raster)
+    pub fn media(&mut self, path: &Path, media: MediaKey<'_>, raster: Raster) -> Option<Bitmap> {
+        self.image(Source::Media(path.into(), media), raster)
     }
 
-    pub fn manual(&mut self, media: Media) -> Option<bool> {
-        let Asset::Manual(available) = self.lookup(Request {
+    pub fn manual(&mut self, media: MediaKey<'_>) -> Option<bool> {
+        let Asset::Manual(available) = self.lookup(Lookup {
             source: Source::Manual(media),
             raster: Raster::new([0, 0], 0, false),
         })?
@@ -158,37 +254,58 @@ impl Assets {
         Some(available)
     }
 
-    fn image(&mut self, source: Source, raster: Raster) -> Option<Bitmap> {
-        let Asset::Image(bitmap) = self.lookup(Request { source, raster })? else {
+    fn image(&mut self, source: Source<'_>, raster: Raster) -> Option<Bitmap> {
+        let Asset::Image(bitmap) = self.lookup(Lookup { source, raster })? else {
             return None;
         };
         Some(bitmap)
     }
 
-    fn lookup(&mut self, request: Request) -> Option<Asset> {
+    fn lookup(&mut self, request: Lookup<'_>) -> Option<Asset> {
         if let Some(entry) = self.cache.iter_mut().rfind(|e| e.request == request) {
             entry.last_frame = self.frame;
             return entry.asset.clone();
         }
         if let Some(entry) = self.overflow.iter_mut().find(|e| e.request == request) {
             entry.last_frame = self.frame;
+            self.check_overflow = true;
             return None;
         }
-        if let Some((_, wanted)) = self.active.iter_mut().find(|(r, _)| *r == request) {
-            *wanted = true;
-        } else if self.waiting.contains(&request) {
-            return None;
-        } else if self.waiting.len() == MAX_WAITING {
-            self.deferred = true;
-        } else {
-            self.waiting.push_back(request);
-            self.dispatch();
+        if let Some((_, seen)) = self
+            .active
+            .iter_mut()
+            .flatten()
+            .find(|(r, _)| **r == request)
+        {
+            *seen = self.frame;
+        } else if !self.waiting.iter().any(|queued| *queued == request) {
+            // Borrow until admission: hits, cached misses and in-flight
+            // matches all keep their existing owned paths.
+            let request = request.into_owned();
+            // Grids and carousels paint the selected card last. Reserve its
+            // place even on a very large grid, preserving imageType order.
+            let focused = |r: &Request| matches!(&r.source, Source::Media(path, _) if Some(path.as_ref()) == self.focus.as_deref());
+            let position = if focused(&request) {
+                self.waiting.iter().take_while(|r| focused(r)).count()
+            } else {
+                self.waiting.len()
+            };
+            if self.waiting.len() == MAX_WAITING {
+                self.deferred = true;
+                if position == MAX_WAITING {
+                    return None;
+                }
+                self.waiting.pop_back();
+            }
+            self.waiting.insert(position, request);
         }
         None
     }
 
     pub fn pending(&self) -> bool {
-        !self.active.is_empty() || self.retry_index().is_some()
+        self.active.iter().any(Option::is_some)
+            || !self.waiting.is_empty()
+            || (self.check_overflow && self.retry_index().is_some())
     }
 
     // Only after layout do we know which residents can be evicted, regardless
@@ -214,41 +331,36 @@ impl Assets {
     // A small pipeline amortizes host wakeups. The rest of the backlog is
     // replaced at each layout instead of blocking the next selection.
     fn dispatch(&mut self) {
-        if self.active.len() >= PIPELINE {
-            return;
-        }
-        let Some(request) = self.waiting.pop_front() else {
-            return;
-        };
-        if self.worker.is_none() {
-            self.worker = Worker::start();
-        }
-        if self
-            .worker
-            .as_ref()
-            .is_some_and(|w| w.requests.try_send(request.clone()).is_ok())
+        while self.active.len() < PIPELINE
+            && let Some(request) = self.waiting.pop_front()
         {
-            self.active.push_back((request, true));
-        } else {
-            self.worker = None;
-            self.active.clear();
-            self.waiting.clear();
+            let request = Arc::new(request);
+            if self.worker.is_none() {
+                self.worker = Worker::start(self.wake.clone());
+            }
+            if self
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.requests.try_send(Arc::downgrade(&request)).is_ok())
+            {
+                self.active.push_back(Some((request, self.frame)));
+            } else {
+                self.worker = None;
+                self.active.clear();
+                self.waiting.clear();
+            }
         }
     }
 
     pub fn update(&mut self) -> bool {
+        let before = self.active.len();
         let mut changed = false;
-        for _ in 0..PIPELINE {
-            if self.active.is_empty() {
-                // Retry one at a time so multiple images don't claim the same space.
-                if let Some(index) = self.retry_index() {
-                    self.waiting
-                        .push_back(self.overflow.swap_remove(index).request);
-                    self.dispatch();
-                }
-                break;
-            }
-            changed |= self.receive();
+        while !self.active.is_empty() {
+            let Some(redraw) = self.receive() else { break };
+            changed |= redraw;
+        }
+        if self.active.len() != before {
+            self.refill();
         }
         // Even an entirely negative batch can uncover later artwork. Refill
         // from a fresh layout once drained, but only while we can remember
@@ -263,25 +375,20 @@ impl Assets {
         changed
     }
 
-    fn receive(&mut self) -> bool {
-        let Some(worker) = &self.worker else {
-            return false;
-        };
+    fn receive(&mut self) -> Option<bool> {
+        let worker = self.worker.as_ref()?;
         let asset = match worker.results.try_recv() {
             Ok(asset) => asset,
-            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.worker = None;
                 self.active.clear();
                 self.waiting.clear();
-                return false;
+                return None;
             }
         };
-        let Some((request, wanted)) = self.active.pop_front() else {
-            return false;
-        };
-        self.dispatch();
-        wanted && self.insert(request, asset)
+        let slot = self.active.pop_front().flatten();
+        Some(slot.is_some_and(|(request, _)| self.insert(Arc::unwrap_or_clone(request), asset)))
     }
 
     fn insert(&mut self, request: Request, asset: Option<Asset>) -> bool {
@@ -323,21 +430,23 @@ impl Assets {
 const PIPELINE: usize = 4;
 
 struct Worker {
-    requests: mpsc::SyncSender<Request>,
+    requests: mpsc::SyncSender<Weak<Request>>,
     results: mpsc::Receiver<Option<Asset>>,
 }
 
 impl Worker {
-    fn start() -> Option<Self> {
-        let (requests, rx) = mpsc::sync_channel::<Request>(PIPELINE);
+    fn start(wake: super::Wake) -> Option<Self> {
+        let (requests, rx) = mpsc::sync_channel::<Weak<Request>>(PIPELINE);
         let (tx, results) = mpsc::sync_channel(PIPELINE);
         thread::Builder::new()
             .name("retroflux-images".into())
             .spawn(move || {
                 while let Ok(request) = rx.recv() {
-                    if tx.send(request.load()).is_err() {
+                    let asset = request.upgrade().and_then(|request| request.load());
+                    if tx.send(asset).is_err() {
                         break;
                     }
+                    wake.post();
                 }
             })
             .ok()?;
@@ -349,7 +458,14 @@ impl Request {
     fn load(&self) -> Option<Asset> {
         match &self.source {
             Source::Theme(path) => self.load_image(path),
-            Source::Media(media) => media.find_map(|path| self.load_image(path)),
+            Source::Media(_, media) => media.find_map(|path| {
+                let image = self.load_image(path)?;
+                #[cfg(feature = "artwork-bench")]
+                if let Some(report) = retroflux_browser::ARTWORK_DECODED.get() {
+                    report(path);
+                }
+                Some(image)
+            }),
             Source::Manual(media) => Some(Asset::Manual(media.resolve().is_some())),
         }
     }

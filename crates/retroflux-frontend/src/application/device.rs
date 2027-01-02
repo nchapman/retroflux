@@ -73,7 +73,7 @@ impl<B: Backend> Application<B> {
             return DeviceResponse::None;
         }
         if self.menu.adjust_device(target, up) {
-            self.repaint = true;
+            self.menu.repaint();
             DeviceResponse::Redraw
         } else {
             DeviceResponse::None

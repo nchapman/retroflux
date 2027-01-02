@@ -52,6 +52,20 @@ fn clip_is_shared_by_paint_and_targets_without_rescaling_the_source() {
 }
 
 #[test]
+fn borrowed_shape_hits_reuse_normalized_text_at_the_byte_limit() {
+    let mut ui = ui();
+    let style = TextStyle::default();
+    let _ = ui.canvas_text("A\r\nB", style, None);
+    assert_eq!(ui.canvas_cache.text_bytes, 3);
+    ui.canvas_cache.text_bytes = 32 * 1024;
+    let _ = ui.canvas_text("A B", style, None);
+    assert_eq!(ui.canvas_cache.text_bytes, 32 * 1024);
+    let _ = ui.canvas_text("C", style, None);
+    assert_eq!(ui.canvas_cache.text_bytes, 1);
+    assert_eq!(ui.canvas_cache.shapes.len(), 1);
+}
+
+#[test]
 fn alignment_uses_natural_advance_and_tint_and_position_reuse_shaping() {
     let mut ui = ui();
     let mut canvas = ui.canvas::<()>(viewport());

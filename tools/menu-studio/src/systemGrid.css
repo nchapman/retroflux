@@ -1,0 +1,117 @@
+.systems-space {
+  flex: 1;
+  container-type: size;
+  margin-block: 3cqh;
+}
+.systems-grid {
+  --gap: min(2.35cqw, 4cqh);
+  --side: min(
+    (100cqw + var(--gap)) / var(--columns) - var(--gap),
+    (100cqh + var(--gap)) / var(--rows) - var(--gap)
+  );
+  height: 100%;
+  display: grid;
+  grid-template-columns: repeat(var(--columns), var(--side));
+  grid-auto-rows: var(--side);
+  gap: var(--gap);
+  place-content: center;
+  font-size: min(1.22em, var(--side) * 0.15);
+}
+.system-tile {
+  display: grid;
+  grid-template-rows: 55% 32%;
+  align-content: center;
+  justify-items: center;
+  align-items: center;
+  letter-spacing: -0.025em;
+  font-weight: 630;
+  line-height: 1.12;
+  transition: none;
+  border-radius: 10%;
+  background: linear-gradient(155deg, #ffffff14, #ffffff0a);
+  box-shadow:
+    inset 0 0 0 1px #ffffff12,
+    inset 0 1px #ffffff08;
+  /* Keep the body quieter than the controls even with a dark theme seed. */
+  --shell: oklch(from var(--seed) 56% min(c, 0.085) calc(h + 7));
+  --controls: oklch(from var(--seed) 95% min(c, 0.072) h);
+}
+.picture .system-icon {
+  width: calc(var(--side) * var(--icon-size, 0.59) * 0.88);
+  height: auto;
+  aspect-ratio: 1;
+  color: var(--controls);
+}
+.system-icon stop {
+  stop-color: var(--shell);
+}
+.clean .system-icon stop:first-child {
+  stop-color: color-mix(in oklab, var(--shell), white 27%);
+}
+.clean .system-icon {
+  filter: drop-shadow(0 0.12em 0.14em #08112229);
+}
+/* Tall pads need more breathing room than the flat NES and SNES. */
+.system-icon:is([data-icon$="/n64"], [data-icon$="/dreamcast"]) {
+  --icon-size: 0.46;
+}
+.system-icon[data-icon$="/gamecube"] {
+  --icon-size: 0.54;
+}
+.system-icon[data-icon="all-games"] {
+  --icon-size: 0.48;
+}
+.system-tile small {
+  display: block;
+  margin-top: 0.24em;
+  font-size: 0.75em;
+  font-weight: 470;
+  opacity: 0.73;
+  letter-spacing: -0.01em;
+}
+.system-tile:hover {
+  background-color: #ffffff0e;
+}
+.clean .system-tile[aria-current="true"] {
+  background-color: color-mix(in srgb, var(--accent-color) 20%, transparent);
+  box-shadow:
+    inset 0 0 0 0.11em var(--accent-color),
+    0 0.32em 1.05em #08112128,
+    0 0.12em 1.15em color-mix(in srgb, var(--accent-color) 12%, transparent);
+}
+.system-pages {
+  display: flex;
+  margin-right: auto;
+  gap: 0.75em;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.system-pages button b {
+  border-radius: 0.3em;
+  width: 1.95em;
+}
+.retro .system-tile {
+  text-transform: uppercase;
+  letter-spacing: 0;
+  background: #191434;
+  box-shadow: inset 0 0 0 0.12em white;
+  border-radius: 0;
+}
+.friendly .system-tile:not([aria-current="true"]) {
+  --shell: oklch(from var(--seed) 50% min(c, 0.1) h);
+  --controls: oklch(from var(--seed) 88% min(c, 0.12) h);
+}
+.friendly .system-tile {
+  border-radius: 18%;
+  color: var(--ink);
+  background: #fffaed;
+  box-shadow:
+    inset 0 0 0 0.12em var(--ink),
+    0 0.14em var(--ink);
+}
+:is(.friendly, .retro) .system-tile[aria-current="true"] {
+  --shell: var(--ink);
+  --controls: color-mix(in oklab, var(--accent-color) 73%, var(--ink));
+  background: var(--accent-color);
+  color: var(--ink);
+}

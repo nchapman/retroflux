@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { menuRows, move, value } from "./menu.ts";
+import { gameSystem, menuRows, move, systemGrid, value } from "./menu.ts";
 import { stats } from "./catalog.ts";
 import {
   audioScene,
@@ -33,6 +33,23 @@ test("Audio preview opens on the long help and keeps channel adjustments indepen
   assert.equal(menuRows(parent)[parent.row].label, "Audio");
 });
 
+test("Widescreen paging launches the selected system and returns to its tile", () => {
+  const wide = systemGrid(784, 359);
+  const root = run({ screen: "Library" });
+  const second = step(root, "next", "Reveal", wide);
+  assert.equal(menuRows(second.state)[second.state.row].label, "Sega Genesis");
+  const games = step(second, "select", "Reveal", wide);
+  const launch = step(games, "select", "Reveal", wide);
+  assert.equal(launch.pending?.game, "Crater Run");
+  assert.ok(launch.pending?.playing);
+  const quit = (
+    ["advance", "back", "up", "select", "select", "advance", "back"] as const
+  ).reduce((scene, key) => step(scene, key, "Reveal", wide), launch);
+  assert.equal(quit.state.screen, "Library");
+  assert.equal(quit.state.folder, undefined);
+  assert.equal(quit.state.row, second.state.row);
+});
+
 test("All Games includes titles without metadata, with and without artwork", () => {
   const { state } = gamesScene();
   const parent = move(state, "back");
@@ -46,9 +63,20 @@ test("All Games includes titles without metadata, with and without artwork", () 
       stats(label).plays > 0,
     ]),
     [
+      ["Copper Knight", false, false],
+      ["Coral Reef", false, true],
+      ["Crater Run", false, true],
+      ["Jet Bay", false, true],
       ["Moon Garden", true, false],
       ["Ocean Circuit", false, false],
+      ["Pixel Patrol", false, false],
+      ["Prism Arena", false, true],
       ["Skybound", false, true],
+      ["Snow Rush", false, true],
+      ["Solar Drift", false, true],
+      ["Space Orchard", false, false],
+      ["Turnip Cup", false, true],
+      ["Volt Runner", false, false],
     ],
   );
 });
@@ -74,7 +102,11 @@ test("Opening a system skips the launch effect; Try launch still demos a game", 
 });
 
 test("launch keeps the library until closed and ignores input until fully open", () => {
-  const library = run({ screen: "Library" }, { row: 2 }, "down");
+  const library = run(
+    { screen: "Library" },
+    { row: gameSystem("Harbor Lights") },
+    "down",
+  );
   const closing = step(library, "select", "Iris");
   assert.equal(closing.state, library.state);
   assert.equal(closing.effect, "Iris");
@@ -89,7 +121,11 @@ test("launch keeps the library until closed and ignores input until fully open",
 });
 
 test("Reveal opens over the library and finishes in a single pass", () => {
-  const library = run({ screen: "Library" }, { row: 2 }, "down");
+  const library = run(
+    { screen: "Library" },
+    { row: gameSystem("Harbor Lights") },
+    "down",
+  );
   const launch = step(library, "select", "Reveal");
   assert.equal(launch.state, library.state);
   assert.equal(launch.pending?.playing, true);

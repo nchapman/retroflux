@@ -10,6 +10,10 @@ pub use device::{DeviceKey, DeviceResponse};
 mod tests;
 
 use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use crate::Presentation;
@@ -17,7 +21,9 @@ use crate::setup::{Installation, Outcome, Setup};
 use retroflux_input::{Button, Pad};
 use retroflux_ui::{Frame, Navigation, Press, Ui, Viewport};
 
-use crate::menu::{Menu, Message, Movement};
+use crate::menu::{
+    Action as ViewAction, Damage, Menu, Message, MetadataScope, Movement, Surface as Layer,
+};
 use crate::pause::Key;
 use crate::repeat::Held;
 use crate::ui;
@@ -28,6 +34,10 @@ pub trait Backend {
     type Control: Control;
     fn screen(&mut self) -> Option<&mut GameScreen<Self::Control>>;
     fn set_active(&mut self, _active: bool) {}
+    /// When a held pause-menu control needs another sample, if any.
+    fn repeat_deadline(&self) -> Option<Instant> {
+        None
+    }
     /// Whether the game stopped rather than use another game's saves.
     fn needs_consent(&self) -> bool {
         false
@@ -46,6 +56,8 @@ pub struct Launch {
 /// Work that only the host can do. It reports the answer as an [`Event`].
 pub enum Request {
     Launch(Launch),
+    /// Open a source link supplied by the built-in credits, never game metadata.
+    OpenSource(&'static str),
     /// Show the system's folder picker and answer with [`Event::Folder`].
     ChooseFolder,
     /// Ask for ordinary file access to shared storage, then report the current
@@ -118,7 +130,6 @@ pub struct Application<B> {
     size: (u32, u32),
     ui_scale: UiScale,
     frame: Option<Frame<Message>>,
-    repaint: bool,
     press: Option<(Press<Message>, f32, f32)>,
     keys: device::Keys,
     inactive: bool,
@@ -129,6 +140,7 @@ pub struct Application<B> {
     held: Option<Held<Button>>,
     wait_release: bool,
     game: Option<B>,
+    playback_pending: Arc<AtomicBool>,
     session: LibrarySession,
     system: Option<String>,
     /// Kept to ask about its saves if the launch stops for that.
@@ -136,7 +148,8 @@ pub struct Application<B> {
 }
 
 impl<B: Backend> Application<B> {
-    pub fn new(platform: Platform, menu: Menu) -> Self {
+    pub fn new(platform: Platform, mut menu: Menu) -> Self {
+        menu.open_links = matches!(platform, Platform::Desktop | Platform::Android);
         Self {
             platform,
             menu,
@@ -145,7 +158,6 @@ impl<B: Backend> Application<B> {
             size: (0, 0),
             ui_scale: UiScale::default(),
             frame: None,
-            repaint: false,
             press: None,
             keys: device::Keys::default(),
             inactive: false,
@@ -156,6 +168,7 @@ impl<B: Backend> Application<B> {
             held: None,
             wait_release: false,
             game: None,
+            playback_pending: Arc::default(),
             session: LibrarySession::Idle,
             system: None,
             launched: None,
@@ -170,7 +183,34 @@ impl<B: Backend> Application<B> {
         if let Some(opened) = opened {
             app.open_library(opened);
         }
+        app.sync_surface();
         app
+    }
+
+    /// Register a nonblocking native event-loop notification. A wake asks
+    /// the host to run update, not to draw or to change application state.
+    pub fn set_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.menu.set_waker(Arc::new(wake));
+    }
+
+    /// The same OS notification can carry library replies and playback. Only
+    /// playback publishes a frame/status edge, even if the OS merges wakes.
+    /// Captures the current transport. Without one, poll `take_playback_notice`.
+    pub fn playback_waker(&self) -> impl Fn() + Clone + Send + Sync + 'static + use<B> {
+        let pending = self.playback_pending.clone();
+        let wake = self.menu.wake.clone();
+        move || {
+            if !pending.swap(true, Ordering::AcqRel)
+                && let Some(wake) = &wake
+            {
+                wake();
+            }
+        }
+    }
+
+    /// Rearm before inspecting worker status, including on hidden surfaces.
+    pub fn take_playback_notice(&self) -> bool {
+        self.playback_pending.swap(false, Ordering::AcqRel) && self.playing()
     }
 
     fn open_library(&mut self, opened: crate::environment::location::Opened) {
@@ -225,35 +265,48 @@ impl<B: Backend> Application<B> {
                 self.held = None;
             }
             Err(error) => {
+                self.playback_pending.store(false, Ordering::Release);
                 self.session = LibrarySession::Idle;
                 self.system = None;
                 self.menu.failed(error);
             }
         }
-        self.invalidate();
+        self.sync_surface();
     }
 
     /// Call after disconnecting pending host requests, even on an event-loop error.
     /// Keep the first error primary without silently losing a save failure.
     pub fn shutdown(&mut self, result: AppResult<()>) -> AppResult<()> {
-        match (result, self.close()) {
+        let result: AppResult<()> = match (result, self.finish_backend()) {
             (Err(host), Err(game)) => Err(format!("{host}; closing game: {game}").into()),
             (Ok(()), Err(game)) => Err(game.into()),
+            (result, Ok(())) => result,
+        };
+        match (result, self.menu.shutdown()) {
+            (Err(host), Err(error)) => Err(format!("{host}; closing library: {error}").into()),
+            (Ok(()), Err(error)) => Err(format!("Closing library: {error}").into()),
             (result, Ok(())) => result,
         }
     }
 
     pub fn close(&mut self) -> Result<(), String> {
+        let result = self.finish_backend();
+        self.sync_surface();
+        result
+    }
+
+    fn finish_backend(&mut self) -> Result<(), String> {
         // Count wall time through the return request, not backend teardown.
         // Like ES-DE 0b2897d FileData::setPlayMetadata, consume the start once.
         let end = Instant::now();
         let session = std::mem::take(&mut self.session);
-        self.frame = None;
         self.system = None;
         self.keys = device::Keys::default();
         if let Some(game) = self.game.take() {
             self.menu.device_notice = None;
-            game.finish()?;
+            let result = game.finish();
+            self.playback_pending.store(false, Ordering::Release);
+            result?;
             if let LibrarySession::Playing(start) = session {
                 self.menu.finished_playing(end.duration_since(start));
             }
@@ -265,7 +318,7 @@ impl<B: Backend> Application<B> {
         let game = self.launched.take();
         let cold = matches!(self.session, LibrarySession::AwaitingFrame { cold: true });
         let needs_consent = self.game.as_ref().is_some_and(Backend::needs_consent);
-        if let Err(error) = self.close() {
+        if let Err(error) = self.finish_backend() {
             match game {
                 // Never offer to adopt another game's saves on an unattended boot.
                 _ if cold => retroflux_core::log!("Cold resume failed: {error}"),
@@ -276,7 +329,7 @@ impl<B: Backend> Application<B> {
         if let Some(presenter) = presenter {
             presenter.clear_frame();
         }
-        self.invalidate();
+        self.sync_surface();
     }
 
     /// Update the UI animation clock for the current display. Pass None if the
@@ -303,7 +356,7 @@ impl<B: Backend> Application<B> {
         if self.ui_scale.fixed_base != base {
             self.ui_scale.fixed_base = base;
             self.cancel_pointer();
-            self.invalidate();
+            self.menu.transition_view(ViewAction::Geometry);
         }
     }
 
@@ -314,7 +367,7 @@ impl<B: Backend> Application<B> {
         if self.ui_scale.density_dpi != dpi {
             self.ui_scale.density_dpi = dpi;
             self.cancel_pointer();
-            self.invalidate();
+            self.menu.transition_view(ViewAction::Geometry);
         }
     }
 
@@ -330,7 +383,7 @@ impl<B: Backend> Application<B> {
     /// Install before opening settings. Updates replace facts without changing focus.
     pub fn set_device_info(&mut self, info: crate::menu::DeviceInfo) {
         self.menu.set_device_info(info);
-        self.repaint = true;
+        self.menu.repaint();
     }
 
     pub fn set_battery_reader(
@@ -384,11 +437,11 @@ impl<B: Backend> Application<B> {
     /// Drop menu media work and release its audio device while hidden.
     /// On return, rebuild even if no user input has arrived.
     pub fn set_menu_active(&mut self, active: bool) -> bool {
-        if self.menu.set_active(active) && active {
-            self.invalidate();
-            return true;
+        let resumed = self.menu.set_active(active) && active;
+        if resumed && let Some(setup) = &mut self.setup {
+            setup.refresh_home();
         }
-        false
+        resumed
     }
 
     pub fn reset_input(&mut self) {
@@ -405,7 +458,7 @@ impl<B: Backend> Application<B> {
     }
 
     pub fn reset_graphics(&mut self) {
-        self.invalidate();
+        self.menu.transition_view(ViewAction::Geometry);
         if let Some(screen) = self.game().and_then(Backend::screen) {
             screen.reset_graphics();
         }
@@ -419,106 +472,63 @@ impl<B: Backend> Application<B> {
             format!("Low battery: {percent}%. Plug in.")
         };
         self.menu.power.warning = Some((text, Instant::now() + Duration::from_secs(4)));
-        self.repaint = true;
+        self.menu.repaint();
     }
 
-    pub fn update(&mut self) -> bool {
-        let now = Instant::now();
-        let expired = self
-            .menu
-            .power
-            .warning
-            .take_if(|(_, until)| now >= *until)
-            .is_some();
-        if self.playing() {
-            return (self.menu.live_levels() && self.menu.poll_levels(now)) || expired;
-        }
-        let (changed, structural) = self.menu.poll_updates();
-        if structural {
-            self.invalidate();
-        } else if changed || expired {
-            // Keep the visible hit targets live until the host draws again.
-            self.repaint = true;
-        }
-        changed || expired
-    }
-
-    pub fn deadline(&mut self) -> Option<Instant> {
-        self.screen_deadline()
-            .into_iter()
-            .chain(self.menu.power.warning.as_ref().map(|(_, until)| *until))
-            .min()
-    }
-
-    fn screen_deadline(&mut self) -> Option<Instant> {
-        if let Some(game) = &mut self.game {
-            let screen = game.screen()?;
-            let power = screen
-                .menu_open()
-                .then(|| self.menu.power.deadline())
-                .flatten();
-            let device = self
-                .menu
-                .live_levels()
-                .then(|| self.menu.level_deadline())
-                .flatten();
-            return screen
-                .deadline()
-                .into_iter()
-                .chain(power)
-                .chain(device)
-                .min();
-        }
+    /// Authorize lookups for the selected game and adjacent rows only.
+    /// Embedded previews and headless tools stay local by default. After
+    /// enabling library-wide acquisition this only changes foreground
+    /// priority; it does not revoke the existing library grant.
+    pub fn enable_automatic_metadata(&mut self) {
         self.menu
-            .deadline()
-            .into_iter()
-            .chain(
-                self.menu
-                    .loading()
-                    .then(|| Instant::now() + Duration::from_millis(30)),
-            )
-            .chain(
-                self.held
-                    .as_ref()
-                    .filter(|held| {
-                        matches!(
-                            held.button,
-                            Button::Up
-                                | Button::Down
-                                | Button::Left
-                                | Button::Right
-                                | Button::L
-                                | Button::R
-                                | Button::L2
-                                | Button::R2
-                        )
-                    })
-                    .map(Held::deadline),
-            )
-            .min()
+            .transition_view(ViewAction::Authorize(MetadataScope::Nearby));
     }
 
-    fn invalidate(&mut self) {
-        self.frame = None;
-        self.press = None;
+    /// Authorize lookups for visible games and a background pass over the
+    /// library. This can send system IDs and filename stems to Retroflux DB.
+    pub fn enable_library_metadata(&mut self) {
+        self.menu
+            .transition_view(ViewAction::Authorize(MetadataScope::Library));
+    }
+
+    // Derive coverage at session/setup boundaries, never from the fact that
+    // a host requested a frame (the launch portal also paints the library).
+    fn sync_surface(&mut self) -> Damage {
+        let surface = if self.playing() || !matches!(self.session, LibrarySession::Idle) {
+            Layer::Game
+        } else if self.setup_visible() {
+            Layer::Setup
+        } else {
+            Layer::Library
+        };
+        self.menu.transition_view(ViewAction::Surface(surface))
+    }
+
+    fn discard_stale_targets(&mut self) {
+        if self.menu.damage() == Damage::Targets {
+            self.frame = None;
+            self.press = None;
+        }
     }
 
     fn layout(&mut self) {
-        if self.repaint || self.frame.is_none() {
-            self.repaint = false;
-            let zoom = self.ui_scale.zoom(self.size, self.menu.layout_percent());
-            self.frame =
-                Viewport::new(self.size.0, self.size.1, 480.0, zoom).map(
-                    |viewport| match &mut self.setup {
-                        Some(setup) if setup.visible() => {
-                            let clock = chrono::Local::now().format("%H:%M").to_string();
-                            let header = ui::status(self.menu.power.battery, &clock);
-                            setup.layout(&mut self.ui, viewport, self.menu.accent(), header)
-                        }
-                        _ => self.menu.layout(&mut self.ui, viewport),
-                    },
-                );
+        self.discard_stale_targets();
+        if self.menu.damage() == Damage::None && self.frame.is_some() {
+            return;
         }
+        let zoom = self.ui_scale.zoom(self.size, self.menu.layout_percent());
+        self.frame = Viewport::new(self.size.0, self.size.1, 480.0, zoom).map(|viewport| {
+            match &mut self.setup {
+                Some(setup) if setup.visible() => {
+                    let clock = chrono::Local::now().format("%H:%M").to_string();
+                    let header = ui::status(self.menu.power.battery, &clock);
+                    let frame = setup.layout(&mut self.ui, viewport, self.menu.accent(), header);
+                    self.menu.transition_view(ViewAction::LaidOut);
+                    frame
+                }
+                _ => self.menu.layout_current(&mut self.ui, viewport),
+            }
+        });
     }
 
     /// Seed the compositor before lending the window to the session thread.
@@ -536,7 +546,7 @@ impl<B: Backend> Application<B> {
         }
         if self.size != size {
             self.size = size;
-            self.invalidate();
+            self.menu.transition_view(ViewAction::Geometry);
         }
         self.layout();
         if let Some(frame) = &self.frame {
@@ -552,8 +562,9 @@ impl<B: Backend> Application<B> {
     ) -> AppResult<Draw> {
         if size != self.size {
             self.size = size;
-            self.invalidate();
+            self.menu.transition_view(ViewAction::Geometry);
         }
+        self.discard_stale_targets();
         if let Some(game) = self.game.as_mut() {
             let Some(screen) = game.screen() else {
                 return Ok(Draw::default());
@@ -577,7 +588,7 @@ impl<B: Backend> Application<B> {
                     let zoom = self.ui_scale.zoom(size, self.menu.layout_percent());
                     let viewport = Viewport::new(size.0, size.1, 480., zoom)
                         .expect("nonempty portal viewport");
-                    self.menu.layout(&mut self.ui, viewport)
+                    self.menu.layout_current(&mut self.ui, viewport)
                 });
                 (&mut self.ui, &*frame)
             })?;
@@ -621,39 +632,41 @@ impl<B: Backend> Application<B> {
             self.held = None;
             return None;
         };
-        let repeat = crate::repeat::sample(
-            &mut self.held,
-            button,
-            matches!(button, Up | Down | Left | Right | L | R | L2 | R2),
-            now,
-        )?;
+        let repeat = crate::repeat::sample(&mut self.held, button, activity::repeats(button), now)?;
         Some(Event::Button(button, repeat))
     }
 
     fn navigate(&mut self, movement: Movement, repeat: bool) -> Option<Request> {
         self.layout();
-        let moved = match &mut self.setup {
-            Some(setup) if setup.visible() => setup.navigate(movement, repeat),
-            _ => self.menu.navigate(movement, repeat),
-        };
-        if moved {
-            self.invalidate();
+        match &mut self.setup {
+            Some(setup) if setup.visible() => {
+                if setup.navigate(movement, repeat) {
+                    self.menu.transition_view(ViewAction::Input);
+                }
+            }
+            _ => {
+                self.menu.navigate(movement, repeat);
+            }
         }
         None
     }
 
     /// Finish a setup step, whichever input or host answer caused it.
     fn set_up(&mut self, step: impl FnOnce(&mut Setup) -> Outcome) -> Option<Request> {
-        let outcome = step(self.setup.as_mut()?);
-        self.invalidate();
-        match outcome {
+        let request = match step(self.setup.as_mut()?) {
+            Outcome::Ignored => return None,
             Outcome::None | Outcome::Close => None,
             Outcome::Request(request) => Some(request),
             Outcome::Open(opened) => {
                 self.open_library(*opened);
                 None
             }
+        };
+        if self.sync_surface() == Damage::None {
+            // A new setup page can replace every target on the same surface.
+            self.menu.transition_view(ViewAction::Input);
         }
+        request
     }
 
     pub fn input(&mut self, event: Event) -> Option<Request> {
@@ -691,6 +704,7 @@ impl<B: Backend> Application<B> {
                 Message::Zoom(self.menu.percent().saturating_add_signed(step.into()))
             }
             Event::Pointer { down, x, y } => {
+                self.discard_stale_targets();
                 let frame = self.frame.as_ref()?;
                 if down {
                     self.press = frame.press(x, y).map(|press| (press, x, y));
@@ -702,8 +716,8 @@ impl<B: Backend> Application<B> {
                 // Separate drags from taps even within a tall row (RetroArch
                 // 69a4f0e menu_driver.c:6237-6312), using Pause's pixel threshold.
                 if dx.max(dy) >= 40. {
-                    if !setup && dy > dx && self.menu.swipe(start_y > y) {
-                        self.invalidate();
+                    if !setup && dy > dx {
+                        self.menu.swipe(start_y > y);
                     }
                     return None;
                 }
@@ -742,12 +756,15 @@ impl<B: Backend> Application<B> {
                 _ => None,
             };
         }
-        self.invalidate();
+        if message == Message::OpenSource {
+            return self.menu.source_link().map(Request::OpenSource);
+        }
         let game = self.menu.apply(message);
         if message == Message::LibraryFolder
             && let Some(setup) = &mut self.setup
         {
             setup.show();
+            self.sync_surface();
         }
         let game = game?;
         self.begin_launch(&game, false);

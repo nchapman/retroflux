@@ -16,6 +16,17 @@ type Game = {
 };
 
 const catalog: Record<string, Game> = {
+  "Snow Rush": { plays: 7, minutes: 85, days: 4 },
+  "Coral Reef": { plays: 3, minutes: 56, days: 1 },
+  "Copper Knight": { plays: 0, minutes: 0, days: 0 },
+  "Crater Run": { plays: 1, minutes: 7, days: 15 },
+  "Jet Bay": { plays: 4, minutes: 93, days: 12 },
+  "Pixel Patrol": { plays: 0, minutes: 0, days: 0 },
+  "Prism Arena": { plays: 8, minutes: 121, days: 2 },
+  "Solar Drift": { plays: 2, minutes: 34, days: 7 },
+  "Space Orchard": { plays: 0, minutes: 0, days: 0 },
+  "Turnip Cup": { plays: 2, minutes: 18, days: 3 },
+  "Volt Runner": { plays: 0, minutes: 0, days: 0 },
   "Cloud Castle": {
     plays: 19,
     minutes: 204,

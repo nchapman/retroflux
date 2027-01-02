@@ -1,5 +1,6 @@
 //! Controller-first pause screens. Each level keeps its own viewport and cursor.
 mod pages;
+mod signals;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -12,6 +13,7 @@ use pages::{Choice, Page, Row, TABS, Target};
 use retroflux_input::PLAYERS;
 use retroflux_ui::{Frame, ListState, Navigation, Press, Ui, Viewport};
 use retroflux_video::FrameReceiver;
+use signals::Signals;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,15 @@ enum Action {
     Quit,
     Edit(Edit),
     ChangeDisc(u32),
+    Preview,
+    SelectSlot(u8),
+}
+
+// Requests can outlive the menu that issued them.
+fn next_request() -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 struct Panel {
@@ -59,21 +70,14 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(
-        name: String,
-        page: Page,
-        settings: Option<&Snapshot>,
-        player: usize,
-        capabilities: crate::Capabilities,
-        undo: Option<Undo>,
-    ) -> Self {
+    fn new(name: String, page: Page) -> Self {
         Self {
             name: match page {
                 Page::Pause | Page::Category(_) => name,
                 _ => "Game settings".into(),
             },
-            rows: pages::rows(&page, settings, player, capabilities, undo),
             page,
+            rows: Vec::new(),
             cursor: ListState::default(),
         }
     }
@@ -83,14 +87,12 @@ impl Panel {
         self.rows.get(index)
     }
 
-    fn rebuild(
-        &mut self,
-        settings: Option<&Snapshot>,
-        player: usize,
-        capabilities: crate::Capabilities,
-        undo: Option<Undo>,
-    ) -> bool {
-        let rows = pages::rows(&self.page, settings, player, capabilities, undo);
+    fn replace(&mut self, rows: Vec<Row>) -> bool {
+        if self.rows.is_empty() {
+            // New lists don't accept movement until their first layout.
+            self.rows = rows;
+            return false;
+        }
         // Dependencies may insert or hide rows above the setting that changed.
         let index = self.selected().and_then(|selected| {
             rows.iter()
@@ -112,6 +114,7 @@ impl Panel {
 }
 
 pub struct Menu {
+    signals: Signals,
     capabilities: crate::Capabilities,
     frame: Option<Frame<Hit>>,
     pressed: Option<(Press<Hit>, f32)>,
@@ -133,7 +136,7 @@ pub struct Menu {
     // Only the worker knows which slots have saves. Remember observed previews
     // for this pause session, never infer a successful save from a command.
     saved: [bool; SLOT_COUNT as usize],
-    requested_slot: Option<u8>,
+    requested_slot: Option<(usize, u8)>,
 }
 
 // Keep the committed choice on the parent. Only the highlight moves until Apply.
@@ -201,7 +204,8 @@ impl Menu {
     }
 
     pub(crate) fn with_ui(game_title: &str, platform: Platform, ui: Ui) -> Self {
-        Self {
+        let mut menu = Self {
+            signals: Signals::default(),
             capabilities: platform.capabilities(),
             frame: None,
             pressed: None,
@@ -211,14 +215,7 @@ impl Menu {
             system: None,
             battery: None,
             warning: None,
-            panel: Panel::new(
-                game_title.into(),
-                Page::Pause,
-                None,
-                0,
-                platform.capabilities(),
-                None,
-            ),
+            panel: Panel::new(game_title.into(), Page::Pause),
             parents: Vec::new(),
             settings: None,
             player: 0,
@@ -229,54 +226,41 @@ impl Menu {
             undo: None,
             saved: [false; SLOT_COUNT as usize],
             requested_slot: None,
-        }
+        };
+        menu.publish();
+        menu
     }
 
     pub fn update(&mut self, settings: Arc<Snapshot>) {
-        if self
-            .settings
-            .as_ref()
-            .is_some_and(|s| Arc::ptr_eq(s, &settings))
-        {
-            return;
-        }
-        self.invalidate_frame();
-        for panel in &mut self.parents {
-            panel.rebuild(Some(&settings), self.player, self.capabilities, self.undo);
-        }
-        if !self
-            .panel
-            .rebuild(Some(&settings), self.player, self.capabilities, self.undo)
-        {
-            self.picker = None;
-            self.confirming = None;
-        } else if let Some(cursor) = &mut self.picker
-            && cursor.selected().is_some()
-        {
-            // A refreshed option can lose values while its picker is open.
-            let picker = self.panel.selected().unwrap().picker(self.player).unwrap();
-            cursor.fit(picker.count(), cursor.visible().len());
-        }
-        self.settings = Some(settings);
-        if self.panel.rows.is_empty() {
-            self.back();
-        }
+        self.apply_snapshot(Some(&settings), self.undo);
     }
 
-    /// Offer to restore an overwritten save on the first page only.
-    pub(crate) fn set_undo(&mut self, undo: Option<Undo>) {
-        if self.undo == undo {
-            return;
+    // One worker publication can change the settings, Undo availability and
+    // slot together. Never expose an intermediate menu to the focus graph.
+    pub(crate) fn sync(
+        &mut self,
+        settings: Option<&Arc<Snapshot>>,
+        undo: Option<Undo>,
+        slot: &Slot,
+        request: Option<usize>,
+    ) {
+        self.observe_slot(slot, request);
+        self.apply_snapshot(settings, undo);
+    }
+
+    fn apply_snapshot(&mut self, settings: Option<&Arc<Snapshot>>, undo: Option<Undo>) {
+        let changed = settings.is_some_and(|next| {
+            self.settings
+                .as_ref()
+                .is_none_or(|current| !Arc::ptr_eq(current, next))
+        });
+        if changed {
+            self.settings = settings.cloned();
         }
-        self.undo = undo;
-        self.invalidate_frame();
-        let root = self.parents.first_mut().unwrap_or(&mut self.panel);
-        root.rebuild(
-            self.settings.as_deref(),
-            self.player,
-            self.capabilities,
-            undo,
-        );
+        if changed || self.undo != undo {
+            self.undo = undo;
+            self.publish();
+        }
     }
 
     fn active_picker(&self) -> Option<Picker<'_>> {
@@ -290,16 +274,16 @@ impl Menu {
     }
 
     fn switch_tab(&mut self, index: usize) {
-        let page = TABS[index].1.clone();
-        self.parents.truncate(1);
-        self.panel = Panel::new(
-            self.parents[0].selected().unwrap().label.clone(),
-            page,
-            self.settings.as_deref(),
-            self.player,
-            self.capabilities,
-            self.undo,
-        );
+        if matches!(self.panel.page, Page::Category(_)) {
+            self.back();
+        }
+        let page = &TABS[index].1;
+        if self.panel.page == *page {
+            // Tapping the current tab still resets its viewport.
+            self.panel.cursor = ListState::default();
+        } else {
+            self.panel = Panel::new(String::new(), page.clone());
+        }
     }
 
     fn back(&mut self) -> Option<Action> {
@@ -309,16 +293,6 @@ impl Menu {
         } else {
             Some(Action::Resume)
         }
-    }
-
-    fn set_player(&mut self, player: usize) {
-        self.player = player;
-        self.panel.rebuild(
-            self.settings.as_deref(),
-            player,
-            self.capabilities,
-            self.undo,
-        );
     }
 
     fn key(&mut self, code: Key, repeat: bool) -> Option<Action> {
@@ -381,7 +355,7 @@ impl Menu {
             match row.picker(self.player)? {
                 Picker::Discs(_) => return Some(Action::ChangeDisc(index as u32)),
                 Picker::Values(c) => return Some(c.set(index)),
-                Picker::Players(_) => self.set_player(index),
+                Picker::Players(_) => self.player = index,
             }
             return None;
         }
@@ -397,14 +371,7 @@ impl Menu {
         }
         match &row.target {
             Target::Open(page) if accept => {
-                let next = Panel::new(
-                    row.label.clone(),
-                    page.clone(),
-                    self.settings.as_deref(),
-                    self.player,
-                    self.capabilities,
-                    self.undo,
-                );
+                let next = Panel::new(row.label.clone(), page.clone());
                 self.parents.push(std::mem::replace(&mut self.panel, next));
             }
             Target::Choose(c) if code == Clear => {
@@ -427,8 +394,8 @@ impl Menu {
                     return Some(c.set(next));
                 }
             }
-            Target::Player if code == Clear => self.set_player(0),
-            Target::Player if adjust => self.set_player(step(self.player, PLAYERS, forward)),
+            Target::Player if code == Clear => self.player = 0,
+            Target::Player if adjust => self.player = step(self.player, PLAYERS, forward),
             Target::Run(action) if accept => {
                 if action.confirmation().is_some() {
                     self.confirming = Some(action.clone());
@@ -448,32 +415,30 @@ impl Menu {
 
     /// A reply can arrive after a retry, another action or a new pause.
     pub(crate) fn finish_request(&mut self, request: usize, succeeded: bool) -> bool {
-        if self.pending_resume != Some(request) {
-            return false;
-        }
-        self.pending_resume = None;
-        succeeded
+        // A matching refusal consumes the request just like a success.
+        self.pending_resume.take_if(|id| *id == request).is_some() && succeeded
     }
 
     /// Only Resume is immediate. Load and confirmed Reset await the worker.
-    pub fn dispatch(&mut self, code: Key, repeat: bool, mut command: impl FnMut(Command)) -> bool {
-        self.invalidate_frame();
-        let selecting = self.selecting_slot();
-        if selecting && matches!(code, Key::Left | Key::Right) {
-            self.step_slot(code == Key::Right, &mut command);
+    pub fn dispatch(&mut self, code: Key, repeat: bool, command: impl FnMut(Command)) -> bool {
+        self.activate(Hit::Key(code), repeat, command)
+    }
+
+    // Taps and controller input commit exactly once, before calling the host.
+    fn activate(&mut self, hit: Hit, repeat: bool, mut command: impl FnMut(Command)) -> bool {
+        let Some(action) = self.input(hit, repeat) else {
             return false;
-        }
-        let action = self.key(code, repeat);
-        if action.is_some() {
+        };
+        // Slot navigation doesn't supersede a pending load. Real actions do,
+        // including an identical retry, which always gets a new request ID.
+        if !matches!(action, Action::Preview | Action::SelectSlot(_)) {
             self.pending_resume = None;
         }
         match action {
-            Some(Action::Resume) => return true,
-            Some(Action::Save) => command(Command::Save),
-            Some(action @ (Action::Load | Action::Reset)) => {
-                use std::sync::atomic::{AtomicUsize, Ordering};
-                static NEXT_REQUEST: AtomicUsize = AtomicUsize::new(0);
-                let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+            Action::Resume => return true,
+            Action::Save => command(Command::Save),
+            Action::Load | Action::Reset => {
+                let request = next_request();
                 self.pending_resume = Some(request);
                 command(if action == Action::Reset {
                     Command::ResetFromMenu(request)
@@ -481,26 +446,47 @@ impl Menu {
                     Command::LoadFromMenu(request)
                 });
             }
-            Some(Action::Undo) => command(Command::Undo),
-            Some(Action::Quit) => command(Command::Quit),
-            Some(Action::ChangeDisc(index)) => command(Command::ChangeDisc(index)),
-            Some(Action::Edit(edit)) => command(Command::Edit(edit)),
-            None if !selecting && self.selecting_slot() => {
+            Action::Undo => command(Command::Undo),
+            Action::Quit => command(Command::Quit),
+            Action::ChangeDisc(index) => command(Command::ChangeDisc(index)),
+            Action::Edit(edit) => command(Command::Edit(edit)),
+            Action::Preview => {
                 self.slot.preview = Preview::Pending;
                 command(Command::Preview);
             }
-            None => (),
+            Action::SelectSlot(number) => {
+                let request = next_request();
+                self.requested_slot = Some((request, number));
+                self.slot.preview = Preview::Pending;
+                command(Command::SelectSlot { number, request });
+            }
         }
         false
     }
 
-    // Command::Slot is relative. Base rapid taps on the FIFO destination,
-    // not a possibly older thumbnail still being delivered by the worker.
-    fn step_slot(&mut self, next: bool, command: &mut impl FnMut(Command)) {
-        let from = self.requested_slot.unwrap_or(self.slot.number);
-        self.requested_slot = Some(step(from.into(), SLOT_COUNT.into(), next) as u8);
-        self.slot.preview = Preview::Pending;
-        command(Command::Slot(next));
+    fn destination(&self) -> u8 {
+        self.requested_slot
+            .map_or(self.slot.number, |(_, number)| number)
+    }
+
+    /// Apply a worker observation once, before layout. Preview(0) can arrive
+    /// while 0 → 1 → 0 is queued; only the last selection completes the move.
+    pub fn observe_slot(&mut self, slot: &Slot, request: Option<usize>) {
+        let Some(observed) = self.saved.get_mut(usize::from(slot.number)) else {
+            return;
+        };
+        self.slot = slot.clone();
+        if self
+            .requested_slot
+            .is_some_and(|(id, _)| Some(id) == request)
+        {
+            self.requested_slot = None;
+        }
+        match slot.preview {
+            Preview::Image(..) | Preview::Legacy => *observed = true,
+            Preview::Empty => *observed = false,
+            Preview::Unavailable | Preview::Pending => (),
+        }
     }
 
     fn invalidate_frame(&mut self) {
@@ -514,13 +500,7 @@ impl Menu {
 
     /// Physical pixel coordinates. A vertical swipe pages a long settings list.
     /// Like `dispatch`, returns true only when gameplay should resume.
-    pub fn pointer(
-        &mut self,
-        down: bool,
-        x: f32,
-        y: f32,
-        mut command: impl FnMut(Command),
-    ) -> bool {
+    pub fn pointer(&mut self, down: bool, x: f32, y: f32, command: impl FnMut(Command)) -> bool {
         let Some(frame) = &self.frame else {
             return false;
         };
@@ -554,25 +534,27 @@ impl Menu {
                 cursor.select(visible.start);
                 cursor.navigate(Navigation::PageUp);
             }
-            self.invalidate_frame();
+            self.publish();
             return false;
         };
+        self.activate(hit, false, command)
+    }
+
+    fn input(&mut self, hit: Hit, repeat: bool) -> Option<Action> {
+        let action = self.reduce(hit, repeat);
+        let preview = self.publish();
+        action.or(preview)
+    }
+
+    fn reduce(&mut self, hit: Hit, repeat: bool) -> Option<Action> {
         let key = match hit {
             Hit::Key(key) => key,
             Hit::Slot(number) => {
-                self.invalidate_frame();
-                let from = self.requested_slot.unwrap_or(self.slot.number);
-                let forward = (number + SLOT_COUNT - from) % SLOT_COUNT;
-                let backward = SLOT_COUNT - forward;
-                for _ in 0..forward.min(backward) {
-                    self.step_slot(forward <= backward, &mut command);
-                }
-                return false;
+                return (number != self.destination()).then_some(Action::SelectSlot(number));
             }
             Hit::Tab(index) => {
-                self.invalidate_frame();
                 self.switch_tab(index);
-                return false;
+                return None;
             }
             Hit::Step(index, key) => {
                 self.panel.cursor.select(index);
@@ -582,22 +564,24 @@ impl Menu {
                 if let Some(cursor) = &mut self.picker {
                     cursor.select(index);
                 } else if self.panel.cursor.selected() != Some(index) {
-                    let selecting = self.selecting_slot();
                     self.panel.cursor.select(index);
                     // Show the slot before a tap can overwrite or load it.
                     if self.selecting_slot() {
-                        self.invalidate_frame();
-                        if !selecting {
-                            self.slot.preview = Preview::Pending;
-                            command(Command::Preview);
-                        }
-                        return false;
+                        return None;
                     }
                 }
                 Key::Accept
             }
         };
-        self.dispatch(key, false, command)
+        if self.selecting_slot() && matches!(key, Key::Left | Key::Right) {
+            let number = step(
+                self.destination().into(),
+                SLOT_COUNT.into(),
+                key == Key::Right,
+            );
+            return Some(Action::SelectSlot(number as u8));
+        }
+        self.key(key, repeat)
     }
 
     fn selecting_slot(&self) -> bool {

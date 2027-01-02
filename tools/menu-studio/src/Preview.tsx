@@ -1,3 +1,4 @@
+import { SystemGrid, SystemPager } from "./SystemGrid";
 import { GamePreview } from "./GamePreview";
 import { useInput } from "./useInput";
 import { LibraryActions, defaultView, titles } from "./LibraryActions";
@@ -34,6 +35,7 @@ import {
   menuRows,
   isBinding,
   isDisc,
+  type SystemGridLayout,
   type State,
   type Action,
   type Input,
@@ -49,12 +51,16 @@ const icons: LucideIcon[] = [
 ];
 export function Preview({
   state: s,
+  layout,
+  onLayout,
   send,
   disabled,
   sample,
   dismissSample,
 }: {
   state: State;
+  layout: SystemGridLayout;
+  onLayout: Dispatch<SystemGridLayout>;
   send: Dispatch<Action>;
   disabled: boolean;
   sample: ToastSample | null;
@@ -182,64 +188,67 @@ export function Preview({
                 </button>
               </nav>
             )}
-            <div className="list-space">
-              <div className="choices" ref={list}>
-                {rows.map((row, i) => {
-                  const { label } = row;
-                  const system =
-                    library && s.folder === systems.length
-                      ? systems[gameSystem(label)]
-                      : undefined;
-                  const Icon = pause
-                    ? icons[i]
-                    : root
-                      ? i < systems.length
-                        ? Gamepad2
-                        : Layers
-                      : Cartridge;
-                  return (
-                    <div
-                      className="choice"
-                      data-current={s.row === i}
-                      key={label}
-                    >
-                      <button
-                        onClick={() =>
-                          send(
-                            row.kind === "action" && row.slots && s.row !== i
-                              ? { focus: i }
-                              : { row: i },
-                          )
-                        }
-                        aria-current={s.row === i}
+            {root ? (
+              <SystemGrid
+                row={s.row}
+                layout={layout}
+                onLayout={onLayout}
+                send={send}
+              />
+            ) : (
+              <div className="list-space">
+                <div className="choices" ref={list}>
+                  {rows.map((row, i) => {
+                    const { label } = row;
+                    const system =
+                      library && s.folder === systems.length
+                        ? systems[gameSystem(label)]
+                        : undefined;
+                    const Icon = pause ? icons[i] : Cartridge;
+                    return (
+                      <div
+                        className="choice"
+                        data-current={s.row === i}
+                        key={label}
                       >
-                        {(pause || library) && <Icon />}
-                        {label}
-                        {row.kind === "choice" && row.restart && (
-                          <span className="restart-note">
-                            <RotateCcw aria-hidden="true" /> Restart required
-                          </span>
-                        )}
-                        {system && (
-                          <span className="game-system" title={system.name}>
-                            <span>{system.name}</span>
-                            <span>{system.shortName}</span>
-                          </span>
-                        )}
-                      </button>
-                      <RowControl
-                        state={s}
-                        send={send}
-                        row={row}
-                        index={i}
-                        favorite={!!folder && view.favorites.includes(label)}
-                      />
-                    </div>
-                  );
-                })}
+                        <button
+                          onClick={() =>
+                            send(
+                              row.kind === "action" && row.slots && s.row !== i
+                                ? { focus: i }
+                                : { row: i },
+                            )
+                          }
+                          aria-current={s.row === i}
+                        >
+                          {(pause || library) && <Icon />}
+                          {label}
+                          {row.kind === "choice" && row.restart && (
+                            <span className="restart-note">
+                              <RotateCcw aria-hidden="true" /> Restart required
+                            </span>
+                          )}
+                          {system && (
+                            <span className="game-system" title={system.name}>
+                              <span>{system.name}</span>
+                              <span>{system.shortName}</span>
+                            </span>
+                          )}
+                        </button>
+                        <RowControl
+                          state={s}
+                          send={send}
+                          row={row}
+                          index={i}
+                          favorite={!!folder && view.favorites.includes(label)}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+                {folder && current && <GamePreview game={current.label} />}
               </div>
-              {folder && current && <GamePreview game={current.label} />}
-            </div>
+            )}
             {!current && <div className="empty">No matches</div>}
             {slots && <Slots state={s} send={send} />}
             {help.length > 0 && (
@@ -260,6 +269,9 @@ export function Preview({
             <div className="legend">
               {library ? (
                 <>
+                  {root && (
+                    <SystemPager row={s.row} layout={layout} send={send} />
+                  )}
                   <button onClick={() => send("start")}>
                     <b>+</b> Settings
                   </button>

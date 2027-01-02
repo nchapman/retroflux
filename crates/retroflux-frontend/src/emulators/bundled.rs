@@ -55,6 +55,8 @@ const CORES: &[(&str, &[&str], &[&str])] = &[
         &["sms", "zip", "7z"],
     ),
     ("retroflux_md", &["gamegear"], &["gg", "zip", "7z"]),
+    // DC v0.1.0 (664e681e), src/frontend.rs:258.
+    ("retroflux_dc", &["dreamcast"], &["chd"]),
     (
         "retroflux_psx",
         &["psx"],
@@ -77,17 +79,29 @@ pub(crate) fn plays(folder: &str) -> bool {
         .any(|system| system.eq_ignore_ascii_case(folder))
 }
 
-/// Other emulators that ship with the apps, for systems that ours don't play.
-/// `tools/fetch-bundled-cores.sh` packages the same list.
-fn third_party() -> impl Iterator<Item = &'static str> {
-    include_str!("third_party.txt").lines()
-}
+// The package tools require a complete set of reviewed pins for both apps.
+// A catalog listing, including a new default awaiting pins, is not authorization.
+const BUNDLE_LOCK: &str = include_str!("../../../../tools/bundled-cores.lock");
+static PINNED: std::sync::LazyLock<std::collections::BTreeSet<(&str, &str)>> =
+    std::sync::LazyLock::new(|| {
+        BUNDLE_LOCK
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                let mut fields = line.split_ascii_whitespace();
+                Some((fields.next()?, fields.next()?))
+            })
+            .collect()
+    });
 
 /// Only known IDs can run from the application directory.
-pub fn is_bundled_id(id: &str) -> bool {
-    matches!(id, "retroflux_pico" | "retroflux_genesis")
-        || CORES.iter().any(|&(known, _, _)| known == id)
-        || third_party().any(|known| known == id)
+pub fn is_bundled_id(target: &str, id: &str) -> bool {
+    let canonical = match id {
+        "retroflux_pico" => "retroflux_p8",
+        "retroflux_genesis" => "retroflux_md",
+        _ => id,
+    };
+    canonical == "retroflux_pulse" || PINNED.contains(&(target, canonical))
 }
 
 /// Return the core ID (without `_libretro` or a platform suffix).
@@ -121,8 +135,28 @@ mod tests {
     }
 
     #[test]
-    fn third_party_cores_are_es_de_choices() {
-        for id in third_party() {
+    fn bundled_lock_has_the_expected_format() {
+        let mut lines = BUNDLE_LOCK.lines();
+        let snapshot = lines
+            .next()
+            .unwrap()
+            .strip_prefix("# retroflux-db ")
+            .unwrap();
+        assert_eq!(snapshot.len(), 64);
+        assert!(snapshot.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert!(!PINNED.is_empty());
+        for line in lines {
+            assert_eq!(line.split_ascii_whitespace().count(), 8, "{line}");
+        }
+    }
+
+    #[test]
+    fn pinned_cores_have_frontend_mappings() {
+        for &(_, id) in PINNED.iter() {
+            if id.starts_with("retroflux_") {
+                assert!(CORES.iter().any(|&(known, _, _)| known == id), "{id}");
+                continue;
+            }
             assert!(
                 crate::emulators::system_folders()
                     .any(|def| crate::emulators::es_de::emulators(def.id).contains(&id)),
@@ -134,6 +168,9 @@ mod tests {
     #[test]
     fn standalone_fixtures_do_not_guess_ambiguous_formats() {
         assert_eq!(fixture_system("games", "zip"), None);
+        assert_eq!(fixture_system("games", "chd"), None);
+        assert_eq!(fixture_system("dreamcast", "chd"), Some("dreamcast"));
+        assert_eq!(fixture_system("psx", "chd"), Some("psx"));
         assert_eq!(fixture_system("PSX", "bin"), Some("psx"));
         assert_eq!(fixture_system("games", "gbc"), Some("gbc"));
         assert_eq!(fixture_system("games", "smc"), Some("snes"));

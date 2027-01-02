@@ -113,9 +113,14 @@ fn session_launches_pulse_and_round_trips_the_paused_frame() -> AppResult<()> {
         }
         std::thread::yield_now();
     }
-    let (wake, wakes) = std::sync::mpsc::channel();
+    // Model a coalescing OS wake: a full slot already guarantees a turn.
+    // The worker publishes before waking and the owner rearms before draining.
+    let (wake, wakes) = std::sync::mpsc::sync_channel(1);
+    app.set_waker(move || {
+        let _ = wake.try_send(());
+    });
+    let playback = app.playback_waker();
     let mut session = Session::new(app, (1024, 768), None, |launch| {
-        let wake = wake.clone();
         let pulse = pulse.clone();
         Game::start_libretro_with_audio(
             launch,
@@ -126,7 +131,7 @@ fn session_launches_pulse_and_round_trips_the_paused_frame() -> AppResult<()> {
                 unsafe { retroflux_libretro::LibretroCore::open_reusable(pulse) }
                     .map_err(|e| e.to_string())
             },
-            move || wake.send(()).unwrap(),
+            playback.clone(),
             |_, _| None,
         )
     });
@@ -150,7 +155,7 @@ fn session_launches_pulse_and_round_trips_the_paused_frame() -> AppResult<()> {
     assert!(game.running());
     let end = Instant::now() + Duration::from_secs(5);
     assert_eq!(
-        verify_state(game, end, || unreachable!())
+        verify_state(&mut session.app, end, || unreachable!())
             .unwrap_err()
             .to_string(),
         "Pause failed"
@@ -159,11 +164,13 @@ fn session_launches_pulse_and_round_trips_the_paused_frame() -> AppResult<()> {
     // Like the host, redraw on the worker wake after frame publication.
     let next_wake = || {
         // The caller reports which phase timed out at the shared deadline.
-        let _ = wakes.recv_timeout(end.saturating_duration_since(Instant::now()));
+        if let Err(error) = wakes.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            assert_eq!(error, std::sync::mpsc::RecvTimeoutError::Timeout);
+        }
     };
     while surface.video == 0 {
-        assert!(Instant::now() < end, "no Pulse frame presented");
         next_wake();
+        assert!(Instant::now() < end, "no Pulse frame presented");
         session.dirty = true;
         session.update(&mut surface)?;
     }
@@ -225,7 +232,9 @@ fn session_launches_pulse_and_round_trips_the_paused_frame() -> AppResult<()> {
     assert!(session.handle(Action::Menu));
     session.update(&mut surface)?;
     assert_eq!(surface.paused, 3);
-    verify_state(session.app.game().unwrap(), end, next_wake)?;
+    verify_state(&mut session.app, end, next_wake)?;
+    playback();
+    wakes.try_recv().expect("verification must rearm playback");
     session.app.close()?;
     assert!(session.handle(Action::Menu));
     assert!(!session.app.playable());

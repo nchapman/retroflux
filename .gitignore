@@ -8,6 +8,9 @@
 /mise.local.toml
 .env
 .env.*
+*.jks
+*.p12
+*.keystore
 
 # Private Lab decision journals and screenshots
 *.rfdecisions/

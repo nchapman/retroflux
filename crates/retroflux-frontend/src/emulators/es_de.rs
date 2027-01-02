@@ -29,6 +29,10 @@ pub(crate) fn system_folders() -> impl Iterator<Item = &'static Definition> {
 
 /// ES-DE's emulators for a system, in the order to try them.
 pub(crate) fn emulators(system: &str) -> &'static [&'static str] {
+    // The pinned ES-DE tables only list standalone Xbox emulators.
+    if system == "xbox" {
+        return &["xemu"];
+    }
     SYSTEMS
         .iter()
         .find(|(id, _)| *id == system)

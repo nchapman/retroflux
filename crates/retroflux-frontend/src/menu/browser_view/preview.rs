@@ -10,11 +10,17 @@ pub(super) fn bounded(value: &str) -> &str {
     &value[..value.floor_char_boundary(1024)]
 }
 
-pub(super) fn draw(screen: &mut Screen<'_, Message>, entry: &Entry, image: Option<Image>) {
+pub(super) fn draw(
+    screen: &mut Screen<'_, Message>,
+    entry: &Entry,
+    image: Option<Image>,
+    image_pending: bool,
+) {
     let mut preview = GamePreview {
         title: bounded(entry_name(entry)),
         folder: matches!(entry, Entry::Folder(_)),
         image,
+        image_pending,
         ..Default::default()
     };
     let (facts, history);

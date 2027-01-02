@@ -49,11 +49,12 @@ impl Menu {
         let settings = Hint::new("+", "Settings", Message::Settings);
         let Some(system) = self.system else {
             screen.footer("", [settings, Hint::new("A", "Open", Message::Confirm)]);
-            screen.list(&mut self.systems, SYSTEMS.len(), |i| {
-                CleanRow::new(SYSTEMS[i].1, Message::Open(i))
-                    .icon(Icon::Controller)
-                    .trailing(Trailing::Chevron)
-            });
+            self.grid = Some(screen.systems(
+                &mut self.systems,
+                SYSTEMS.len(),
+                super::systems::PAGES,
+                super::systems::demo,
+            ));
             return;
         };
         let stock = self.theme.is_none();
@@ -95,7 +96,7 @@ impl Menu {
             let favorite = self.favorites.contains(&(system, index));
             panels::actions(
                 screen,
-                cursor,
+                &mut cursor.cursor,
                 &demo_name(index),
                 SYSTEMS[system].1,
                 &[

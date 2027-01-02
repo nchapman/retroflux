@@ -57,6 +57,23 @@ contract with the same core in more than one host before stabilizing it.
 For example, [hardware video](https://github.com/nchapman/retroflux-sdk/blob/a7e2fc831ae4b403a60b07164bc4ec9a03ab8a55/docs/sdk-video.md) separates producing a game
 image from transporting, testing and displaying it.
 
+## Keep libraries portable
+
+A ROM doesn't need a metadata record to exist. Use the ES-DE gamelists,
+media directories and custom collections people already maintain. Don't
+require a conversion, rewrite a library just to browse it or erase a
+user's work when a scan fails. Assume [exclusive access to the active library](library-catalog.md#ownership-lasts-for-the-application-session)
+while Retroflux runs. Reconcile external changes on open and flush portable
+changes on close. A local SQLite commit is not yet a successful handoff.
+
+For the [target library database](catalog-schema.md), **SQLite is the source
+of truth during use; ES-DE is the interchange format**. Import and reconcile
+on workers. Both menus request [ordered windows](library-catalog.md#target-virtual-lists-backed-by-sqlite)
+from the same catalog, not directory walks or whole collections. Store each
+fact once and measure the cost of any derived index on handhelds. Keep XML
+names, defaults and preservation rules in the adapter, not in the application
+model. The player uses these windows for default-order All Games on Windows and Unix.
+
 ## Our emulators and yours
 
 For each system we take on, aim for one Retroflux emulator we can recommend

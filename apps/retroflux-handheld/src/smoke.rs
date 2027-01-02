@@ -171,7 +171,7 @@ pub fn run(
     } else {
         app.draw(&mut Headless, size, || {})?;
     }
-    retroflux_handheld::verify_state(app.game().unwrap(), end, || {
+    retroflux_handheld::verify_state(&mut app, end, || {
         if let (Some(screens), Some(pending)) = (&mut screens, &mut pending) {
             screens.requests(pending, |_| unreachable!("negotiation finished"));
         }

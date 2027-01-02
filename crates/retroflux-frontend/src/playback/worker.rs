@@ -521,19 +521,18 @@ fn run(
                 let speed = menu.speed();
                 let audible = menu.audible();
                 let reset = action.is_reset();
-                #[cfg(all(target_os = "linux", feature = "gpu"))]
-                let changing_disc =
-                    matches!(action, Action::ChangeDisc(_)) && player.state() == State::Paused;
                 let audio = audio_pending || sound.as_ref().is_some_and(|(s, _)| !s.failed());
-                let update = menu
+                let reply = menu
                     .execute(action, audio, session, player, input)
                     .map_err(|e| e.to_string())?;
-                #[cfg(all(target_os = "linux", feature = "gpu"))]
-                if (reset || update.loaded || changing_disc)
-                    && let Some(display) = &controls.native
-                {
-                    display.invalidate();
+                if reply.invalidate {
+                    player.video_sink_mut().invalidate();
+                    #[cfg(all(target_os = "linux", feature = "gpu"))]
+                    if let Some(display) = &controls.native {
+                        display.invalidate();
+                    }
                 }
+                let update = reply.status;
                 if reset || update.loaded || speed != menu.speed() || audible != menu.audible() {
                     if let Some((active, _lease)) = &mut sound {
                         if reset {
@@ -667,7 +666,7 @@ fn run(
                 let announce_now = (manual || announce) && tick.stepped;
                 if announce_now {
                     if manual {
-                        menu.after_advance(session, player)?;
+                        menu.after_advance(session, player, input)?;
                     }
                     controls.publish(menu.status(manual));
                     announce = false;

@@ -202,6 +202,16 @@ fn menu_retains_healthy_audio_but_resume_replaces_a_lost_device() {
     // Synchronize with the worker: restoring a visible menu isn't a resume.
     game.screen().unwrap().control.command(Command::Preview);
     assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
+    for (number, request, expected) in [(7, 1, 7), (255, 2, 7), (0, 3, 0)] {
+        game.screen()
+            .unwrap()
+            .control
+            .command(Command::SelectSlot { number, request });
+        let reply = next(&mut game, &wakes);
+        assert_eq!(reply.menu_slot, Some(request));
+        assert_eq!(reply.slot.number, expected);
+        assert!(!matches!(reply.slot.preview, Preview::Pending));
+    }
     assert!(matches!(devices.try_recv(), Err(mpsc::TryRecvError::Empty)));
     game.menu_key(Key::Toggle);
     let (third, _third_reader) = devices.recv_timeout(TIMEOUT).unwrap();
@@ -395,6 +405,63 @@ fn next(game: &mut Game, wakes: &mpsc::Receiver<()>) -> Status {
             .recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
             .unwrap();
     }
+}
+
+#[test]
+fn worker_replies_in_order_without_replacing_unchanged_settings() {
+    use std::sync::Arc;
+
+    let (_guard, dir) = fixture();
+    let rom = dir.0.join("settings.pulse");
+    std::fs::write(&rom, [3]).unwrap();
+    let (wake, wakes) = mpsc::channel();
+    let mut game = Game::start_libretro_with_audio(
+        launch(&rom),
+        &dir.0,
+        open,
+        move || wake.send(()).unwrap(),
+        |_, _| None,
+    )
+    .unwrap();
+    let fast = Command::Edit(Edit::Set(Field::Fast, "4".into()));
+    let stride = Field::Core("pulse_stride".into());
+    for command in [
+        Command::Preview,
+        fast.clone(),
+        fast,
+        Command::Edit(Edit::Save { game: true }),
+        Command::Edit(Edit::Set(stride.clone(), "99".into())),
+        Command::Advance,
+        Command::Edit(Edit::Set(stride, "1".into())),
+        Command::Mute,
+    ] {
+        game.screen().unwrap().control.command(command);
+    }
+    let initial = next(&mut game, &wakes).settings.unwrap();
+    let changed = next(&mut game, &wakes).settings.unwrap();
+    assert!(!Arc::ptr_eq(&initial, &changed));
+    assert_eq!(initial.front.fast, 0);
+    assert_eq!(changed.front.fast, 4);
+    for message in ["", "Saved for game", "Could not apply changes", ""] {
+        let reply = next(&mut game, &wakes);
+        assert_eq!(reply.message, message);
+        assert!(Arc::ptr_eq(&changed, &reply.settings.unwrap()), "{message}");
+    }
+    // A successful core edit runs the visibility callback even on reapplication.
+    let refreshed = next(&mut game, &wakes).settings.unwrap();
+    assert!(!Arc::ptr_eq(&changed, &refreshed));
+    let muted = next(&mut game, &wakes).settings.unwrap();
+    assert_eq!(muted.front.sound, Some(false));
+    game.set_active(true);
+    assert_eq!(next(&mut game, &wakes).indicator, Some("Muted"));
+    game.set_active(false);
+    let paused = next(&mut game, &wakes).settings.unwrap();
+    assert!(!Arc::ptr_eq(&muted, &paused));
+    game.screen().unwrap().control.command(Command::Mute);
+    let reply = next(&mut game, &wakes);
+    assert_eq!(reply.message, "Audio disabled");
+    assert!(Arc::ptr_eq(&paused, &reply.settings.unwrap()));
+    game.finish().unwrap();
 }
 
 #[test]
@@ -652,6 +719,18 @@ fn paused_reset_and_restore_retire_displayed_frames() {
         assert_eq!(next(&mut game, &wakes).indicator, Some("Paused"));
         assert_eq!(draw(&mut game), column);
     }
+    // Even a refusal may have opened the tray. Retire the image and query
+    // the drive again instead of inferring success from the requested index.
+    game.screen().unwrap().control.command(Command::Preview);
+    let before = next(&mut game, &wakes).settings.unwrap();
+    game.screen()
+        .unwrap()
+        .control
+        .command(Command::ChangeDisc(1));
+    let refused = next(&mut game, &wakes);
+    assert!(refused.message.starts_with("Disc change failed:"));
+    assert!(!std::sync::Arc::ptr_eq(&before, &refused.settings.unwrap()));
+    assert_eq!(draw(&mut game), None);
     game.finish().unwrap();
 }
 
@@ -1655,7 +1734,6 @@ fn launch_one_frame(app: &mut Application<Game>, resolver: &Resolver) -> mpsc::R
     use retroflux_frontend::{Event, Request};
     assert!(poll_resume(app, b"../../other.pulse").is_none());
     assert!(app.playable());
-    assert!(app.shutdown_with_resume(Ok(())).unwrap().is_none());
     app.draw(&mut PulseDisplay::default(), (640, 480), || {})
         .unwrap();
     let Some(Request::Launch(launch)) = app.input(Event::Button(Button::A, false)) else {
@@ -1844,6 +1922,7 @@ fn cold_resume_uses_the_selected_game_and_never_primes_pulse() {
     let mut other = boot();
     assert!(poll_resume(&mut other, hint.as_bytes()).is_none());
     assert!(other.playable());
+    assert!(other.shutdown_with_resume(Ok(())).unwrap().is_none());
     drop(other);
     fs::rename(&renamed, &rom).unwrap();
     let files = core_files(&card.saves, &rom, "retroflux_pulse");

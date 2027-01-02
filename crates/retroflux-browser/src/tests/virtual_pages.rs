@@ -417,3 +417,131 @@ fn only_the_successful_half_of_a_play_survives_reload() {
         }
     }
 }
+
+fn settle_counts(browser: &mut Browser) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while browser.loading() || browser.polling_history() {
+        assert!(std::time::Instant::now() < deadline);
+        browser.poll();
+        thread::yield_now();
+    }
+}
+
+#[test]
+fn root_counts_only_survey_requested_tiles_and_keep_nested_and_shortcut_membership() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    games(base, "gb", &["A.gb", "Skip.gb"]);
+    games(base, "gb/Shelf", &["B.gb"]);
+    gamelist(base, "<game><path>./Skip.gb</path><favorite>true</favorite><nogamecount>true</nogamecount><playcount>1</playcount></game>
+        <game><path>./Shelf/B.gb</path><favorite>true</favorite><playcount>2</playcount></game>");
+    let lists = base.join("custom-data/collections");
+    std::fs::create_dir_all(&lists).unwrap();
+    std::fs::write(
+        lists.join("custom-Mix.cfg"),
+        "%ROMPATH%/gb/A.gb\n%ROMPATH%/gb/Shelf/B.gb\n%ROMPATH%/gb/Skip.gb",
+    )
+    .unwrap();
+    let mut browser = es_de(base);
+    settle_counts(&mut browser);
+    assert_eq!(browser.listing().count(), Some(5));
+    let (send, wake) = mpsc::channel();
+    browser.set_waker(move || {
+        let _ = send.send(());
+    });
+    wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    browser.poll();
+    browser.request_root_counts(&[2, 2, usize::MAX]);
+    assert!(browser.loading());
+    assert_eq!(browser.root_game_count(2), None);
+    wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(browser.poll(), Some(Update::Rows));
+    assert_eq!(browser.root_game_count(2), Some(2));
+    assert_eq!(browser.root_game_count(4), None);
+    browser.request_root_counts(&[0, 1, 2, 3, 4]);
+    settle_counts(&mut browser);
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|i| browser.root_game_count(i)),
+        [Some(1), Some(2), Some(2), Some(1), Some(2)]
+    );
+    browser.request_root_counts(&[2, 3, 4]);
+    assert!(!browser.loading());
+}
+
+#[test]
+fn parking_and_reloading_discard_an_unpolled_count_without_starting_the_next_tile() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = games(temp.path(), "gb", &["A.gb"]);
+    let mut browser = start(temp.path());
+    settle_counts(&mut browser);
+    let (send, wake) = mpsc::channel();
+    browser.set_waker(move || {
+        let _ = send.send(());
+    });
+    wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    browser.poll();
+    browser.request_root_counts(&[0, 1]);
+    wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    browser.request_root_counts(&[]);
+    assert!(!browser.loading());
+    std::fs::write(folder.join("B.gb"), []).unwrap();
+    browser.reload();
+    settle_counts(&mut browser);
+    browser.request_root_counts(&[0]);
+    settle_counts(&mut browser);
+    assert_eq!(browser.root_game_count(0), Some(2));
+    assert_eq!(browser.root_game_count(1), None);
+}
+
+#[test]
+fn partial_counts_are_unknown_until_reload_and_empty_is_a_real_zero() {
+    let temp = tempfile::tempdir().unwrap();
+    games(temp.path(), "gb", &["A.gb"]);
+    gamelist(temp.path(), "<broken>");
+    let mut browser = es_de(temp.path());
+    settle_counts(&mut browser);
+    browser.request_root_counts(&[0, 1, 2, 3]);
+    settle_counts(&mut browser);
+    assert!((0..4).all(|i| browser.root_game_count(i).is_none()));
+    browser.request_root_counts(&[0, 1, 2, 3]);
+    assert!(!browser.loading());
+    gamelist(temp.path(), "");
+    browser.reload();
+    settle_counts(&mut browser);
+    browser.request_root_counts(&[0, 1, 2, 3]);
+    settle_counts(&mut browser);
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| browser.root_game_count(i)),
+        [Some(0), Some(1), Some(0), Some(1)]
+    );
+}
+
+#[test]
+fn play_and_favorite_insertions_reuse_system_counts_by_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    games(temp.path(), "gb", &["A.gb", "B.gb"]);
+    let mut browser = start(temp.path());
+    settle_counts(&mut browser);
+    browser.request_root_counts(&[0, 1]);
+    settle_counts(&mut browser);
+    enter(&mut browser, 0);
+    assert_eq!(browser.root_game_count(0), None);
+    browser.toggle_favorite();
+    browser.played();
+    browser.back();
+    settle_counts(&mut browser);
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| browser.root_game_count(i)),
+        [None, Some(2), None, Some(2)]
+    );
+    browser.request_root_counts(&[0, 1, 2, 3]);
+    settle_counts(&mut browser);
+    assert_eq!(browser.root_game_count(0), Some(1));
+    assert_eq!(browser.root_game_count(2), Some(1));
+    enter(&mut browser, 1);
+    browser.toggle_favorite();
+    browser.back();
+    browser.request_root_counts(&[0, 1, 2, 3]);
+    settle_counts(&mut browser);
+    assert_eq!(browser.root_game_count(2), Some(0));
+}

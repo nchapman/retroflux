@@ -190,9 +190,7 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         self.focused = focused;
         self.sync_activity();
         if !focused && !self.inhibited {
-            // set_activity cancelled frontend input; release the physical pad too.
-            self.pad = Pad::default();
-            self.sample();
+            self.reset();
         }
     }
 
@@ -204,7 +202,12 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
     }
 
     fn sync_activity(&mut self) {
-        self.dirty |= self.app.set_activity(self.activity());
+        let activity = self.activity();
+        self.dirty |= self.app.set_activity(activity);
+        // On regain the next SDL event may already be a press in this batch.
+        if self.app.sample_pad(Instant::now(), activity, false) {
+            self.sample();
+        }
     }
 
     pub fn prepare_sleep(&mut self) -> Option<Barrier> {
@@ -277,9 +280,8 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
 
     pub fn reset(&mut self) {
         self.pad = Pad::default();
-        self.app.reset_input();
         if !self.inhibited {
-            self.sample();
+            self.dirty |= self.app.reset_event_input(Game::pad);
         }
     }
 
@@ -293,21 +295,10 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
         if self.inhibited {
             return;
         }
-        if self.app.game().is_some_and(|game| game.finished()) {
-            self.app.finished(Some(screen));
-            self.dirty = true;
-        }
+        self.dirty |= self.app.take_playback_notice();
+        self.dirty |= self.app.finish_if_ready(Some(screen), Game::finished);
         // A launch or teardown can change the activity recipient without a focus event.
         self.sync_activity();
-        let now = Instant::now();
-        if self.focused
-            && self
-                .app
-                .game()
-                .is_none_or(|game| game.repeat_deadline().is_some_and(|due| due <= now))
-        {
-            self.sample();
-        }
         self.dirty |= self.app.update();
     }
 
@@ -329,9 +320,7 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
             }
             return Ok(self.timeout());
         }
-        if self.dirty
-            || self.focused && self.app.deadline().is_some_and(|due| due <= Instant::now())
-        {
+        if self.dirty {
             self.dirty = draw(&mut self.ready, |before| {
                 render(&mut self.app, self.size, before)
             })?;
@@ -348,8 +337,8 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
                 now,
                 self.activity(),
                 WakeSources {
-                    poll_pad: false,
                     retry_draw: self.sleep_pause.is_some() || (self.dirty && !self.inhibited),
+                    ..Default::default()
                 },
             )
             .map(|due| due.saturating_duration_since(now))
@@ -359,9 +348,16 @@ impl<F: Fn(Launch) -> Result<Game, String>> Session<F> {
 }
 
 /// Both hosts run the same save/load assertions after opening Pulse's pause menu.
-pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> AppResult<()> {
+pub fn verify_state(
+    app: &mut Application<Game>,
+    end: Instant,
+    mut wait: impl FnMut(),
+) -> AppResult<()> {
     use retroflux_frontend::{Backend, Command, Control, preview::Preview};
-    let screen = game.screen().ok_or("Missing game screen")?;
+    let screen = app
+        .game()
+        .and_then(Backend::screen)
+        .ok_or("Missing game screen")?;
     if !screen.menu_open() {
         return Err("Pause failed".into());
     }
@@ -372,6 +368,13 @@ pub fn verify_state(game: &mut Game, end: Instant, mut wait: impl FnMut()) -> Ap
         if Instant::now() >= end {
             return Err("Pulse state round trip timed out".into());
         }
+        // Smoke bypasses Session::advance. Rearm before checking status
+        // so even a completion racing this read can wake the next wait.
+        app.take_playback_notice();
+        let screen = app
+            .game()
+            .and_then(Backend::screen)
+            .ok_or("Missing game screen")?;
         if let Some(status) = screen.control.status() {
             if let Preview::Image(width, height, pixels) = status.slot.preview {
                 // The pause menu must not reach the save.

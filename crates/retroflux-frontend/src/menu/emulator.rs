@@ -4,7 +4,7 @@ use super::{
     CleanRow, Icon, ListState, Message, Movement, Screen, appearance, checked, swipe_list,
 };
 use crate::emulators::{Candidate, Resolver};
-use retroflux_browser::{Browser, Entry, Listing, Location};
+use retroflux_browser::{Browser, Entry, Location};
 use retroflux_library::Game;
 use retroflux_ui::clean::PanelRow;
 
@@ -25,10 +25,7 @@ enum Page {
 
 impl Panel {
     pub fn open(browser: &Browser, resolver: &Resolver) -> Option<Self> {
-        let Listing::Ready(entries) = browser.listing() else {
-            return None;
-        };
-        let game = match entries.get(browser.index())? {
+        let game = match browser.listing().get(browser.index())? {
             Entry::Game(game) => game,
             Entry::Folder(Location::Folder(folder)) => folder.linked_game.as_deref()?,
             _ => return None,
@@ -73,7 +70,7 @@ impl Panel {
         nested
     }
 
-    pub fn apply(&mut self, message: Message, resolver: &Resolver) -> Result<(), String> {
+    pub fn apply(&mut self, message: Message, resolver: &Resolver) -> Result<bool, String> {
         match (&self.page, message) {
             (Page::Overview, Message::EmulatorStatus) => {
                 self.cursor.select(2);
@@ -98,7 +95,7 @@ impl Panel {
             (Page::Choose { system, .. }, Message::EmulatorChoice(index)) => {
                 let ids = self.choices.as_ref().map_err(Clone::clone)?;
                 if index > ids.len() {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let id = index.checked_sub(1).map(|i| ids[i].id.as_str());
                 resolver.choose(&self.game, *system, id)?;
@@ -106,9 +103,9 @@ impl Panel {
                 *self = Self::load(&self.game, resolver);
                 self.cursor = ListState::new(focus);
             }
-            _ => (),
+            _ => return Ok(false),
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn draw(&mut self, screen: &mut Screen<'_, Message>) {

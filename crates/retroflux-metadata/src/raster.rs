@@ -145,13 +145,34 @@ fn jpeg(
     })
 }
 
-fn webp(bytes: &[u8], max_side: u32) -> Option<Decoded> {
-    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
+/// Check the container and frame headers without expanding the compressed pixels.
+/// Corruption inside the compressed stream is detected only on display.
+pub(crate) fn valid_webp_download(bytes: &[u8]) -> bool {
+    bytes.len() as u64 <= MAX_FILE && webp_decoder(bytes, MAX_SIDE, WebpCheck::Download).is_some()
+}
+
+enum WebpCheck {
+    Download,
+    Decode,
+}
+
+fn webp_decoder(
+    bytes: &[u8],
+    max_side: u32,
+    check: WebpCheck,
+) -> Option<image_webp::WebPDecoder<Cursor<&[u8]>>> {
+    let decoder = image_webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
     let (width, height) = decoder.dimensions();
     check_size(width, height, max_side)?;
-    if decoder.is_animated() || !valid_webp_chunks(bytes, width, height) {
+    if decoder.is_animated() || !valid_webp_chunks(bytes, width, height, check) {
         return None;
     }
+    Some(decoder)
+}
+
+fn webp(bytes: &[u8], max_side: u32) -> Option<Decoded> {
+    let mut decoder = webp_decoder(bytes, max_side, WebpCheck::Decode)?;
+    let (width, height) = decoder.dimensions();
     let mut pixels = vec![0; decoder.output_buffer_size()?];
     decoder.read_image(&mut pixels).ok()?;
     if !decoder.has_alpha() {
@@ -173,11 +194,15 @@ fn webp(bytes: &[u8], max_side: u32) -> Option<Decoded> {
 // image-webp 0.2.5 checks lossy frame dimensions against the VP8X canvas
 // only *after* allocating the frame. Validate the inner header first.
 // LosslessDecoder::decode_frame checks VP8L dimensions before transforms.
-fn valid_webp_chunks(bytes: &[u8], width: u32, height: u32) -> bool {
+fn valid_webp_chunks(bytes: &[u8], width: u32, height: u32, check: WebpCheck) -> bool {
     let length = |chunk: &[u8]| u32::from_le_bytes(chunk[4..8].try_into().unwrap()) as usize;
     if length(bytes) != bytes.len() - 8 {
         return false;
     }
+    let download = matches!(check, WebpCheck::Download);
+    let mut alpha_expected = false;
+    let mut alpha_seen = false;
+    let mut frame_seen = false;
     let mut chunks = &bytes[12..];
     while chunks.len() >= 8 {
         let len = length(chunks);
@@ -187,6 +212,40 @@ fn valid_webp_chunks(bytes: &[u8], width: u32, height: u32) -> bool {
         let data = &chunks[8..8 + len];
         match &chunks[..4] {
             b"ANMF" | b"ANIM" => return false,
+            // For VP8X, image-webp 0.2.5 defers inner frame and alpha header
+            // checks to read_image, which the downloader deliberately skips.
+            b"VP8X" if download => {
+                if len != 10 || chunks.len() != bytes.len() - 12 {
+                    return false;
+                }
+                alpha_expected = data[0] & 0x10 != 0;
+            }
+            b"ALPH" if download => {
+                if !alpha_expected
+                    || alpha_seen
+                    || frame_seen
+                    || len < 2
+                    || data[0] & 0x30 > 0x10
+                    || data[0] & 3 > 1
+                    || (data[0] & 3 == 0 && len != 1 + (width * height) as usize)
+                {
+                    return false;
+                }
+                alpha_seen = true;
+            }
+            b"VP8L" if download => {
+                if frame_seen || alpha_seen || len <= 5 || data[0] != 0x2f {
+                    return false;
+                }
+                let header = u32::from_le_bytes(data[1..5].try_into().unwrap());
+                if header >> 29 != 0
+                    || (header & 0x3fff) + 1 != width
+                    || ((header >> 14) & 0x3fff) + 1 != height
+                {
+                    return false;
+                }
+                frame_seen = true;
+            }
             b"VP8 " => {
                 let dimension = |lo, hi| u32::from(u16::from_le_bytes([lo, hi]) & 0x3fff);
                 if len < 10
@@ -194,6 +253,20 @@ fn valid_webp_chunks(bytes: &[u8], width: u32, height: u32) -> bool {
                     || dimension(data[8], data[9]) != height
                 {
                     return false;
+                }
+                if download {
+                    let partition = u32::from_le_bytes([data[0], data[1], data[2], 0]) >> 5;
+                    if frame_seen
+                        || alpha_seen != alpha_expected
+                        // Visible keyframe, VP8 profile 0..=3.
+                        || data[0] & 0x19 != 0x10
+                        || data[3..6] != [0x9d, 1, 0x2a]
+                        || partition == 0
+                        || partition as usize >= len - 10
+                    {
+                        return false;
+                    }
+                    frame_seen = true;
                 }
             }
             _ => {}
@@ -211,6 +284,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn downloads_require_a_complete_bounded_still_webp() {
+        let mut bytes = Vec::new();
+        image_webp::WebPEncoder::new(&mut bytes)
+            .encode(&[1, 2, 3], 1, 1, image_webp::ColorType::Rgb8)
+            .unwrap();
+        assert!(valid_webp_download(&bytes));
+        for end in 0..bytes.len() {
+            assert!(!valid_webp_download(&bytes[..end]));
+        }
+        // Keep RIFF consistent while appending animation, a duplicate frame,
+        // or an odd-length chunk missing its padding byte.
+        for suffix in [
+            &b"ANIM\x06\0\0\0\0\0\0\0\0\0"[..],
+            &bytes[12..],
+            b"JUNK\x01\0\0\0x",
+        ] {
+            let mut invalid = bytes.clone();
+            invalid.extend_from_slice(suffix);
+            let size = invalid.len() as u32 - 8;
+            invalid[4..8].copy_from_slice(&size.to_le_bytes());
+            assert!(!valid_webp_download(&invalid));
+        }
+        for (width, height) in [(MAX_SIDE + 1, 1), (2049, 2048)] {
+            let header = (width - 1) | ((height - 1) << 14);
+            bytes[21..25].copy_from_slice(&header.to_le_bytes());
+            assert!(!valid_webp_download(&bytes));
+        }
+        bytes[21..25].fill(0);
+        // A consistent RIFF size cannot make a header-only VP8L frame valid.
+        bytes.truncate(26);
+        bytes[4..8].copy_from_slice(&18u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&5u32.to_le_bytes());
+        assert!(!valid_webp_download(&bytes));
+    }
+
+    #[test]
     fn lossless_webp_rejects_a_frame_larger_than_its_extended_canvas() {
         let mut plain = Vec::new();
         image_webp::WebPEncoder::new(&mut plain)
@@ -225,8 +334,15 @@ mod tests {
         bytes[4..8].copy_from_slice(&size.to_le_bytes());
         assert_eq!(webp(&bytes, 1).unwrap().original, [1, 1]);
         let chunk = bytes.windows(4).position(|s| s == b"VP8L").unwrap();
+        assert!(valid_webp_download(&bytes));
+        for (offset, value) in [(20, 2), (chunk + 8, 0), (chunk + 12, 0x20)] {
+            let mut invalid = bytes.clone();
+            invalid[offset] = value;
+            assert!(!valid_webp_download(&invalid));
+        }
         bytes[chunk + 9] = 1; // a 2x1 lossless frame
         assert!(webp(&bytes, 1).is_none());
+        assert!(!valid_webp_download(&bytes));
     }
 
     #[test]
@@ -250,7 +366,20 @@ mod tests {
         assert!(webp(&bytes, 15).is_none());
         assert!(webp(&bytes[..bytes.len() - 1], 16).is_none());
         let frame = bytes.windows(4).position(|tag| tag == b"VP8 ").unwrap();
+        assert!(valid_webp_download(&bytes));
+        let alpha = bytes.windows(4).position(|tag| tag == b"ALPH").unwrap();
+        for (offset, value) in [
+            (alpha, 0),
+            (alpha + 8, 3),
+            (frame + 11, 0),
+            (frame + 10, 255),
+        ] {
+            let mut invalid = bytes.clone();
+            invalid[offset] = value;
+            assert!(!valid_webp_download(&invalid));
+        }
         bytes[frame + 14..frame + 16].copy_from_slice(&16383u16.to_le_bytes());
-        assert!(!valid_webp_chunks(&bytes, 16, 16));
+        assert!(!valid_webp_download(&bytes));
+        assert!(webp_decoder(&bytes, 16, WebpCheck::Decode).is_none());
     }
 }

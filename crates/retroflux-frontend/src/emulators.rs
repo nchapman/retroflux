@@ -13,6 +13,8 @@ mod installed;
 mod metadata;
 mod resolver;
 pub use installed::Mapping;
+#[cfg(feature = "playback")]
+pub(crate) use installed::prepare_cartridge;
 pub use resolver::{Candidate, InstalledCores, Resolver, SelectedCore};
 
 /// The ID in a core's file name, which names its folder of save states:

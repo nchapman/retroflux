@@ -302,11 +302,13 @@ mod tests {
             assert_eq!(names, ["Disk", "Pulse", "Set"]);
             menu.apply(Message::Zoom(percent));
             settle(&mut menu);
+            menu.shutdown()?;
         }
         for (open, percent) in layouts {
             let mut menu = open()?;
             settle(&mut menu);
             assert_eq!(menu.percent(), percent);
+            menu.shutdown()?;
         }
         assert!(!split.roms.join(".retroflux").exists());
         assert!(!split.saves.join(".retroflux").exists());

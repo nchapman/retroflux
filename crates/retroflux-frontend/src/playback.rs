@@ -337,13 +337,12 @@ impl Game {
         }
         false
     }
-
-    pub fn repeat_deadline(&self) -> Option<Instant> {
-        self.screen.control.pad.deadline()
-    }
 }
 
 impl Backend for Game {
+    fn repeat_deadline(&self) -> Option<Instant> {
+        self.screen.control.pad.deadline()
+    }
     fn set_active(&mut self, active: bool) {
         Game::set_active(self, active);
     }
@@ -436,7 +435,9 @@ impl Control for PlaybackControl {
 
     fn status(&mut self) -> Option<Status> {
         let status = self.player.try_status()?;
-        if let Some(settings) = &status.settings {
+        if let Some(settings) = &status.settings
+            && self.pad.shortcuts != settings.front.shortcuts
+        {
             self.pad.shortcuts = settings.front.shortcuts;
         }
         Some(status)

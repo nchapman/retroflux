@@ -10,8 +10,11 @@ use retroflux_ui::{Color, ListState, Navigation};
 
 use super::level::Level;
 use super::{AppSetting, Library, Menu, Message, Movement, checked, controls};
-use retroflux_ui::clean::{Hint, MINT, Row as CleanRow, Screen, Trailing, Transition};
+use retroflux_ui::clean::{
+    Header, Hint, Icon, MINT, Row as CleanRow, Screen, Trailing, Transition,
+};
 
+mod licenses;
 mod themes;
 pub(super) use themes::Themes;
 
@@ -459,8 +462,8 @@ impl AppSetting {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Panel {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Panel {
     Themes,
     ThemeOption(usize),
     App(AppSetting),
@@ -484,6 +487,7 @@ pub(super) struct Picker {
     folder: Option<String>,
     root: ListState,
     panel: Option<(Panel, ListState)>,
+    pub(super) licenses: Option<licenses::Licenses>,
 }
 
 // With no discovered installations the current browser is still a real choice.
@@ -567,6 +571,7 @@ impl Picker {
                 }));
             }
         }
+        tabs[2].1.push(Message::Licenses);
         let (names, tabs): (Vec<_>, Vec<_>) = tabs
             .into_iter()
             .filter(|(_, rows)| !rows.is_empty())
@@ -580,6 +585,7 @@ impl Picker {
             folder,
             root,
             panel: None,
+            licenses: None,
         }
     }
 
@@ -587,12 +593,14 @@ impl Picker {
         self.tabs.len()
     }
 
-    pub fn select_tab(&mut self, index: usize) {
-        if index < self.count() {
+    pub fn select_tab(&mut self, index: usize) -> bool {
+        if index < self.count() && (self.tab != index || self.root.selected() != Some(0)) {
             self.tab = index;
             self.root.select(0);
             self.root.fit(self.tabs[index].len(), 1);
+            return true;
         }
+        false
     }
 
     pub fn focus(&mut self, action: Message) -> Option<()> {
@@ -623,9 +631,33 @@ impl Picker {
         matches!(self.panel, Some((Panel::Themes, _)))
     }
 
-    pub fn open_themes(&mut self, themes: &Themes, options: Option<&Options>) {
-        let current = themes.active(options).unwrap_or_default();
-        self.panel = Some((Panel::Themes, ListState::new(current)));
+    pub fn panel(&self) -> Option<Panel> {
+        self.panel.as_ref().map(|(panel, _)| *panel)
+    }
+
+    // Resolve each new panel against the committed settings, once per
+    // opening. Unrelated notifications must not reset an in-progress choice.
+    pub fn focus_choice(
+        &mut self,
+        themes: &Themes,
+        options: Option<&Options>,
+        prefs: &Preferences,
+    ) {
+        let Some((panel, cursor)) = &mut self.panel else {
+            return;
+        };
+        let rows = options.map_or(&[][..], |o| o.rows.as_slice());
+        let current = match *panel {
+            Panel::Themes => themes.active(options).unwrap_or_default(),
+            Panel::ThemeOption(i) => rows[i].current.unwrap_or_default(),
+            Panel::App(setting) => prefs.current(setting),
+        };
+        *cursor = ListState::new(current);
+        cursor.fit(panel.count(themes, rows), 1);
+    }
+
+    pub fn show(&mut self, panel: Panel) {
+        self.panel = Some((panel, ListState::default()));
     }
 
     pub fn open(&mut self, index: usize, options: &Options) -> Option<usize> {
@@ -633,28 +665,23 @@ impl Picker {
         if row.field.is_none() {
             return Some(usize::from(row.current == Some(0)));
         }
-        self.panel = Some((
-            Panel::ThemeOption(index),
-            ListState::new(row.current.unwrap_or_default()),
-        ));
+        self.show(Panel::ThemeOption(index));
         None
     }
 
-    pub fn open_app(&mut self, setting: AppSetting, prefs: &Preferences) {
-        self.panel = Some((Panel::App(setting), ListState::new(prefs.current(setting))));
-    }
-
-    pub fn apply_app(&mut self, prefs: &mut Preferences, index: usize) {
+    pub fn apply_app(&mut self, prefs: &mut Preferences, index: usize) -> Option<()> {
         if let Some((Panel::App(setting), _)) = self.panel
             && index < setting.count()
         {
             prefs.set(setting, index);
             self.back();
+            return Some(());
         }
+        None
     }
 
     pub fn at_root(&self) -> bool {
-        self.panel.is_none()
+        self.panel.is_none() && self.licenses.is_none()
     }
 
     pub fn option(&self) -> Option<usize> {
@@ -665,6 +692,12 @@ impl Picker {
     }
 
     pub fn back(&mut self) -> bool {
+        if let Some(licenses) = &mut self.licenses {
+            if !licenses.back() {
+                self.licenses = None;
+            }
+            return true;
+        }
         self.panel.take().is_some()
     }
 
@@ -689,12 +722,14 @@ impl Picker {
                 "Choose the effect when launching or quitting a game."
             }
             Message::LibraryFolder => "Your games, saves and BIOS files live here.",
+            Message::Licenses => "Meet the people and projects behind Retroflux.",
             _ => "",
         };
         let reset = match self.selected() {
             Message::ThemeOption(i) => rows[i].default.is_some(),
             Message::Themes => themes.available() || options.is_none(),
             Message::LibraryFolder
+            | Message::Licenses
             | Message::Brightness
             | Message::SpeakerVolume
             | Message::DeviceDetail(_) => false,
@@ -728,7 +763,12 @@ impl Picker {
                     .chain(retry),
             );
         } else {
-            screen.footer(help, default.into_iter().chain(controls("Change")));
+            let verb = if self.selected() == Message::Licenses {
+                "View"
+            } else {
+                "Change"
+            };
+            screen.footer(help, default.into_iter().chain(controls(verb)));
         }
         let actions = &self.tabs[self.tab];
         screen.list(&mut self.root, actions.len(), |i| {
@@ -754,6 +794,9 @@ impl Picker {
                 }
                 Message::Themes => CleanRow::new("Theme", action)
                     .trailing(Trailing::Value(themes.name(current, options).into())),
+                Message::Licenses => {
+                    return CleanRow::new("Licenses & Credits", action).trailing(Trailing::Chevron);
+                }
                 Message::LibraryFolder => {
                     return CleanRow::new("Retroflux Folder", action).trailing(Trailing::Value(
                         self.folder.clone().unwrap_or_default().into(),
@@ -899,6 +942,9 @@ impl Menu {
 
     pub(super) fn navigate_settings(&mut self, movement: Movement, repeat: bool) -> bool {
         let picker = self.picker.as_mut().unwrap();
+        if let Some(licenses) = &mut picker.licenses {
+            return movement.apply(licenses.cursor(), true);
+        }
         let direction = match movement {
             Movement::Left => Movement::List(Navigation::Up),
             Movement::Right => Movement::List(Navigation::Down),
@@ -936,12 +982,14 @@ impl Menu {
         }
     }
 
-    pub(super) fn step_setting(&mut self, index: usize, right: bool) {
+    pub(super) fn step_setting(&mut self, index: usize, right: bool) -> bool {
         let picker = self.picker.as_mut().unwrap();
-        if index < picker.tabs[picker.tab].len() {
-            picker.root.select(index);
-            self.adjust_setting(Some(right));
+        if index >= picker.tabs[picker.tab].len() {
+            return false;
         }
+        let moved = picker.root.selected() != Some(index);
+        picker.root.select(index);
+        self.adjust_setting(Some(right)) || moved
     }
 
     // None restores the native default. A hidden first variant isn't a
@@ -971,6 +1019,9 @@ impl Menu {
                         right,
                     )
                 });
+                if self.preferences.current(setting) == value {
+                    return false;
+                }
                 self.preferences.set(setting, value);
             }
             Message::Themes => {
@@ -988,7 +1039,12 @@ impl Menu {
                 // keep the menu open and refresh the available theme options.
                 match self.switch_theme(next) {
                     Ok(()) => self.open_settings(),
-                    Err(error) => self.error = Some(("Could not load theme", error.to_string())),
+                    Err(error) => {
+                        self.dialog = Some(super::Dialog::notice(
+                            "Could not load theme",
+                            error.to_string(),
+                        ))
+                    }
                 }
             }
             Message::ThemeOption(index) => {
@@ -1001,11 +1057,14 @@ impl Menu {
                         None => return false,
                     },
                 };
+                if row.current == Some(value) {
+                    return false;
+                }
                 if let Err(error) = theme.choose(index, value) {
                     retroflux_core::log!("Could not apply theme setting: {error}");
                 }
             }
-            Message::LibraryFolder | Message::DeviceDetail(_) => return false,
+            Message::LibraryFolder | Message::Licenses | Message::DeviceDetail(_) => return false,
             _ => unreachable!("only settings are added to tabs"),
         }
         true
